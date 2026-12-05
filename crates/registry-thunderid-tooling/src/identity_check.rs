@@ -1,4 +1,4 @@
-//! The offline check of the identity generator's two read formats
+//! The offline check of the identity generator's read formats
 //! (CFG-CHECK-1): a product identity facts document and the operator's
 //! identity deployment file, each identified by its `apiVersion`.
 //!
@@ -35,6 +35,7 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
         facts_file::FORMAT,
         deployment_file::FORMAT,
         crate::function_caller::FORMAT,
+        generate::session_receipt::FORMAT,
     ];
     let mut hook = registry_platform_config::AuthoredExpressions;
     let document = match Reader::new(file)
@@ -52,6 +53,12 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
     }
     if document.envelope().kind == crate::function_caller::KIND {
         return match crate::function_caller::read(file, bytes) {
+            Ok(_) => document.warnings(),
+            Err(report) => report,
+        };
+    }
+    if document.envelope().kind == generate::RECEIPT_KIND {
+        return match generate::session_receipt::read(file, bytes) {
             Ok(_) => document.warnings(),
             Err(report) => report,
         };

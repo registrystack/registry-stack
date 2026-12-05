@@ -26,6 +26,8 @@ use std::sync::{
 
 #[path = "function_call.rs"]
 mod function_call;
+#[path = "session_functions.rs"]
+mod session_functions;
 
 const PRODUCTS: [&str; 10] = [
     "breg",
@@ -219,6 +221,21 @@ enum ServiceCommand {
         #[arg(long = "deny-warnings")]
         deny_warnings: bool,
     },
+    /// Generate or check the functions block of a Session runtime file.
+    SessionFunctions {
+        /// Checked service declaration and its local projects.
+        #[arg(long)]
+        service: PathBuf,
+        /// Session runtime configuration containing modules and sign-ins.
+        #[arg(long)]
+        session: PathBuf,
+        /// Generated identity-receipt.json from this deployment.
+        #[arg(long)]
+        identity: PathBuf,
+        /// Check the existing functions block without writing YAML.
+        #[arg(long)]
+        check: bool,
+    },
     /// Resolve project paths and prepare development and client generator inputs.
     Plan {
         /// Authored service.yaml file.
@@ -409,9 +426,9 @@ enum IdentityCommand {
         #[command(subcommand)]
         target: IdentityTarget,
     },
-    /// Check an identity facts document or deployment file offline.
+    /// Check identity facts, deployment configuration, or a generated receipt offline.
     Check {
-        /// Identity facts document or identity deployment file.
+        /// Identity facts, deployment configuration, or generated receipt.
         file: PathBuf,
         /// Product facts file to check a deployment against; repeat per product.
         #[arg(long = "facts", value_name = "FILE")]
@@ -1170,6 +1187,15 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 })
             ),
         },
+        Some(Command::Service {
+            command:
+                ServiceCommand::SessionFunctions {
+                    service,
+                    session,
+                    identity,
+                    check,
+                },
+        }) => session_functions::run(service, session, identity, *check, format)?,
         Some(Command::Service {
             command:
                 ServiceCommand::Check {

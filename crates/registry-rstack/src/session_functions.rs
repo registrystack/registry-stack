@@ -1,0 +1,811 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::Read;
+use std::net::SocketAddr;
+use std::path::Path;
+
+use registry_platform_config::service_compiler::{
+    self, CompiledFunction, PageCallers, ProductRef, ServicePlan,
+};
+use registry_platform_config::session_functions::{
+    CoordinatorCaller, FunctionCallers, MachineCaller, PageCaller, PassCaps, ProductModule,
+    ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity, SessionFunction,
+    SessionFunctionsBlock, SessionView, FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX,
+    SESSION_RUNTIME_FORMAT,
+};
+use registry_platform_config::{AuthoredExpressions, SecretProvider};
+use registry_platform_yaml::{
+    escape_pointer_segment, BoundedU32, Diagnostic, Document, Expect, ExternalId, LocalId, Reader,
+    Report, Severity, UniqueList,
+};
+use registry_thunderid_tooling::identity_generate::session_receipt::{
+    self, ClientKind, SessionApp, SessionIdentityReceipt,
+};
+use serde_json::Value;
+
+use crate::cli::{refuse_service, write_stdout, CliFailure, ReportFormat};
+
+const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
+
+pub(super) fn run(
+    service: &Path,
+    session: &Path,
+    identity: &Path,
+    check: bool,
+    format: ReportFormat,
+) -> Result<(), CliFailure> {
+    let result = prepare(service, session, identity, check);
+    let (block, warnings) = match result {
+        Ok(value) => value,
+        Err(report) => return refuse_service(report, format),
+    };
+    if !warnings.diagnostics().is_empty() {
+        use std::io::Write;
+        std::io::stderr()
+            .lock()
+            .write_all(warnings.render_human().as_bytes())
+            .map_err(|_| CliFailure::operational("cannot write function findings".to_owned()))?;
+    }
+    if !check {
+        let text =
+            serde_norway::to_string(&BTreeMap::from([("functions", block)])).map_err(|_| {
+                CliFailure::operational("cannot serialize the Session functions block".to_owned())
+            })?;
+        write_stdout(format_args!("{}", text.trim_end()))?;
+    }
+    Ok(())
+}
+
+fn prepare(
+    service: &Path,
+    session: &Path,
+    identity: &Path,
+    check: bool,
+) -> Result<(SessionFunctionsBlock, Report), Report> {
+    let compiled = service_compiler::plan(service, Default::default())?;
+    let session_bytes = read(session)?;
+    let session = Reader::new(session.display().to_string())
+        .with_hook(&mut AuthoredExpressions)
+        .read(&session_bytes, &Expect::one(&SESSION_RUNTIME_FORMAT))?;
+    let view = session.decode::<SessionView>()?;
+    let caps = override_at(&session, "/functions/passes")?;
+    let rate = override_at(&session, "/functions/serviceCallsPerPerson")?;
+    let identity_bytes = read(identity)?;
+    let receipt = session_receipt::read(&identity.display().to_string(), &identity_bytes)?;
+    let (mut block, warnings) = session_functions_block(
+        &compiled,
+        &view,
+        &session,
+        &receipt.value,
+        &receipt.document,
+        caps,
+    )?;
+    block.service_calls_per_person = rate;
+    if check {
+        let actual = session.to_json_value();
+        let expected = serde_json::to_value(&block).expect("the generated block serializes");
+        let difference = actual.get("functions").map_or_else(
+            || Some("/functions".to_owned()),
+            |actual| first_difference("/functions", actual, &expected),
+        );
+        if let Some(at) = difference {
+            return Err(problem(
+                &session,
+                "function-block-differs",
+                &at,
+                "the Session functions block differs from the generated block",
+                "Run without --check and replace the functions block with the output.",
+            ));
+        }
+    }
+    Ok((block, warnings))
+}
+
+fn override_at<T: Default + serde::de::DeserializeOwned>(
+    document: &Document,
+    pointer: &str,
+) -> Result<T, Report> {
+    if document.root().pointer(pointer).is_some() {
+        document.decode_at(pointer)
+    } else {
+        Ok(T::default())
+    }
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, Report> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(MAXIMUM_INPUT_BYTES + 1).read_to_end(&mut bytes))
+        .ok()
+        .filter(|length| *length as u64 <= MAXIMUM_INPUT_BYTES)
+        .map(|_| bytes)
+        .ok_or_else(|| {
+            Report::new(vec![Diagnostic::error(
+                "rstack.service.function-input",
+                "",
+                format!(
+                    "Cannot read a configuration file of at most 1 MiB at {}",
+                    path.display()
+                ),
+                "Name a readable Session runtime file or identity receipt.",
+            )])
+        })
+}
+
+fn first_difference(at: &str, actual: &Value, expected: &Value) -> Option<String> {
+    match (actual, expected) {
+        (Value::Object(actual), Value::Object(expected)) => actual
+            .keys()
+            .chain(expected.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .find_map(|key| {
+                let at = format!("{at}/{}", escape_pointer_segment(key));
+                match (actual.get(key), expected.get(key)) {
+                    (Some(actual), Some(expected)) => first_difference(&at, actual, expected),
+                    _ => Some(at),
+                }
+            }),
+        (Value::Array(actual), Value::Array(expected)) => {
+            let length = actual.len().min(expected.len());
+            actual
+                .iter()
+                .zip(expected)
+                .enumerate()
+                .find_map(|(index, (actual, expected))| {
+                    first_difference(&format!("{at}/{index}"), actual, expected)
+                })
+                .or_else(|| (actual.len() != expected.len()).then(|| format!("{at}/{length}")))
+        }
+        _ => (actual != expected).then(|| at.to_owned()),
+    }
+}
+
+fn problem(document: &Document, code: &str, at: &str, message: &str, action: &str) -> Report {
+    Report::new(vec![document.diagnostic_at_value(
+        Severity::Error,
+        &format!("rstack.service.{code}"),
+        at,
+        message,
+        action,
+    )])
+}
+
+/// Resolve the checked declaration against a single deployment without opening
+/// files, resolving secrets, or contacting the issuer.
+pub(crate) fn session_functions_block(
+    compiled: &ServicePlan,
+    session: &SessionView,
+    session_doc: &Document,
+    identity: &SessionIdentityReceipt,
+    identity_doc: &Document,
+    caps: PassCaps,
+) -> Result<(SessionFunctionsBlock, Report), Report> {
+    let service = compiled.document();
+    let Some(service_id) = compiled
+        .service_id()
+        .filter(|_| !compiled.compiled_functions.is_empty())
+    else {
+        return Err(problem(
+            service,
+            "function-none",
+            "/functions",
+            "the service declares no functions",
+            "Use the declaration of the service whose functions Session serves.",
+        ));
+    };
+    let digest = compiled.declaration_digest();
+    if identity.inputs.service.digest.hex() != digest {
+        return Err(problem(
+            identity_doc,
+            "function-identity-digest",
+            "/inputs/service/digest",
+            "the identity output was generated from a different service declaration",
+            "Regenerate the deployment identity using this exact service file.",
+        ));
+    }
+    let bindings = identity.function_bindings.as_ref().ok_or_else(|| {
+        problem(
+            identity_doc,
+            "function-identity-bindings",
+            "/functionBindings",
+            "the identity receipt has no function bindings",
+            "Regenerate the deployment identity with the current tooling.",
+        )
+    })?;
+    let has_machine = compiled
+        .compiled_functions
+        .iter()
+        .any(|function| function.callers.machine.is_some() || function.callers.coordinator);
+    let machine_audience =
+        has_machine.then(|| format!("urn:registry:service:{service_id}:functions"));
+    if bindings.machine_audience != machine_audience {
+        return Err(problem(
+            identity_doc,
+            "function-machine-audience",
+            "/functionBindings/machineAudience",
+            "the functions audience does not match the declaration",
+            "Regenerate the deployment identity using this exact service file.",
+        ));
+    }
+    machine_wiring(session_doc, has_machine)?;
+    if machine_audience.as_deref().is_some_and(|audience| {
+        session.person_audience.as_deref() == Some(audience)
+            || session
+                .modules
+                .iter()
+                .any(|module| session.module_audience(module) == Some(audience))
+    }) {
+        return Err(problem(
+            session_doc,
+            "function-machine-audience-shared",
+            "/functions/machineAudience",
+            "the functions audience is also a person or product audience",
+            "Keep the functions resource separate from all person and product resources.",
+        ));
+    }
+    let sign_ins = validated_sign_ins(session, session_doc, identity, machine_audience.as_deref())?;
+    let mut generation = Generation {
+        compiled,
+        session,
+        session_doc,
+        identity,
+        sign_ins,
+        warnings: Vec::new(),
+        identities: BTreeMap::new(),
+    };
+    let entries = compiled
+        .compiled_functions
+        .iter()
+        .map(|function| {
+            generation
+                .entry(function, service_id, caps)
+                .map(|entry| (function.id.clone(), entry))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((
+        SessionFunctionsBlock {
+            service_id: service_id.clone(),
+            declaration_digest: identity.inputs.service.digest.clone(),
+            machine_audience,
+            passes: caps,
+            service_calls_per_person: ServiceCallsPerPerson::default(),
+            service_identities: generation.identities.into_values().collect(),
+            entries,
+        },
+        Report::new(generation.warnings),
+    ))
+}
+
+fn machine_wiring(document: &Document, enabled: bool) -> Result<(), Report> {
+    const LISTENER: &str = "/machineCheckListener";
+    const PORT: &str = "/gateway/service/machineCheckPort";
+    let listener = document.root().pointer(LISTENER);
+    let port = document.root().pointer(PORT);
+    let socket = listener
+        .map(|_| document.decode_at::<String>(LISTENER))
+        .transpose()?
+        .and_then(|address| address.parse::<SocketAddr>().ok());
+    let occupied = [
+        "/listener/bind",
+        "/checkListener",
+        "/senderListener",
+        "/passCheckListener",
+        "/reviewCheckListener",
+        "/gateway/internalDoors/functions",
+        "/gateway/internalDoors/review",
+        "/gateway/functionHost/address",
+    ];
+    let valid_socket = socket.is_some_and(|address| {
+        address.ip().is_loopback()
+            && address.port() != 0
+            && !occupied.iter().any(|pointer| {
+                document.root().pointer(pointer).is_some()
+                    && document
+                        .decode_at::<String>(pointer)
+                        .is_ok_and(|other| other.parse::<SocketAddr>() == Ok(address))
+            })
+    });
+    if (enabled && !valid_socket) || (!enabled && listener.is_some()) {
+        return Err(problem(
+            document, "function-machine-check-listener", LISTENER,
+            "a distinct loopback machineCheckListener is required exactly when machine or Coordinator callers are configured",
+            "Set machineCheckListener to a separate loopback socket when the service admits those callers.",
+        ));
+    }
+    let port_value = port.map(|_| document.decode_at::<u16>(PORT)).transpose()?;
+    let occupied_ports = [
+        "publicPort",
+        "checkPort",
+        "senderPort",
+        "passCheckPort",
+        "reviewCheckPort",
+    ];
+    if port_value != socket.map(|address| address.port())
+        || port_value.is_some_and(|port| {
+            occupied_ports.iter().any(|member| {
+                document
+                    .decode_at::<u16>(&format!("/gateway/service/{member}"))
+                    .is_ok_and(|other| other == port)
+            })
+        })
+    {
+        return Err(problem(
+            document, "function-machine-check-port", PORT,
+            "machineCheckPort must match the distinct machineCheckListener port",
+            "Configure the same separate port under gateway.service, or omit it when the listener is absent.",
+        ));
+    }
+    Ok(())
+}
+
+fn validated_sign_ins<'a>(
+    session: &'a SessionView,
+    document: &Document,
+    identity: &'a SessionIdentityReceipt,
+    machine_audience: Option<&str>,
+) -> Result<BTreeMap<&'a LocalId, (&'a ExternalId, &'a SessionApp)>, Report> {
+    let mut sign_ins = BTreeMap::new();
+    for (kind, sign_in) in &session.sign_ins {
+        let at = format!("/signIns/{kind}/clientId");
+        let (id, app) = sign_in
+            .client_id
+            .as_ref()
+            .and_then(|id| identity.session_apps.get(id).map(|app| (id, app)))
+            .ok_or_else(|| {
+                problem(
+                    document,
+                    "function-sign-in-client",
+                    &at,
+                    "the sign-in kind has no client in the generated Session applications",
+                    "Set clientId to the matching Session app in the identity receipt.",
+                )
+            })?;
+        if machine_audience.is_some_and(|audience| app.audiences.iter().any(|a| a == audience)) {
+            return Err(problem(
+                document,
+                "function-sign-in-audience",
+                &at,
+                "the sign-in client requests the functions audience",
+                "Give the sign-in client only the audiences of products it can reach.",
+            ));
+        }
+        sign_ins.insert(kind, (id, app));
+    }
+    Ok(sign_ins)
+}
+
+struct Generation<'a> {
+    compiled: &'a ServicePlan,
+    session: &'a SessionView,
+    session_doc: &'a Document,
+    identity: &'a SessionIdentityReceipt,
+    sign_ins: BTreeMap<&'a LocalId, (&'a ExternalId, &'a SessionApp)>,
+    warnings: Vec<Diagnostic>,
+    identities: BTreeMap<LocalId, ServiceIdentity>,
+}
+
+impl Generation<'_> {
+    fn entry(
+        &mut self,
+        function: &CompiledFunction,
+        service_id: &LocalId,
+        caps: PassCaps,
+    ) -> Result<SessionFunction, Report> {
+        let document = self.compiled.document();
+        let at = format!("/functions/{}", function.id);
+        if function.limits.total > caps.per_function.get() {
+            return Err(problem(
+                document,
+                "function-concurrency-above-pass-cap",
+                &format!("{at}/limits/concurrency/total"),
+                "the function's concurrency exceeds Session's per-function pass cap",
+                "Lower limits.concurrency.total or raise functions.passes.perFunction.",
+            ));
+        }
+        let prefix = format!("{FUNCTIONS_PREFIX}{}", function.id);
+        self.check_prefix(&prefix)?;
+        if function.callers.machine.is_some() || function.callers.coordinator {
+            self.check_prefix(&format!("{MACHINE_FUNCTIONS_PREFIX}{}", function.id))?;
+        }
+        let page = function
+            .callers
+            .page
+            .as_ref()
+            .map(|page| self.page(page, &at))
+            .transpose()?;
+        let machine = self.machine(function, service_id, &at)?;
+        let coordinator = self.coordinator(function, &at)?;
+        let mut clients: BTreeSet<_> = self.sign_ins.values().map(|(id, _)| *id).collect();
+        if !machine
+            .iter()
+            .map(|caller| &caller.client_id)
+            .chain(coordinator.iter().map(|caller| &caller.client_id))
+            .all(|client| clients.insert(client))
+        {
+            return Err(problem(
+                document, "function-caller-overlap", &format!("{at}/callers"),
+                "a client appears more than once among the function's callers or is a sign-in client",
+                "Give each function caller one role with a client separate from the sign-in clients.",
+            ));
+        }
+        let as_caller = self.products(
+            &function.as_caller,
+            &format!("{at}/asCaller"),
+            page.as_ref(),
+        )?;
+        let as_service = function
+            .as_service
+            .as_ref()
+            .map(|authority| {
+                self.service_identity(service_id, &authority.role, &at)?;
+                Ok(ServiceAuthority {
+                    role: authority.role.clone(),
+                    products: self.products(
+                        &authority.products,
+                        &format!("{at}/asService/products"),
+                        None,
+                    )?,
+                })
+            })
+            .transpose()?;
+        Ok(SessionFunction {
+            prefix,
+            timeout_seconds: BoundedU32::new(function.limits.timeout_seconds)
+                .expect("checked by the compiler"),
+            callers: FunctionCallers {
+                page,
+                machine,
+                coordinator,
+            },
+            as_caller,
+            as_service,
+        })
+    }
+
+    fn page(&mut self, page: &PageCallers, at: &str) -> Result<PageCaller, Report> {
+        let doc = self.compiled.document();
+        let mut kinds = BTreeSet::new();
+        if page.roles.is_empty() {
+            kinds.extend(self.sign_ins.keys().copied());
+        }
+        for (index, role) in page.roles.iter().enumerate() {
+            let at = format!("{at}/callers/page/roles/{index}");
+            let mut matches = false;
+            for (&kind, &(_, app)) in &self.sign_ins {
+                let Some(roles) = &app.roles else { continue };
+                if !roles.iter().any(|candidate| candidate == role) {
+                    continue;
+                }
+                matches = true;
+                kinds.insert(kind);
+                let extra: Vec<_> = roles
+                    .iter()
+                    .filter(|candidate| !page.roles.contains(candidate))
+                    .map(LocalId::as_str)
+                    .collect();
+                if !extra.is_empty() {
+                    self.warnings.push(doc.diagnostic_at_value(
+                        Severity::Warning, "rstack.service.function-role-shares-sign-in", &at,
+                        &format!("Everyone who signs in as {kind} is admitted, including holders of {}.", extra.join(", ")),
+                        "Use a sign-in client whose roles only include the roles this function admits.",
+                    ));
+                }
+            }
+            if !matches {
+                return Err(problem(
+                    doc,
+                    "function-role-no-sign-in",
+                    &at,
+                    &format!("No sign-in of this deployment carries the role {role}."),
+                    "Assign this role to a Session application used by a declared sign-in.",
+                ));
+            }
+        }
+        if kinds.is_empty() {
+            return Err(problem(
+                doc,
+                "function-empty-sign-ins",
+                &format!("{at}/callers/page"),
+                "the page caller has no sign-in kinds",
+                "Declare a sign-in kind or remove the page caller.",
+            ));
+        }
+        Ok(PageCaller {
+            sign_ins: UniqueList::new(kinds.into_iter().cloned().collect())
+                .expect("sign-ins are unique"),
+        })
+    }
+
+    fn machine(
+        &self,
+        function: &CompiledFunction,
+        service_id: &LocalId,
+        at: &str,
+    ) -> Result<Vec<MachineCaller>, Report> {
+        let Some(machine) = &function.callers.machine else {
+            return Ok(Vec::new());
+        };
+        let at = format!("{at}/callers/machine");
+        if machine.roles.is_empty() {
+            let id =
+                ExternalId::new(format!("{service_id}-functions-caller")).expect("generated id");
+            if !self
+                .identity
+                .clients
+                .get(&id)
+                .is_some_and(|client| client.kind == ClientKind::Machine)
+            {
+                return Err(problem(
+                    self.compiled.document(),
+                    "function-default-client",
+                    &at,
+                    "the identity receipt has no generated default machine caller",
+                    "Regenerate the identity deployment for this service.",
+                ));
+            }
+            return Ok(vec![MachineCaller {
+                client_id: id,
+                role: None,
+            }]);
+        }
+        let mut callers = Vec::new();
+        for (index, role) in machine.roles.iter().enumerate() {
+            let start = callers.len();
+            callers.extend(
+                self.identity
+                    .clients
+                    .iter()
+                    .filter(|(_, client)| {
+                        client.kind == ClientKind::Machine
+                            && client.roles.as_ref().is_some_and(|roles| {
+                                roles.iter().any(|candidate| candidate == role)
+                            })
+                    })
+                    .map(|(id, _)| MachineCaller {
+                        client_id: id.clone(),
+                        role: Some(role.clone()),
+                    }),
+            );
+            if callers.len() == start {
+                return Err(problem(
+                    self.compiled.document(),
+                    "function-role-no-machine-client",
+                    &format!("{at}/roles/{index}"),
+                    "no machine client in the identity receipt holds this role",
+                    "Assign the role to a machine client or remove it from callers.machine.roles.",
+                ));
+            }
+        }
+        callers.sort_by(|left, right| left.client_id.cmp(&right.client_id));
+        Ok(callers)
+    }
+
+    fn coordinator(
+        &self,
+        function: &CompiledFunction,
+        at: &str,
+    ) -> Result<Vec<CoordinatorCaller>, Report> {
+        if !function.callers.coordinator {
+            return Ok(Vec::new());
+        }
+        let mut callers = Vec::new();
+        for project in self
+            .compiled
+            .products
+            .iter()
+            .filter(|product| product.product == "coordinator")
+        {
+            let mut candidates = self.identity.clients.iter().filter(|(_, client)| {
+                client.kind == ClientKind::Machine
+                    && client.coordinator_project.as_ref() == Some(&project.id)
+            });
+            if let (Some((id, _)), None) = (candidates.next(), candidates.next()) {
+                callers.push(CoordinatorCaller {
+                    client_id: id.clone(),
+                });
+            } else {
+                return Err(self.coordinator_refusal(at));
+            }
+        }
+        if callers.is_empty() {
+            return Err(self.coordinator_refusal(at));
+        }
+        Ok(callers)
+    }
+
+    fn coordinator_refusal(&self, at: &str) -> Report {
+        problem(
+            self.compiled.document(), "function-coordinator-client", &format!("{at}/callers/coordinator"),
+            "each Coordinator project needs exactly one client in the identity receipt",
+            "Declare one client with coordinatorProject for each Coordinator project and regenerate identity.",
+        )
+    }
+
+    fn service_identity(
+        &mut self,
+        service_id: &LocalId,
+        role: &LocalId,
+        at: &str,
+    ) -> Result<(), Report> {
+        if self.identities.contains_key(role) {
+            return Ok(());
+        }
+        let id = ExternalId::new(format!("{service_id}-functions-{role}")).expect("generated id");
+        let client = self
+            .identity
+            .clients
+            .get(&id)
+            .filter(|client| client.kind == ClientKind::Machine)
+            .ok_or_else(|| {
+                problem(
+                    self.compiled.document(),
+                    "function-service-identity",
+                    &format!("{at}/asService/role"),
+                    "the identity receipt has no generated service client for this role",
+                    "Regenerate the identity deployment including the function's service role.",
+                )
+            })?;
+        let signing_key_ref = client.signing_key_ref.as_ref()
+            .filter(|key| key.provider() == SecretProvider::File && self.session.secret_providers.file.is_some())
+            .ok_or_else(|| problem(
+                self.session_doc, "function-signing-key", "/functions/serviceIdentities",
+                "the service identity needs a generated file key reference and Session's file provider",
+                "Regenerate identity with its service keys and declare the file provider in Session.",
+            ))?;
+        self.identities.insert(
+            role.clone(),
+            ServiceIdentity {
+                role: role.clone(),
+                client_id: id,
+                signing_key_ref: signing_key_ref.clone(),
+            },
+        );
+        Ok(())
+    }
+
+    fn products(
+        &self,
+        products: &[ProductRef],
+        at: &str,
+        page: Option<&PageCaller>,
+    ) -> Result<Vec<ProductModule>, Report> {
+        let mut used = BTreeSet::new();
+        products
+            .iter()
+            .enumerate()
+            .map(|(index, product)| {
+                let at = format!("{at}/{index}");
+                if !used.insert(&product.name) {
+                    return Err(problem(
+                        self.compiled.document(),
+                        "function-product-repeated",
+                        &at,
+                        "a product appears twice under one authority",
+                        "List the product only once.",
+                    ));
+                }
+                self.product_module(product, &at, page)
+            })
+            .collect()
+    }
+
+    fn product_module(
+        &self,
+        product: &ProductRef,
+        at: &str,
+        page: Option<&PageCaller>,
+    ) -> Result<ProductModule, Report> {
+        let document = self.compiled.document();
+        let kind = product.kind.as_str();
+        let mut candidates = self.session.modules.iter().filter(|module| {
+            module
+                .product
+                .as_ref()
+                .is_some_and(|value| value.as_str() == kind)
+        });
+        let Some(first) = candidates.next() else {
+            return Err(problem(
+                document,
+                "function-no-module",
+                at,
+                &format!("No Session module reaches {} ({kind}).", product.name),
+                "Declare a Session module of this product kind.",
+            ));
+        };
+        let module = if let Some(second) = candidates.next() {
+            let expected = product.project.as_ref().unwrap_or(&product.name);
+            let mut matching = [first, second]
+                .into_iter()
+                .chain(candidates)
+                .filter(|module| &module.id == expected);
+            if let (Some(module), None) = (matching.next(), matching.next()) {
+                module
+            } else {
+                return Err(problem(
+                    document,
+                    "function-ambiguous-module",
+                    at,
+                    &format!(
+                        "Project {expected} ({kind}) requires a Session module with id {expected}."
+                    ),
+                    "Name the Session module after the project.",
+                ));
+            }
+        } else {
+            first
+        };
+        if let Some(page) = page {
+            let admitted = page.sign_ins.iter().any(|kind| {
+                module
+                    .sign_ins
+                    .as_ref()
+                    .is_none_or(|kinds| kinds.iter().any(|admitted| admitted == kind))
+                    && self
+                        .session
+                        .module_audience(module)
+                        .is_some_and(|audience| {
+                            self.sign_ins[kind]
+                                .1
+                                .audiences
+                                .iter()
+                                .any(|granted| granted == audience)
+                        })
+            });
+            if !admitted {
+                return Err(problem(
+                    document, "function-sign-in-module", at,
+                    "the module grants its audience to none of the function's sign-in kinds",
+                    "Give a permitted sign-in client the module audience and admit its kind on the module.",
+                ));
+            }
+        }
+        Ok(ProductModule {
+            product: product.name.clone(),
+            module: module.id.clone(),
+        })
+    }
+
+    fn check_prefix(&self, prefix: &str) -> Result<(), Report> {
+        for (list, prefixes) in [
+            (
+                "modules",
+                self.session
+                    .modules
+                    .iter()
+                    .map(|m| m.prefix.as_str())
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "pages",
+                self.session
+                    .pages
+                    .iter()
+                    .map(|p| p.prefix.as_str())
+                    .collect(),
+            ),
+        ] {
+            for (index, route) in prefixes.into_iter().enumerate() {
+                if covers(route, prefix) || covers(prefix, route) {
+                    return Err(problem(
+                        self.session_doc,
+                        "function-prefix-overlap",
+                        &format!("/{list}/{index}/prefix"),
+                        "the route overlaps a generated function prefix",
+                        "Move the route outside the generated function paths.",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn covers(parent: &str, path: &str) -> bool {
+    let parent = parent.trim_end_matches('/');
+    let path = path.trim_end_matches('/');
+    path.strip_prefix(parent)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}

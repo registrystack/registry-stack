@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use registry_platform_config::service_compiler::declaration_digest;
+use registry_platform_config::session_functions::{SessionFunctionsBlock, SESSION_RUNTIME_FORMAT};
+use registry_platform_yaml::{Expect, Reader};
+use serde_json::{json, Value};
+use std::fs;
+use std::process::{Command, Output};
+
+const SERVICE: &str = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: permits}
+products:
+  breg:
+    projects:
+      permits: {path: register}
+  coordinator:
+    projects:
+      notices: {path: workflow}
+roles:
+  clerk:
+    actorKind: human
+    accessProfiles: {breg: [read]}
+  reader:
+    actorKind: service
+    accessProfiles: {breg: [read]}
+  scheduler:
+    actorKind: service
+    accessProfiles: {breg: [read]}
+functions:
+  daily:
+    callers: {machine: {}}
+  renewal:
+    callers:
+      page: {roles: [clerk]}
+      machine: {roles: [scheduler]}
+      coordinator: {}
+    asCaller: [permits]
+    asService: {role: reader, products: [permits]}
+  visit: {}
+";
+
+fn session() -> Value {
+    json!({
+        "apiVersion": "id.registrystack.org/formats/platform/session-runtime/v1alpha1",
+        "kind": "PlatformSessionRuntimeConfig",
+        "personAudience": "urn:breg:permits",
+        "checkListener": "127.0.0.1:8121",
+        "machineCheckListener": "127.0.0.1:8125",
+        "gateway": {"service": {"machineCheckPort": 8125, "checkPort": 8121}},
+        "secretProviders": {"file": {"root": "/run/secrets/session"}},
+        "modules": [{"id": "registry", "product": "breg", "prefix": "/api/registry",
+                     "audience": "person", "signIns": ["clerk"]}],
+        "signIns": {"clerk": {"clientId": "clerk-web"}, "staff": {"clientId": "staff-web"}}
+    })
+}
+
+fn receipt(service: &str) -> Value {
+    json!({
+        "apiVersion": "id.registrystack.org/formats/platform/identity-receipt/v1",
+        "kind": "PlatformIdentityReceipt",
+        "issuer": "https://identity.example.test",
+        "thunderid": {"version": "1.0.1", "image": "thunderid"},
+        "requiredEnvironment": [],
+        "users": {},
+        "inputs": {
+            "service": {"digest": format!("sha256:{}", declaration_digest(service.as_bytes()))},
+            "deployment": {"digest": format!("sha256:{}", "0".repeat(64))},
+            "facts": {}, "publicJwks": {}
+        },
+        "functionBindings": {
+            "machineAudience": "urn:registry:service:permits:functions"
+        },
+        "sessionApps": {
+            "clerk-web": {"roles": ["clerk"], "audiences": ["urn:breg:permits"], "products": ["breg"]},
+            "staff-web": {"roles": [], "audiences": ["urn:breg:permits"], "products": ["breg"]}
+        },
+        "clients": {
+            "permits-functions-caller": {"kind": "machine", "sub": "test-machine"},
+            "permits-functions-reader": {"kind": "machine", "sub": "test-machine", "signingKeyRef": "secret:file/reader-key"},
+            "scheduled-a": {"kind": "machine", "sub": "test-machine", "roles": ["scheduler"]},
+            "scheduled-b": {"kind": "machine", "sub": "test-machine", "roles": ["scheduler"]},
+            "notices-worker": {"kind": "machine", "sub": "test-machine", "coordinatorProject": "notices"}
+        }
+    })
+}
+
+fn run(service: &str, session: &Value, receipt: &Value, check: bool) -> Output {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for file in [
+        "manifest.yaml",
+        "register/registry.yaml",
+        "workflow/workflow.yaml",
+        "functions/daily/index.ts",
+        "functions/renewal/index.ts",
+        "functions/visit/index.ts",
+    ] {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+    fs::write(root.join("service.yaml"), service).unwrap();
+    fs::write(
+        root.join("session.yaml"),
+        serde_norway::to_string(session).unwrap(),
+    )
+    .unwrap();
+    fs::write(root.join("identity-receipt.json"), receipt.to_string()).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rstack"));
+    command
+        .args(["service", "session-functions", "--service"])
+        .arg(root.join("service.yaml"))
+        .arg("--session")
+        .arg(root.join("session.yaml"))
+        .arg("--identity")
+        .arg(root.join("identity-receipt.json"));
+    if check {
+        command.arg("--check");
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn prints_and_checks_the_complete_k3_block() {
+    let mut session = session();
+    let receipt = receipt(SERVICE);
+    let output = run(SERVICE, &session, &receipt, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let block = Reader::new("functions.yaml")
+        .scan(&output.stdout)
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    assert_eq!(
+        block,
+        json!({"functions": {
+            "serviceId": "permits",
+            "declarationDigest": format!("sha256:{}", declaration_digest(SERVICE.as_bytes())),
+            "machineAudience": "urn:registry:service:permits:functions",
+            "passes": {"perSession": 16, "perFunction": 64, "total": 1024},
+            "serviceCallsPerPerson": {"requestsPerMinute": 120, "burst": 30},
+            "serviceIdentities": [{"role": "reader", "clientId": "permits-functions-reader",
+                                   "signingKeyRef": "secret:file/reader-key"}],
+            "entries": {
+                "daily": {"prefix": "/api/functions/daily", "timeoutSeconds": 10,
+                 "callers": {"machine": [{"clientId": "permits-functions-caller"}]},
+                 "asCaller": []},
+                "renewal": {"prefix": "/api/functions/renewal", "timeoutSeconds": 10,
+                 "callers": {"page": {"signIns": ["clerk"]},
+                             "machine": [{"clientId": "scheduled-a", "role": "scheduler"},
+                                         {"clientId": "scheduled-b", "role": "scheduler"}],
+                             "coordinator": [{"clientId": "notices-worker"}]},
+                 "asCaller": [{"product": "permits", "module": "registry"}],
+                 "asService": {"role": "reader", "products": [{"product": "permits", "module": "registry"}]}},
+                "visit": {"prefix": "/api/functions/visit", "timeoutSeconds": 10,
+                 "callers": {"page": {"signIns": ["clerk", "staff"]}}, "asCaller": []}
+            }
+        }})
+    );
+    session["functions"] = block["functions"].clone();
+    let text = serde_norway::to_string(&session).unwrap();
+    let document = Reader::new("session.yaml")
+        .read(text.as_bytes(), &Expect::one(&SESSION_RUNTIME_FORMAT))
+        .unwrap();
+    let parsed = document
+        .decode_at::<SessionFunctionsBlock>("/functions")
+        .unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), block["functions"]);
+    let mut unknown = block["functions"].clone();
+    unknown["entries"]["daily"]["callers"]["webhook"] = json!({});
+    assert!(serde_json::from_value::<SessionFunctionsBlock>(unknown).is_err());
+    let output = run(SERVICE, &session, &receipt, true);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    session["functions"]["entries"]["renewal"]["timeoutSeconds"] = json!(11);
+    let output = run(SERVICE, &session, &receipt, true);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("/functions/entries/renewal/timeoutSeconds"));
+}
+
+type Refusal = (fn(&mut Value, &mut Value), &'static str, &'static str);
+
+#[test]
+fn refuses_unresolved_or_overlapping_bindings() {
+    let cases: &[Refusal] = &[
+        (
+            |session, _| {
+                session["machineCheckListener"] = json!("127.0.0.1:8121");
+            },
+            "function-machine-check-listener",
+            "/machineCheckListener",
+        ),
+        (
+            |session, _| {
+                session["gateway"]["service"]["machineCheckPort"] = json!(8126);
+            },
+            "function-machine-check-port",
+            "/gateway/service/machineCheckPort",
+        ),
+        (
+            |session, _| {
+                session
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("machineCheckListener");
+            },
+            "function-machine-check-listener",
+            "/machineCheckListener",
+        ),
+        (
+            |session, _| {
+                session["modules"] = json!([]);
+            },
+            "function-no-module",
+            "/functions/renewal/asCaller/0",
+        ),
+        (
+            |session, _| {
+                session["modules"][0]["signIns"] = json!(["staff"]);
+            },
+            "function-sign-in-module",
+            "/functions/renewal/asCaller/0",
+        ),
+        (
+            |session, _| {
+                session["signIns"]["clerk"] = json!({});
+            },
+            "function-sign-in-client",
+            "/signIns/clerk/clientId",
+        ),
+        (
+            |_, receipt| {
+                receipt["sessionApps"]["clerk-web"]["roles"] = json!([]);
+            },
+            "function-role-no-sign-in",
+            "/functions/renewal/callers/page/roles/0",
+        ),
+        (
+            |_, receipt| {
+                receipt["clients"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("permits-functions-reader");
+            },
+            "function-service-identity",
+            "/functions/renewal/asService/role",
+        ),
+        (
+            |session, _| {
+                session.as_object_mut().unwrap().remove("secretProviders");
+            },
+            "function-signing-key",
+            "/functions/serviceIdentities",
+        ),
+        (
+            |_, receipt| {
+                receipt["clients"]["notices-worker"]["roles"] = json!(["scheduler"]);
+            },
+            "function-caller-overlap",
+            "/functions/renewal/callers",
+        ),
+        (
+            |_, receipt| {
+                receipt["clients"]["notices-worker"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("coordinatorProject");
+            },
+            "function-coordinator-client",
+            "/functions/renewal/callers/coordinator",
+        ),
+        (
+            |session, _| {
+                session["modules"][0]["prefix"] = json!("/api");
+            },
+            "function-prefix-overlap",
+            "/modules/0/prefix",
+        ),
+        (
+            |session, _| {
+                session["functions"]["passes"] =
+                    json!({"perSession":16,"perFunction":1,"total":1024});
+            },
+            "function-concurrency-above-pass-cap",
+            "/functions/daily/limits/concurrency/total",
+        ),
+        (
+            |_, receipt| {
+                receipt["sessionApps"]["clerk-web"]["audiences"] =
+                    json!(["urn:registry:service:permits:functions"]);
+            },
+            "function-sign-in-audience",
+            "/signIns/clerk/clientId",
+        ),
+        (
+            |session, receipt| {
+                session["signIns"]["staff"]["clientId"] = json!("scheduled-a");
+                receipt["sessionApps"]["scheduled-a"] = receipt["sessionApps"]["staff-web"].clone();
+            },
+            "function-caller-overlap",
+            "/functions/renewal/callers",
+        ),
+        (
+            |_, receipt| {
+                receipt["inputs"]["service"]["digest"] =
+                    json!(format!("sha256:{}", "0".repeat(64)));
+            },
+            "function-identity-digest",
+            "/inputs/service/digest",
+        ),
+    ];
+    for (mutate, code, pointer) in cases {
+        let mut session = session();
+        let mut receipt = receipt(SERVICE);
+        mutate(&mut session, &mut receipt);
+        let output = run(SERVICE, &session, &receipt, false);
+        assert_eq!(output.status.code(), Some(1), "{code}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains(code) && error.contains(pointer),
+            "{code}: {error}"
+        );
+    }
+}
+
+#[test]
+fn selects_the_project_module_by_id_when_the_kind_has_multiple_modules() {
+    let mut session = session();
+    let receipt = receipt(SERVICE);
+    session["modules"].as_array_mut().unwrap().push(
+        json!({"id":"permits", "product":"breg", "prefix":"/api/permits", "audience":"person"}),
+    );
+    let output = run(SERVICE, &session, &receipt, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let block = Reader::new("functions.yaml")
+        .scan(&output.stdout)
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let renewal = &block["functions"]["entries"]["renewal"];
+    assert_eq!(renewal["asCaller"][0]["module"], "permits");
+    assert_eq!(renewal["asService"]["products"][0]["module"], "permits");
+
+    session["modules"][1]["id"] = json!("other");
+    let output = run(SERVICE, &session, &receipt, false);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("function-ambiguous-module")
+            && error.contains("permits")
+            && error.contains("breg")
+    );
+}
+
+#[test]
+fn checks_the_identity_receipt_offline_without_other_files() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../registry-thunderid-tooling/fixtures/identity/expected/identity-receipt.json"
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .args(["identity", "check", path, "--format", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}

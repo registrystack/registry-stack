@@ -1,0 +1,379 @@
+{
+  "$defs": {
+    "Client": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinatorProject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "exchange": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ClientKind"
+        },
+        "publicJwksFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": [
+            "array",
+            "null"
+          ],
+          "uniqueItems": true
+        },
+        "side": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Side"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signingKeyRef": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretReference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sub": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "kind",
+        "sub"
+      ],
+      "type": "object"
+    },
+    "ClientKind": {
+      "enum": [
+        "browser",
+        "machine",
+        "session"
+      ],
+      "type": "string"
+    },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "ExternalId": {
+      "description": "An identifier another system issues, written exactly as its issuer gives it.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "type": "string"
+    },
+    "FunctionBindings": {
+      "additionalProperties": false,
+      "properties": {
+        "machineAudience": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "InputDigest": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "required": [
+        "digest"
+      ],
+      "type": "object"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "PersonAudience": {
+      "additionalProperties": false,
+      "properties": {
+        "audience": {
+          "type": "string"
+        },
+        "products": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "products",
+        "audience"
+      ],
+      "type": "object"
+    },
+    "ReceiptInputs": {
+      "additionalProperties": false,
+      "properties": {
+        "deployment": {
+          "$ref": "#/$defs/InputDigest"
+        },
+        "facts": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/InputDigest"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "publicJwks": {
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/InputDigest"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "service": {
+          "$ref": "#/$defs/InputDigest"
+        }
+      },
+      "required": [
+        "deployment",
+        "service",
+        "facts",
+        "publicJwks"
+      ],
+      "type": "object"
+    },
+    "SecretReference": {
+      "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
+      "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
+      "type": "string"
+    },
+    "SessionApp": {
+      "additionalProperties": false,
+      "properties": {
+        "audiences": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "products": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "roles": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": [
+            "array",
+            "null"
+          ],
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "audiences",
+        "products"
+      ],
+      "type": "object"
+    },
+    "Side": {
+      "description": "Which side of the trust line a machine client sits on.",
+      "oneOf": [
+        {
+          "const": "registry",
+          "description": "A client of the Registry Stack itself: it may be granted an exchange\nprofile.",
+          "type": "string"
+        },
+        {
+          "const": "host",
+          "description": "A client that belongs to the host application. Whoever holds the\ntoken-exchange grant can re-audience any live person token, so a host\nclient never holds it.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThunderId": {
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "image"
+      ],
+      "type": "object"
+    },
+    "Url": {
+      "description": "An absolute http or https URL with a host preserved as written, no user information, and no backslash, whitespace or control character. DNS case and equivalent IPv6 literals are permitted.",
+      "format": "uri",
+      "maxLength": 2048,
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+([/?#][^\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*)?$",
+      "type": "string"
+    },
+    "User": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/UserKind"
+        },
+        "sub": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "kind",
+        "sub"
+      ],
+      "type": "object"
+    },
+    "UserKind": {
+      "enum": [
+        "user"
+      ],
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/platform/identity-receipt/identity-receipt.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/platform/identity-receipt/v1",
+      "type": "string"
+    },
+    "clients": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+          "$ref": "#/$defs/Client"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/ExternalId"
+      },
+      "type": "object"
+    },
+    "functionBindings": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FunctionBindings"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "inputs": {
+      "$ref": "#/$defs/ReceiptInputs"
+    },
+    "issuer": {
+      "$ref": "#/$defs/Url"
+    },
+    "kind": {
+      "const": "PlatformIdentityReceipt",
+      "type": "string"
+    },
+    "personAudience": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PersonAudience"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "requiredEnvironment": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array",
+      "uniqueItems": true
+    },
+    "sessionApps": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+          "$ref": "#/$defs/SessionApp"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/ExternalId"
+      },
+      "type": "object"
+    },
+    "thunderid": {
+      "$ref": "#/$defs/ThunderId"
+    },
+    "users": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+          "$ref": "#/$defs/User"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/ExternalId"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "issuer",
+    "thunderid",
+    "inputs",
+    "clients",
+    "users",
+    "requiredEnvironment"
+  ],
+  "title": "Registry Stack identity receipt",
+  "type": "object"
+}

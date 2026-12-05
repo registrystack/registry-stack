@@ -328,7 +328,7 @@ functions:
 - `callers.page`: people may call the function from a page. With `roles`, only people who hold
   one of those human roles may. Without `roles`, any signed-in person of the service may.
 - `callers.machine`: machine clients may call the function. `roles` names the service roles
-  admitted beside the service's own generated caller client.
+  that may call it. Omit roles to admit the service's generated caller client.
 - `callers.coordinator: {}`: every Coordinator project of the service may call the function.
 - `limits`: the bounds of one call, in the table below.
 
@@ -432,6 +432,32 @@ to every function with a machine or Coordinator caller.
 The reserved port is released a moment before the function listener
 binds it, as the other reserved ports are, so another local process could take it in that
 window and receive the key.
+
+### Generate Session's functions block
+
+Run the command after generating the deployment identity with
+`rstack identity generate thunderid`. Use the same `service.yaml` for the
+identity generation and for this command.
+
+```bash
+rstack service session-functions --service service.yaml --session session.yaml \
+  --identity generated/identity-receipt.json
+```
+
+Copy the printed `functions` block into the Session runtime file. The command
+only prints YAML. Once you have added the block, run the same command with
+`--check`. It exits 1 and names the first differing field if the file has
+drifted. Regenerate the identity receipt after changing the service declaration
+or rotating a service identity key.
+
+A product reference uses the sole Session module of its product kind when
+there is only one. When several modules have that kind, name the Session
+module after the project ID. The sign-in kinds for a page caller must use the
+deployment's Session app client IDs. For machine or Coordinator callers,
+configure a dedicated loopback `machineCheckListener` and set the same port
+under `gateway.service.machineCheckPort`. The command checks those settings.
+The YAML includes references to service identity keys. Mount those key files
+under Session's declared file secret provider.
 
 ### Export the preview bundle
 

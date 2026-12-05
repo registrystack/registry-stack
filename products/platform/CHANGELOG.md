@@ -14,6 +14,12 @@
   Unix socket or a private network address. The gateway strips all case
   variants of the reserved Session cookies.
 
+- Generate and check Session's functions block with
+  `rstack service session-functions`. It uses the checked service declaration,
+  the deployment's Session modules and sign-ins, and the identity receipt.
+  Regenerate older receipts for services with functions to include their
+  caller bindings. `rstack identity check` now validates identity receipts.
+
 - Session can use `sourceReads` on a Casework module. A private gateway
   listener checks the person's Casework bearer against live sessions, then
   forwards an allow-listed review read to the configured BReg cluster.

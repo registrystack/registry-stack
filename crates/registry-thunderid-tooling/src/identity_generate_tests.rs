@@ -310,6 +310,9 @@ fn machine_function_deployment_generates_a_default_caller() {
             let documents = deployment_resources(output);
             let grants = |id: &str| grants_for(&documents, &receipt["clients"][id]["sub"]);
             let functions = "urn:registry:service:permits:functions";
+            assert_eq!(receipt["functionBindings"]["machineAudience"], functions);
+            assert_eq!(receipt["clients"]["case-portal"]["roles"], json!(["clients-1"]));
+
             assert_eq!(
                 grants("permits-functions-caller"),
                 BTreeMap::from([(
@@ -337,6 +340,21 @@ fn machine_function_deployment_generates_a_default_caller() {
             );
             assert!(!grants("task-agent").contains_key(functions));
         },
+    )
+    .unwrap();
+}
+
+#[test]
+fn function_identity_accepts_nonidentity_members_of_service_functions() {
+    machine_service_deployment(
+        |_, service, _| {
+            service["functions"]["portal"] = json!({
+                "callers": {"page": {}}, "asCaller": ["registry"],
+                "secrets": ["notice-key"], "outbound": ["notice.example.test"],
+                "limits": {"timeoutSeconds": 20}
+            });
+        },
+        |_, receipt| assert!(receipt["functionBindings"].is_object()),
     )
     .unwrap();
 }

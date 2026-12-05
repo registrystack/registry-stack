@@ -11,6 +11,15 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FunctionDeclaration {
+    // The service compiler checks these members. They do not affect identity.
+    #[serde(rename = "asCaller")]
+    _as_caller: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "limits")]
+    _limits: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "outbound")]
+    _outbound: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "secrets")]
+    _secrets: Option<serde::de::IgnoredAny>,
     callers: Option<Callers>,
     as_service: Option<ServiceIdentity>,
 }
@@ -43,12 +52,15 @@ struct ServiceIdentity {
 
 #[derive(Deserialize)]
 struct InventoryEntry {
+    #[serde(rename = "path")]
+    _path: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     projects: BTreeMap<LocalId, serde::de::IgnoredAny>,
 }
 
 #[derive(Default)]
 pub(super) struct FunctionBindings {
+    pub(super) has_functions: bool,
     pub(super) audience: Option<String>,
     pub(super) scopes: BTreeSet<String>,
     pub(super) caller: Option<String>,
@@ -91,7 +103,10 @@ pub(super) fn bind(
     } else {
         BTreeMap::new()
     };
-    let mut bindings = FunctionBindings::default();
+    let mut bindings = FunctionBindings {
+        has_functions: !declarations.is_empty(),
+        ..FunctionBindings::default()
+    };
     let mut findings = Findings {
         document,
         found: Vec::new(),

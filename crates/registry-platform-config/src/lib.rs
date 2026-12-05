@@ -29,6 +29,7 @@ mod secrets;
 pub mod service_authoring;
 pub mod service_compiler;
 pub mod service_roles;
+pub mod session_functions;
 
 use sha2::{Digest, Sha256};
 

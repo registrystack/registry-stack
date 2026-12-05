@@ -43,6 +43,7 @@ use crate::{local, ToolingError};
 mod functions;
 #[cfg(any(feature = "function-call", test))]
 mod key_custody;
+pub mod session_receipt;
 
 pub const RECEIPT_API_VERSION: &str = "id.registrystack.org/formats/platform/identity-receipt/v1";
 pub const RECEIPT_KIND: &str = "PlatformIdentityReceipt";
@@ -1169,6 +1170,7 @@ fn generate_with_function_keys(
         .map_err(service_refusal)?;
     let function_bindings =
         functions::bind(inputs.service, &deployment, &document, &service.roles)?;
+    let has_functions = function_bindings.has_functions;
     let assigned_roles: BTreeSet<&str> = deployment
         .clients
         .iter()
@@ -1617,6 +1619,9 @@ fn generate_with_function_keys(
             token_exchange,
         });
         let mut identity = json!({"kind": "machine", "sub": agent_id});
+        if has_functions && !is_default && !function_bindings.roles.contains_key(&client.id) {
+            identity["roles"] = json!(client.roles);
+        }
         if let Some(project) = &client.coordinator_project {
             identity["coordinatorProject"] = json!(project);
         }
@@ -1859,10 +1864,11 @@ fn generate_with_function_keys(
             let person = fetch_order.remove(position);
             fetch_order.insert(0, person);
         }
-        session_receipts.insert(
-            app.id.clone(),
-            json!({"products": app.products, "audiences": fetch_order}),
-        );
+        let mut receipt = json!({"products": app.products, "audiences": fetch_order});
+        if has_functions {
+            receipt["roles"] = json!(app.roles);
+        }
+        session_receipts.insert(app.id.clone(), receipt);
         let app_id = local::derived_uuid(&format!("{sid}:application:{}", app.id));
         description
             .interactive_applications
@@ -2233,6 +2239,13 @@ fn generate_with_function_keys(
     }
     if !session_receipts.is_empty() {
         receipt["sessionApps"] = json!(session_receipts);
+    }
+    if has_functions {
+        let mut bindings = json!({});
+        if let Some(audience) = &function_bindings.audience {
+            bindings["machineAudience"] = json!(audience);
+        }
+        receipt["functionBindings"] = bindings;
     }
     let mut receipt_text =
         serde_json::to_string_pretty(&receipt).map_err(|_| ToolingError::InvalidRender {

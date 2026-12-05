@@ -354,8 +354,8 @@ pub struct PageCallers {
 /// The machine clients that may call a function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineCallers {
-    /// Service roles whose clients are admitted beside the service's default
-    /// caller client, which is always admitted.
+    /// Service roles whose clients are admitted. The default caller is
+    /// admitted when the list is empty.
     pub roles: Vec<LocalId>,
 }
 
@@ -549,12 +549,19 @@ pub struct ServicePlan {
     dev_plan: Option<Value>,
     #[serde(skip)]
     document: Document,
+    #[serde(skip)]
+    declaration_digest: String,
 }
 
 impl ServicePlan {
     /// The service file as read, for diagnostics located in it.
     pub fn document(&self) -> &Document {
         &self.document
+    }
+
+    /// The digest of the exact bytes the compiler checked.
+    pub fn declaration_digest(&self) -> &str {
+        &self.declaration_digest
     }
 
     /// The service ID, `service.publicService`, when the file names one. A
@@ -580,6 +587,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         workspace,
         decoded,
         roles,
+        declaration_digest,
     } = read_service(file, options.workspace_root)?;
     let directory = file
         .parent()
@@ -718,6 +726,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         dev_root,
         dev_plan,
         document: decoded.document,
+        declaration_digest,
     })
 }
 
@@ -1281,6 +1290,7 @@ struct ServiceDocument {
     workspace: PathBuf,
     decoded: Decoded<ServiceFile>,
     roles: ServiceRoles,
+    declaration_digest: String,
 }
 
 fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument, Report> {
@@ -1345,6 +1355,7 @@ fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument
         workspace,
         decoded,
         roles,
+        declaration_digest: declaration_digest(&bytes),
     })
 }
 

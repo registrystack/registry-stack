@@ -106,6 +106,8 @@ const SCOPE_PATTERN: &str = "^[!#-)+-\\[\\]-~]+$";
 
 const CLIENT_ID_PATTERN: &str = "^[a-z0-9-]{1,64}$";
 
+pub const IDENTITY_RECEIPT_SCHEMA_FILE: &str = "identity-receipt.schema.json";
+
 /// Every generated schema, by file name, as the bytes to commit.
 pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> {
     let mut connection = serde_json::to_value(schemars::schema_for!(TaskConnection))?;
@@ -114,7 +116,35 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     install_facts_constraints(&mut facts);
     let mut deployment = serde_json::to_value(schemars::schema_for!(IdentityDeployment))?;
     install_deployment_constraints(&mut deployment);
+    use crate::identity_generate::{
+        session_receipt::SessionIdentityReceipt, RECEIPT_API_VERSION, RECEIPT_KIND,
+    };
+    let mut receipt = serde_json::to_value(schemars::schema_for!(SessionIdentityReceipt))?;
+    install_envelope(&mut receipt, RECEIPT_API_VERSION, RECEIPT_KIND);
+    for (pointer, id_type) in [
+        ("/properties/clients", "ExternalId"),
+        ("/properties/users", "ExternalId"),
+        ("/properties/sessionApps", "ExternalId"),
+        ("/$defs/ReceiptInputs/properties/facts", "LocalId"),
+        ("/$defs/ReceiptInputs/properties/publicJwks", "ExternalId"),
+    ] {
+        install_bounds(
+            &mut receipt,
+            pointer,
+            json!({
+                "propertyNames": {"$ref": format!("#/$defs/{id_type}")}
+            }),
+        );
+    }
     Ok([
+        (
+            IDENTITY_RECEIPT_SCHEMA_FILE,
+            render(
+                receipt,
+                "https://id.registrystack.org/schemas/platform/identity-receipt/identity-receipt.v1.schema.json",
+                "Registry Stack identity receipt",
+            )?,
+        ),
         (
             TASK_CONNECTION_SCHEMA_FILE,
             render(
@@ -477,6 +507,25 @@ mod tests {
             "reader: {case}"
         );
         assert_eq!(validator().is_valid(document), accepted, "schema: {case}");
+    }
+
+    #[test]
+    fn the_identity_receipt_schema_and_reader_agree_on_the_example_and_unknown_fields() {
+        use crate::identity_generate::session_receipt;
+        let schema =
+            serde_json::from_str(&schema_documents().unwrap()[IDENTITY_RECEIPT_SCHEMA_FILE])
+                .unwrap();
+        let validator = jsonschema::JSONSchema::compile(&schema).unwrap();
+        let sample = include_bytes!("../fixtures/identity/expected/identity-receipt.json");
+        let mut document: Value = serde_json::from_slice(sample).unwrap();
+        assert!(validator.is_valid(&document));
+        assert!(session_receipt::read("identity-receipt.json", sample).is_ok());
+        document["clients"]["case-portal"]["unknown"] = json!(true);
+        assert!(!validator.is_valid(&document));
+        assert!(
+            session_receipt::read("identity-receipt.json", document.to_string().as_bytes())
+                .is_err()
+        );
     }
 
     #[test]
