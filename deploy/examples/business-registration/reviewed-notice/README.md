@@ -6,8 +6,11 @@ Coordinator the workflow and Messaging the notice. They share the private
 upstream namespace behind the same edge, gateway, Session and ThunderID as
 the business-registration recipe, with verified TLS to PostgreSQL and every
 secret read from an owner-only file. The desk page and the intake backend
-stand in for the institution's own code, so they run in the function host's
-namespace instead, which reaches BReg and Coordinator only through relays.
+stand in for the institution's own code, so they run outside that namespace.
+The desk runs in the function host's namespace, which joins no network. The
+intake backend fetches its tokens from the issuer, so it runs in the machine
+clients' namespace on the `issuer` network, which reaches BReg and
+Coordinator only through relays.
 
 The service is
 [`products/coordinator/examples/reviewed-notice-service`](../../../../products/coordinator/examples/reviewed-notice-service/).
@@ -26,7 +29,8 @@ them, not because the recipe lists them.
 | `messaging` | Notice delivery, private only |
 | `mail-relay` | A Mailpit sink on the namespace's loopback, standing in for the institution's relay |
 | `desk` | One fixed page at `/review/` and `/admin/` that Session signs people in to, in the function host's namespace |
-| `intake` (setup) | The institution's intake backend, in the function host's namespace: files an application and starts its run |
+| `backend-relay` | The machine clients' namespace on the `issuer` network, relaying only to BReg and Coordinator |
+| `intake` (setup) | The institution's intake backend, in the machine clients' namespace: files an application and starts its run |
 
 Only `edge` publishes ports, on `127.0.0.1` at `REFERENCE_APP_PORT` (default
 8443) and `REFERENCE_ISSUER_PORT` (default 9443). Product admin tools run only

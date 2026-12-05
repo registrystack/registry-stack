@@ -33,17 +33,27 @@ class CaseworkOverlay(unittest.TestCase):
         self.assertEqual(services["casework-seed"]["profiles"], ["setup"])
         self.assertTrue(all(mount["read_only"] for mount in services["casework-seed"]["volumes"]))
         self.assertEqual(services["gateway-check"]["network_mode"], "none")
-        # The seeding client is adopter code: it runs beside the function host,
-        # never on the products' loopback.
+        # The seeding client stands in for an institution's backend. It fetches
+        # its token from the issuer, so it runs in the machine clients'
+        # namespace, apart from the function host and the products' loopback.
         members = {name for name, service in services.items() if service.get("network_mode") == "service:upstreams"}
         self.assertEqual(members, {"breg", "casework", "issuer-ready"})
-        self.assertEqual(services["casework-seed"]["network_mode"], "service:function-relay")
+        self.assertEqual(services["casework-seed"]["network_mode"], "service:backend-relay")
         self.assertEqual(services["application"]["network_mode"], "service:function-relay")
         relay = services["function-relay"]
-        self.assertNotIn("network_mode", relay)
-        self.assertEqual(list(relay["networks"]), ["issuer"])
+        self.assertEqual(relay["network_mode"], "none")
+        self.assertNotIn("networks", relay)
         config = next(mount for mount in relay["volumes"] if mount["target"] == "/run/reference/function-relay.yaml")
         self.assertEqual(config["source"], "/reference/config/casework/function-relay.yaml")
+        backend = services["backend-relay"]
+        self.assertEqual(list(backend["networks"]), ["issuer"])
+        self.assertTrue(backend["read_only"])
+        self.assertEqual(backend["cap_drop"], ["ALL"])
+        self.assertEqual({(mount["target"], mount["source"], mount.get("read_only", False))
+                          for mount in backend["volumes"]}, {
+            ("/run/reference/backend-relay.yaml", "/reference/config/casework/backend-relay.yaml", True),
+            ("/run/relay", "/reference/config/relay", True),
+        })
 
 
 if __name__ == "__main__":

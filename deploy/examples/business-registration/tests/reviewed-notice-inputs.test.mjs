@@ -57,19 +57,32 @@ test('reviewed-notice inputs keep secrets private and relays exact', { skip: !ya
   const upstreams = parse(read('casework/upstreams.yaml')).static_resources
   assert.deepEqual(edge.listeners.map(item => item.name).sort(),
     ['admin-pages', 'app_tcp', 'issuer_https', 'review-tasks', 'to_pages', 'to_registry'])
-  assert.deepEqual(upstreams.listeners.map(item => item.name).sort(),
-    ['applications_private', 'from_function_coordinator', 'from_function_host', 'from_registry', 'review-tasks'])
+  assert.deepEqual(upstreams.listeners.map(item => item.name).sort(), ['applications_private',
+    'from_backend_coordinator', 'from_backend_registry', 'from_function_host', 'from_registry', 'review-tasks'])
   const privateRoute = upstreams.listeners.find(item => item.name === 'applications_private')
   assert.deepEqual(privateRoute.address, { socket_address: { address: '127.0.0.1', port_value: 8110 } })
-  // The desk pages and the intake backend run beside the function host: the
-  // pages come in through relays, and the intake backend reaches only BReg
-  // and Coordinator.
+  // The desk pages run beside the function host and come in through relays.
   const functionRelay = parse(read('casework/function-relay.yaml')).static_resources
-  assert.deepEqual(functionRelay.listeners.map(item => item.name).sort(),
-    ['admin-pages', 'from_pages', 'to_coordinator', 'to_registry'])
-  const listen = name => functionRelay.listeners.find(item => item.name === name).address
-  assert.deepEqual(listen('to_registry'), { socket_address: { address: '127.0.0.1', port_value: 8100 } })
-  assert.deepEqual(listen('to_coordinator'), { socket_address: { address: '127.0.0.1', port_value: 8108 } })
+  assert.deepEqual(functionRelay.listeners.map(item => item.name).sort(), ['admin-pages', 'from_pages', 'to_registry'])
+  // The intake backend runs apart from the function host and reaches only
+  // BReg and Coordinator, each through its own owner-only socket.
+  const backendRelay = parse(read('casework/backend-relay.yaml')).static_resources
+  // Each relay as [listener name, where it listens, where it forwards].
+  const relays = (config, prefix) => config.listeners.filter(listener => listener.name.startsWith(prefix))
+    .map(listener => {
+      const cluster = listener.filter_chains[0].filters[0].typed_config.cluster
+      const target = config.clusters.find(item => item.name === cluster)
+      return [listener.name, listener.address, target.load_assignment.endpoints[0].lb_endpoints[0].endpoint.address]
+    })
+  const loopback = port_value => ({ socket_address: { address: '127.0.0.1', port_value } })
+  assert.deepEqual(relays(backendRelay, ''), [
+    ['to_registry', loopback(8100), { pipe: { path: '/run/relay/backend-registry.sock' } }],
+    ['to_coordinator', loopback(8108), { pipe: { path: '/run/relay/backend-coordinator.sock' } }],
+  ])
+  assert.deepEqual(relays(upstreams, 'from_backend_'), [
+    ['from_backend_registry', { pipe: { path: '/run/relay/backend-registry.sock', mode: 0o600 } }, loopback(8100)],
+    ['from_backend_coordinator', { pipe: { path: '/run/relay/backend-coordinator.sock', mode: 0o600 } }, loopback(8108)],
+  ])
   for (const listener of [...upstreams.listeners, ...functionRelay.listeners].filter(item => item.address.pipe)) {
     assert.equal(listener.address.pipe.mode, 0o600, listener.name)
   }

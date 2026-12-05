@@ -17,6 +17,9 @@ x-node: &node
 services:
   # The business-registration function host is not part of this service.
   application: !reset null
+  # Nor is a machine client, so neither is their namespace.
+  backend-relay: !reset null
+  casework-seed: !reset null
 
   gateway-check:
     command: [/opt/native/registry-session, /run/reference, /run/gateway-input/envoy.json, /run/gateway, registry]

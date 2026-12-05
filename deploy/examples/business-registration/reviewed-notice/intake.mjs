@@ -1,5 +1,5 @@
 // The institution's intake backend on the reference host. It runs in the
-// function host's namespace with its own machine client, files a synthetic
+// machine clients' namespace with its own machine client, files a synthetic
 // application in BReg and starts the reviewed-notice run for it, or reads a
 // run's status. Every token comes from the issuer through a signed client
 // assertion; none is printed. Output is one JSON line without field values.

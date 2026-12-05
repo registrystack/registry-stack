@@ -101,9 +101,16 @@ function ports to Session's Envoy over owner-only Unix sockets, and forwards
 `127.0.0.1:8100` in the host's namespace to BReg, the address each function's
 product client uses. A third owner-only socket carries the products'
 namespace's `127.0.0.1:8301` to the host's Coordinator listener, which admits
-only the function host key. With the Casework overlay, the namespace also joins the internal
-`issuer` network, so the seeding client can fetch its token, and a second
-relay reaches Casework at `127.0.0.1:8500`.
+only the function host key. With the Casework overlay, a second relay reaches
+Casework at `127.0.0.1:8500`, and the namespace still joins no network.
+
+The overlay's machine clients stand in for an institution's backends:
+`casework-seed`, and `intake` with the reviewed-notice overlay. They fetch
+their tokens from the issuer, so they run in a namespace of their own, held
+by the `backend-relay` Envoy on the internal `issuer` network, never in the
+function host's. That relay reaches Casework, or BReg and Coordinator for
+`intake`, only through its own owner-only sockets, and never the function
+host.
 
 Every process in the products' namespace (`upstreams`) can bind or read the
 loopback hops that carry reviewers' tokens, and only platform processes and
@@ -132,9 +139,8 @@ Other reach is wider than the function needs:
   shape: BReg verifies the token when the function calls it, after function
   code has run. Any host process running as `REFERENCE_UID` can connect to the
   relay sockets directly and make the host run a page function.
-  With the Casework overlay, `casework-seed` shares the host's namespace and
-  can call the listener directly too. BReg still verifies every token, so such
-  a caller gains no registry authority. Session cannot yet add a secret header
+  BReg still verifies every token, so such a caller gains no registry
+  authority. Session cannot yet add a secret header
   on an upstream route, which would let the host tell Envoy's requests from
   others.
 

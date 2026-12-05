@@ -40,6 +40,10 @@ class ReviewedSourceOverlay(unittest.TestCase):
             self.assertIn(product, services)
         for absent in ("coordinator", "messaging", "mail-relay", "intake"):
             self.assertNotIn(absent, services)
+        # No machine client runs here, so neither does their relay.
+        setup = self.render(COMPOSE_PROFILES="setup")
+        for absent in ("backend-relay", "casework-seed"):
+            self.assertNotIn(absent, setup)
 
     def test_only_the_loopback_edge_publishes_on_the_chosen_ports(self):
         services = self.render(REFERENCE_APP_PORT="18443", REFERENCE_ISSUER_PORT="19443")
@@ -61,6 +65,9 @@ class ReviewedSourceOverlay(unittest.TestCase):
         members = {name for name, service in services.items() if service.get("network_mode") == "service:upstreams"}
         self.assertEqual(members, {*PRODUCTS, "issuer-ready"})
         self.assertEqual(services["desk"]["network_mode"], "service:function-relay")
+        relay = services["function-relay"]
+        self.assertEqual(relay["network_mode"], "none")
+        self.assertNotIn("networks", relay)
 
     def test_products_serve_in_production_posture_without_admin_inputs(self):
         services = self.render()

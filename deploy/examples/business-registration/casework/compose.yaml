@@ -5,6 +5,14 @@ x-native: &native
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
 
+x-envoy: &envoy
+  image: envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed
+  user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+  entrypoint: [envoy, --disable-hot-restart]
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
 services:
   edge:
     volumes:
@@ -12,13 +20,20 @@ services:
   upstreams:
     volumes:
       - ${REFERENCE_CONFIG}/casework/upstreams.yaml:/run/reference/upstreams.yaml:ro
-  # The seeding client beside the function host fetches its token from the
-  # issuer, so the function host's namespace joins the issuer network only.
   function-relay:
-    network_mode: !reset null
-    networks: [issuer]
     volumes:
       - ${REFERENCE_CONFIG}/casework/function-relay.yaml:/run/reference/function-relay.yaml:ro
+  # The machine clients' namespace. The clients stand in for an institution's
+  # backends and fetch their tokens from the issuer, so this namespace, not
+  # the function host's, joins the issuer network. Its relay reaches the
+  # products only through owner-only sockets.
+  backend-relay:
+    <<: *envoy
+    networks: [issuer]
+    command: [-c, /run/reference/backend-relay.yaml]
+    volumes:
+      - ${REFERENCE_CONFIG}/casework/backend-relay.yaml:/run/reference/backend-relay.yaml:ro
+      - ${REFERENCE_CONFIG}/relay:/run/relay:ro
   gateway-check:
     volumes:
       - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
@@ -64,7 +79,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     profiles: [setup]
-    network_mode: service:function-relay
+    network_mode: service:backend-relay
     entrypoint: [node, /run/reference/seed-task.mjs, /run/producer/key.json]
     environment:
       NODE_EXTRA_CA_CERTS: /run/trust/https-ca.pem
