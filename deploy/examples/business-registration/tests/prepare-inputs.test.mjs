@@ -10,7 +10,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { allowedFunctionHostRoutes, functionHostRoutes } from './function-host-routes.mjs'
+import {
+  allowedFunctionHostRoutes, allowedFunctionRegistryRoutes, functionHostRoutes, functionRegistrySocket, relayRoutes,
+  socketRoutes,
+} from './function-host-routes.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const preview = fileURLToPath(new URL('../../../../products/platform/examples/service-previews/business-registration/',
@@ -62,12 +65,14 @@ test('the Casework profile relays pages through the function host and seeding ap
   const backend = read('casework/backend-relay.yaml').static_resources
   assert.deepEqual(backend.listeners.map(item => [item.name, item.address]),
     [['to_casework', { socket_address: { address: '127.0.0.1', port_value: 8500 } }]])
-  assert.deepEqual(backend.clusters.map(item => item.load_assignment.endpoints[0].lb_endpoints[0].endpoint.address),
-    [{ pipe: { path: '/run/relay/backend-casework.sock' } }])
+  assert.deepEqual(relayRoutes(backend),
+    [['to_casework', '127.0.0.1:8500', 'pipe:/run/relay/backend-casework.sock']])
   const upstreams = read('casework/upstreams.yaml').static_resources
   const from = upstreams.listeners.find(item => item.name === 'from_backend_casework')
   assert.deepEqual(from.address, { pipe: { path: '/run/relay/backend-casework.sock', mode: 0o600 } })
-  const target = upstreams.clusters.find(item => item.name === 'from_backend_casework')
-  assert.deepEqual(target.load_assignment.endpoints[0].lb_endpoints[0].endpoint.address,
-    { socket_address: { address: '127.0.0.1', port_value: 8500 } })
+  // On the products' side, the seeding client's socket reaches only Casework
+  // and the function host's reaches only BReg.
+  assert.deepEqual(socketRoutes(upstreams, '/run/relay/backend-casework.sock'),
+    [['pipe:/run/relay/backend-casework.sock', '127.0.0.1:8500']])
+  assert.deepEqual(socketRoutes(upstreams, functionRegistrySocket), allowedFunctionRegistryRoutes)
 })

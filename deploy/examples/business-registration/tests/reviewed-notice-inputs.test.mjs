@@ -8,7 +8,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { allowedFunctionHostRoutes, functionHostRoutes } from './function-host-routes.mjs'
+import {
+  allowedFunctionHostRoutes, allowedFunctionRegistryRoutes, functionHostRoutes, functionRegistrySocket, relayRoutes,
+  socketRoutes,
+} from './function-host-routes.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const service = fileURLToPath(new URL('../../../../products/coordinator/examples/reviewed-notice-service', import.meta.url))
@@ -69,22 +72,21 @@ test('reviewed-notice inputs keep secrets private and relays exact', { skip: !ya
   // The intake backend runs apart from the function host and reaches only
   // BReg and Coordinator, each through its own owner-only socket.
   const backendRelay = parse(read('casework/backend-relay.yaml')).static_resources
-  // Each relay as [listener name, where it listens, where it forwards].
-  const relays = (config, prefix) => config.listeners.filter(listener => listener.name.startsWith(prefix))
-    .map(listener => {
-      const cluster = listener.filter_chains[0].filters[0].typed_config.cluster
-      const target = config.clusters.find(item => item.name === cluster)
-      return [listener.name, listener.address, target.load_assignment.endpoints[0].lb_endpoints[0].endpoint.address]
-    })
-  const loopback = port_value => ({ socket_address: { address: '127.0.0.1', port_value } })
-  assert.deepEqual(relays(backendRelay, ''), [
-    ['to_registry', loopback(8100), { pipe: { path: '/run/relay/backend-registry.sock' } }],
-    ['to_coordinator', loopback(8108), { pipe: { path: '/run/relay/backend-coordinator.sock' } }],
+  assert.deepEqual(relayRoutes(backendRelay), [
+    ['to_registry', '127.0.0.1:8100', 'pipe:/run/relay/backend-registry.sock'],
+    ['to_coordinator', '127.0.0.1:8108', 'pipe:/run/relay/backend-coordinator.sock'],
   ])
-  assert.deepEqual(relays(upstreams, 'from_backend_'), [
-    ['from_backend_registry', { pipe: { path: '/run/relay/backend-registry.sock', mode: 0o600 } }, loopback(8100)],
-    ['from_backend_coordinator', { pipe: { path: '/run/relay/backend-coordinator.sock', mode: 0o600 } }, loopback(8108)],
+  assert.deepEqual(relayRoutes(upstreams).filter(([name]) => name.startsWith('from_backend_')), [
+    ['from_backend_registry', 'pipe:/run/relay/backend-registry.sock', '127.0.0.1:8100'],
+    ['from_backend_coordinator', 'pipe:/run/relay/backend-coordinator.sock', '127.0.0.1:8108'],
   ])
+  // On the products' side, each socket reaches only its own product, through
+  // every listener bound on it.
+  for (const [socket, target] of [['/run/relay/backend-registry.sock', '127.0.0.1:8100'],
+    ['/run/relay/backend-coordinator.sock', '127.0.0.1:8108']]) {
+    assert.deepEqual(socketRoutes(upstreams, socket), [['pipe:' + socket, target]])
+  }
+  assert.deepEqual(socketRoutes(upstreams, functionRegistrySocket), allowedFunctionRegistryRoutes)
   for (const listener of [...upstreams.listeners, ...functionRelay.listeners].filter(item => item.address.pipe)) {
     assert.equal(listener.address.pipe.mode, 0o600, listener.name)
   }

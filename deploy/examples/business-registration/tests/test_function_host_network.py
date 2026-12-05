@@ -54,6 +54,25 @@ RELAY_SOCKETS = ("/reference/config/relay", "/run/relay", False)
 # each profile generates.
 BASE_RELAY = str(RECIPE / "function-relay.yaml")
 GENERATED_RELAY = "/reference/config/casework/function-relay.yaml"
+# The products' relay, and the machine clients' relay where a profile has one,
+# read these. The products' side of every relay socket is checked here.
+UPSTREAMS_TARGET = "/run/reference/upstreams.yaml"
+BASE_UPSTREAMS = str(RECIPE / "upstreams.yaml")
+GENERATED_UPSTREAMS = "/reference/config/casework/upstreams.yaml"
+BACKEND_RELAY = "backend-relay"
+BACKEND_TARGET = "/run/reference/backend-relay.yaml"
+GENERATED_BACKEND = "/reference/config/casework/backend-relay.yaml"
+# The function host's one route out, and the one product the products' side
+# of it reaches: BReg.
+FUNCTION_REGISTRY = "/run/relay/function-registry.sock"
+FUNCTION_REGISTRY_ROUTES = [[f"pipe:{FUNCTION_REGISTRY}", "127.0.0.1:8100"]]
+# Each machine client socket with the one product the products' side of it
+# reaches. The Casework seeding client files review work at Casework; the
+# reviewed-notice intake backend files at BReg and starts its run at
+# Coordinator.
+SEEDING_CLIENT = (("/run/relay/backend-casework.sock", "127.0.0.1:8500"),)
+INTAKE_CLIENT = (("/run/relay/backend-registry.sock", "127.0.0.1:8100"),
+                 ("/run/relay/backend-coordinator.sock", "127.0.0.1:8108"))
 
 # Each member's host mounts, as (source, target, read-only).
 BUNDLE = ("/reference/bundle", "/run/bundle", True)
@@ -84,37 +103,43 @@ class Composition:
     relay_config: str
     # Each namespace member with its exact host mounts.
     members: dict
+    # The products' relay config.
+    upstreams_config: str
+    # Each machine client socket with its one product, or none where the
+    # composition runs no machine clients' relay.
+    machine_clients: tuple = ()
 
 
 COMPOSITIONS = {
     "breg": Composition(("run-reference.sh", "breg", False), (BASE, LOCAL, BROWSER_EDGE),
-                        BASE_RELAY, {"application": {BUNDLE}}),
+                        BASE_RELAY, {"application": {BUNDLE}}, BASE_UPSTREAMS),
     "casework": Composition(("run-reference.sh", "casework", False), (BASE, LOCAL, CASEWORK, BROWSER_EDGE),
-                            GENERATED_RELAY, {"application": {BUNDLE}}),
+                            GENERATED_RELAY, {"application": {BUNDLE}}, GENERATED_UPSTREAMS, SEEDING_CLIENT),
     "coordinator": Composition(("run-reference.sh", "coordinator", False),
                                (BASE, LOCAL, COORDINATOR, COORDINATOR_LOCAL, BROWSER_EDGE),
-                               BASE_RELAY, {"application": {BUNDLE, HOST_KEY}}),
+                               BASE_RELAY, {"application": {BUNDLE, HOST_KEY}}, BASE_UPSTREAMS),
     "breg candidate": Composition(("run-reference.sh", "breg", True), (BASE, CANDIDATE_HOST, BROWSER_EDGE),
-                                  BASE_RELAY, {"application": {BUNDLE, HOST_CODE}}),
+                                  BASE_RELAY, {"application": {BUNDLE, HOST_CODE}}, BASE_UPSTREAMS),
     "casework candidate": Composition(("run-reference.sh", "casework", True),
                                       (BASE, CASEWORK, CANDIDATE_HOST, CANDIDATE_CASEWORK, BROWSER_EDGE),
-                                      GENERATED_RELAY, {"application": {BUNDLE, HOST_CODE}}),
+                                      GENERATED_RELAY, {"application": {BUNDLE, HOST_CODE}}, GENERATED_UPSTREAMS,
+                                      SEEDING_CLIENT),
     "coordinator candidate": Composition(("run-reference.sh", "coordinator", True),
                                          (BASE, COORDINATOR, CANDIDATE_HOST, BROWSER_EDGE),
-                                         BASE_RELAY, {"application": {BUNDLE, HOST_KEY, HOST_CODE}}),
+                                         BASE_RELAY, {"application": {BUNDLE, HOST_KEY, HOST_CODE}}, BASE_UPSTREAMS),
     "reviewed-notice": Composition(("run-reviewed-notice.sh", None, False),
                                    (BASE, LOCAL, CASEWORK, REVIEWED_NOTICE),
-                                   GENERATED_RELAY, {"desk": {DESK}}),
+                                   GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
     "reviewed-notice candidate": Composition(("run-reviewed-notice.sh", None, True),
                                              (BASE, CANDIDATE_HOST, CASEWORK, CANDIDATE_CASEWORK, REVIEWED_NOTICE,
                                               CANDIDATE_WORKFLOW),
-                                             GENERATED_RELAY, {"desk": {DESK}}),
+                                             GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
     "reviewed-source": Composition(("run-reviewed-source.sh", None, False),
                                    (BASE, LOCAL, CASEWORK, REVIEWED_SOURCE),
-                                   GENERATED_RELAY, {"desk": {DESK}}),
+                                   GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS),
     "reviewed-source candidate": Composition(("run-reviewed-source.sh", None, True),
                                              (BASE, CANDIDATE_HOST, CASEWORK, CANDIDATE_CASEWORK, REVIEWED_SOURCE),
-                                             GENERATED_RELAY, {"desk": {DESK}}),
+                                             GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS),
 }
 
 
@@ -181,6 +206,35 @@ def mounts(service):
             for mount in service.get("volumes", [])}
 
 
+def relay_routes(jobs):
+    """Run function-host-routes.mjs on each job, as {name: [static_resources, socket]}.
+
+    A job with a socket gets socketRoutes for that path, one without gets
+    relayRoutes. Each result is {"routes": ...} or {"error": message}.
+    """
+    program = """
+import { pathToFileURL } from 'node:url'
+const { relayRoutes, socketRoutes } = await import(pathToFileURL(process.argv[1]))
+let input = ''
+for await (const chunk of process.stdin) input += chunk
+const results = {}
+for (const [name, [config, socket]] of Object.entries(JSON.parse(input))) {
+  try {
+    results[name] = { routes: socket ? socketRoutes(config, socket) : relayRoutes(config) }
+  } catch (error) {
+    results[name] = { error: error.message }
+  }
+}
+console.log(JSON.stringify(results))
+"""
+    result = subprocess.run([NODE, "--input-type=module", "-e", program,
+                             str(RECIPE / "tests" / "function-host-routes.mjs")],
+                            input=json.dumps(jobs), capture_output=True, text=True)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
 class FunctionHostNetwork(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -244,6 +298,21 @@ class FunctionHostNetwork(unittest.TestCase):
             self.assertEqual(mounts(services[name]), expected, name)
             self.assertNotIn("volumes_from", services[name], name)
 
+    def assert_products_configs(self, services, composition):
+        # The products' relay reads exactly the config the route check reads.
+        upstreams = services["upstreams"]
+        self.assertEqual(upstreams.get("command"), ["-c", UPSTREAMS_TARGET])
+        configs = {mount[:2] for mount in mounts(upstreams) if mount[1] == UPSTREAMS_TARGET}
+        self.assertEqual(configs, {(composition.upstreams_config, UPSTREAMS_TARGET)})
+        # So does the machine clients' relay, which runs exactly where the
+        # composition declares machine clients.
+        self.assertEqual(BACKEND_RELAY in services, bool(composition.machine_clients))
+        if composition.machine_clients:
+            backend = services[BACKEND_RELAY]
+            self.assertEqual(backend.get("command"), ["-c", BACKEND_TARGET])
+            configs = {mount[:2] for mount in mounts(backend) if mount[1] == BACKEND_TARGET}
+            self.assertEqual(configs, {(GENERATED_BACKEND, BACKEND_TARGET)})
+
     def test_every_compose_file_is_checked(self):
         files = {*RECIPE.rglob("compose*.yaml"), *RECIPE.rglob("*.compose.yaml"),
                  *CANDIDATE.glob("candidate-host*.compose.yaml")}
@@ -266,6 +335,39 @@ class FunctionHostNetwork(unittest.TestCase):
         for name, composition in COMPOSITIONS.items():
             with self.subTest(composition=name):
                 self.assert_mounts(self.rendered[name], composition)
+
+    def test_the_products_relays_run_their_checked_configs(self):
+        for name, composition in COMPOSITIONS.items():
+            with self.subTest(composition=name):
+                self.assert_products_configs(self.rendered[name], composition)
+
+    def test_the_products_config_check_refuses_another_config(self):
+        def change(name, edit):
+            services = copy.deepcopy(self.rendered[name])
+            edit(services)
+            return services
+
+        def base_upstreams(services):
+            next(mount for mount in services["upstreams"]["volumes"]
+                 if mount["target"] == UPSTREAMS_TARGET)["source"] = BASE_UPSTREAMS
+
+        def other_command(services):
+            services["upstreams"]["command"] = ["-c", "/run/reference/other.yaml"]
+
+        def drop_backend(services):
+            del services[BACKEND_RELAY]
+
+        def add_backend(services):
+            services[BACKEND_RELAY] = copy.deepcopy(self.rendered["casework"][BACKEND_RELAY])
+
+        for label, name, edit in (
+            ("the products' relay reads the base config", "casework", base_upstreams),
+            ("the products' relay reads another config", "breg", other_command),
+            ("the machine clients' relay is missing", "reviewed-notice", drop_backend),
+            ("an undeclared machine clients' relay runs", "reviewed-source", add_backend),
+        ):
+            with self.subTest(label), self.assertRaises(AssertionError):
+                self.assert_products_configs(change(name, edit), COMPOSITIONS[name])
 
     def test_the_checks_refuse_a_namespace_that_breaks_the_rule(self):
         def change(name, edit):
@@ -403,18 +505,26 @@ class FunctionRelayConfig(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         cls.addClassCleanup(scratch.cleanup)
         cls.scratch = Path(scratch.name)
-        # A runner's local and candidate compositions mount the same generated file.
+        # A runner's local and candidate compositions mount the same generated files.
         generated = {}
         sources = {}
         for name, composition in COMPOSITIONS.items():
-            if composition.relay_config == BASE_RELAY:
-                sources[name] = Path(BASE_RELAY)
-                continue
             runner = composition.runner[:2]
-            if runner not in generated:
+            if GENERATED_RELAY in (composition.relay_config, composition.upstreams_config) and runner not in generated:
                 generated[runner] = cls.generate(*runner)
-            sources[name] = generated[runner]
-        cls.relays = dict(zip(sources, parse_yaml(sources.values())))
+
+            def source(path):
+                if path.startswith("/reference/config/"):
+                    return generated[runner] / path.removeprefix("/reference/config/")
+                return Path(path)
+            sources[name, "relay"] = source(composition.relay_config)
+            sources[name, "upstreams"] = source(composition.upstreams_config)
+            if composition.machine_clients:
+                sources[name, "backend"] = source(GENERATED_BACKEND)
+        parsed = dict(zip(sources, parse_yaml(sources.values())))
+        cls.relays = {name: parsed[name, "relay"] for name in COMPOSITIONS}
+        cls.products = {name: (parsed[name, "upstreams"], parsed.get((name, "backend")))
+                        for name in COMPOSITIONS}
 
     @classmethod
     def generate(cls, runner, profile):
@@ -427,7 +537,7 @@ class FunctionRelayConfig(unittest.TestCase):
         generated = subprocess.run([NODE, RECIPE / script, *map(str, args)], capture_output=True, text=True)
         if generated.returncode:
             raise AssertionError(generated.stderr)
-        return root / GENERATED_RELAY.removeprefix("/reference/config/")
+        return root
 
     def assert_relay_keys(self, config):
         self.assertIsInstance(config, dict)
@@ -446,6 +556,86 @@ class FunctionRelayConfig(unittest.TestCase):
         for name, config in self.relays.items():
             with self.subTest(composition=name):
                 self.assert_relay_keys(config)
+
+    def assert_products_routes(self, upstreams, backend, machine_clients):
+        """The products' side of each relay socket reaches exactly its one product.
+
+        The function host's socket reaches only BReg. Each machine client
+        socket the machine clients' relay reaches leads only to that client's
+        declared product.
+        """
+        resources = upstreams["static_resources"]
+        jobs = {FUNCTION_REGISTRY: [resources, FUNCTION_REGISTRY]}
+        if backend is not None:
+            jobs["machine clients"] = [backend["static_resources"], None]
+        jobs.update({socket: [resources, socket] for socket, _ in machine_clients})
+        results = relay_routes(jobs)
+        self.assertEqual(results[FUNCTION_REGISTRY], {"routes": FUNCTION_REGISTRY_ROUTES})
+        if backend is None:
+            self.assertEqual(machine_clients, ())
+            return
+        self.assertIn("routes", results["machine clients"], results["machine clients"])
+        reached = {target for _, _, target in results["machine clients"]["routes"]}
+        self.assertEqual(reached, {f"pipe:{socket}" for socket, _ in machine_clients})
+        for socket, target in machine_clients:
+            self.assertEqual(results[socket], {"routes": [[f"pipe:{socket}", target]]}, socket)
+
+    def test_each_relay_socket_reaches_only_its_product_on_the_products_side(self):
+        for name, composition in COMPOSITIONS.items():
+            with self.subTest(composition=name):
+                self.assert_products_routes(*self.products[name], composition.machine_clients)
+
+    def test_the_products_route_check_refuses_a_second_destination(self):
+        def endpoint(port):
+            return {"endpoint": {"address": loopback(port)}}
+
+        def cluster_behind(config, socket):
+            resources = config["static_resources"]
+            listener = next(item for item in resources["listeners"]
+                            if item["address"].get("pipe", {}).get("path") == socket)
+            name = listener["filter_chains"][0]["filters"][0]["typed_config"]["cluster"]
+            return next(item for item in resources["clusters"] if item["name"] == name)
+
+        def change(name, edit):
+            upstreams, backend = copy.deepcopy(self.products[name])
+            edit(upstreams, backend)
+            return upstreams, backend
+
+        def casework_behind_function_host(upstreams, backend):
+            cluster_behind(upstreams, FUNCTION_REGISTRY)["load_assignment"]["endpoints"][0]["lb_endpoints"].append(
+                endpoint(8500))
+
+        def second_listener_on_function_host(upstreams, backend):
+            resources = upstreams["static_resources"]
+            resources["listeners"].append({"name": "also_from_function_host",
+                                           "address": {"pipe": {"path": FUNCTION_REGISTRY, "mode": 384}},
+                                           "filter_chains": [{"filters": [tcp("also", "casework_private")]}]})
+            resources["clusters"].append(cluster("casework_private", loopback(8500)))
+
+        def registry_behind_seeding_client(upstreams, backend):
+            cluster_behind(upstreams, SEEDING_CLIENT[0][0])["load_assignment"]["endpoints"].append(
+                {"lb_endpoints": [endpoint(8100)]})
+
+        def coordinator_behind_intake_registry(upstreams, backend):
+            cluster_behind(upstreams, INTAKE_CLIENT[0][0])["load_assignment"]["endpoints"][0]["lb_endpoints"].append(
+                endpoint(8108))
+
+        def undeclared_machine_socket(upstreams, backend):
+            resources = backend["static_resources"]
+            resources["listeners"].append({"name": "to_function_host_socket", "address": loopback(8101),
+                                           "filter_chains": [{"filters": [tcp("extra", "extra")]}]})
+            resources["clusters"].append(cluster("extra", pipe(FUNCTION_REGISTRY)))
+
+        for label, name, edit in (
+            ("Casework behind the function host's socket", "casework", casework_behind_function_host),
+            ("a second listener on the function host's socket", "breg", second_listener_on_function_host),
+            ("BReg behind the seeding client's socket", "casework", registry_behind_seeding_client),
+            ("Coordinator behind the intake backend's BReg socket", "reviewed-notice",
+             coordinator_behind_intake_registry),
+            ("a machine client reaches an undeclared socket", "casework", undeclared_machine_socket),
+        ):
+            with self.subTest(label), self.assertRaises(AssertionError):
+                self.assert_products_routes(*change(name, edit), COMPOSITIONS[name].machine_clients)
 
     def test_the_key_check_refuses_resources_beyond_the_static_ones(self):
         fixtures = {
@@ -503,6 +693,18 @@ GOOD_RELAY = {
     "clusters": [cluster("pages", loopback(8200)),
                  cluster("registry_socket", pipe("/run/relay/function-registry.sock")),
                  cluster("casework", CASEWORK_SOCKET)],
+}
+
+# The products' side: the function host's socket reaches BReg and the seeding
+# client's socket reaches Casework.
+GOOD_PRODUCTS = {
+    "listeners": [
+        {"name": "from_function_host", "address": {"pipe": {"path": FUNCTION_REGISTRY, "mode": 384}},
+         "filter_chains": [{"filters": [tcp("from_function_host", "registry")]}]},
+        {"name": "from_backend_casework", "address": {"pipe": {"path": SEEDING_CLIENT[0][0], "mode": 384}},
+         "filter_chains": [{"filters": [tcp("from_backend_casework", "casework")]}]},
+    ],
+    "clusters": [cluster("registry", loopback(8100)), cluster("casework", loopback(8500))],
 }
 
 
@@ -620,6 +822,45 @@ console.log(JSON.stringify(results))
         for label, result in self.routes(bad).items():
             with self.subTest(label):
                 self.assertNotEqual(result, {"routes": ALLOWED_ROUTES})
+
+    def test_socket_routes_read_every_listener_on_the_socket(self):
+        sockets = {"function host": FUNCTION_REGISTRY, "seeding client": SEEDING_CLIENT[0][0]}
+        expected = {"function host": FUNCTION_REGISTRY_ROUTES,
+                    "seeding client": [[f"pipe:{SEEDING_CLIENT[0][0]}", SEEDING_CLIENT[0][1]]]}
+        good = relay_routes({label: [GOOD_PRODUCTS, socket] for label, socket in sockets.items()})
+        self.assertEqual(good, {label: {"routes": routes} for label, routes in expected.items()})
+
+        def second_endpoint(index, port):
+            def edit(relay):
+                relay["clusters"][index]["load_assignment"]["endpoints"][0]["lb_endpoints"].append(
+                    {"endpoint": {"address": loopback(port)}})
+            return edit
+
+        def default_chain(relay):
+            relay["listeners"][0]["default_filter_chain"] = {"filters": [tcp("other", "casework")]}
+
+        def second_listener(relay):
+            relay["listeners"].append({"name": "also", "address": {"pipe": {"path": FUNCTION_REGISTRY, "mode": 384}},
+                                       "filter_chains": [{"filters": [tcp("also", "casework")]}]})
+
+        def additional_address(relay):
+            relay["listeners"][1]["additional_addresses"] = [{"address": pipe(FUNCTION_REGISTRY)}]
+
+        jobs, allowed = {}, {}
+        for label, socket, edit in (
+            ("Casework behind the function host's socket", "function host", second_endpoint(0, 8500)),
+            ("BReg behind the seeding client's socket", "seeding client", second_endpoint(1, 8100)),
+            ("a default chain on the function host's socket", "function host", default_chain),
+            ("a second listener on the function host's socket", "function host", second_listener),
+            ("the function host's socket as another listener's address", "function host", additional_address),
+        ):
+            relay = copy.deepcopy(GOOD_PRODUCTS)
+            edit(relay)
+            jobs[label] = [relay, sockets[socket]]
+            allowed[label] = {"routes": expected[socket]}
+        for label, result in relay_routes(jobs).items():
+            with self.subTest(label):
+                self.assertNotEqual(result, allowed[label])
 
 
 if __name__ == "__main__":
