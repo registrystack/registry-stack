@@ -445,6 +445,7 @@ if reaches "$release-registry-stack-breg" "$breg_port"; then
 fi
 # This Pod has unrestricted egress and no application labels. Port 8130
 # listens on the Session Pod address, so only Session's ingress policy denies it.
+# shellcheck disable=SC2016 # The probe Pod's shell expands its own positional arguments.
 kubectl -n "$namespace" run session-door-probe \
   --image "$busybox_repository@$busybox_digest" --restart=Never --attach --rm --command -- \
   sh -ec '
