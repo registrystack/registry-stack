@@ -1968,18 +1968,12 @@ fn review_listener(review: &Review<'_>, check_timeout_milliseconds: u64) -> Stri
         "review",
         "registry_session_review",
     );
-    let rewrite = review
-        .upstream
-        .prefix_rewrite
-        .as_ref()
-        .map_or("", |prefix| prefix.as_str());
-    let rewrite = format!("{}/", rewrite.trim_end_matches('/'));
+    // Casework sends BReg-native paths under /source/.
     let mut routes = format!(
-        "- name: {name}\n  match:\n    prefix: {prefix}\n  route:\n    cluster: {cluster}\n    prefix_rewrite: {rewrite}\n    timeout: {timeout}s\n  request_headers_to_remove:\n",
+        "- name: {name}\n  match:\n    prefix: {prefix}\n  route:\n    cluster: {cluster}\n    prefix_rewrite: \"/\"\n    timeout: {timeout}s\n  request_headers_to_remove:\n",
         name = quoted(&format!("{REVIEW_LISTENER}.source")),
         prefix = quoted(SOURCE_PREFIX),
         cluster = quoted(review.upstream.cluster.as_str()),
-        rewrite = quoted(&rewrite),
         timeout = review.upstream.timeout_seconds.get(),
     );
     for name in [
@@ -3727,6 +3721,22 @@ end
             &crate::config::tests::load(include_str!("../tests/gateway/runtime-review.yaml"))
                 .expect("the review fixture loads"),
         );
+    }
+
+    #[test]
+    fn the_review_route_keeps_bregs_native_path_with_any_public_module_rewrite() {
+        let config = include_str!("../tests/gateway/runtime-review.yaml").replacen(
+            "cluster: registry\n      prefixRewrite: /\n",
+            "cluster: registry\n      prefixRewrite: /v1/\n",
+            1,
+        );
+        assert!(config.contains("prefixRewrite: /v1/"));
+        let generated = files(&crate::config::tests::load(&config).expect("review configuration"));
+        let route = &fragment_of(&generated, "review-listener.yaml")["filter_chains"][0]["filters"]
+            [0]["typed_config"]["route_config"]["virtual_hosts"][0]["routes"][0];
+        assert_eq!(route["match"]["prefix"], "/source/");
+        assert_eq!(route["route"]["cluster"], "registry");
+        assert_eq!(route["route"]["prefix_rewrite"], "/");
     }
 
     #[test]

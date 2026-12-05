@@ -58,6 +58,37 @@ async fn a_browser_session_binds_a_casework_read_to_its_breg_audience_until_sign
         Some("cookie")
     );
 
+    let now = support::unix_now();
+    let unindexed = harness.issuer.machine_jwt(
+        "at+jwt",
+        serde_json::json!({
+            "iss": harness.issuer.origin(),
+            "sub": "reviewer",
+            "aud": CASEWORK_AUDIENCE,
+            "client_id": support::STAFF_CLIENT,
+            "iat": now,
+            "nbf": now,
+            "exp": now + 300,
+            "jti": "a-bearer-session-never-stored"
+        }),
+    );
+    let review = harness.review.as_ref().expect("review listener");
+    let missed = support::page(
+        harness
+            .http
+            .get(format!(
+                "{review}/review/source/v1/registry?accessProfile=reviewer"
+            ))
+            .bearer_auth(unindexed)
+            .send()
+            .await
+            .expect("review check"),
+    )
+    .await;
+    assert_eq!(missed.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(missed.header("authorization"), None);
+    assert!(missed.body.contains("session.expired"));
+
     harness
         .sign_out(Some(&staff.cookie), &[("origin", harness.public.as_str())])
         .await;

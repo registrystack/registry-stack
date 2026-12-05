@@ -1024,6 +1024,19 @@ impl Store {
     pub fn session_count(&self) -> usize {
         lock(&self.sessions).entries.len()
     }
+
+    #[cfg(test)]
+    pub(crate) fn review_index_membership(&self, key: &SessionKey, bearer: &str) -> (bool, bool) {
+        let sessions = lock(&self.sessions);
+        let index = sessions.review.as_ref().expect("review is configured");
+        (
+            index.by_session.contains_key(key),
+            index
+                .by_bearer
+                .get(&digest(bearer))
+                .is_some_and(|keys| keys.contains_key(key)),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1600,6 +1613,60 @@ mod tests {
             Exhausted,
             "nothing else is idle"
         );
+    }
+
+    #[test]
+    fn expiry_paths_remove_both_review_index_entries() {
+        for operation in ["reap", "cookie", "unrefreshable", "renewed", "sweep"] {
+            let clock = Arc::new(ManualClock::new());
+            let store = Store::new(clock.clone(), 1, 1).with_review_audience(Some("urn:person"));
+            let mut session = session_for(&clock, "https://id.example", "person");
+            if operation == "unrefreshable" {
+                session.audiences[1].expires_at = clock.now() + Duration::from_secs(10);
+            } else {
+                session.deadline = clock.now() + Duration::from_secs(10);
+            }
+            let key = SessionKey::of_cookie("session");
+            let _ = store.insert(&key, session).expect("room");
+            assert_eq!(
+                store.review_index_membership(&key, "access-person"),
+                (true, true)
+            );
+            clock.advance(Duration::from_secs(11));
+            match operation {
+                "reap" => assert_eq!(store.reap().1, 1),
+                "cookie" => assert!(store.live(&key).is_none()),
+                "unrefreshable" => assert!(matches!(
+                    store.checked_access(&key, ["urn:other"]),
+                    CheckedAccess::Gone
+                )),
+                "renewed" => assert!(store
+                    .apply_renewed(
+                        &key,
+                        "urn:person",
+                        Renewed {
+                            access_token: BearerToken::new("replacement").expect("token"),
+                            expires_at: clock.now() + Duration::from_secs(60),
+                            refresh_token: None,
+                        }
+                    )
+                    .is_err()),
+                "sweep" => {
+                    let _ = store
+                        .insert(
+                            &SessionKey::of_cookie("other-session"),
+                            session_for(&clock, "https://id.example", "other-person"),
+                        )
+                        .expect("swept session made room");
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                store.review_index_membership(&key, "access-person"),
+                (false, false),
+                "{operation}"
+            );
+        }
     }
 
     #[test]

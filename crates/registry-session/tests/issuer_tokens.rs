@@ -190,6 +190,30 @@ async fn sign_in_refuses_a_source_token_with_several_audiences() {
 }
 
 #[tokio::test]
+async fn source_renewal_refuses_a_token_with_several_audiences() {
+    let clock = TestClock::new();
+    let harness = Harness::start_with(Options {
+        source_reads: true,
+        clock: Some(clock.clone()),
+        ..Options::default()
+    })
+    .await;
+    let staff = harness.sign_in("/staff/", "reviewer").await;
+    harness
+        .issuer
+        .set_fault(Some(Fault::MultipleAccessAudiences));
+    clock.advance(Duration::from_secs(570));
+    let refused = harness
+        .check("GET", "/api/registry/records", Some(&staff.cookie))
+        .await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(refused.header("authorization"), None);
+    assert_eq!(harness.issuer.refresh_calls(), 1);
+    assert_eq!(harness.store.session_count(), 0);
+    harness.issuer.wait_live_families(0).await;
+}
+
+#[tokio::test]
 async fn an_ordinary_kind_can_acquire_and_refresh_an_array_audience() {
     let clock = TestClock::new();
     let harness = Harness::start_with(Options {

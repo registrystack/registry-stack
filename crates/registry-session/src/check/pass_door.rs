@@ -1600,6 +1600,18 @@ mod tests {
         let lines = AuditLines::default();
         let harness = harness(&lines);
         let (pass, _) = harness.pass_for("citizen").await;
+        let (released, _) = harness.pass_for("citizen").await;
+        let boot = pass
+            .strip_prefix(crate::pass::PASS_PREFIX)
+            .and_then(|pass| pass.split_once('_'))
+            .expect("a boot id")
+            .0;
+        let unknown = format!(
+            "{}{boot}_{}",
+            crate::pass::PASS_PREFIX,
+            crate::store::random_token().expect("random")
+        );
+        let _ = harness.checker.passes().release(&released);
         for (path, extra) in [
             ("/pass/api/registry", ("accept", "application/json")),
             ("/pass/products/permits/records", ("cookie", "irrelevant")),
@@ -1608,14 +1620,29 @@ mod tests {
                 ("registry-source-profile", "irrelevant"),
             ),
         ] {
-            for authorization in ["Bearer non-pass", &format!("Bearer {pass}")] {
+            for authorization in [
+                "Bearer non-pass".to_owned(),
+                format!("Bearer {unknown}"),
+                format!("Bearer {released}"),
+                format!("Bearer {pass}"),
+            ] {
                 let reply = harness
-                    .door("GET", path, &[("authorization", authorization), extra])
+                    .door("GET", path, &[("authorization", &authorization), extra])
                     .await;
                 assert_eq!(reply.code(), "session.refused");
                 assert_eq!(reply.authorization(), None);
             }
         }
+        harness.clock.advance(Duration::from_secs(10));
+        let expired = harness
+            .door(
+                "GET",
+                "/pass/api/registry",
+                &[("authorization", &format!("Bearer {pass}"))],
+            )
+            .await;
+        assert_eq!(expired.code(), "session.refused");
+        assert!(expired.authorization().is_none());
         let swaps = lines.responses("function-swap");
         assert_eq!(swaps.len(), 3);
         assert_eq!(lines.text().matches("\"reason\":\"refused\"").count(), 3);

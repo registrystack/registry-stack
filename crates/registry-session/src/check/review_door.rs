@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::{clean_path, healthy, readiness, single_header, Checker, Decision};
 use crate::grants::Grants;
-use crate::journal::{Action, CallFacts, Outcome};
+use crate::journal::{CallFacts, Journal, Outcome};
 use crate::store::ReviewMatch;
 
 /// The prefix Envoy adds to a review check.
@@ -129,20 +129,16 @@ impl<G: Grants> Checker<G> {
             return Decision::Unavailable;
         };
         let ReviewMatch::One(key) = matched else {
-            return match journal.record_ambiguous_source_swap(facts).await {
-                Ok(()) => Decision::Refused,
-                Err(error) => {
-                    tracing::error!(%error, "the ambiguous review check could not be audited");
-                    Decision::Unavailable
-                }
-            };
+            return audited_review(journal, None, None, facts, Decision::Refused).await;
         };
         let Some(live) = store.still_live(&key) else {
-            return Decision::Expired;
+            return audited_review(journal, None, None, facts, Decision::Expired).await;
         };
         let (_, person) = match self.caller_pseudonym(&key) {
             Ok(known) => known,
-            Err(decision) => return decision,
+            Err(decision) => {
+                return audited_review(journal, Some(&live.kind), None, facts, decision).await;
+            }
         };
         let profile = reads
             .source_profiles
@@ -174,34 +170,37 @@ impl<G: Grants> Checker<G> {
         } else {
             Decision::Refused
         };
-        let (decision, outcome, reason) = match decision {
-            allowed @ Decision::Allow {
-                authorization: Some(_),
-            } => (allowed, Outcome::Ok, None),
-            Decision::Expired => (Decision::Expired, Outcome::Refused, Some("expired")),
-            Decision::Refused => (Decision::Refused, Outcome::Refused, Some("refused")),
-            _ => (
-                Decision::Unavailable,
-                Outcome::Unavailable,
-                Some("unavailable"),
-            ),
-        };
-        match journal
-            .record_call(
-                Action::SourceSwap,
-                &live.kind,
-                Some(&person),
-                facts,
-                outcome,
-                reason,
-            )
-            .await
-        {
-            Ok(()) => decision,
-            Err(error) => {
-                tracing::error!(%error, "the review check could not be audited");
-                Decision::Unavailable
-            }
+        audited_review(journal, Some(&live.kind), Some(&person), facts, decision).await
+    }
+}
+
+async fn audited_review(
+    journal: &Journal,
+    kind: Option<&str>,
+    person: Option<&str>,
+    facts: CallFacts,
+    decision: Decision,
+) -> Decision {
+    let (decision, outcome, reason) = match decision {
+        allowed @ Decision::Allow {
+            authorization: Some(_),
+        } => (allowed, Outcome::Ok, None),
+        Decision::Expired => (Decision::Expired, Outcome::Refused, Some("expired")),
+        Decision::Refused => (Decision::Refused, Outcome::Refused, Some("refused")),
+        _ => (
+            Decision::Unavailable,
+            Outcome::Unavailable,
+            Some("unavailable"),
+        ),
+    };
+    match journal
+        .record_source_swap(kind, person, facts, outcome, reason)
+        .await
+    {
+        Ok(()) => decision,
+        Err(error) => {
+            tracing::error!(%error, "the review check could not be audited");
+            Decision::Unavailable
         }
     }
 }

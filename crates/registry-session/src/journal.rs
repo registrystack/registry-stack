@@ -449,15 +449,18 @@ impl Journal {
             .await
     }
 
-    /// A Casework bearer matched multiple sessions, so its refusal has no
-    /// single sign-in kind or person to name.
-    pub(crate) async fn record_ambiguous_source_swap(
+    /// Record an index hit even when no single live person can be named.
+    pub(crate) async fn record_source_swap(
         &self,
+        kind: Option<&str>,
+        person: Option<&str>,
         call: CallFacts,
+        outcome: Outcome,
+        reason: Option<&str>,
     ) -> Result<(), JournalError> {
-        self.begin_with(Action::SourceSwap, None, None, call.0)
+        self.begin_with(Action::SourceSwap, kind, person, call.0)
             .await?
-            .respond(Outcome::Refused, Some("refused"), None)
+            .respond(outcome, reason, None)
             .await
     }
 

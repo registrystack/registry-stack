@@ -14,6 +14,11 @@ const FIXTURE: &str = include_str!("../../tests/gateway/runtime-review.yaml");
 const CASEWORK: &str = "https://casework.example/api";
 const REGISTRY: &str = "/review/source/v1/registry?accessProfile=reviewer";
 
+fn indexed(harness: &Harness, key: &SessionKey, authorization: &str) -> (bool, bool) {
+    let bearer = authorization.strip_prefix("Bearer ").expect("bearer");
+    harness.store.review_index_membership(key, bearer)
+}
+
 async fn review(harness: &Harness, method: &str, target: &str, authorization: &str) -> Reply {
     harness
         .send(
@@ -65,6 +70,13 @@ async fn the_review_door_swaps_only_the_three_profile_bound_reads() {
         ("GET", "/review/source/v1/proposals/proposal-123/review-context?accessProfile=reviewer&ids=something"),
         ("GET", "/review/source/v1/proposals/review-context?accessProfile=reviewer&include=answers"),
         ("GET", "/review/source/v1/proposals/a/b/review-context?accessProfile=reviewer"),
+        ("GET", "/review/source/v1/proposals/a%2Fb/review-context?accessProfile=reviewer"),
+        ("GET", "/review/source/v1/proposals/../review-context?accessProfile=reviewer"),
+        ("GET", "/review/source/v1//registry?accessProfile=reviewer"),
+        ("GET", "/review/source/v1/registry/?accessProfile=reviewer"),
+        ("GET", "/review/source/v1/registry?accessProfile=reviewer&&unused=value"),
+        ("GET", "/review/source/v1/registry?accessProfile=reviewer&"),
+        ("GET", "/review/source/v1/registry?AccessProfile=reviewer"),
         ("GET", "/review/v1/registry?accessProfile=reviewer"),
         ("GET", too_many.as_str()),
     ] {
@@ -73,7 +85,7 @@ async fn the_review_door_swaps_only_the_three_profile_bound_reads() {
         assert!(answer.authorization().is_none());
     }
     let swaps = lines.responses("source-swap");
-    assert_eq!(swaps.len(), 18);
+    assert_eq!(swaps.len(), 25);
     assert_eq!(swaps[0]["outcome"], "ok");
     assert_eq!(swaps[0]["door"], "review");
     assert_eq!(swaps[0]["module"], "registry");
@@ -81,6 +93,33 @@ async fn the_review_door_swaps_only_the_three_profile_bound_reads() {
     assert_eq!(swaps[6]["reason"], "refused");
     assert!(!lines.text().contains("proposal-123"));
     assert!(!lines.text().contains("accessProfile="));
+}
+
+#[tokio::test]
+async fn an_index_hit_is_audited_even_if_the_session_ends_before_the_store_read() {
+    let lines = AuditLines::default();
+    let text = FIXTURE.replace("audit:\n", "session:\n  idleLifetimeSeconds: 300\naudit:\n");
+    let harness = Harness::with_functions(&text, &lines);
+    let staff = harness.sign_in("staff");
+    let authorization = harness.bearer(&staff, CASEWORK);
+    harness.clock.advance(Duration::from_secs(299));
+    harness
+        .clock
+        .advance_after_next_read(Duration::from_secs(1));
+    let refused = review(
+        &harness,
+        "GET",
+        REGISTRY,
+        authorization.to_str().expect("bearer"),
+    )
+    .await;
+    assert_eq!(refused.code(), "session.expired");
+    assert!(refused.authorization().is_none());
+    let swaps = lines.responses("source-swap");
+    assert_eq!(swaps.len(), 1);
+    assert_eq!(swaps[0]["outcome"], "refused");
+    assert_eq!(swaps[0]["reason"], "expired");
+    assert!(swaps[0].get("principalPseudonym").is_none());
 }
 
 #[tokio::test]
@@ -125,8 +164,10 @@ async fn review_does_not_touch_the_session_and_sign_out_removes_its_bearer() {
     let text = FIXTURE.replace("audit:\n", "session:\n  idleLifetimeSeconds: 300\naudit:\n");
     let harness = Harness::with_functions(&text, &AuditLines::default());
     let staff = harness.sign_in("staff");
+    let key = SessionKey::of_cookie(&staff);
     let authorization = harness.bearer(&staff, CASEWORK);
     let authorization = authorization.to_str().expect("bearer");
+    assert_eq!(indexed(&harness, &key, authorization), (true, true));
     harness.clock.advance(Duration::from_secs(290));
     assert_eq!(
         review(&harness, "GET", REGISTRY, authorization)
@@ -142,14 +183,17 @@ async fn review_does_not_touch_the_session_and_sign_out_removes_its_bearer() {
         "session.expired"
     );
     assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(indexed(&harness, &key, authorization), (false, false));
 
     let staff = harness.sign_in("staff");
+    let key = SessionKey::of_cookie(&staff);
     let authorization = harness.bearer(&staff, CASEWORK);
     let authorization = authorization.to_str().expect("bearer");
     assert!(harness
         .store
         .remove(&SessionKey::of_cookie(&staff))
         .is_some());
+    assert_eq!(indexed(&harness, &key, authorization), (false, false));
     assert_eq!(
         review(&harness, "GET", REGISTRY, authorization)
             .await
@@ -243,6 +287,8 @@ async fn review_index_releases_a_sessions_bearers_on_eviction_and_refused_renewa
     let key = SessionKey::of_cookie(&staff);
     let (issuer, subject) = harness.store.person(&key).expect("person");
     let bearer = harness.bearer(&staff, CASEWORK);
+    let bearer = bearer.to_str().expect("bearer");
+    assert_eq!(indexed(&harness, &key, bearer), (true, true));
     for _ in 0..crate::store::MAXIMUM_SESSIONS_PER_PERSON {
         let _ = harness
             .store
@@ -260,11 +306,10 @@ async fn review_index_releases_a_sessions_bearers_on_eviction_and_refused_renewa
             .expect("room");
     }
     assert_eq!(
-        review(&harness, "GET", REGISTRY, bearer.to_str().expect("bearer"))
-            .await
-            .code(),
+        review(&harness, "GET", REGISTRY, bearer).await.code(),
         "session.expired"
     );
+    assert_eq!(indexed(&harness, &key, bearer), (false, false));
 
     let staff = harness.sign_in_short("staff", Duration::from_secs(10));
     let bearer = harness.bearer(&staff, CASEWORK);
@@ -291,6 +336,10 @@ async fn review_index_releases_a_sessions_bearers_on_eviction_and_refused_renewa
         .store
         .still_live(&SessionKey::of_cookie(&staff))
         .is_none());
+    assert_eq!(
+        indexed(&harness, &SessionKey::of_cookie(&staff), bearer),
+        (false, false)
+    );
 }
 
 #[tokio::test]

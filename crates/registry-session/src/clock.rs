@@ -34,25 +34,33 @@ mod manual {
     #[derive(Debug)]
     pub(crate) struct ManualClock {
         start: Instant,
-        elapsed: Mutex<Duration>,
+        elapsed: Mutex<(Duration, Duration)>,
     }
 
     impl ManualClock {
         pub(crate) fn new() -> Self {
             Self {
                 start: Instant::now(),
-                elapsed: Mutex::new(Duration::ZERO),
+                elapsed: Mutex::new((Duration::ZERO, Duration::ZERO)),
             }
         }
 
         pub(crate) fn advance(&self, by: Duration) {
-            *self.elapsed.lock().expect("clock lock") += by;
+            self.elapsed.lock().expect("clock lock").0 += by;
+        }
+
+        pub(crate) fn advance_after_next_read(&self, by: Duration) {
+            self.elapsed.lock().expect("clock lock").1 = by;
         }
     }
 
     impl Clock for ManualClock {
         fn now(&self) -> Instant {
-            self.start + *self.elapsed.lock().expect("clock lock")
+            let mut elapsed = self.elapsed.lock().expect("clock lock");
+            let read = self.start + elapsed.0;
+            let advance = std::mem::take(&mut elapsed.1);
+            elapsed.0 += advance;
+            read
         }
     }
 
