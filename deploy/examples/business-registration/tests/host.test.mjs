@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, realpath, writeFile, rm, symlink } from 'node:fs/promises'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { request as httpRequest } from 'node:http'
 import { basename, dirname, join } from 'node:path'
@@ -929,6 +930,51 @@ test('an import with a parent outside the bundle cannot reach code through a bun
   // A file URL with a host or an encoded slash names no local file, and Node refuses it itself.
   assert.match(await call(url.replace('file://', 'file://elsewhere')), /^File URL host must be/u)
   assert.match(await call(url.replace('/functions/', '/functions%2F')), /must not include encoded "\/" or "\\" characters/u)
+  assert.equal(globalThis.referenceOutside, undefined)
+})
+
+// A bare package name names no file, so only the file Node resolves it to shows that it leads
+// into the bundle. Node opens a native addon without a load step, so the refusal after
+// resolution is the one that stops it.
+test('a loader with a parent outside the bundle cannot reach a bundle file through a package name', async t => {
+  const root = await realpath(await fixture(t))
+  const outside = await realpath(await mkdtemp(join(tmpdir(), 'reference-host-outside-')))
+  t.after(() => rm(outside, { recursive: true }))
+  await writeFile(join(root, 'functions/addon.node'), 'not a native addon')
+  await mkdir(join(outside, 'node_modules'))
+  await symlink(join(root, 'functions/addon.node'), join(outside, 'node_modules/reference-helper.node'))
+  const module = `
+    import { createRequire } from 'node:module'
+    const load = createRequire(${JSON.stringify(pathToFileURL(join(outside, 'parent.cjs')).href)})
+    export default () => async () => {
+      try {
+        load('reference-helper')
+        return Response.json('loaded')
+      } catch (error) {
+        return Response.json(error.message)
+      }
+    }
+  `
+  await writeFile(join(root, 'functions/register-business.mjs'), module)
+  const { host } = await start(t, root)
+  assert.equal(await (await post(host.functionsOrigin)).json(), 'A function imports a bundle file the host did not check.')
+})
+
+// Any code in the process can register module hooks, and a hook registered later runs first.
+// One that resolves a request to a bundle file itself still meets the host's load hook.
+test('a bundle file another resolve hook leads to never loads', async t => {
+  const root = await realpath(await fixture(t))
+  await writeFile(join(root, 'functions/helper.mjs'), 'globalThis.referenceOutside = true\n')
+  await start(t, root)
+  const helper = pathToFileURL(join(root, 'functions/helper.mjs')).href
+  const hooks = registerHooks({
+    resolve: (specifier, context, nextResolve) => specifier === 'reference-host:bundle-file'
+      ? { url: helper, format: 'module', shortCircuit: true }
+      : nextResolve(specifier, context),
+  })
+  t.after(() => hooks.deregister())
+  delete globalThis.referenceOutside
+  await assert.rejects(import('reference-host:bundle-file'), { message: 'A function imports a bundle file the host did not check.' })
   assert.equal(globalThis.referenceOutside, undefined)
 })
 
