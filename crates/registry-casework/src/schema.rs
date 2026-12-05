@@ -837,6 +837,31 @@ mod tests {
         assert!(schema.is_valid(&runtime_instance("secret:file/jwks.json", "file")));
     }
 
+    #[test]
+    fn session_read_url_schema_accepts_tcp_and_a_canonical_unix_path() {
+        let schema = runtime_schema();
+        let mut instance = runtime_instance_with_every_secret_reference();
+        let binding = &mut instance["contextProviders"]["facility-registry"];
+        binding
+            .as_object_mut()
+            .unwrap()
+            .remove("humanSourceAuthentication");
+        binding["humanSourceReads"] =
+            serde_json::json!({"mode": "session", "accessProfile": "reviewer"});
+        for (address, accepted) in [
+            ("http://source-relay.example.test:8131/source/", true),
+            ("unix:/run/review.sock", true),
+            ("unix:review.sock", false),
+            ("unix:/../review.sock", false),
+            ("unix:/run//review.sock", false),
+            ("unix:/run/review.sock?query", false),
+        ] {
+            instance["contextProviders"]["facility-registry"]["humanSourceReads"]["readUrl"] =
+                serde_json::json!(address);
+            assert_eq!(schema.is_valid(&instance), accepted, "{address}");
+        }
+    }
+
     fn runtime_instance_with_every_secret_reference() -> Value {
         let mut instance = runtime_instance("secret:env/CASEWORK_JWKS", "both");
         instance["database"]["caBundleRef"] =

@@ -2424,6 +2424,14 @@ pub fn startup_report(
         .filter(|finding| positioned_here(finding))
         .map(|finding| positioned(&check, finding))
         .collect();
+    // A startup-only relay DNS refusal cannot be rediscovered offline.
+    if matches!(error, RuntimeConfigError::InvalidContextProvider { .. })
+        && !diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == error.code() && diagnostic.path == error.pointer())
+    {
+        diagnostics.push(positioned(&check, error));
+    }
     diagnostics.extend(issuer_set_diagnostics(&check, config));
     diagnostics.extend(hook_destination_diagnostics(&check, config));
     diagnostics.extend(runtime_identifier_collision_diagnostics(&check, config));

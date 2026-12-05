@@ -175,13 +175,16 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   BReg applies its own rules before disclosing any context.
   Casework refuses a separate source bearer on a session-mode review route.
   Casework uses the provider's configured read profile.
-  Give the read URL a private route to the gateway and restrict it to Casework.
+  Restrict access to the relay because Casework sends the person's token to it.
+  Casework confines every new connection to the configured Unix socket or a loopback or private address.
   Use a gateway that strips its answer marker from every BReg reply.
   Casework uses the direct BReg URL and its own service credential for service reads.
   A marked expiry from the gateway tells the caller to sign in again.
   See [session source reads](../../reference/casework-configuration/#session-source-reads).
   {/* Evidence: crates/registry-casework/tests/review_http.rs,
       session_source_routes_use_one_casework_bearer_and_refuse_the_pair;
+      crates/registry-platform-httputil/src/client/private_relay.rs,
+      a_public_dns_answer_at_connect_refuses_before_sending_to_any_address;
       crates/registry-casework-breg/src/lib.rs,
       session_display_uses_only_the_allowed_reads_and_maps_marked_answers. */}
 - Separate credentials for the same human: every pair-mode provider binding requires

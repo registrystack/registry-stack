@@ -21,10 +21,7 @@ pub(crate) struct Transport {
 
 impl Transport {
     pub(crate) fn new(config: &BaseRegistryClientConfig) -> Result<Self, BaseRegistryClientError> {
-        let base_url = ServiceBaseUrl::new(config.base_url.clone()).map_err(|_| {
-            BaseRegistryClientError::configuration("the service base URL is not usable")
-        })?;
-        let http = build_client(OutboundOptions {
+        let options = OutboundOptions {
             request_timeout: config.attempt_timeout,
             connect_timeout: config.connect_timeout,
             user_agent: config.user_agent.as_deref(),
@@ -32,8 +29,22 @@ impl Transport {
                 .trusted_root_certificates
                 .as_deref()
                 .map(Vec::as_slice),
-        })
-        .map_err(BaseRegistryClientError::configuration)?;
+        };
+        let (base_url, http) = match &config.private_relay {
+            Some(relay_config) => (
+                relay_config.relay.base_url().clone(),
+                relay_config
+                    .relay
+                    .build_client(options, relay_config.report_dns_refusal),
+            ),
+            None => {
+                let base_url = ServiceBaseUrl::new(config.base_url.clone()).map_err(|_| {
+                    BaseRegistryClientError::configuration("the service base URL is not usable")
+                })?;
+                (base_url, build_client(options))
+            }
+        };
+        let http = http.map_err(BaseRegistryClientError::configuration)?;
         Ok(Self {
             peer_policy: config.peer_policy,
             http,

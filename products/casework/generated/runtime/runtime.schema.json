@@ -660,7 +660,17 @@
           "$ref": "#/$defs/HumanSourceReadMode"
         },
         "readUrl": {
-          "$ref": "#/$defs/Url"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Url"
+            },
+            {
+              "maxLength": 105,
+              "pattern": "^unix:(?:/(?!\\.\\.?(?:/|$))[!-\\x22\\x24-\\x2e0-\\x3e@-~]+)+$",
+              "type": "string"
+            }
+          ],
+          "description": "Private HTTP(S) relay URL or an absolute Unix socket path prefixed with unix:."
         }
       },
       "required": [

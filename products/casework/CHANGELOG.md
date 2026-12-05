@@ -6,6 +6,9 @@
   human BReg reads through a private session gateway. Set its `readUrl` and
   `accessProfile` and omit `humanSourceAuthentication` in this mode.
   Pair mode remains the default for bindings that omit `humanSourceReads`.
+  Set `readUrl` to a loopback or private relay URL, or an absolute Unix socket
+  with the `unix:` prefix. Casework refuses DNS answers outside private and
+  loopback addresses at startup and when connecting.
   Service-identity reads continue to use `baseUrl`.
   A pair binding missing `humanSourceAuthentication` now reports
   `casework.runtime.invalid-context-provider` at

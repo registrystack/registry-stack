@@ -150,7 +150,7 @@ async fn fetch_document() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
 
 ## Destination selection
 
-`select::select_destination(url, transport, ranges)` decides every outbound
+`select::select_destination(url, transport, ranges)` decides the standard outbound
 destination's transport in one place. https selects verified TLS, http to a
 loopback host selects loopback plain text, and http to any other host is
 refused until the configuration declares `private-network-plaintext` with its
@@ -215,11 +215,11 @@ value. Three outbound families consume a selection:
 - `ServiceBaseUrl::selected` refuses a private plain-text selection for the
   same reason.
 
-A destination that carries a credential selects with
+A standard destination that carries a credential selects with
 `select::select_credential_destination`, which refuses private plain text
 with `platform.destination.credential-requires-protected-transport`.
-`SelectedDestination::admits_credentials` is the one predicate behind every
-credential refusal. A credential-free fetch validates a selection with
+`SelectedDestination::admits_credentials` applies to these selections.
+A credential-free fetch validates a selection with
 `select::validate_selected_fetch`, which resolves once, admits each answer,
 and returns a `SelectedFetch` pinned to the admitted addresses. Over https it
 admits each answer as a fixed https destination does: a private address,
@@ -229,6 +229,11 @@ non-global address. An explicit loopback literal and `localhost`, pinned to
 the loopback addresses, are admitted, as a selected client admits them.
 `SelectedFetch::get` sends one GET with the caller's `Accept` and timeout and
 nothing else, so no credential can be added to it.
+
+`client::PrivateServiceRelay` supports the private review door that Casework
+trusts with the person's bearer. Build requests from its validated base URL.
+It confines new connections to the configured Unix socket or to loopback and
+private addresses. It checks every DNS answer before the client can connect.
 
 Names resolve differently in the two families. A fixed destination queries
 its host as an absolute name, without the hosts file or the search domains.

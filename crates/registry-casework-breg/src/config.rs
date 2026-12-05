@@ -3,10 +3,17 @@
 use registry_breg_client::{BaseRegistryClientConfig, PeerPolicy};
 use registry_casework_core::{ReviewContextContract, ReviewContextError};
 use registry_platform_config::{sha256_uri, Posture, VerifiedPackage};
+use registry_platform_httputil::client::{
+    PrivateServiceRelay, PrivateServiceRelayError, ServiceBaseUrl,
+};
 use registry_platform_yaml::{ApiVersion, EnvelopeRule, FormatSpec, RetiredApiVersion};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
+
+const READ_URL_MEMBER: &str = "/humanSourceReads/readUrl";
+const READ_URL_FIELD: &str = "humanSourceReads.readUrl";
+const SOURCE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const DESCRIPTION_API_VERSION: &str =
     "id.registrystack.org/formats/casework/breg-context-export/v1";
@@ -207,15 +214,53 @@ pub struct HumanSourceReads {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "registry_casework_core::typed::optional_url"
+        deserialize_with = "optional_relay_address"
     )]
-    #[cfg_attr(
-        feature = "schema",
-        schemars(with = "Option<registry_platform_yaml::Url>")
-    )]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "relay_address_schema"))]
     read_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     access_profile: Option<String>,
+}
+
+fn optional_relay_address<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let address = String::deserialize(deserializer)?;
+    if address.starts_with("unix:") {
+        return Ok(Some(address));
+    }
+    registry_platform_yaml::Url::new(address)
+        .map(|url| Some(url.into_string()))
+        .map_err(registry_platform_yaml::Invalid::into_error)
+}
+
+#[cfg(feature = "schema")]
+fn relay_address_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    serde_json::from_value(serde_json::json!({
+        "description": "Private HTTP(S) relay URL or an absolute Unix socket path prefixed with unix:.",
+        "anyOf": [
+            generator.subschema_for::<registry_platform_yaml::Url>(),
+            {"type": "string", "maxLength": 105, "pattern": r"^unix:(?:/(?!\.\.?(?:/|$))[!-\x22\x24-\x2e0-\x3e@-~]+)+$"}
+        ]
+    }))
+    .expect("relay address schema")
+}
+
+fn read_relay(value: &str) -> Result<PrivateServiceRelay, BindingRefusal> {
+    let parsed = (|| {
+        #[cfg(unix)]
+        if let Some(socket) = value.strip_prefix("unix:") {
+            let base_url = ServiceBaseUrl::new(
+                url::Url::parse("http://localhost/source/").expect("review door path"),
+            )?;
+            return PrivateServiceRelay::unix(socket, base_url);
+        }
+        let url =
+            url::Url::parse(value).map_err(|_| PrivateServiceRelayError::InvalidDestination)?;
+        PrivateServiceRelay::network(url)
+    })();
+    parsed.map_err(|error| BindingRefusal::new(READ_URL_MEMBER, error.to_string()))
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -304,15 +349,33 @@ impl BregBinding {
         url: &str,
         posture: Posture,
     ) -> Result<BaseRegistryClientConfig, ReviewContextError> {
-        let peer = match posture {
-            Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
-            Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
-        };
         let base_url = url::Url::parse(url).map_err(|_| ReviewContextError::Invalid)?;
         // Keep the SDK receive budget aligned with BReg's context batch framing.
-        Ok(BaseRegistryClientConfig::new(base_url, peer)
-            .with_attempt_timeout(Duration::from_secs(30))
-            .with_connect_timeout(Duration::from_secs(10)))
+        Ok(
+            BaseRegistryClientConfig::new(base_url, PeerPolicy::from_posture(posture))
+                .with_attempt_timeout(Duration::from_secs(30))
+                .with_connect_timeout(SOURCE_CONNECT_TIMEOUT),
+        )
+    }
+
+    /// Probe the session relay's name at startup. Offline checks use only the
+    /// URL form and the runtime client checks each new connection.
+    pub async fn check_read_url_at_startup(&self, field: &str) -> Result<(), BindingRefusal> {
+        if let Some((read_url, _)) = self.session_read_settings()? {
+            let relay = read_relay(read_url)?;
+            let available = relay
+                .check_startup(SOURCE_CONNECT_TIMEOUT)
+                .await
+                .map_err(|error| BindingRefusal::new(READ_URL_MEMBER, error.to_string()))?;
+            if !available {
+                tracing::warn!(
+                    field,
+                    host = relay.base_url().host_str(),
+                    "private relay name could not be resolved at startup"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Checks the binding as provider construction reads it, without
@@ -381,16 +444,10 @@ impl BregBinding {
         let base_url = registry_platform_httputil::ServiceBaseUrl::new(base_url)
             .map_err(|error| BindingRefusal::new("/baseUrl", error.to_string()))?;
         if let Some((read_url, access_profile)) = session_reads {
-            let read_url = url::Url::parse(read_url).map_err(|_| {
-                BindingRefusal::new("/humanSourceReads/readUrl", "the read URL must be a URL")
-            })?;
-            let read_url =
-                registry_platform_httputil::ServiceBaseUrl::new(read_url).map_err(|error| {
-                    BindingRefusal::new("/humanSourceReads/readUrl", error.to_string())
-                })?;
-            if read_url.as_url().origin() == base_url.as_url().origin() {
+            let relay = read_relay(read_url)?;
+            if !relay.uses_socket() && relay.base_url().origin() == base_url.origin() {
                 return Err(BindingRefusal::new(
-                    "/humanSourceReads/readUrl",
+                    READ_URL_MEMBER,
                     "the read URL must have a different origin (scheme, host or port) from baseUrl",
                 ));
             }
@@ -612,7 +669,20 @@ pub fn build_provider(
         .map_err(|_| ReviewContextError::Invalid)?
     {
         let client = BaseRegistryClient::new(
-            BregBinding::client_config_for_url(read_url, posture)?.with_gateway_answer_detection(),
+            BaseRegistryClientConfig::new_for_private_relay(
+                read_relay(read_url).map_err(|_| ReviewContextError::Invalid)?,
+                PeerPolicy::from_posture(posture),
+                |host| {
+                    tracing::warn!(
+                        field = READ_URL_FIELD,
+                        host,
+                        "private relay connection refused"
+                    )
+                },
+            )
+            .with_attempt_timeout(Duration::from_secs(30))
+            .with_connect_timeout(SOURCE_CONNECT_TIMEOUT)
+            .with_gateway_answer_detection(),
         )
         .map_err(|_| ReviewContextError::Invalid)?;
         provider = provider.with_session_reads(client, access_profile.to_owned());
@@ -866,7 +936,7 @@ mod tests {
     fn human_source_mode_is_explicit_and_validated_at_the_member() {
         let session = json!({
             "mode": "session",
-            "readUrl": "https://gateway.example.test/source/",
+            "readUrl": "http://127.0.0.1:8601/source/",
             "accessProfile": "reviewer"
         });
         let mut binding = offline_binding();
@@ -910,6 +980,62 @@ mod tests {
             .remove("mode");
         let error = serde_json::from_value::<BregBinding>(binding).unwrap_err();
         assert!(error.to_string().contains("mode"));
+    }
+
+    #[test]
+    fn session_read_url_refuses_a_public_origin_without_naming_it() {
+        let mut binding = offline_binding();
+        binding
+            .as_object_mut()
+            .unwrap()
+            .remove("humanSourceAuthentication");
+        binding["humanSourceReads"] = json!({
+            "mode": "session",
+            "readUrl": "https://192.0.2.1/source/",
+            "accessProfile": "reviewer"
+        });
+        for url in [
+            "https://192.0.2.1/source/",
+            "http://192.0.2.1/source/",
+            "http://169.254.169.254/source/",
+            "https://100.100.100.200/source/",
+            "https://[fd00:ec2::254]/source/",
+            "http://[fe80::1]/source/",
+            "http://0.0.0.0/source/",
+        ] {
+            binding["humanSourceReads"]["readUrl"] = json!(url);
+            let refusal =
+                offline_check(binding.clone()).expect_err("a public relay must be refused");
+            assert_eq!(refusal.member, "/humanSourceReads/readUrl");
+            for form in ["loopback", "private", "Unix socket"] {
+                assert!(refusal.reason.contains(form));
+            }
+            assert!(!refusal.reason.contains(url));
+        }
+    }
+
+    #[test]
+    fn session_read_url_accepts_local_and_private_relay_bindings() {
+        let mut binding = offline_binding();
+        binding
+            .as_object_mut()
+            .unwrap()
+            .remove("humanSourceAuthentication");
+        binding["humanSourceReads"] = json!({"mode": "session", "accessProfile": "reviewer"});
+        for url in [
+            "http://127.0.0.1:8601/source/",
+            "http://[::1]:8601/source/",
+            "http://10.0.0.7:8601/source/",
+            "http://100.64.0.7:8601/source/",
+            "https://[fd00::7]:8601/source/",
+            "http://gateway.example.test:8601/source/",
+            #[cfg(unix)]
+            "unix:/run/registry/review.sock",
+        ] {
+            binding["humanSourceReads"]["readUrl"] = json!(url);
+            offline_check(binding.clone())
+                .unwrap_or_else(|error| panic!("{url}: {}", error.reason));
+        }
     }
 
     #[test]
@@ -959,7 +1085,7 @@ mod tests {
             .remove("humanSourceAuthentication");
         binding["humanSourceReads"] = json!({
             "mode": "session",
-            "readUrl": "https://gateway.example.test/source/",
+            "readUrl": "http://127.0.0.1:8601/source/",
             "accessProfile": "invalid profile"
         });
         let refusal =

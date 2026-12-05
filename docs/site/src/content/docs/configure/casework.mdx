@@ -818,6 +818,27 @@ There is no generic Proposal read or source synchronisation in this integration.
 {/* Evidence: crates/registry-casework-breg/tests/context_provider.rs;
     crates/registry-casework-core/src/http.rs registry-source-authorization */}
 
+### Connect a provider to the session review door
+
+Set the provider's `humanSourceReads.mode` to `session` and set its `accessProfile` to the BReg reviewer's profile.
+Point `humanSourceReads.readUrl` to one of these destinations.
+
+- A loopback HTTP(S) URL such as `http://127.0.0.1:8601/source/`.
+- An HTTP(S) URL for a private relay. You can use a private address or a hostname that resolves only to private or loopback addresses.
+- A Unix socket such as `unix:/run/registry/review.sock`. Casework sends requests to `/source/` on that socket.
+
+Restrict the review door to Casework because the relay receives the reviewer's Casework token.
+Use a different scheme, host or port from `baseUrl` when you configure an HTTP(S) relay.
+Private addresses include RFC 1918, shared IPv4 space (`100.64.0.0/10`) and IPv6 unique-local addresses.
+Casework refuses public, link-local and cloud metadata addresses.
+Casework checks all DNS answers at startup and refuses to start if any address is outside the allowed ranges.
+If DNS is unavailable at startup, Casework logs a warning and starts.
+On a new connection, Casework checks DNS again and refuses the read if any address falls outside the allowed ranges.
+
+{/* Evidence: crates/registry-casework-breg/src/config.rs, check_read_url_at_startup, session_read_url_uses_a_distinct_origin;
+    crates/registry-platform-httputil/src/client/private_relay.rs, startup_requires_all_answers_to_be_private_if_dns_is_available,
+    a_public_dns_answer_at_connect_refuses_before_sending_to_any_address, unix_relay_uses_the_socket_and_retains_the_http_prefix. */}
+
 ### Reviewer pages behind the session service
 
 A reviewer page behind [the session service](../session/#send-casework-staff-calls-with-a-source-pair) needs no second token handling.

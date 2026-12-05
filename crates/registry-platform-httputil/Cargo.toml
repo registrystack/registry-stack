@@ -48,6 +48,7 @@ getrandom.workspace = true
 p256.workspace = true
 proptest.workspace = true
 rcgen.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "test-util"] }
 tokio-rustls.workspace = true
 wiremock.workspace = true
