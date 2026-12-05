@@ -353,6 +353,13 @@ async fn coordinator_gets_verified_run_headers_and_a_shorter_deadline() {
     assert!(record.get("serviceRole").is_none());
 }
 
+const RUN_WITHOUT_BUDGET: [(&str, &str); 4] = [
+    ("registry-run-id", "00000000-0000-4000-8000-000000000001"),
+    ("registry-run-step", "review"),
+    ("registry-run-attempt", "2"),
+    ("registry-run-timeout", "200"),
+];
+
 #[tokio::test]
 async fn verified_coordinator_run_refusals_are_audited_and_keep_their_problem() {
     let journal = AuditSink::default();
@@ -360,20 +367,14 @@ async fn verified_coordinator_run_refusals_are_audited_and_keep_their_problem() 
     let token = harness
         .issuer
         .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
-    let run = [
-        ("registry-run-id", "00000000-0000-4000-8000-000000000001"),
-        ("registry-run-step", "review"),
-        ("registry-run-attempt", "2"),
-        ("registry-run-timeout", "200"),
-    ];
     for (headers, status, code) in [
         (
-            &run[..3],
+            &RUN_WITHOUT_BUDGET[..3],
             StatusCode::BAD_REQUEST,
             "session.coordinator-run-headers",
         ),
         (
-            &run[..],
+            &RUN_WITHOUT_BUDGET[..],
             StatusCode::GATEWAY_TIMEOUT,
             "session.coordinator-timeout",
         ),
@@ -409,11 +410,31 @@ async fn verified_coordinator_run_refusals_are_audited_and_keep_their_problem() 
         assert!(!audit.contains("coordinator-client"));
         if status == StatusCode::GATEWAY_TIMEOUT {
             assert_eq!(denied.status, StatusCode::FAILED_DEPENDENCY);
-            assert_eq!(record["runId"], run[0].1);
-            assert_eq!(record["runStep"], run[1].1);
+            assert_eq!(record["runId"], RUN_WITHOUT_BUDGET[0].1);
+            assert_eq!(record["runStep"], RUN_WITHOUT_BUDGET[1].1);
             assert_eq!(record["runAttempt"], 2);
         }
     }
+}
+
+#[tokio::test]
+async fn unverified_coordinator_claims_get_no_run_refusal_or_admission_entry() {
+    let journal = AuditSink::default();
+    let harness = machine(Some(journal.clone())).await;
+    for client in ["coordinator-client", "unknown-coordinator"] {
+        let signed = harness
+            .issuer
+            .machine_jwt("at+jwt", claims(&harness, client, "renew"));
+        let (message, _) = signed.rsplit_once('.').expect("JWT signature");
+        let unverified = format!("{message}.AA");
+        for run in [&RUN_WITHOUT_BUDGET[..3], &RUN_WITHOUT_BUDGET[..]] {
+            let denied = call(&harness, "renew", &unverified, run).await;
+            assert_refused(&denied);
+            assert_eq!(denied.header("registry-call-id"), None);
+            assert_eq!(denied.header("registry-session-status"), None);
+        }
+    }
+    assert!(!journal.text().contains("function-admit"));
 }
 
 #[tokio::test]
