@@ -37,7 +37,7 @@ reviewed function code this way.
 Each function gets the same prepared run as under `rstack dev`: the BReg
 connection at `http://127.0.0.1:8100` for the manifest's product, and no
 credential or secret. The host checks the manifest's shape before it imports
-anything: distinct function names of 1 to 64 lowercase letters, digits, `-` or
+anything: a manifest of at most 1 MiB, distinct function names of 1 to 64 lowercase letters, digits, `-` or
 `_`, starting with a letter, exactly the page and Coordinator-only functions
 the preview selects, a relative `staticOutput` with no empty, `.` or `..`
 segment, the preview's HTML page in it, only directories and regular files,
@@ -46,16 +46,19 @@ module under its own file URL in the bundle, as `rstack dev` does, from the
 bytes it hashed, and refuses any other import of a bundle file, so it never
 reads the bundle again. One host process loads a bundle once. The host reads
 the whole request body before any function runs, and refuses one over 32 KiB
-with 413, as the `rstack dev` gateway refuses a page's upload.
+with 413, as the `rstack dev` gateway refuses a page's upload. It reads a
+function's whole answer to a page too, and answers 502 to one over 4 MiB, as
+that gateway does.
 
 With the [Coordinator overlay](coordinator/compose.yaml), the host also opens a
 Coordinator listener on private loopback port 8301. It admits only
 `Authorization: Bearer` with the function host key, compared in constant time
-as fixed-size SHA-256 digests, removes that header, and runs the function as a Coordinator call: its product
+as fixed-size SHA-256 digests. It hands the function a fresh request without
+the `Authorization`, `Cookie` and `Proxy-Authorization` headers, and runs it as a Coordinator call: its product
 client carries no registry authority, and a registry call answers 403 with
 `preview.coordinator-registry-authority-denied`. A function the preview selects
 for the Coordinator only answers 404 to a page. `FUNCTION_HOST_KEY_FILE` names
-the key file, and the key never enters the environment. Without that variable
+the key file, a regular file, and the key never enters the environment. Without that variable
 the host opens no Coordinator listener, and a bundle with Coordinator-only
 functions refuses to start.
 

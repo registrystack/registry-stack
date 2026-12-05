@@ -15,6 +15,8 @@ const maximumFunctions = 64
 const maximumManifestBytes = 1024 * 1024
 // The rstack dev function host's request body limit.
 const maxRequestBodySize = 32_768
+// The rstack dev gateway's limit on a function's answer to a page.
+const maxPageAnswerSize = 4 * 1024 * 1024
 const bearer = /^Bearer [A-Za-z0-9._-]+$/u
 const hostKeyLine = /^([A-Za-z0-9_-]{32,256})\n?$/u
 // The host's own answers carry the rstack dev function host's bodies, never error text.
@@ -343,8 +345,21 @@ function pageRequest(request, body) {
 }
 
 // The browser gets what the rstack dev gateway returns from a function: its status and body,
-// the headers it keeps, and its own. A function cannot set a cookie or any other header.
-function pageAnswer(response) {
+// the headers it keeps, and its own. A function cannot set a cookie or any other header. An
+// answer past the gateway's limit, or one that fails while it is read, answers 502 as there.
+async function pageAnswer(response) {
+  const chunks = []
+  let length = 0
+  try {
+    for await (const chunk of response.body ?? []) {
+      length += chunk.length
+      if (length > maxPageAnswerSize) throw new RangeError('The function answer exceeds 4 MiB.')
+      chunks.push(chunk)
+    }
+  } catch {
+    // Leaving the loop cancels the function's answer stream.
+    return Response.json({ message: 'Preview service unavailable' }, { status: 502, headers: pageAnswerSecurity })
+  }
   const headers = new Headers(pageAnswerSecurity)
   for (const name of relayedAnswerHeaders) {
     const value = response.headers.get(name)
@@ -352,20 +367,18 @@ function pageAnswer(response) {
   }
   const trace = response.headers.get('traceparent')
   if (trace !== null && traceContext.test(trace)) headers.set('traceparent', trace)
-  return new Response(response.body, { status: response.status, headers })
+  return new Response(Buffer.concat(chunks, length), { status: response.status, headers })
 }
 
-async function invoke(handler, name, request, caller, outcome) {
-  let response
+async function invoke(handler, request, caller) {
   try {
-    response = await handler(request, caller)
+    const response = await handler(request, caller)
     if (!(response instanceof Response)) throw new TypeError('A function answers with a Response.')
+    return response
   } catch {
     // The status alone reports the failure: an error's text may hold a request value.
-    response = hostAnswer(500)
+    return hostAnswer(500)
   }
-  outcome(name, caller, response.status)
-  return response
 }
 
 // This listener is private loopback inside the function host's namespace. Only Session's Envoy
@@ -387,7 +400,9 @@ async function pageCall(request, handlers, pageFunctions, outcome) {
     outcome(name, 'page', 413)
     return Response.json({ message: 'Payload too large' }, { status: 413, headers: pageAnswerSecurity })
   }
-  return pageAnswer(await invoke(handlers.get(name), name, pageRequest(request, body), 'page', outcome))
+  const answered = await pageAnswer(await invoke(handlers.get(name), pageRequest(request, body), 'page'))
+  outcome(name, 'page', answered.status)
+  return answered
 }
 
 // This listener is private loopback too, and admits only the Coordinator's host key. The
@@ -402,7 +417,9 @@ async function coordinatorCall(request, handlers, admits, outcome) {
   if (!admits(request.headers.get('authorization'))) return refuse(401)
   const body = await readBody(request)
   if (body === null) return refuse(413)
-  return invoke(handlers.get(name), name, coordinatorRequest(request, body), 'coordinator', outcome)
+  const answered = await invoke(handlers.get(name), coordinatorRequest(request, body), 'coordinator')
+  outcome(name, 'coordinator', answered.status)
+  return answered
 }
 
 function requestPage(request, assets, page) {
