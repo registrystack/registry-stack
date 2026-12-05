@@ -568,7 +568,6 @@ fn internal_door_findings(
         ));
         return;
     };
-    let internal = ListenerBind(socket);
     if socket.ip().to_canonical().is_loopback() {
         findings.push(Finding::new(
             "platform.session-runtime.internal-door-loopback",
@@ -598,12 +597,16 @@ fn internal_door_findings(
              a network policy.",
         ));
     }
-    let same = |other: ListenerBind| other == internal;
+    let same = |other: ListenerBind| super::door_sockets_overlap(socket, other.socket_addr());
     if (same(config.listener.bind) && !defers("/listener/bind"))
         || (same(config.check_listener) && !defers("/checkListener"))
         || (config.sender_listener.is_some_and(same) && !defers("/senderListener"))
         || (config.pass_check_listener.is_some_and(same) && !defers("/passCheckListener"))
-        || host.and_then(GatewayAddress::socket_addr) == Some(socket)
+        || (config.machine_check_listener.is_some_and(same) && !defers("/machineCheckListener"))
+        || (config.review_check_listener.is_some_and(same) && !defers("/reviewCheckListener"))
+        || host
+            .and_then(GatewayAddress::socket_addr)
+            .is_some_and(|other| super::door_sockets_overlap(socket, other))
     {
         findings.push(not_distinct());
     }
@@ -614,8 +617,7 @@ fn not_distinct() -> Finding {
     Finding::new(
         "platform.session-runtime.internal-door-not-distinct",
         "/gateway/internalDoors/functions",
-        "gateway.internalDoors.functions is the same address as listener.bind, checkListener, \
-         senderListener, passCheckListener or gateway.functionHost.address",
+        "gateway.internalDoors.functions overlaps a Session listener or gateway.functionHost.address",
         "Give the internal door its own address, reachable only by the function host.",
     )
 }
@@ -1398,6 +1400,11 @@ pub(crate) mod tests {
             POINTER.to_owned(),
             registry_platform_yaml::Severity::Warning
         )));
+        found(
+            &wildcard.replace("0.0.0.0:8130", "0.0.0.0:8124"),
+            &code("internal-door-not-distinct"),
+            POINTER,
+        );
         // A loopback door would put the function host beside the pass check.
         for loopback in ["127.0.0.1:8130", "[::1]:8130"] {
             assert_eq!(

@@ -20,6 +20,13 @@ pub(crate) const MAXIMUM_UNIX_PATH_BYTES: usize = 100;
 /// The longest host name, in bytes.
 const MAXIMUM_HOST_NAME_BYTES: usize = 253;
 
+pub(crate) fn door_sockets_overlap(left: SocketAddr, right: SocketAddr) -> bool {
+    let left_ip = left.ip().to_canonical();
+    let right_ip = right.ip().to_canonical();
+    left.port() == right.port()
+        && (left_ip == right_ip || left_ip.is_unspecified() || right_ip.is_unspecified())
+}
+
 /// An address the gateway binds or reaches: `unix:<absolute path>` or
 /// `<host>:<port>`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

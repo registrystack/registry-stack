@@ -248,16 +248,26 @@ fn listener_findings(
             (Some(config.check_listener), "/checkListener"),
             (config.sender_listener, "/senderListener"),
             (config.pass_check_listener, "/passCheckListener"),
+            (config.machine_check_listener, "/machineCheckListener"),
             (check, "/reviewCheckListener"),
         ];
         let occupied = conflicts.iter().any(|(other, pointer)| {
-            bind.is_some() && bind == other.map(|other| other.socket_addr()) && !defers(pointer)
+            !defers(pointer)
+                && bind
+                    .zip(other.map(|other| other.socket_addr()))
+                    .is_some_and(|(bind, other)| super::door_sockets_overlap(bind, other))
         }) || [
             (config.internal_door(), "/gateway/internalDoors/functions"),
             (config.function_host(), "/gateway/functionHost/address"),
         ]
         .iter()
-        .any(|(other, pointer)| *other == Some(door) && !defers(pointer));
+        .any(|(other, pointer)| {
+            !defers(pointer)
+                && (*other == Some(door)
+                    || bind
+                        .zip(other.and_then(GatewayAddress::socket_addr))
+                        .is_some_and(|(bind, other)| super::door_sockets_overlap(bind, other)))
+        });
         if (!private && !loopback) || occupied {
             findings.push(Finding::new(
                 "platform.session-runtime.review-door-private",
@@ -338,6 +348,9 @@ mod tests {
         ] {
             assert_eq!(codes(&at(address, container)), expected, "{address}");
         }
+        assert!(codes(&at("0.0.0.0:8125", true))
+            .iter()
+            .any(|code| code.ends_with("review-door-private")));
     }
 
     #[test]

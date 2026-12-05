@@ -23,7 +23,7 @@ use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyl
 use serde_json::{json, Value};
 
 use super::*;
-use crate::config::{FunctionConfig, GatewayAddress, ModuleProduct};
+use crate::config::{door_sockets_overlap, FunctionConfig, GatewayAddress, ModuleProduct};
 use crate::wire::{
     CALL_PASS_HEADER, CLIENT_HEADER, FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER,
 };
@@ -585,12 +585,9 @@ fn standalone_internal_listener(
             }
         };
         let distinct = |socket: SocketAddr| {
-            !taken.iter().any(|other| {
-                other.port() == socket.port()
-                    && (other.ip().to_canonical() == socket.ip().to_canonical()
-                        || other.ip().is_unspecified()
-                        || socket.ip().is_unspecified())
-            })
+            !taken
+                .iter()
+                .any(|other| door_sockets_overlap(socket, *other))
         };
         match address.socket_addr() {
             Some(socket) if valid(socket) && distinct(socket) => {

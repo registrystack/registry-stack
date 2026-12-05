@@ -1015,6 +1015,7 @@ mod address;
 mod functions;
 mod source_pair;
 mod source_reads;
+pub(crate) use address::door_sockets_overlap;
 pub use address::{AddressForm, GatewayAddress};
 #[cfg(test)]
 pub(crate) use functions::tests as functions_tests;
