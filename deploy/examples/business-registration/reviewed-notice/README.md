@@ -495,7 +495,8 @@ path, the same `REFERENCE_UID` and `REFERENCE_GID`, and this recipe from the sam
 the audit files of an instance you replace. Do not run the setup jobs: the
 restored databases are already provisioned and activated. The restore first
 makes any missing parent directory of the two inputs, owned by `REFERENCE_UID`
-and private, so `sudo tar` does not create it owned by root.
+and `REFERENCE_GID` (1000 unless you set them, as for Compose) and private, so
+`sudo tar` does not create it owned by root.
 
 ```bash
 for dir in "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
