@@ -1014,17 +1014,31 @@ struct Container(String);
 impl Container {
     fn pinned_envoy(config: &std::path::Path, networking: &[&str]) -> Self {
         let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
-        let mount = format!("type=bind,source={},target=/envoy.json,readonly", config.display());
+        let mount = format!(
+            "type=bind,source={},target=/envoy.json,readonly",
+            config.display()
+        );
         let output = Command::new("docker")
             .args(["run", "--detach", "--rm", "--pull=never"])
             .args(networking)
             .args([
-                "--mount", &mount, "--entrypoint", "/usr/local/bin/envoy",
-                image, "--config-path", "/envoy.json", "--log-level", "warn",
+                "--mount",
+                &mount,
+                "--entrypoint",
+                "/usr/local/bin/envoy",
+                image,
+                "--config-path",
+                "/envoy.json",
+                "--log-level",
+                "warn",
             ])
             .output()
             .expect("start pinned Envoy");
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         Self(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
@@ -1053,20 +1067,28 @@ impl Drop for Container {
 #[ignore = "requires Docker and the pinned Envoy image"]
 async fn envoy_marks_an_unreachable_function_check_and_removes_the_carrier_header() {
     let root = tempfile::tempdir().expect("directory");
-    let runtime = functions_standalone_runtime()
-        .replace("functions: 10.0.0.9:8130", "functions: unix:/tmp/envoy-unused-functions.sock");
+    let runtime = functions_standalone_runtime().replace(
+        "functions: 10.0.0.9:8130",
+        "functions: unix:/tmp/envoy-unused-functions.sock",
+    );
     let (config, mut document) = functions_standalone_from(root.path(), &runtime);
     let public = &mut document["static_resources"]["listeners"][0];
     public["address"]["socket_address"]["address"] = json!("0.0.0.0");
     let manager = &mut public["filter_chains"][0]["filters"][0]["typed_config"];
-    for mapper in manager["local_reply_config"]["mappers"].as_array_mut().expect("mappers") {
+    for mapper in manager["local_reply_config"]["mappers"]
+        .as_array_mut()
+        .expect("mappers")
+    {
         if mapper["body_format_override"]["json_format"]["code"] == "session.unavailable" {
             // An unreachable check cannot send the carrier. Inject a canary
             // into the local reply to make removal observable on this path.
-            mapper["headers_to_add"].as_array_mut().expect("response headers").push(json!({
-                "header": {"key": "registry-session-status", "value": "503"},
-                "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"
-            }));
+            mapper["headers_to_add"]
+                .as_array_mut()
+                .expect("response headers")
+                .push(json!({
+                    "header": {"key": "registry-session-status", "value": "503"},
+                    "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"
+                }));
         }
     }
     std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
@@ -1094,13 +1116,191 @@ async fn envoy_marks_an_unreachable_function_check_and_removes_the_carrier_heade
     assert_eq!(problem["status"], 503);
     assert_eq!(problem["code"], "session.unavailable");
 
-    let csrf = http.post(&url)
+    let csrf = http
+        .post(&url)
         .header("host", "app.example")
         .header("origin", "https://elsewhere.example")
-        .send().await.expect("Envoy refuses a cross-site POST");
+        .send()
+        .await
+        .expect("Envoy refuses a cross-site POST");
     assert_eq!(csrf.status(), 403);
     assert!(!csrf.headers().contains_key("registry-call-id"));
     assert!(!csrf.headers().contains_key("registry-session-answer"));
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn pinned_envoy_routes_review_reads_through_real_session() {
+    use axum::{extract::Request, http::StatusCode, Router};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let journal = support::AuditSink::default();
+    let harness = Harness::start_with(Options {
+        source_reads: true,
+        audit_sink: Some(journal.clone()),
+        edit: Box::new(|text| {
+            text.replace(
+                "unix:/run/registry/doors/review.sock",
+                "unix:/tmp/registry-review.sock",
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let staff = harness.sign_in("/staff/", "reviewer").await;
+    let check = support::page(
+        harness
+            .http
+            .get(format!(
+                "{}/check/api/casework/v1/review-tasks",
+                harness.check
+            ))
+            .header("cookie", &staff.cookie)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .expect("Casework check"),
+    )
+    .await;
+    assert_eq!(check.status, StatusCode::OK);
+    let casework = check.header("authorization").expect("Casework bearer");
+    assert_eq!(
+        support::audience_of(casework.strip_prefix("Bearer ").expect("bearer")),
+        CASEWORK_AUDIENCE
+    );
+
+    let registry = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("registry socket");
+    let registry_address = registry.local_addr().expect("registry address");
+    let reached = Arc::new(AtomicUsize::new(0));
+    let requests = reached.clone();
+    tokio::spawn(async move {
+        let source = Router::new().fallback(move |request: Request| {
+            let requests = requests.clone();
+            async move {
+                requests.fetch_add(1, Ordering::Relaxed);
+                let headers = request.headers();
+                let correct_audience = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.strip_prefix("Bearer "))
+                    .is_some_and(|bearer| support::audience_of(bearer) == PERSON_AUDIENCE);
+                if correct_audience
+                    && request
+                        .uri()
+                        .path_and_query()
+                        .is_some_and(|path| path.as_str() == "/v1/registry?accessProfile=reviewer")
+                    && !headers.contains_key("cookie")
+                    && !headers.contains_key("registry-source-authorization")
+                {
+                    StatusCode::OK
+                } else {
+                    StatusCode::BAD_GATEWAY
+                }
+            }
+        });
+        axum::serve(registry, source)
+            .await
+            .expect("stub BReg serves");
+    });
+
+    let reserve = || std::net::TcpListener::bind("127.0.0.1:0").expect("local socket");
+    let [public, relay, documents, casework_upstream, pages] = std::array::from_fn(|_| reserve());
+    let listen = public.local_addr().expect("Envoy ingress").to_string();
+    let relay_port = relay.local_addr().expect("review relay").port();
+    let config = harness.directory.path().join("envoy.json");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime_file(&harness))
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "development",
+                "--standalone-out",
+            ])
+            .arg(&config)
+            .args(["--listen", &listen])
+            .args(["--upstream", &format!("registry={registry_address}")])
+            .args([
+                "--upstream",
+                &format!("documents={}", documents.local_addr().expect("documents")),
+            ])
+            .args([
+                "--upstream",
+                &format!(
+                    "casework={}",
+                    casework_upstream.local_addr().expect("casework")
+                ),
+            ])
+            .args([
+                "--upstream",
+                &format!("pages={}", pages.local_addr().expect("pages")),
+            ]),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).expect("assembly")).expect("JSON");
+    let resources = &mut document["static_resources"];
+    // The Docker fixture makes the generated Unix listener reachable from
+    // the test process while serving that listener's exact generated routes.
+    resources["listeners"]
+        .as_array_mut()
+        .expect("listeners")
+        .push(stub_listener(
+            "test-review-relay",
+            relay_port,
+            json!([{
+                "match": {"prefix": "/"}, "route": {"cluster": "test-review-relay"}
+            }]),
+        ));
+    resources["clusters"].as_array_mut().expect("clusters").push(json!({
+        "name": "test-review-relay", "type": "STATIC", "connect_timeout": "1s",
+        "load_assignment": {
+            "cluster_name": "test-review-relay", "endpoints": [{
+                "lb_endpoints": [{"endpoint": {"address": {"pipe": {"path": "/tmp/registry-review.sock"}}}}]
+            }]
+        }
+    }));
+    std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
+    drop(public);
+    drop(relay);
+    let _container = Container::pinned_envoy(&config, &["--network", "host"]);
+    let review = |profile| {
+        harness
+            .http
+            .get(format!(
+                "http://127.0.0.1:{relay_port}/source/v1/registry?accessProfile={profile}"
+            ))
+            .header("authorization", casework)
+            .header("cookie", "example=review")
+            .send()
+    };
+    let mut denied = None;
+    for _ in 0..100 {
+        if let Ok(answer) = review("unassigned").await {
+            denied = Some(answer);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let denied = denied.expect("the review door answers");
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(denied.headers()["registry-session-answer"], "1");
+    let body: serde_json::Value = denied.json().await.expect("Session problem");
+    assert_eq!(body["code"], "session.refused");
+    assert_eq!(reached.load(Ordering::Relaxed), 0);
+
+    let allowed = review("reviewer").await.expect("allowed review read");
+    assert_eq!(allowed.status(), StatusCode::OK);
+    assert_eq!(reached.load(Ordering::Relaxed), 1);
+    let audit = journal.text();
+    assert_eq!(audit.matches("\"action\":\"source-swap\"").count(), 4);
+    assert!(audit.contains("\"outcome\":\"refused\""));
+    assert!(audit.contains("\"outcome\":\"ok\""));
 }
 
 fn review_standalone_runtime(address: &str) -> String {
