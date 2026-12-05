@@ -1,16 +1,18 @@
 {{- if and .Values.application.enabled .Values.application.serve }}
-{{- $breg := include "registry-stack.oneHostTarget" (dict "root" . "target" "breg" "owner" "application") | fromJson }}
-{{- /* The host binds its page and function listeners and reaches BReg on the
-Pod's loopback, as in the Compose reference host. The relay publishes the two
-listeners on Pod ports and carries the host's BReg calls to the BReg Service. */}}
+{{- if not (and .Values.session.enabled .Values.session.serve) }}
+{{- fail "The application needs the Session gateway's functions door served in this release." }}
+{{- end }}
+{{- $session := printf "%s.%s.svc.cluster.local" (include "registry-stack.sessionName" .) .Release.Namespace }}
+{{- /* The relay publishes the page and function listeners on Pod ports and
+carries the host's product calls to the gateway's functions door. */}}
 {{- $listeners := list
   (include "registry-stack.envoyTcpListener" (dict "name" "pages" "address" "0.0.0.0" "port" 9200 "cluster" "pages") | fromYaml)
   (include "registry-stack.envoyTcpListener" (dict "name" "functions" "address" "0.0.0.0" "port" 9300 "cluster" "functions") | fromYaml)
-  (include "registry-stack.envoyTcpListener" (dict "name" "registry" "address" "127.0.0.1" "port" 8100 "cluster" "registry") | fromYaml) }}
+  (include "registry-stack.envoyTcpListener" (dict "name" "functions_door" "address" "127.0.0.1" "port" 8130 "cluster" "functions_door") | fromYaml) }}
 {{- $clusters := list
   (include "registry-stack.envoyCluster" (dict "name" "pages" "address" "127.0.0.1" "port" 8200) | fromYaml)
   (include "registry-stack.envoyCluster" (dict "name" "functions" "address" "127.0.0.1" "port" 8300) | fromYaml)
-  (include "registry-stack.envoyCluster" (dict "name" "registry" "type" "STRICT_DNS" "address" $breg.host "port" (int $breg.port)) | fromYaml) }}
+  (include "registry-stack.envoyCluster" (dict "name" "functions_door" "type" "STRICT_DNS" "address" $session "port" 8130) | fromYaml) }}
 {{- $relay := dict "static_resources" (dict "listeners" $listeners "clusters" $clusters) }}
 {{- $ids := .Values.application.securityContext }}
 apiVersion: apps/v1

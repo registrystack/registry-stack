@@ -20,4 +20,13 @@ spec:
       port: {{ .Values.session.service.port }}
       targetPort: http
       protocol: TCP
+    {{- if and .Values.application.enabled .Values.application.serve }}
+    {{- if eq (int .Values.session.service.port) 8130 }}
+    {{- fail "session.service.port must differ from the functions door port (8130)." }}
+    {{- end }}
+    - name: functions-door
+      port: 8130
+      targetPort: 8130
+      protocol: TCP
+    {{- end }}
 {{- end }}

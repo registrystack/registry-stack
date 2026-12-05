@@ -14,7 +14,7 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  {{- /* The one-host Session gateway and application host reach BReg through their relays. */}}
+  {{- /* The one-host Session gateway reaches BReg through its relay. */}}
   {{- $oneHost := list }}
   {{- if and .Values.session.enabled .Values.session.serve }}
   {{- range .Values.session.upstreams }}
@@ -22,9 +22,6 @@ spec:
   {{- $oneHost = append $oneHost "session" }}
   {{- end }}
   {{- end }}
-  {{- end }}
-  {{- if and .Values.application.enabled .Values.application.serve }}
-  {{- $oneHost = append $oneHost "application" }}
   {{- end }}
   {{- /* Coordinator reads and writes through BReg's API. */}}
   {{- if and .Values.coordinator.enabled .Values.coordinator.serve }}

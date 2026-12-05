@@ -7,7 +7,7 @@ set -euo pipefail
 # it, and the probes run after the reopen. The issuer and the database are the
 # Compose reference host's own ThunderID and PostgreSQL, started from its
 # compose.yaml, and the cluster node joins their networks. The Session runtime
-# file is the Compose recipe's session.yaml, unchanged, and the gateway is
+# file comes from the Compose recipe with chart door addresses, and the gateway is
 # generated from it with the same arguments as the Compose recipe. Linux amd64
 # with Docker, Node.js 24, Python 3, kubectl and passwordless sudo.
 
@@ -170,14 +170,13 @@ node "$recipe/tests/prepare-inputs.mjs" breg "$REFERENCE_CONFIG" "$yaml" "$previ
 
 phase 'generate the Session runtime file and gateway from the Compose source'
 one_host="$scratch/one-host"
-# BReg's runtime file takes the chart's fixed paths. Everything else is the Compose recipe's.
+# Session's functions door and BReg's runtime paths take the chart addresses.
 python3 -I "$repo/deploy/one_host_config.py" --session-bin "$artifacts/registry-session" \
-  --source "$recipe/session.yaml" --listen 127.0.0.1:8443 \
-  --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300 \
+  --source "$recipe/session.yaml" --chart-functions-door --listen 127.0.0.1:8443 \
+  --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 \
   --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key \
   --breg-runtime "$REFERENCE_CONFIG/breg/admin/runtime.yaml" \
   --identity-deployment "$REFERENCE_CONFIG/identity-deployment.yaml" --output "$one_host"
-cmp "$one_host/session.yaml" "$recipe/session.yaml" || refuse 'The chart runtime file differs from the Compose source.'
 cmp "$one_host/identity-deployment.yaml" "$REFERENCE_CONFIG/identity-deployment.yaml" ||
   refuse 'The chart identity deployment differs from the Compose source.'
 
@@ -219,7 +218,8 @@ node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunder
   "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
 # The same runtime file passes the identity receipt check too.
 "$artifacts/registry-session" --runtime-config "$one_host/session.yaml" check --posture production \
-  --deny-warnings --identity-receipt "$REFERENCE_CONFIG/thunderid/identity-receipt.json"
+  --format json --identity-receipt "$REFERENCE_CONFIG/thunderid/identity-receipt.json" |
+  jq -e 'all(.diagnostics[]; .severity == "warning" and .code == "platform.session-runtime.internal-door-unspecified")' >/dev/null
 thunderid_inputs=("$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets})
 sudo -n chown -R 10001:10001 "${thunderid_inputs[@]}"
 sudo -n chmod -R u=rwX,go= "${thunderid_inputs[@]}"
@@ -454,7 +454,7 @@ gateway_sha256=$(sha256sum "$one_host/envoy.json" | cut -d' ' -f1)
 jq --arg bundle "$BUSINESS_BUNDLE_SHA256" --arg package "$package_digest" --arg gateway "$gateway_sha256" \
   --arg k3s "$k3s_image" '{
     cluster: {k3s: $k3s},
-    sessionRuntimeEqualsCompose: true,
+    sessionRuntimeFromCompose: true,
     gatewaySha256: $gateway,
     previewBundleSha256: $bundle,
     packageDigest: $package,

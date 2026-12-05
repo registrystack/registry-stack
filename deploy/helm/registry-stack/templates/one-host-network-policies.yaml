@@ -1,5 +1,6 @@
 {{- if and .Values.session.enabled .Values.session.serve .Values.session.networkPolicy.enabled }}
 {{- $root := . }}
+{{- $functionsDoor := and .Values.application.enabled .Values.application.serve }}
 {{- /* Egress to each served component the Session upstreams name, at its Pod port. */}}
 {{- $targets := dict }}
 {{- range .Values.session.upstreams }}
@@ -22,15 +23,26 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  {{- if .Values.session.networkPolicy.ingress }}
+  {{- if or .Values.session.networkPolicy.ingress $functionsDoor }}
   ingress:
+    {{- with .Values.session.networkPolicy.ingress }}
     - from:
-      {{- range .Values.session.networkPolicy.ingress }}
+      {{- range . }}
         - {{- toYaml . | nindent 10 }}
       {{- end }}
       ports:
         - protocol: TCP
           port: 8080
+    {{- end }}
+    {{- if $functionsDoor }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "application") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8130
+    {{- end }}
   {{- else }}
   ingress: []
   {{- end }}
@@ -119,8 +131,8 @@ spec:
     - to:
         - podSelector:
             matchLabels:
-              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "breg") | nindent 14 }}
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "session") | nindent 14 }}
       ports:
         - protocol: TCP
-          port: 8080
+          port: 8130
 {{- end }}

@@ -42,6 +42,9 @@ FAKE_SESSION = textwrap.dedent("""\
     if os.environ.get("FAKE_SESSION_REFUSE") in args:
         print("refused by the fake session", file=sys.stderr)
         sys.exit(1)
+    if "check" in args and "json" in args:
+        code = os.environ.get("FAKE_SESSION_WARNING", "platform.session-runtime.internal-door-unspecified")
+        print(json.dumps({"diagnostics": [{"severity": "warning", "code": code}]}))
     if "--standalone-out" in args:
         out = args[args.index("--standalone-out") + 1]
         rest = [a for a in args[2:] if a != out]
@@ -102,6 +105,22 @@ class GeneratorTest(unittest.TestCase):
             self.assertNotEqual(call[1], runtime)
         document = json.loads((out / "envoy.json").read_text())
         self.assertNotIn(str(self.scratch), json.dumps(document))
+
+    def test_functions_door_addresses_are_translated_for_the_chart(self):
+        result = self.generate("--chart-functions-door")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.scratch / "out" / "session.yaml").read_text()
+        self.assertIn("  networkExposure: container-private", written)
+        self.assertCountEqual(written.splitlines(), COMPOSE_SESSION.read_text()
+                              .replace("unix:/run/registry/functions/host.sock", "127.0.0.1:8300")
+                              .replace("unix:/run/registry/doors/functions.sock", "0.0.0.0:8130")
+                              .splitlines() + ["  networkExposure: container-private"])
+
+    def test_the_chart_functions_door_allows_only_its_own_warning(self):
+        result = self.generate("--chart-functions-door",
+                               env={**self.env, "FAKE_SESSION_WARNING": "platform.session-runtime.other"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("platform.session-runtime.other", result.stderr)
 
     def test_overrides_change_only_the_origins(self):
         result = self.generate("--public-origin", "https://apply.example.org",

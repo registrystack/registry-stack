@@ -438,19 +438,19 @@ python3 deploy/one_host_config.py --session-bin /path/to/registry-session \
   --source deploy/examples/business-registration/session.yaml \
   --breg-runtime deploy/examples/business-registration/breg-runtime.yaml \
   --identity-deployment deploy/examples/business-registration/identity-deployment.yaml \
-  --public-origin https://apply.example.org \
+  --chart-functions-door --public-origin https://apply.example.org \
   --issuer-origin https://identity.example.org \
   --listen 127.0.0.1:8443 \
   --upstream registry=127.0.0.1:8100 \
   --upstream pages=127.0.0.1:8200 \
-  --upstream functions=127.0.0.1:8300 \
   --output /path/to/one-host
 ```
 
-The script changes only the public origin and the issuer origin, and only
-when you pass them. It checks the result, generates the gateway and verifies
-it, exactly as the Compose recipe does. Without either flag, `session.yaml`
-is the Compose file byte for byte. Pass `--check` instead of `--output` to
+The script applies the origins you pass. With `--chart-functions-door`, it
+binds the gateway's functions door to port 8130 and sends function requests to
+the application relay at `127.0.0.1:8300`. The chart's network policy limits
+port 8130 to the application Pod. The script checks the runtime file,
+generates the gateway and verifies it. Pass `--check` instead of `--output` to
 prove a directory is still current. Put both files in the one ConfigMap
 `session.runtimeConfig` and `session.gateway.config` name, and match
 `--listen` and each `--upstream` to `session.gateway.listenPort` and

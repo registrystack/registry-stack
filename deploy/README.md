@@ -323,9 +323,9 @@ python3 "$RELEASE/deploy/one_host_config.py" --session-bin /path/to/registry-ses
   --source "$RELEASE/deploy/examples/business-registration/session.yaml" \
   --breg-runtime "$RELEASE/deploy/examples/business-registration/breg-runtime.yaml" \
   --identity-deployment "$RELEASE/deploy/examples/business-registration/identity-deployment.yaml" \
-  --public-origin https://apply.example.org --issuer-origin https://identity.example.org \
+  --chart-functions-door --public-origin https://apply.example.org --issuer-origin https://identity.example.org \
   --listen 127.0.0.1:8443 --upstream registry=127.0.0.1:8100 \
-  --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300 \
+  --upstream pages=127.0.0.1:8200 \
   --output "$PWD/one-host"
 ```
 

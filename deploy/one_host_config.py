@@ -2,8 +2,7 @@
 """Generate the chart's Session runtime file and gateway from the Compose source.
 
 The Compose reference host's session.yaml is the one source. The chart's copy
-differs from it only in the public origin and the issuer origin, and only when
-the operator passes them. The matching registry-session CLI checks the file,
+can take the public and issuer origins and the chart functions-door addresses. The matching registry-session CLI checks the file,
 generates the standalone Envoy gateway and verifies it, exactly as the Compose
 recipe does. --check regenerates and compares byte for byte.
 
@@ -21,6 +20,7 @@ the old one is refused. The BReg copy also binds the chart's fixed paths.
 
 import argparse
 import ipaddress
+import json
 import re
 import subprocess
 import sys
@@ -352,6 +352,23 @@ def run_session(session_bin, runtime, *arguments):
     if result.returncode != 0:
         sys.stderr.write(result.stdout + result.stderr)
         raise ConfigError(f"registry-session {' '.join(arguments[:2])} refused the generated configuration.")
+    return result.stdout
+
+
+def check_session(args, runtime):
+    check = ["check", "--posture", "production"]
+    check += ["--format", "json"] if args.chart_functions_door else ["--deny-warnings"]
+    if args.identity_receipt:
+        check += ["--identity-receipt", args.identity_receipt]
+    report = run_session(args.session_bin, runtime, *check)
+    if args.chart_functions_door:
+        # The port is private to the application under the chart's network policy.
+        diagnostics = json.loads(report)["diagnostics"]
+        expected = "platform.session-runtime.internal-door-unspecified"
+        if any(diagnostic["severity"] != "warning" or diagnostic["code"] != expected
+               for diagnostic in diagnostics):
+            sys.stderr.write(report)
+            raise ConfigError("registry-session reported an unexpected diagnostic for the chart.")
 
 
 def generate(args, stage):
@@ -364,11 +381,19 @@ def generate(args, stage):
     for name, text in companion_files(args, source).items():
         (stage / name).write_text(text, encoding="utf-8")
     runtime = stage / "session.yaml"
-    runtime.write_text(override_origins(source, args.public_origin, args.issuer_origin), encoding="utf-8")
-    check = ["check", "--posture", "production", "--deny-warnings"]
-    if args.identity_receipt:
-        check += ["--identity-receipt", args.identity_receipt]
-    run_session(args.session_bin, runtime, *check)
+    runtime_text = override_origins(source, args.public_origin, args.issuer_origin)
+    if args.chart_functions_door:
+        runtime_text = set_members(runtime_text, {
+            ("gateway", "functionHost", "address"): "127.0.0.1:8300",
+            ("gateway", "internalDoors", "functions"): "0.0.0.0:8130",
+        }, "Session chart doors")
+        runtime_text = runtime_text.replace(
+            "listener:\n  bind: 127.0.0.1:8120\n",
+            "listener:\n  bind: 127.0.0.1:8120\n  networkExposure: container-private\n",
+            1,
+        )
+    runtime.write_text(runtime_text, encoding="utf-8")
+    check_session(args, runtime)
     gateway = stage / "envoy.json"
     standalone = ["gateway", "envoy", "--posture", "production", "--standalone-out", str(gateway),
                   "--listen", args.listen]
@@ -389,6 +414,8 @@ def parse(argv):
     parser.add_argument("--source", required=True, help="the Compose reference host's session.yaml")
     parser.add_argument("--public-origin", help="the chart's public origin, when it differs from the source")
     parser.add_argument("--issuer-origin", help="the issuer origin, when it differs from the source")
+    parser.add_argument("--chart-functions-door", action="store_true",
+                        help="replace the Compose functions sockets with the chart gateway and relay ports")
     parser.add_argument("--listen", required=True, help="gateway loopback listener, 127.0.0.1:<session.gateway.listenPort>")
     parser.add_argument("--upstream", action="append", default=[], help="CLUSTER=127.0.0.1:<listenPort>, one per session.upstreams entry")
     parser.add_argument("--tls-certificate", help="certificate path inside the gateway container, under /run/tls")

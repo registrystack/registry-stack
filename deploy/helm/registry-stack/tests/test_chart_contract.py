@@ -1198,7 +1198,8 @@ class OneHostTest(ChartTest):
         service = named(self.docs, "Service", self.SESSION)
         self.assertEqual(service["spec"]["type"], "ClusterIP")
         self.assertEqual(service["spec"]["ports"],
-                         [{"name": "http", "port": 8080, "targetPort": "http", "protocol": "TCP"}])
+                         [{"name": "http", "port": 8080, "targetPort": "http", "protocol": "TCP"},
+                          {"name": "functions-door", "port": 8130, "targetPort": 8130, "protocol": "TCP"}])
         ingress = named(self.docs, "Ingress", self.SESSION)
         self.assertEqual(ingress["spec"]["tls"], [{"hosts": ["apply.registry.example"], "secretName": "apply-tls"}])
 
@@ -1218,7 +1219,7 @@ class OneHostTest(ChartTest):
         self.assertEqual(relay_routes(relay_config(container(app, "relay"))), {
             ("0.0.0.0", 9200): ("127.0.0.1", 8200),
             ("0.0.0.0", 9300): ("127.0.0.1", 8300),
-            ("127.0.0.1", 8100): (self.BREG + self.SVC, 8080),
+            ("127.0.0.1", 8130): (self.SESSION + self.SVC, 8130),
         })
         probe = host["readinessProbe"]["httpGet"]
         self.assertEqual((probe["path"], probe["port"]), ("/", 9200))
@@ -1239,6 +1240,9 @@ class OneHostTest(ChartTest):
         self.assertEqual(session["ingress"], [{
             "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-system"}}}],
             "ports": [{"protocol": "TCP", "port": 8080}],
+        }, {
+            "from": [{"podSelector": self.selector("application")}],
+            "ports": [{"protocol": "TCP", "port": 8130}],
         }])
         self.assertEqual(session["egress"], [
             dns,
@@ -1254,11 +1258,11 @@ class OneHostTest(ChartTest):
         ])
         self.assertEqual(application["egress"], [
             dns,
-            {"to": [{"podSelector": self.selector("breg")}], "ports": [{"protocol": "TCP", "port": 8080}]},
+            {"to": [{"podSelector": self.selector("session")}], "ports": [{"protocol": "TCP", "port": 8130}]},
         ])
         breg = named(self.docs, "NetworkPolicy", self.BREG)["spec"]
         self.assertEqual(breg["ingress"], [{
-            "from": [{"podSelector": self.selector("session")}, {"podSelector": self.selector("application")}],
+            "from": [{"podSelector": self.selector("session")}],
             "ports": [{"protocol": "TCP", "port": 8080}],
         }])
 
@@ -1282,9 +1286,9 @@ class OneHostTest(ChartTest):
         self.assert_refused(["--set", "application.serve=false"], "session.upstreams", "pages",
                             values=(ONE_HOST,))
 
-    def test_application_needs_breg_served(self):
-        self.assert_refused(["--set", "breg.serve=false", "--set", "session.serve=false"],
-                            "application", "breg", values=(ONE_HOST,))
+    def test_application_needs_session_served(self):
+        self.assert_refused(["--set", "session.serve=false"],
+                            "application", "Session", values=(ONE_HOST,))
 
     def test_schema_refuses_incomplete_one_host_values(self):
         for args, fragment in (
