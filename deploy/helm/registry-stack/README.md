@@ -405,10 +405,11 @@ everyone out. Their data is kept, and they sign in again.
 ### Generate the runtime file and gateway from the Compose source
 
 The Compose reference host's `session.yaml` is the one source. Generate the
-chart's copy and its gateway with the `registry-session` executable built from
-the same commit as this chart, or from the first release that includes it (not
-v0.52.0, which refuses these `v1` files), together with the chart's copies of the Compose BReg
-runtime file and identity deployment:
+chart's copy and its gateway with the `registry-session` executable from the
+commit or release that carries the chart's Session and gateway templates,
+together with the chart's copies of the Compose BReg runtime file and identity
+deployment. Use the `bregctl` and `rstack` of that same commit or release with
+them: v0.52.0's refuse these `v1` BReg and identity files.
 
 ```bash
 python3 deploy/one_host_config.py --session-bin /path/to/registry-session \
