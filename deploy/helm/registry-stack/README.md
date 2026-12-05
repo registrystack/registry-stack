@@ -615,9 +615,12 @@ When a mapping changes, the chart gives the relay a new endpoint and mounts
 the matching connection file for the application. The new endpoint selects only
 Pods for that mapping revision.
 
-For a DNS destination, the relay resolves one configured name and the policy
-allows the configured port outside reserved ranges. Use a network plugin
-that enforces these policies and DNS you trust for your destinations.
+The chart rejects forbidden IPv6 literals at render time. For a DNS
+destination, the relay resolves one configured name and the chart renders
+egress rules for the configured port with exclusions for reserved ranges.
+Enforcement depends on the cluster's network plugin. A live cluster test
+of the exclusions with an IPv6 DNS answer is planned. Use DNS you trust for
+your destinations.
 
 Use the relay endpoint from `ctx.connections` and configure the driver's
 expected certificate name for the upstream server. Keep normal CA and
