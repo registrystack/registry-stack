@@ -26,7 +26,8 @@ use crate::{
     sender::shapes::{Shape, SHAPES},
     wire::{
         ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_HEADERS, CALL_HEADER_PREFIX,
-        CALL_ID_HEADER, CHECK_REQUEST_HEADERS, SOURCE_AUTHORIZATION_HEADER, SOURCE_PROFILE_HEADER,
+        CALL_ID_HEADER, CHECK_REQUEST_HEADERS, PASS_CHECK_REQUEST_HEADERS,
+        SOURCE_AUTHORIZATION_HEADER, TRACEPARENT_HEADER,
     },
 };
 
@@ -1481,8 +1482,10 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
          \x20       allowed_upstream_headers:\n\
          \x20         patterns:\n\
          \x20           - exact: {authorization}\n\
+         \x20           - exact: {traceparent}\n\
          \x20       allowed_client_headers:\n\
          \x20         patterns:\n",
+        traceparent = quoted(TRACEPARENT_HEADER),
         pass = quoted(PASS_FILTER),
         uri = quoted(&format!("http://{PASS_CLUSTER}")),
         cluster = quoted(PASS_CLUSTER),
@@ -1493,9 +1496,10 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
     for name in ["content-type", "cache-control", ANSWER_MARKER_HEADER] {
         filters.push_str(&format!("            - exact: {}\n", quoted(name)));
     }
-    // The door reads the pass, and refuses a cookie or a source selector.
+    // The door reads the pass and what the binding sends, and refuses a
+    // cookie or a source selector.
     filters.push_str("    allowed_headers:\n      patterns:\n");
-    for name in [AUTHORIZATION_HEADER, COOKIE_HEADER, SOURCE_PROFILE_HEADER] {
+    for name in PASS_CHECK_REQUEST_HEADERS {
         filters.push_str(&format!("        - exact: {}\n", quoted(name)));
     }
     filters.push_str(
@@ -3104,12 +3108,17 @@ end
         assert_eq!(pass["http_service"]["path_prefix"], json!("/pass"));
         assert_eq!(
             pass["http_service"]["authorization_response"]["allowed_upstream_headers"]["patterns"],
-            json!([{"exact": "authorization"}])
+            json!([{"exact": "authorization"}, {"exact": "traceparent"}])
         );
+        // What the binding sends, and the two the door reads only to refuse.
         assert_eq!(
             pass["allowed_headers"]["patterns"],
             json!([
                 {"exact": "authorization"},
+                {"exact": "registry-function-authority"},
+                {"exact": "registry-declaration-digest"},
+                {"exact": "registry-bundle-digest"},
+                {"exact": "registry-function-status"},
                 {"exact": "cookie"},
                 {"exact": "registry-source-profile"},
             ])

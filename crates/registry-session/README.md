@@ -365,7 +365,10 @@ its deadline is 403 `session.call-ended`, one whose session ended is 401
 `session.restarted`. Otherwise it reads the person's token
 for that module, renews it when due as the check does, records the swap in
 the audit journal, and answers with the token, which the gateway puts in
-place of the pass. A swap the journal cannot record is
+place of the pass, and a `traceparent` with the call id as its trace id, in
+place of any the host sent. The gateway removes what the binding sent for
+the door (`registry-function-authority`, `registry-declaration-digest`,
+`registry-bundle-digest`) before the call goes on. A swap the journal cannot record is
 `session.unavailable`. `DELETE /registry-call-pass` with the pass as bearer
 gives the pass back early. It answers 204 for any bearer of the pass's
 shape, live, ended or unknown, since release is best effort and the

@@ -150,6 +150,7 @@ filter_chains:
                     allowed_upstream_headers:
                       patterns:
                         - exact: "authorization"
+                        - exact: "traceparent"
                     allowed_client_headers:
                       patterns:
                         - exact: "content-type"
@@ -158,6 +159,10 @@ filter_chains:
                 allowed_headers:
                   patterns:
                     - exact: "authorization"
+                    - exact: "registry-function-authority"
+                    - exact: "registry-declaration-digest"
+                    - exact: "registry-bundle-digest"
+                    - exact: "registry-function-status"
                     - exact: "cookie"
                     - exact: "registry-source-profile"
             - name: "envoy.filters.http.router"

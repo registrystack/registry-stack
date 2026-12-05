@@ -29,16 +29,25 @@ use crate::grants::Grants;
 use crate::journal::{Action, CallFacts};
 use crate::pass::{Lookup, PassGrant, PassHolder};
 use crate::wire::SOURCE_PROFILE_HEADER;
-use crate::wire::{ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE};
+use crate::wire::{ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, TRACEPARENT_HEADER};
 
 /// The path prefix the internal listener adds to the original path.
 pub const PASS_CHECK_PREFIX: &str = "/pass";
 
+/// The headers the gateway removes from a swapped call before it goes on.
+const SWAP_REMOVES: &str = "cookie,registry-source-authorization,registry-function-authority,\
+                            registry-declaration-digest,registry-bundle-digest";
+
 /// What the door decided for one request.
 #[derive(Debug)]
 enum Answer {
-    /// Swap, refuse, or report the session: the check's own decisions.
+    /// Refuse, or report the session: the check's own decisions.
     Decided(Decision),
+    /// The person's token for the module, with the call's trace context.
+    Swapped {
+        allowed: Decision,
+        traceparent: String,
+    },
     /// 204: the pass was given back.
     Released,
 }
@@ -47,6 +56,24 @@ impl Answer {
     fn into_response(self) -> Response {
         match self {
             Self::Decided(decision) => decision.into_response(),
+            Self::Swapped {
+                allowed,
+                traceparent,
+            } => {
+                let mut response = allowed.into_response();
+                let headers = response.headers_mut();
+                // What the binding sent is for the door alone.
+                headers.insert(
+                    axum::http::HeaderName::from_static("x-envoy-auth-headers-to-remove"),
+                    axum::http::HeaderValue::from_static(SWAP_REMOVES),
+                );
+                headers.insert(
+                    axum::http::HeaderName::from_static(TRACEPARENT_HEADER),
+                    axum::http::HeaderValue::from_str(&traceparent)
+                        .expect("a traceparent is hex and dashes"),
+                );
+                response
+            }
             Self::Released => {
                 let mut response = Response::new(Body::empty());
                 *response.status_mut() = StatusCode::NO_CONTENT;
@@ -67,6 +94,7 @@ impl Answer {
     fn outcome(&self) -> &'static str {
         match self {
             Self::Decided(decision) => decision.outcome(),
+            Self::Swapped { allowed, .. } => allowed.outcome(),
             Self::Released => "released",
         }
     }
@@ -160,7 +188,20 @@ impl<G: Grants> Checker<G> {
             Lookup::Live(_) | Lookup::SessionEnded => return Answer::Decided(Decision::Expired),
             _ => return Answer::Decided(Decision::CallEnded),
         }
-        Answer::Decided(self.record_swap(&grant, module.id.as_str(), decision).await)
+        let allowed = self.record_swap(&grant, module.id.as_str(), decision).await;
+        if !matches!(allowed, Decision::Allow { .. }) {
+            return Answer::Decided(allowed);
+        }
+        match super::random_hex(8) {
+            Ok(span) => Answer::Swapped {
+                allowed,
+                traceparent: format!("00-{}-{span}-01", grant.call_id),
+            },
+            Err(error) => {
+                tracing::error!(%error, "the operating system random source failed");
+                Answer::Decided(Decision::Unavailable)
+            }
+        }
     }
 
     /// Record the swap, then let `allowed` out; a swap the journal cannot
@@ -280,8 +321,23 @@ mod tests {
         assert_eq!(reply.authorization(), Some(harness.bearer(&cookie, PERSON)));
         assert_eq!(
             reply.header("x-envoy-auth-headers-to-remove"),
-            Some("cookie,registry-source-authorization")
+            Some(
+                "cookie,registry-source-authorization,registry-function-authority,\
+                 registry-declaration-digest,registry-bundle-digest"
+            )
         );
+        // The swap carries the call's own trace id, in place of any the host
+        // sent.
+        let grant_id = &lines.text();
+        let trace = reply.header("traceparent").expect("traceparent");
+        let parts: Vec<&str> = trace.split('-').collect();
+        assert_eq!(parts.len(), 4, "{trace}");
+        assert_eq!((parts[0], parts[3]), ("00", "01"));
+        assert!(
+            grant_id.contains(&format!("\"callId\":\"{}\"", parts[1])),
+            "{trace}"
+        );
+        assert_eq!(parts[2].len(), 16);
         let audit = lines.text();
         assert!(audit.contains("\"action\":\"function-swap\""), "{audit}");
         assert!(audit.contains("\"module\":\"breg\""), "{audit}");

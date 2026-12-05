@@ -56,6 +56,34 @@ pub const CALL_CALLER_HEADER: &str = "registry-call-caller";
 /// swap, with the call id as its trace id. It replaces any the caller sent.
 pub const TRACEPARENT_HEADER: &str = "traceparent";
 
+/// Which of the function's declared authorities a swap acts under:
+/// `caller` or `service`. Sent by the function's binding to the pass door.
+pub const FUNCTION_AUTHORITY_HEADER: &str = "registry-function-authority";
+
+/// The digest of the service declaration the function's bundle was built
+/// from, 64 hex. Sent by the binding on each swap.
+pub const DECLARATION_DIGEST_HEADER: &str = "registry-declaration-digest";
+
+/// The digest the function's host computed over its bundle, 64 hex. Sent by
+/// the binding on each swap and on release, for the record only.
+pub const BUNDLE_DIGEST_HEADER: &str = "registry-bundle-digest";
+
+/// The status the function answered, sent by the binding on release.
+pub const FUNCTION_STATUS_HEADER: &str = "registry-function-status";
+
+/// The request headers the internal listener forwards to the pass door: the
+/// pass, what the binding sends, and the cookie and source selector, which
+/// the door reads only to refuse them.
+pub const PASS_CHECK_REQUEST_HEADERS: [&str; 7] = [
+    "authorization",
+    FUNCTION_AUTHORITY_HEADER,
+    DECLARATION_DIGEST_HEADER,
+    BUNDLE_DIGEST_HEADER,
+    FUNCTION_STATUS_HEADER,
+    "cookie",
+    SOURCE_PROFILE_HEADER,
+];
+
 /// The headers the check sets on a function call, in the order the gateway
 /// allows them upstream.
 pub const CALL_HEADERS: [&str; 5] = [

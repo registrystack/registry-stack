@@ -817,7 +817,9 @@ fn caller_header(
 }
 
 /// `bytes` random bytes from the operating system, as lower-case hex.
-fn random_hex(bytes: usize) -> Result<String, registry_platform_crypto::RandomTokenError> {
+pub(crate) fn random_hex(
+    bytes: usize,
+) -> Result<String, registry_platform_crypto::RandomTokenError> {
     let drawn = URL_SAFE_NO_PAD
         .decode(random_token()?)
         .expect("a random token is base64url");
