@@ -122,7 +122,17 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
             3
         } else {
             match answer.status {
-                200..=399 => 0,
+                200..=299 => 0,
+                300..=399 => {
+                    writeln!(stderr, "HTTP {}", answer.status)
+                        .map_err(|_| CallError::Operational("cannot write the function status"))?;
+                    if let Some(location) = &answer.location {
+                        writeln!(stderr, "Location: {location}").map_err(|_| {
+                            CallError::Operational("cannot write the function location")
+                        })?;
+                    }
+                    0
+                }
                 400..=499 => 1,
                 _ => 3,
             }

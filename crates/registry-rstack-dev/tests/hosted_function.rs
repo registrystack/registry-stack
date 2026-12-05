@@ -117,17 +117,34 @@ fn reply(mut socket: std::net::TcpStream, status: &str, extra_headers: &str, bod
 
 #[test]
 fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer() {
-    for (status, expected, reflected, generated_key, unknown) in [
-        ("200 OK", 0, false, false, false),
-        ("200 OK", 0, false, true, false),
-        ("403 Forbidden", 1, false, false, false),
-        ("403 Forbidden", 3, false, false, true),
-        ("403 Forbidden", 3, false, true, true),
-        ("403 Forbidden", 3, true, false, true),
-        ("307 Temporary Redirect", 0, false, false, false),
-        ("503 Service Unavailable", 3, false, false, false),
-        ("200 OK", 3, true, false, false),
+    const UNKNOWN: &str = "Registry-Function-Outcome: unknown\r\n";
+    const REFLECTED_LOCATION: &str = "Location: /synthetic-function-token-canary\r\n";
+    for (status, expected, reflected, generated_key, extra_headers) in [
+        ("200 OK", 0, false, false, ""),
+        ("200 OK", 0, false, true, ""),
+        ("403 Forbidden", 1, false, false, ""),
+        ("403 Forbidden", 3, false, false, UNKNOWN),
+        ("403 Forbidden", 3, false, true, UNKNOWN),
+        ("403 Forbidden", 3, true, false, UNKNOWN),
+        (
+            "307 Temporary Redirect",
+            0,
+            false,
+            false,
+            "Location: /other\r\n",
+        ),
+        (
+            "308 Permanent Redirect",
+            0,
+            false,
+            false,
+            REFLECTED_LOCATION,
+        ),
+        ("300 Multiple Choices", 0, false, false, ""),
+        ("503 Service Unavailable", 3, false, false, ""),
+        ("200 OK", 3, true, false, ""),
     ] {
+        let unknown = extra_headers == UNKNOWN;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let scratch = tempfile::tempdir().unwrap();
@@ -191,13 +208,7 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
             reply(
                 socket,
                 status,
-                if unknown {
-                    "Registry-Function-Outcome: unknown\r\n"
-                } else if status.starts_with("307") {
-                    "Location: /other\r\n"
-                } else {
-                    ""
-                },
+                extra_headers,
                 if reflected {
                     BEARER
                 } else {
@@ -250,7 +261,7 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
             .filter_map(|line| line.strip_prefix("Idempotency-Key: "))
             .collect();
         if generated_key || unknown {
-            assert_eq!(keys, [sent_key], "{stderr}");
+            assert_eq!(keys, [sent_key.as_str()], "{stderr}");
         } else {
             assert!(keys.is_empty(), "{stderr}");
         }
@@ -261,8 +272,15 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
                 stderr.contains("Retry the same command with --key"),
                 "{stderr}"
             );
-        } else if !generated_key && !reflected {
-            assert!(stderr.is_empty(), "{stderr}");
+        } else {
+            match status {
+                "307 Temporary Redirect" => assert_eq!(stderr, "HTTP 307\nLocation: /other\n"),
+                "308 Permanent Redirect" => assert_eq!(stderr, "HTTP 308\n"),
+                "300 Multiple Choices" => assert_eq!(stderr, "HTTP 300\n"),
+                _ if generated_key => assert_eq!(stderr, format!("Idempotency-Key: {sent_key}\n")),
+                _ if !reflected => assert!(stderr.is_empty(), "{stderr}"),
+                _ => {}
+            }
         }
     }
 }

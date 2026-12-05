@@ -27,6 +27,7 @@ pub struct Call<'a> {
 
 pub struct Answer {
     pub status: u16,
+    pub location: Option<String>,
     pub outcome_unknown: bool,
     pub body: Result<Vec<u8>, CallError>,
 }
@@ -38,7 +39,23 @@ impl Answer {
             .get_all("registry-function-outcome")
             .iter()
             .any(|value| value == "unknown");
-        let status = response.status().as_u16();
+        let status = response.status();
+        let contains_credential = |value: &[u8]| {
+            !credential.is_empty()
+                && value
+                    .windows(credential.len())
+                    .any(|part| part == credential)
+        };
+        let location = if status.is_redirection() {
+            response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .filter(|value| !contains_credential(value.as_bytes()))
+                .map(str::to_owned)
+        } else {
+            None
+        };
         // Keep the outcome even if the body cannot be read or safely printed.
         let body = registry_platform_httputil::read_bounded(response, MAXIMUM_ANSWER_BYTES)
             .await
@@ -46,11 +63,7 @@ impl Answer {
                 Operational("the function answer could not be read within the 4 MiB response bound")
             })
             .and_then(|body| {
-                if !credential.is_empty()
-                    && body
-                        .windows(credential.len())
-                        .any(|part| part == credential)
-                {
+                if contains_credential(&body) {
                     return Err(Operational(
                         "the function answer contained the caller credential",
                     ));
@@ -58,7 +71,8 @@ impl Answer {
                 Ok(body)
             });
         Self {
-            status,
+            status: status.as_u16(),
+            location,
             outcome_unknown,
             body,
         }
