@@ -80,6 +80,23 @@ HOST_KEY = ("/reference/config/coordinator/function-host", "/run/function-host",
 HOST_CODE = ("/reference/host", "/app", True)
 DESK = (str(RECIPE / "reviewed-notice" / "desk.mjs"), "/run/reference/desk.mjs", True)
 
+# Each function relay's listeners on its relay sockets, as [where it listens,
+# where it forwards]. Session's Envoy reaches the host's page and function
+# ports, Coordinator its function port, and Casework's admin pages the host's
+# pages or the reviewed desk. No listener binds a socket the products' side
+# serves, such as function-registry.sock or registry.sock.
+BASE_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
+                ["pipe:/run/relay/functions.sock", "127.0.0.1:8300"],
+                ["pipe:/run/relay/coordinator-functions.sock", "127.0.0.1:8301"]]
+CASEWORK_INBOUND = [*BASE_INBOUND, ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8200"]]
+DESK_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
+                ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8501"]]
+INBOUND = {"breg": BASE_INBOUND, "casework": CASEWORK_INBOUND, "coordinator": BASE_INBOUND,
+           "breg candidate": BASE_INBOUND, "casework candidate": CASEWORK_INBOUND,
+           "coordinator candidate": BASE_INBOUND, "reviewed-notice": DESK_INBOUND,
+           "reviewed-notice candidate": DESK_INBOUND, "reviewed-source": DESK_INBOUND,
+           "reviewed-source candidate": DESK_INBOUND}
+
 # The yaml package the recipe's Node scripts read. The reference-host CI job
 # installs it with the TypeScript client.
 YAML_MODULE = Path(os.environ.get("REFERENCE_YAML_MODULE")
@@ -206,21 +223,20 @@ def mounts(service):
             for mount in service.get("volumes", [])}
 
 
-def relay_routes(jobs):
-    """Run function-host-routes.mjs on each job, as {name: [static_resources, socket]}.
+def run_helper(jobs):
+    """Run function-host-routes.mjs on each job, as {name: [export, *arguments]}.
 
-    A job with a socket gets socketRoutes for that path, one without gets
-    relayRoutes. Each result is {"routes": ...} or {"error": message}.
+    Each result is {"routes": ...} or {"error": message}.
     """
     program = """
 import { pathToFileURL } from 'node:url'
-const { relayRoutes, socketRoutes } = await import(pathToFileURL(process.argv[1]))
+const helper = await import(pathToFileURL(process.argv[1]))
 let input = ''
 for await (const chunk of process.stdin) input += chunk
 const results = {}
-for (const [name, [config, socket]] of Object.entries(JSON.parse(input))) {
+for (const [name, [exported, ...args]] of Object.entries(JSON.parse(input))) {
   try {
-    results[name] = { routes: socket ? socketRoutes(config, socket) : relayRoutes(config) }
+    results[name] = { routes: helper[exported](...args) }
   } catch (error) {
     results[name] = { error: error.message }
   }
@@ -233,6 +249,16 @@ console.log(JSON.stringify(results))
     if result.returncode:
         raise AssertionError(result.stderr)
     return json.loads(result.stdout)
+
+
+def relay_routes(jobs):
+    """Run function-host-routes.mjs on each job, as {name: [static_resources, socket]}.
+
+    A job with a socket gets socketRoutes for that path, one without gets
+    relayRoutes. Each result is {"routes": ...} or {"error": message}.
+    """
+    return run_helper({name: ["socketRoutes", config, socket] if socket else ["relayRoutes", config]
+                       for name, (config, socket) in jobs.items()})
 
 
 class FunctionHostNetwork(unittest.TestCase):
@@ -556,6 +582,56 @@ class FunctionRelayConfig(unittest.TestCase):
         for name, config in self.relays.items():
             with self.subTest(composition=name):
                 self.assert_relay_keys(config)
+
+    def assert_function_relay(self, config, inbound):
+        """The host's namespace reaches only BReg, and each relay socket only its own port.
+
+        functionHostRoutes reads every address the host's namespace can reach.
+        relaySocketRoutes reads every other address, each a socket file in the
+        relay directory, and each must forward exactly as pinned.
+        """
+        resources = config["static_resources"]
+        results = run_helper({"host": ["functionHostRoutes", resources],
+                              "sockets": ["relaySocketRoutes", resources]})
+        self.assertEqual(results["host"], {"routes": ALLOWED_ROUTES})
+        self.assertIn("routes", results["sockets"], results["sockets"])
+        self.assertEqual(sorted(results["sockets"]["routes"]), sorted(inbound))
+
+    def test_each_function_relay_reaches_only_breg_and_its_own_ports(self):
+        self.assertEqual(set(INBOUND), set(COMPOSITIONS))
+        for name, config in self.relays.items():
+            with self.subTest(composition=name):
+                self.assert_function_relay(config, INBOUND[name])
+
+    def test_the_function_relay_check_refuses_another_socket(self):
+        def bind(socket, cluster_name):
+            def edit(resources):
+                resources["listeners"].append({"name": "also_inbound", "address": pipe(socket),
+                                               "filter_chains": [{"filters": [tcp("also", cluster_name)]}]})
+            return edit
+
+        def retarget(socket, port):
+            def edit(resources):
+                listener = next(item for item in resources["listeners"]
+                                if item["address"].get("pipe", {}).get("path") == socket)
+                name = listener["filter_chains"][0]["filters"][0]["typed_config"]["cluster"]
+                target = next(item for item in resources["clusters"] if item["name"] == name)
+                target["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"] = loopback(port)
+            return edit
+
+        for label, name, edit in (
+            ("a listener binds the function host's products socket", "breg",
+             bind(FUNCTION_REGISTRY, "pages")),
+            ("a listener binds BReg's products socket", "casework", bind("/run/relay/registry.sock", "functions")),
+            ("a listener binds another relay socket", "reviewed-notice", bind("/run/relay/other.sock", "pages")),
+            ("the admin pages reach the host's pages in place of the desk", "reviewed-source",
+             retarget("/run/relay/admin-pages.sock", 8200)),
+            ("the page socket reaches the function port", "coordinator", retarget("/run/relay/pages.sock", 8300)),
+        ):
+            config = copy.deepcopy(self.relays[name])
+            edit(config["static_resources"])
+            with self.subTest(label), self.assertRaises(AssertionError):
+                self.assert_function_relay(config, INBOUND[name])
 
     def assert_products_routes(self, upstreams, backend, machine_clients):
         """The products' side of each relay socket reaches exactly its one product.

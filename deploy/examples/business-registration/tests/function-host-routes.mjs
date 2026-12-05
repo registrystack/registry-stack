@@ -124,12 +124,20 @@ function assertTcpOnly({ listeners }) {
   }
 }
 
+const inRelayDirectory = listen => listen.startsWith('pipe:') && relaySocket.test(listen.slice('pipe:'.length))
+
 // Each route through every address of a function relay the host's namespace can reach: every
 // address but a socket file in the relay directory.
 export const functionHostRoutes = resources => {
   assertTcpOnly(resources)
-  return pairs(routesFrom(resources,
-    listen => !(listen.startsWith('pipe:') && relaySocket.test(listen.slice('pipe:'.length)))))
+  return pairs(routesFrom(resources, listen => !inRelayDirectory(listen)))
+}
+
+// Each route through every other address of a function relay: its socket files in the relay
+// directory, which the products' side reaches.
+export const relaySocketRoutes = resources => {
+  assertTcpOnly(resources)
+  return pairs(routesFrom(resources, inRelayDirectory))
 }
 
 // Each route through every listener bound on the socket at `path`.
