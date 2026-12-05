@@ -384,14 +384,10 @@ def generate(args, stage):
     runtime_text = override_origins(source, args.public_origin, args.issuer_origin)
     if args.chart_functions_door:
         runtime_text = set_members(runtime_text, {
+            ("listener", "networkExposure"): "container-private",
             ("gateway", "functionHost", "address"): "127.0.0.1:8300",
             ("gateway", "internalDoors", "functions"): "0.0.0.0:8130",
         }, "Session chart doors")
-        runtime_text = runtime_text.replace(
-            "listener:\n  bind: 127.0.0.1:8120\n",
-            "listener:\n  bind: 127.0.0.1:8120\n  networkExposure: container-private\n",
-            1,
-        )
     runtime.write_text(runtime_text, encoding="utf-8")
     check_session(args, runtime)
     gateway = stage / "envoy.json"

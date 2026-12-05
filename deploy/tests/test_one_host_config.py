@@ -111,10 +111,10 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         written = (self.scratch / "out" / "session.yaml").read_text()
         self.assertIn("  networkExposure: container-private", written)
-        self.assertCountEqual(written.splitlines(), COMPOSE_SESSION.read_text()
-                              .replace("unix:/run/registry/functions/host.sock", "127.0.0.1:8300")
-                              .replace("unix:/run/registry/doors/functions.sock", "0.0.0.0:8130")
-                              .splitlines() + ["  networkExposure: container-private"])
+        self.assertEqual(written, COMPOSE_SESSION.read_text()
+                         .replace("networkExposure: private-address", "networkExposure: container-private")
+                         .replace("unix:/run/registry/functions/host.sock", "127.0.0.1:8300")
+                         .replace("unix:/run/registry/doors/functions.sock", "0.0.0.0:8130"))
 
     def test_the_chart_functions_door_allows_only_its_own_warning(self):
         result = self.generate("--chart-functions-door",

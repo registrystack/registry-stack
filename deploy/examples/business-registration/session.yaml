@@ -2,6 +2,7 @@ apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
 kind: PlatformSessionRuntimeConfig
 listener:
   bind: 127.0.0.1:8120
+  networkExposure: private-address
   tlsTermination: operator-controlled-upstream
 checkListener: 127.0.0.1:8121
 passCheckListener: 127.0.0.1:8124

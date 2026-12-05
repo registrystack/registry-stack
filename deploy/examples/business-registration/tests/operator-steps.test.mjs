@@ -85,7 +85,7 @@ test('the restore check reads and writes the private inputs as root on Linux, as
   const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
   assert.match(script, /if \[\[ "\$\(uname -s\)" == Linux \]\]; then sudo -n tar "\$@"; else tar "\$@"; fi/)
   const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
-  const backup = 'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .'
+  const backup = 'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .'
   assert.ok(readme.includes('\nsudo ' + backup + '\n'), 'The README stores a linked input as its contents.')
   assert.ok(script.includes('\nas_root_' + backup + '\n'), 'The restore check archives the inputs as the README does.')
   assert.match(script, /\nas_root_tar -C "\$REFERENCE_CONFIG" --numeric-owner -xpzf "\$backup\/reference-config\.tgz"\n/)
@@ -249,7 +249,7 @@ test('reviewed-notice backs up and restores with its own commands, and the resto
     'The overlay has no bundle and no application image to build.')
   const { backup, restore } = outsideInputCommands(section)
   for (const command of [backup, restore,
-    'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .',
+    'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .',
     'tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"']) {
     assert.ok(section.includes('\nsudo ' + command + '\n'), 'The section runs ' + command)
     assert.ok(script.includes('\nas_root_' + command + '\n'), 'The restore check runs ' + command)

@@ -464,8 +464,9 @@ const ready = await Promise.all(endpoints.map(([url, method, expected]) => new P
 if (!ready.every(Boolean)) process.exitCode = 1
 JS
   timeout --kill-after=1s 10s "${run[@]}" --no-deps issuer-ready node --input-type=module - "$profile" <<'JS'
-const ports = process.argv[2] === 'casework' ? [8100, 8500] : [8100]
-const responses = await Promise.all(ports.map(port => fetch(`http://127.0.0.1:${port}/ready`, {
+const urls = ['http://127.0.0.1:8100/ready']
+if (process.argv[2] === 'casework') urls.push('http://127.0.0.1:8500/ready')
+const responses = await Promise.all(urls.map(url => fetch(url, {
   redirect: 'manual', signal: AbortSignal.timeout(1500),
 })))
 if (responses.some(response => response.status !== 200)) process.exitCode = 1

@@ -638,7 +638,8 @@ class CandidateHostSmokeTest(TestCase):
         self.assertIn("SECONDS < deadline", driver)
         self.assertIn("--max-time 2", driver)
         self.assertIn("timeout --kill-after=1s 4s", driver)
-        for endpoint in ("/session/me", "/apply/", "8100/ready", "8200/", "8300/functions/register-business", "8500/ready"):
+        for endpoint in ("/session/me", "/apply/", "8100/ready", "8200/", "8300/api/functions/register-business",
+                         "8130/registry-call-pass", "8500/ready"):
             self.assertIn(endpoint, driver)
 
     def test_driver_uses_locked_playwright_and_explicit_dependency_opt_in(self):
