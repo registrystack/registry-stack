@@ -3907,7 +3907,6 @@ mod tests {
         let path = destination.path();
         let torn = b"{\"schema\":";
         let accepted = seed_torn_tail(&destination, torn).await;
-        let folder = path.parent().expect("audit directory");
         let partial = torn_staging_fixture(path);
         owner_only_fixture(&partial, &torn[..4]);
         let synced = torn_staging_fixture(path);
