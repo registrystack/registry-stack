@@ -38,7 +38,6 @@ COORDINATOR_LOCAL = RECIPE / "coordinator" / "compose.local.yaml"
 REVIEWED_NOTICE = RECIPE / "reviewed-notice" / "compose.yaml"
 REVIEWED_SOURCE = RECIPE / "reviewed-source" / "compose.yaml"
 BROWSER_EDGE = RECIPE / "tests" / "browser-edge.compose.yaml"
-TCP_EGRESS = RECIPE / "tcp-egress.compose.yaml"
 CANDIDATE_HOST = CANDIDATE / "candidate-host.compose.yaml"
 CANDIDATE_CASEWORK = CANDIDATE / "candidate-host-casework.compose.yaml"
 CANDIDATE_WORKFLOW = CANDIDATE / "candidate-host-workflow.compose.yaml"
@@ -298,14 +297,14 @@ class FunctionHostNetwork(unittest.TestCase):
         result = json.loads(rendered.stdout)
         return result if model else result["services"]
 
-    def assert_egress_network(self, model, *, tcp=False):
+    def assert_egress_network(self, model, *, relays=()):
         services, networks = model["services"], model["networks"]
         front = "function-egress"
         self.assertTrue(networks[front]["internal"])
         self.assertEqual(networks[front]["driver_opts"]["com.docker.network.bridge.gateway_mode_ipv4"], "isolated")
         self.assertNotIn("network_mode", services[RELAY])
         self.assertEqual(set(services[RELAY]["networks"]), {front})
-        front_members = {RELAY, "egress", "function-tcp"} if tcp else {RELAY, "egress"}
+        front_members = {RELAY, "egress", *relays}
         self.assertEqual({name for name, spec in services.items() if front in spec.get("networks", {})},
                          front_members)
         self.assertEqual(set(services["egress"]["networks"]), {front, "proxy-outbound"})
@@ -341,33 +340,46 @@ class FunctionHostNetwork(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assert_egress_network(changed)
 
-    def test_named_tcp_egress_adds_one_relay_to_its_exact_destination(self):
-        settings = {"REGISTRY_FUNCTIONS_TCP_NAME": "db.example.test",
-                    "REGISTRY_FUNCTIONS_TCP_ADDRESS": "10.205.14.21",
-                    "REGISTRY_FUNCTIONS_TCP_PORT": "5432"}
-        files = (*COMPOSITIONS["breg"].files, TCP_EGRESS)
-        model = self.render(files, model=True, settings=settings)
-        self.assert_egress_network(model, tcp=True)
-        relay = model["services"]["function-tcp"]
-        self.assertEqual(relay["entrypoint"], RELAY_ENTRYPOINT)
-        self.assertEqual(set(relay["networks"]), {"function-egress", "tcp-outbound"})
-        self.assertEqual(relay["networks"]["function-egress"]["aliases"], ["db.example.test"])
-        self.assertEqual(relay["cap_drop"], ["ALL"])
-        self.assertTrue(relay["read_only"])
-        self.assertFalse(relay.get("ports"))
-        self.assertFalse(relay.get("volumes"))
-        self.assertEqual({name for name, spec in model["services"].items()
-                          if "tcp-outbound" in spec.get("networks", {})}, {"function-tcp"})
-        self.assertEqual(relay["command"][0], "--config-yaml")
-        # Deployment checks already supply yq, even without the preview client's
-        # npm dependencies. Read the rendered Envoy command in that job too.
-        config = subprocess.run(["yq", "-o=json", "."], input=relay["command"][1],
+    def test_named_connections_keep_the_function_namespace_on_the_isolated_bridge(self):
+        fixture = RECIPE / "tests" / "connections-manifest.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            mapping = Path(tmp) / "connections.yaml"
+            mapping.write_text(
+                "apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1\n"
+                "kind: PlatformConnectionsConfig\n"
+                "connections:\n"
+                "  ledger: {host: 10.205.14.21, port: 5432, database: ledger, credentialRef: 'secret:file/ledger-db'}\n"
+                "  unused-tcp: {host: 10.205.14.20, port: 80}\n"
+            )
+            result = subprocess.run(
+                ["python3", "-B", str(RECIPE / "render-connections.py"), "--manifest", str(fixture),
+                 "--mapping", str(mapping), "--credential-directory", tmp],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            overlay = Path(tmp) / "overlay.json"
+            overlay.write_text(result.stdout)
+            model = self.render((*COMPOSITIONS["breg"].files, overlay), model=True)
+        relays = ("connection-ledger", "connection-unused-tcp")
+        self.assert_egress_network(model, relays=relays)
+        for name in relays:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    {service for service, spec in model["services"].items()
+                     if name + "-out" in spec.get("networks", {})}, {name},
+                )
+                service = model["services"][name]
+                self.assertFalse(service.get("ports"))
+                self.assertFalse(service.get("volumes"))
+                self.assertTrue(service["read_only"])
+
+    @unittest.skipUnless(REQUIRED and os.environ.get("REFERENCE_PROFILE") == "breg",
+                         "the BReg reference host job runs the Docker connection proof")
+    def test_postgres_tls_and_unmapped_destinations_on_the_isolated_bridge(self):
+        result = subprocess.run([BASH, str(RECIPE / "tests" / "test-connections-network.sh")],
                                 capture_output=True, text=True)
-        self.assertEqual(config.returncode, 0, config.stderr)
-        rendered = json.loads(config.stdout)
-        self.assertEqual(sorted(rendered), ["static_resources"])
-        routes = relay_routes({"tcp": [rendered["static_resources"], None]})
-        self.assertEqual(routes, {"tcp": {"routes": [["destination", "172.30.51.4:5432", "10.205.14.21:5432"]]}})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("named PostgreSQL relay passed with verified TLS", result.stdout)
 
     def assert_runner_order(self, composition, script):
         script_name, profile, candidate = composition.runner
@@ -428,7 +440,7 @@ class FunctionHostNetwork(unittest.TestCase):
         files = {*RECIPE.rglob("compose*.yaml"), *RECIPE.rglob("*.compose.yaml"),
                  *CANDIDATE.glob("candidate-host*.compose.yaml")}
         files = {path for path in files if "node_modules" not in path.parts}
-        checked = {path for composition in COMPOSITIONS.values() for path in composition.files} | {TCP_EGRESS}
+        checked = {path for composition in COMPOSITIONS.values() for path in composition.files} | {RECIPE / "tcp-egress.compose.yaml"}
         self.assertEqual(files - checked, set())
 
     def test_each_runner_merges_the_checked_files_in_order(self):

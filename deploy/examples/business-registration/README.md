@@ -169,23 +169,47 @@ deploying it. The proxy access log records the HTTP method and decision.
 Squid's diagnostic log can include request URLs, including when its strict
 Host verification detects a mismatch.
 
-### Named TCP destinations
+### Named connections
 
-Add [`tcp-egress.compose.yaml`](tcp-egress.compose.yaml) to the Compose files
-to give functions one private TCP destination, such as PostgreSQL. Set
-`REGISTRY_FUNCTIONS_TCP_NAME` to the DNS name on the destination's TLS
-certificate, `REGISTRY_FUNCTIONS_TCP_ADDRESS` to its IP address, and
-`REGISTRY_FUNCTIONS_TCP_PORT` to its TCP port. The overlay makes the name an
-alias of the relay on the private functions bridge. The relay forwards
-one port to that exact IP and port. An ordinary driver uses the DNS name
-and port with its normal CA and hostname verification. TLS goes through
-the relay to the destination.
+Declare a connection in `service.yaml` and list it under the functions that use
+it. The exported bundle's manifest gives the deployment its names and kinds.
+Set one mapping for each declared name, including any unused declarations.
 
-For more destinations, use the overlay as a template for one relay service
-per destination. Give each relay a distinct certificate name, service name,
-private bridge address and outbound network. The default relay bridge
-address is `172.30.51.4`, settable with `REGISTRY_FUNCTIONS_TCP_RELAY_ADDRESS`.
-The function namespace has no direct route to the destination IPs.
+Copy [connections.yaml](connections.yaml) to your deployment input directory.
+Under `connections`, enter a host and TCP port for each mapping. A
+`postgres` mapping also needs a database and a `credentialRef`.
+
+```yaml
+apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1
+kind: PlatformConnectionsConfig
+connections:
+  ledger:
+    host: ledger-db.example.test
+    port: 5432
+    database: ledger
+    credentialRef: secret:file/ledger-db
+  mainframe:
+    host: 10.20.0.7
+    port: 3270
+```
+
+For `secret:file/ledger-db`, create an owner-only file named `ledger-db`
+in your connection credential directory. Give it the JSON fields `user` and
+`password`. Set its owner to the UID that runs the function host. The recipe
+mounts it as `/run/secrets/functions/connection-ledger` in the function host.
+
+Use the render step below with the exact manifest from your exported bundle.
+Compose starts one relay for each mapping. The isolated bridge has room for
+11 connection relays. The renderer resolves DNS names on the deployment machine
+and pins an address. Render again if that address changes.
+
+The host gives your driver a relay endpoint in `ctx.connections`. Set the
+driver's expected certificate name to the upstream name and keep normal CA
+verification enabled. The relay forwards TCP and the destination terminates TLS.
+The functions in a service share a process and network. The per-function list
+controls which connections the host provides in each function's context.
+
+#### Machine client overlays
 
 The overlay's machine clients stand in for an institution's backends:
 `casework-seed`, and `intake` with the reviewed-notice overlay. They fetch
@@ -287,7 +311,7 @@ Use the automated runner above for the Casework profile. These manual steps
 cover BReg.
 
 Use Linux amd64 with Docker Engine, the Compose v2 plugin, `openssl`, `curl`,
-`jq` and root access through `sudo` for the ownership step. Exporting the
+`jq`, Python 3, mikefarah `yq` v4 and root access through `sudo` for the ownership step. Exporting the
 preview requires Node.js 24 with npm. The two-person browser check needs
 Playwright.
 Set `RECIPE` to the absolute path of this directory and prepare a fresh private
@@ -348,6 +372,7 @@ Compose sets `REGISTRY_FUNCTIONS_LISTEN` and
 `REGISTRY_FUNCTIONS_PRODUCTS_URL` to the listener and relay addresses and
 `REGISTRY_FUNCTIONS_PUBLIC_ORIGIN` to the Session runtime's public origin.
 `REGISTRY_FUNCTIONS_SECRETS_DIR` defaults to `/run/secrets/functions`.
+`REGISTRY_FUNCTIONS_CONNECTIONS_DIR` defaults to `/run/connections/functions`.
 The startup wrapper uses `REGISTRY_FUNCTIONS_EGRESS_PROXY` to configure
 HTTP and HTTPS egress.
 
@@ -470,8 +495,17 @@ initialization script creates ThunderID's four databases and applies the
 matching schemas as the ThunderID role.
 
 ```bash
+if [[ ! -e "$REFERENCE_CONFIG/connections.yaml" ]]; then
+  cp "$RECIPE/connections.yaml" "$REFERENCE_CONFIG/connections.yaml"
+fi
+python3 "$RECIPE/render-connections.py" \
+  --manifest "$REGISTRY_FUNCTIONS_BUNDLE/manifest.json" \
+  --mapping "$REFERENCE_CONFIG/connections.yaml" \
+  --credential-directory "$REFERENCE_CONFIG/connection-credentials" \
+  > "$REFERENCE_CONFIG/connections.compose.json"
 compose=(docker compose --project-name business-reference \
-  --env-file "$REFERENCE_ENV" --file "$RECIPE/compose.yaml")
+  --env-file "$REFERENCE_ENV" --file "$RECIPE/compose.yaml" \
+  --file "$REFERENCE_CONFIG/connections.compose.json")
 
 for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
   "${compose[@]}" run -T --rm --no-deps --entrypoint cat thunderid-setup \

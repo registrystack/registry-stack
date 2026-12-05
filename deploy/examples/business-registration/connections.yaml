@@ -1,0 +1,3 @@
+apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1
+kind: PlatformConnectionsConfig
+connections: {}

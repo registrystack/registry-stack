@@ -18,13 +18,16 @@ MAPPINGS = {
 
 class ConnectionsTest(unittest.TestCase):
     def render(self, mappings):
+        return self.render_yaml(json.dumps({
+            "apiVersion": "id.registrystack.org/formats/platform/connections/v1alpha1",
+            "kind": "PlatformConnectionsConfig",
+            "connections": mappings,
+        }))
+
+    def render_yaml(self, source):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "connections.yaml"
-            path.write_text(json.dumps({
-                "apiVersion": "id.registrystack.org/formats/platform/connections/v1alpha1",
-                "kind": "PlatformConnectionsConfig",
-                "connections": mappings,
-            }))
+            path.write_text(source)
             return subprocess.run([
                 "python3", "-B", str(RECIPE / "render-connections.py"),
                 "--manifest", str(MANIFEST), "--mapping", str(path),
@@ -53,6 +56,23 @@ class ConnectionsTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"connections.unused-tcp.{key}", result.stderr)
                 self.assertNotIn("synthetic-canary", result.stderr)
+
+    def test_refuses_duplicate_and_indirect_yaml_entries(self):
+        envelope = (
+            "apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1\n"
+            "kind: PlatformConnectionsConfig\n"
+        )
+        for suffix, message in [
+            ("connections: {}\nconnections: {}\n", "duplicate mapping key"),
+            ("connections: &duplicate {ledger: *duplicate}\n", "valid YAML document"),
+            ("connections: &anchor {}\n", "without anchors or aliases"),
+            ("connections: {}\n---\nconnections: {}\n", "one valid YAML document"),
+        ]:
+            with self.subTest(message=message):
+                result = self.render_yaml(envelope + suffix)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(result.stdout, "")
 
     def test_metadata_is_not_a_relay_target(self):
         for host in ("169.254.169.254", "168.63.129.16", "127.0.0.1", "metadata.google.internal"):
