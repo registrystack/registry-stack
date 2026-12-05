@@ -193,20 +193,39 @@ test('a page gets 502 for a function answer that does not end within the deadlin
   assert.deepEqual(outcomes.map(outcome => outcome.status), [502])
 })
 
-// A stream that hands out empty chunks at once never yields to a timer. The host refuses it
-// after a bounded run of empty chunks, whatever its deadline, and keeps serving.
-test('a page gets 502 at once for a function answer of endless empty chunks', { timeout: 10_000 }, async t => {
+// A stream that hands out chunks at once resolves each read as a microtask. The host yields to
+// the event loop as it reads, so the deadline still ends a stream of empty chunks.
+test('a page gets 502 at its deadline for a function answer of endless empty chunks', { timeout: 10_000 }, async t => {
   const module = `
     export default () => async request => (await request.text()) === 'empty'
       ? new Response(new ReadableStream({ pull(controller) { controller.enqueue(new Uint8Array(0)) } }))
       : new Response('served')
   `
-  const { host, outcomes } = await start(t, await fixture(t, { module }), { pageAnswerTimeout: 60_000 })
+  const { host, outcomes } = await start(t, await fixture(t, { module }), { pageAnswerTimeout: 300 })
   const empty = await post(host.functionsOrigin, { body: 'empty' })
   assert.equal(empty.status, 502)
   assert.deepEqual(await empty.json(), { message: 'Preview service unavailable' })
   assert.equal(await (await post(host.functionsOrigin, { body: 'other' })).text(), 'served')
   assert.deepEqual(outcomes.map(outcome => outcome.status), [502, 200])
+})
+
+// The same holds for a stream of one-byte chunks, which would otherwise hold the process until
+// 4 MiB: while it streams, the host serves other calls, and its deadline ends it.
+test('a page gets 502 at its deadline for an answer of endless one-byte chunks, and other calls are served meanwhile', { timeout: 30_000 }, async t => {
+  const module = `
+    export default () => async request => (await request.text()) === 'bytes'
+      ? new Response(new ReadableStream({ pull(controller) { controller.enqueue(new Uint8Array(1)) } }))
+      : new Response('served')
+  `
+  const { host, outcomes } = await start(t, await fixture(t, { module }), { pageAnswerTimeout: 1_000 })
+  const started = performance.now()
+  let settled = false
+  const bytes = post(host.functionsOrigin, { body: 'bytes' }).finally(() => { settled = true })
+  assert.equal(await (await post(host.functionsOrigin, { body: 'other' })).text(), 'served')
+  assert.equal(settled, false)
+  assert.equal((await bytes).status, 502)
+  assert.ok(performance.now() - started < 3_000, String(performance.now() - started))
+  assert.deepEqual(outcomes.map(outcome => outcome.status), [200, 502])
 })
 
 test('the pinned export bundle serves register-business through its own default export', async t => {
