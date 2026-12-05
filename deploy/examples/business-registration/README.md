@@ -84,19 +84,32 @@ names no function in the bundle logs `"function":null`. The line carries no
 submitted value, Record value, header or token. A function that fails answers
 a generic 500 with no error text.
 
-Five answers at the private listeners differ from the `rstack dev` function
-host on purpose. A page function's path answers any method but `POST` with 405
-and `Allow: POST`, where `rstack dev` answers 404. The page listener answers
-404 to a Coordinator-only function before it checks the caller, where `rstack
-dev` answers 401 to a call without its key. The Coordinator listener answers
-404 to a function path with a query, where `rstack dev` serves the path, and
-413 to a body over 32 KiB before any function runs, where `rstack dev` hands
-that body to the function. The page listener reads an encoded answer whole
-before it decodes it, so it answers 502 to one whose encoded bytes pass 4 MiB,
-where the `rstack dev` gateway decodes as it reads. A bare `?` is an empty query on both hosts. A page
-function also gets none of the headers that `rstack dev`'s HTTP client adds on
-the way to its function host: `Accept-Encoding`, `Accept-Language`,
-`Sec-Fetch-Mode` and `User-Agent`. The parity test pins all of these.
+Seven answers at the private listeners differ from `rstack dev` on purpose:
+
+- The page listener runs a Coordinator-only function when a call for it
+  reaches the listener, because Session's check decides which functions a page
+  may call. The `rstack dev` function host answers 404 to its gateway for one.
+- The page listener has no bearer check. A call without the platform's call
+  headers reaches the function's binding, which answers 500
+  `function.failed`. The `rstack dev` function host answers 401 to a call
+  without its key.
+- A function that fails answers 500 `function.failed` with its call ID on
+  both, but only `rstack dev` names the error and its stack.
+- The host answers 413 `function.body-too-large` to a body over 32 KiB before
+  any function runs, on either listener. The `rstack dev` gateway and function
+  host hand that body to the function.
+- The page listener answers 500 `function.answer-too-large` to an answer over
+  4 MiB once decoded, where the `rstack dev` gateway answers 502.
+- The page listener answers 500 `function.failed` to an answer whose content
+  coding does not decode, where the `rstack dev` gateway answers 502.
+- The page listener reads an encoded answer whole before it decodes it, so it
+  answers 500 `function.answer-too-large` to one whose encoded bytes pass
+  4 MiB, where the `rstack dev` gateway decodes as it reads and passes it.
+
+The parity test pins each of these. It also pins where the two answer alike:
+any method, every request header, every answer header (the function's own
+cookie included), redirects with their `Location` and body, empty answers,
+and a query or a bare `?` on either listener.
 
 ## Plain HTTP issuer hops
 
