@@ -739,6 +739,37 @@ class StopTest(unittest.TestCase):
         # Each poll's kubectl process gets no more than the budget left.
         self.assertEqual(polls, [(5, "--request-timeout=5s", 5), (1.75, "--request-timeout=2s", 1.75)])
 
+    def test_a_poll_that_fails_after_the_deadline_reports_the_wait_state(self):
+        # kubectl outlives the budget, so the stop names the state it left.
+        self.args.timeout = 5
+        self.recorded = release_values(self.target, serve=False)
+        now = [0.0]
+
+        def stalled(command, *args, **kwargs):
+            now[0] += kwargs["timeout"]
+            raise OperationError("kubectl get timed out. Inspect its state before retrying.")
+
+        installation = self.installation()
+        installation.kubectl = Mock(side_effect=stalled)
+        with (
+            patch("stack_operator.time", SimpleNamespace(monotonic=lambda: now[0], sleep=lambda seconds: None)),
+            self.assertRaisesRegex(
+                OperationError,
+                r"^Serving Pods did not terminate\. The release is held in maintenance\. kubectl get timed out",
+            ),
+        ):
+            installation.stop()
+
+    def test_a_poll_that_fails_within_the_budget_reports_kubectl(self):
+        self.recorded = release_values(self.target, serve=False)
+        installation = self.installation()
+        installation.kubectl = Mock(side_effect=OperationError("kubectl get failed with exit 1."))
+        with (
+            patch("stack_operator.time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda seconds: None)),
+            self.assertRaisesRegex(OperationError, r"^kubectl get failed with exit 1\.$"),
+        ):
+            installation.stop()
+
     def test_a_pod_poll_sleeps_no_longer_than_the_budget_left(self):
         self.args.timeout = 3
         self.recorded = release_values(self.target, serve=False)

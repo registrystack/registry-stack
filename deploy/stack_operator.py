@@ -537,10 +537,15 @@ class Installation:
             for resource in resources:
                 # Bound each request by the budget left, and accept no answer
                 # that arrives after it.
-                output = self.kubectl(
-                    "get", resource, "-l", selector, "-o", "json",
-                    f"--request-timeout={math.ceil(remaining)}s", timeout=remaining,
-                )
+                try:
+                    output = self.kubectl(
+                        "get", resource, "-l", selector, "-o", "json",
+                        f"--request-timeout={math.ceil(remaining)}s", timeout=remaining,
+                    )
+                except OperationError as error:
+                    if time.monotonic() < deadline:
+                        raise
+                    raise OperationError(f"{message} {error}") from error
                 items += decode_json(output, resource)["items"]
                 if (remaining := deadline - time.monotonic()) <= 0:
                     raise OperationError(message)
