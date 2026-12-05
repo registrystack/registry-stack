@@ -534,26 +534,29 @@ impl<G: Grants> Checker<G> {
             Route::Page(page) if live.kind == page.sign_in.as_str() => Decision::allow(None),
             Route::Page(_) => sign_in(original),
             Route::Module(module) => self.module_call(module, &key, &live, deadline).await,
-            Route::Function(function) => match call_id {
-                Some(call_id) if function.admits_page(&live.kind) => {
-                    self.function_call(function, &key, &live, call_id).await
+            Route::Function(function) => {
+                let (Some(call_id), Some(declaration)) = (call_id, config.declaration_digest())
+                else {
+                    return Decision::Unavailable;
+                };
+                let facts = CallFacts::admission(function.id.as_str(), call_id, declaration);
+                if function.admits_page(&live.kind) {
+                    return self
+                        .function_call(function, &key, &live, call_id, facts)
+                        .await;
                 }
-                Some(call_id) => {
-                    let refused = AdmitRefusal {
-                        outcome: Outcome::Refused,
-                        problem: ProblemKind::Refused,
-                        answer: Decision::Refused,
-                    };
-                    match self.caller_pseudonym(&key) {
-                        Ok((journal, person)) => {
-                            let call = (function.id.as_str(), call_id);
-                            refused.record(journal, &live.kind, &person, call).await
-                        }
-                        Err(answer) => answer,
+                let refused = AdmitRefusal {
+                    outcome: Outcome::Refused,
+                    problem: ProblemKind::Refused,
+                    answer: Decision::Refused,
+                };
+                match self.caller_pseudonym(&key) {
+                    Ok((journal, person)) => {
+                        refused.record(journal, &live.kind, &person, facts).await
                     }
+                    Err(answer) => answer,
                 }
-                None => Decision::Unavailable,
-            },
+            }
         }
     }
 
@@ -584,6 +587,7 @@ impl<G: Grants> Checker<G> {
         key: &SessionKey,
         live: &Live,
         call_id: &str,
+        facts: CallFacts,
     ) -> Decision {
         let inner = &self.inner;
         let (journal, pseudonym) = match self.caller_pseudonym(key) {
@@ -644,15 +648,13 @@ impl<G: Grants> Checker<G> {
                     problem: ProblemKind::Busy,
                     answer: Decision::Busy,
                 };
-                let call = (function.id.as_str(), call_id.as_str());
-                return busy.record(journal, &live.kind, &pseudonym, call).await;
+                return busy.record(journal, &live.kind, &pseudonym, facts).await;
             }
             Err(MintError::Random(error)) => {
                 tracing::error!(%error, "the operating system random source failed");
                 return Decision::Unavailable;
             }
         };
-        let facts = CallFacts::admission(function.id.as_str(), &call_id);
         if let Err(error) = journal
             .record_call(
                 Action::FunctionAdmit,
@@ -687,21 +689,21 @@ struct AdmitRefusal {
 }
 
 impl AdmitRefusal {
-    /// Record the refusal of `call`, the function and the call id, then give
+    /// Record the function admission refusal, then give
     /// the answer; one the journal cannot record is unavailable.
     async fn record(
         self,
         journal: &Journal,
         kind: &str,
         person: &str,
-        (function, call_id): (&str, &str),
+        facts: CallFacts,
     ) -> Decision {
         match journal
             .record_call(
                 Action::FunctionAdmit,
                 kind,
                 Some(person),
-                CallFacts::admission(function, call_id),
+                facts,
                 self.outcome,
                 Some(self.problem.suffix()),
             )
@@ -2953,6 +2955,7 @@ pub(crate) mod tests {
         assert_eq!(record["callId"], call_id.as_str());
         assert_eq!(record["function"], "renew");
         assert_eq!(record["door"], "cookie");
+        assert_eq!(record["declarationDigest"], "d".repeat(64));
         assert_eq!(record["via"], "page");
         assert_eq!(record["callerKind"], "person");
         assert_eq!(record["signIn"], "staff");
@@ -3118,6 +3121,10 @@ pub(crate) mod tests {
         );
         let audit = lines.text();
         assert!(audit.contains("\"action\":\"function-admit\""), "{audit}");
+        assert_eq!(
+            lines.responses("function-admit")[0]["declarationDigest"],
+            "d".repeat(64)
+        );
         assert!(audit.contains(call_id));
         assert!(!audit.contains(pass));
         assert!(!audit.contains(&cookie));

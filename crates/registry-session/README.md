@@ -576,6 +576,7 @@ cannot fill the audit disk. Records for a signed-in person name the
 | `module`, `product` | swap | The module the product is reached through, and the kind of product it declares, when the pass reaches the product. |
 | `route` | swap | The route value of the path below `/products/<product>`, without the query, as the access log writes it: `/products/permits/records/bn-20261` gives `/records/{id}`. |
 | `methodClass` | swap | `read` for `GET` and `HEAD`, `write` otherwise. |
+| `declarationDigest` | admit | The hex digest of the service declaration, on allows and journaled refusals. |
 | `bundleDigest` | swap, end | The `registry-bundle-digest` the binding sent on the swap or the release, when it is 64 lower-case hex. |
 | `ended` | end | Why the pass stopped working, the first of: `released` (the host gave it back), `deadline`, `session-ended` (its session ended while it was live), `stopped` (the service stopped while it was live). |
 | `swaps` | end | Each module the pass reaches, with `ok` and `refused` counts of the swaps presented to it. Swaps presented after the pass stopped working, until its deadline, count as refused. |

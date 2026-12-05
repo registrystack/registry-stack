@@ -197,8 +197,10 @@ pub struct CallFacts(Map<String, Value>);
 impl CallFacts {
     /// A person's call to `function` from a page, at the cookie door.
     #[must_use]
-    pub fn admission(function: &str, call_id: &str) -> Self {
-        Self::call(function, call_id, "cookie").with("via", "page")
+    pub fn admission(function: &str, call_id: &str, declaration: &str) -> Self {
+        Self::call(function, call_id, "cookie")
+            .with("via", "page")
+            .with("declarationDigest", declaration)
     }
 
     pub(crate) fn machine_admission(
@@ -822,7 +824,7 @@ mod tests {
     }
 
     fn facts(call_id: &str) -> CallFacts {
-        CallFacts::admission("renew", call_id)
+        CallFacts::admission("renew", call_id, &"d".repeat(64))
     }
 
     fn journal_over(writer: AuditWriter) -> Journal {
@@ -881,7 +883,7 @@ mod tests {
 
     /// The keys a function call record may carry: nothing that names a
     /// path, a query, a token, a pass or a record.
-    const CALL_KEYS: [&str; 26] = [
+    const CALL_KEYS: [&str; 27] = [
         "event",
         "action",
         "outcome",
@@ -905,6 +907,7 @@ mod tests {
         "route",
         "methodClass",
         "bundleDigest",
+        "declarationDigest",
         "ended",
         "swaps",
         "status",
@@ -920,7 +923,7 @@ mod tests {
                 Action::FunctionAdmit,
                 "citizen",
                 Some("person-pseudonym"),
-                CallFacts::admission("renew", "call-1"),
+                CallFacts::admission("renew", "call-1", &digest),
                 Outcome::Ok,
                 None,
             )
@@ -981,6 +984,7 @@ mod tests {
                 "event": "session", "action": "function-admit", "outcome": "ok",
                 "signIn": "citizen", "function": "renew", "callId": "call-1",
                 "door": "cookie", "callerKind": "person", "via": "page",
+                "declarationDigest": digest,
             })
         );
         assert_eq!(
