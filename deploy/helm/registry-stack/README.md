@@ -451,12 +451,20 @@ and `postLogoutRedirectUris`. Write `listener.publicOrigin`, each `issuer` and
 each `origin` as one value on its own line, each redirect list as a one-line
 list or a block list of URIs, and each issuer entry as a block mapping with its
 `issuer`. The generator refuses the file, naming the line, when one of these
-members is written another way: as a list where one value belongs, an empty
-one-line list, or with an anchor, alias, tag, flow mapping, quoted key, wrapped
-value or inline comment. Every other line of an issuer entry must also be plain
-block YAML, and a second document anywhere in the file is refused the same way.
-The generator also refuses the file when an issuer entry has no `issuer`, or
-when the file has no `listener.publicOrigin`, `origin` or redirect list at all.
+members is written another way: as a list where one value belongs, one value
+where a list belongs, an empty or nested list, or with an anchor, alias, tag,
+flow mapping, quoted key, wrapped value or inline comment. Every other line of
+an issuer entry must also be plain block YAML, and a second document anywhere
+in the file is refused the same way. The generator also refuses the file when
+an issuer entry has no `issuer`, when the file has no `listener.publicOrigin`,
+or when a session app has no `origin` or one of its redirect lists. The
+generator reads these members line by line, the way the examples write them, to
+catch a file copied from another deployment. It is not a YAML validator, so
+check the generated files with the matching release's own tools before you
+apply them: `bregctl check` with `--runtime-config` for the BReg runtime file,
+as the [deployment guide](../../README.md#prepare-and-start-breg) does, and
+`rstack identity check` for the identity deployment, as the [ThunderID
+reference](../../identity/README.md#generate-exact-identity-resources) shows.
 
 Generation happens when you author the inputs, not inside the cluster, so the
 generated gateway is the reviewed file. The init containers verify it again
