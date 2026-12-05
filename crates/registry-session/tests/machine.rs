@@ -534,6 +534,51 @@ async fn a_machine_caller_cannot_supply_run_context() {
 }
 
 #[tokio::test]
+async fn a_machine_pass_cannot_swap_under_caller_authority() {
+    let journal = AuditSink::default();
+    let harness = machine(Some(journal.clone())).await;
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    let admitted = call(&harness, "renew", &token, &[]).await;
+    assert_eq!(admitted.status, StatusCode::OK);
+    let pass = admitted.header("registry-call-pass").expect("machine pass");
+    let pass_door = harness.pass.as_deref().expect("pass listener");
+    let refused = page(
+        harness
+            .http
+            .get(format!("{pass_door}/pass/products/permits/records"))
+            .bearer_auth(pass)
+            .header("registry-function-authority", "caller")
+            .header("registry-declaration-digest", "d".repeat(64))
+            .send()
+            .await
+            .expect("pass check"),
+    )
+    .await;
+
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.header("authorization"), None);
+    assert_eq!(refused.json()["code"], "session.refused");
+
+    let swap = journal
+        .text()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("audit entry"))
+        .find(|entry| entry["phase"] == "response" && entry["record"]["action"] == "function-swap")
+        .expect("audited swap refusal");
+    let record = &swap["record"];
+    assert_eq!(
+        record["callId"].as_str(),
+        admitted.header("registry-call-id")
+    );
+    assert_eq!(record["callerKind"], "service");
+    assert_eq!(record["authority"], "caller");
+    assert_eq!(record["outcome"], "refused");
+    assert_eq!(record["reason"], "refused");
+}
+
+#[tokio::test]
 async fn a_machine_admission_without_a_pass_slot_is_rate_limited() {
     let harness = Harness::start_with(Options {
         functions: true,
