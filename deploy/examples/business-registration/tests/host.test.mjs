@@ -698,13 +698,20 @@ test('a function imports only Node builtins, however it names a bundle file', as
 })
 
 // The functions of one host share the query of their entry URLs, so a function can name
-// another's exact entry URL.
+// another's exact entry URL, itself or through a loader whose parent lies outside the bundle.
 test('a function imports no other function, even by its exact entry URL', async t => {
+  const outside = await mkdtemp(join(tmpdir(), 'reference-host-outside-'))
+  t.after(() => rm(outside, { recursive: true }))
   const module = `
-    export default () => async () => {
+    import { createRequire } from 'node:module'
+    const loaders = {
+      import: url => import(url),
+      require: createRequire(${JSON.stringify(pathToFileURL(join(outside, 'parent.cjs')).href)}),
+    }
+    export default () => async request => {
       const other = import.meta.url.replace('/first.mjs?', '/second.mjs?')
       try {
-        await import(other)
+        await loaders[await request.text()](other)
         return Response.json('loaded')
       } catch (error) {
         return Response.json(error.message)
@@ -712,8 +719,9 @@ test('a function imports no other function, even by its exact entry URL', async 
     }
   `
   const { host } = await start(t, await fixture(t, { module, manifest: manifestFor(['first', 'second']) }))
-  assert.equal(await (await post(host.functionsOrigin, { path: '/functions/first' })).json(),
-    'A function imports a module other than a Node builtin.')
+  const call = async body => (await post(host.functionsOrigin, { path: '/functions/first', body })).json()
+  assert.equal(await call('import'), 'A function imports a module other than a Node builtin.')
+  assert.equal(await call('require'), 'A function imports a bundle file the host did not check.')
 })
 
 // A CommonJS loader takes any parent its caller names. A request that names a bundle file is
