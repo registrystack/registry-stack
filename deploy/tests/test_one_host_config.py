@@ -181,6 +181,72 @@ class GeneratorTest(unittest.TestCase):
                 self.assertIn("session.yaml", result.stderr)
                 self.assertFalse((self.scratch / "out").exists())
 
+    def test_a_comment_does_not_stand_in_for_a_drifted_member(self):
+        breg = COMPOSE_BREG.read_text()
+        identity = COMPOSE_IDENTITY.read_text()
+        old_issuer = "https://identity.reference.test:9443"
+        old_public = "https://127.0.0.1:8443"
+        cases = {
+            "breg-issuer": ("--breg-runtime", breg.replace(old_issuer, "https://other.reference.test:9443")
+                            + f"# issuer was {old_issuer}\n"),
+            "breg-public": ("--breg-runtime", breg.replace(old_public + "/", "https://127.0.0.1:9443/")
+                            + f"# public origin was {old_public}/registry/businesses\n"),
+            "identity-origin": ("--identity-deployment", identity.replace(old_public, "https://127.0.0.2:8443")
+                                + f"# origin was {old_public}\n"),
+            "identity-one-redirect": ("--identity-deployment", identity.replace(
+                old_public + "/session/signed-out", "https://127.0.0.2:8443/session/signed-out")),
+        }
+        for name, (flag, text) in cases.items():
+            for overrides in ((), ("--public-origin", "https://apply.example.org",
+                                   "--issuer-origin", "https://id.example.org")):
+                with self.subTest(name=name, overrides=bool(overrides)):
+                    drifted = self.scratch / f"{name}.yaml"
+                    drifted.write_text(text)
+                    result = self.generate(flag, str(drifted), *overrides)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("session.yaml", result.stderr)
+                    self.assertFalse((self.scratch / "out").exists())
+
+    def test_each_member_takes_its_own_origin_once(self):
+        # The new public origin is the old issuer origin and the reverse.
+        result = self.generate(*COMPANIONS, "--public-origin", "https://identity.reference.test:9443",
+                               "--issuer-origin", "https://127.0.0.1:8443")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        breg = dict(self.changed(COMPOSE_BREG, "breg-runtime.yaml"))
+        self.assertEqual(breg["  publicOrigin: https://127.0.0.1:8443/registry/businesses"],
+                         "  publicOrigin: https://identity.reference.test:9443/registry/businesses")
+        self.assertEqual(breg["        issuer: https://identity.reference.test:9443"],
+                         "        issuer: https://127.0.0.1:8443")
+        identity = (self.scratch / "out" / "identity-deployment.yaml").read_text()
+        self.assertIn("    origin: https://identity.reference.test:9443\n", identity)
+        self.assertIn("[https://identity.reference.test:9443/session/callback]", identity)
+
+    def test_an_origin_outside_the_owned_members_is_refused_when_rewritten(self):
+        breg = self.scratch / "breg.yaml"
+        breg.write_text(COMPOSE_BREG.read_text() + "x-note: https://127.0.0.1:8443/elsewhere\n")
+        result = self.generate("--breg-runtime", str(breg), "--public-origin", "https://apply.example.org")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("x-note", result.stderr)
+        self.assertFalse((self.scratch / "out").exists())
+        # A comment is not configuration, and is left as written.
+        breg.write_text(COMPOSE_BREG.read_text() + "# https://127.0.0.1:8443 serves the Compose host\n")
+        result = self.generate("--breg-runtime", str(breg), "--public-origin", "https://apply.example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_block_lists_are_read_and_rewritten(self):
+        identity = self.scratch / "identity.yaml"
+        identity.write_text(COMPOSE_IDENTITY.read_text()
+                            .replace("    redirectUris: [https://127.0.0.1:8443/session/callback]\n",
+                                     "    redirectUris:\n      - https://127.0.0.1:8443/session/callback\n")
+                            .replace("    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n",
+                                     "    postLogoutRedirectUris:\n      - \"https://127.0.0.1:8443/session/signed-out\"\n"))
+        result = self.generate("--identity-deployment", str(identity), "--public-origin", "https://apply.example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.scratch / "out" / "identity-deployment.yaml").read_text()
+        self.assertIn("      - https://apply.example.org/session/callback\n", written)
+        self.assertIn("      - \"https://apply.example.org/session/signed-out\"\n", written)
+        self.assertNotIn("127.0.0.1:8443", written)
+
     def test_check_names_a_stale_companion(self):
         self.assertEqual(self.generate(*COMPANIONS).returncode, 0)
         self.assertEqual(self.generate(*COMPANIONS, mode="--check").returncode, 0)

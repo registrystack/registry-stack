@@ -8,10 +8,13 @@ generates the standalone Envoy gateway and verifies it, exactly as the Compose
 recipe does. --check regenerates and compares byte for byte.
 
 With --breg-runtime and --identity-deployment, the BReg runtime file and the
-identity deployment beside it take the same origins: every place either names
-session.yaml's public origin or issuer origin. The BReg copy also binds the
-chart's fixed paths. Each must name session.yaml's origins first, so a file
-from another deployment is refused rather than half rewritten.
+identity deployment beside it take the same origins, in the members that hold
+them: BReg's listener.publicOrigin and every OIDC issuer, and each session
+app's origin and redirect URIs. Each such member must name session.yaml's
+origin first, so a file from another deployment is refused rather than half
+rewritten, and each takes its new value from its own original value. When an
+origin changes, a configuration line outside those members that still names
+the old one is refused. The BReg copy also binds the chart's fixed paths.
 """
 
 import argparse
@@ -27,7 +30,7 @@ BREG_OUTPUT = "breg-runtime.yaml"
 IDENTITY_OUTPUT = "identity-deployment.yaml"
 ORIGIN = re.compile(r"https://[a-z0-9.-]+(:[0-9]{1,5})?")
 TOP_LEVEL = re.compile(r"[A-Za-z]")
-MEMBER = re.compile(r"( *)([A-Za-z][A-Za-z0-9]*):(?: (.*))?$")
+KEY = re.compile(r"([A-Za-z][A-Za-z0-9]*):(?: (.*))?$")
 # The container paths the chart's BReg input contract fixes.
 BREG_CHART_PATHS = {
     ("listener", "bind"): "0.0.0.0:8080",
@@ -87,34 +90,108 @@ def source_origins(source):
     return public[0], f"https://{issuer_url.netloc}"
 
 
-def replace_origin(text, old, new, name):
-    """Replace old wherever it stands as a whole origin; refuse a file that never names it."""
-    pattern = re.compile(re.escape(old) + r"(?=[/\]\s,'\"]|$)", re.MULTILINE)
-    if not pattern.search(text):
-        raise ConfigError(f"{name} does not name {old}, the origin session.yaml names, so it belongs to another deployment.")
-    return text if new is None else pattern.sub(new, text)
+def walk(lines):
+    """Yield (index, path, raw value) for each block member and scalar list item.
+
+    A list item's path is its list's. Comments and blank lines are skipped, so
+    nothing in a comment counts as configuration.
+    """
+    stack = []
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        body = line[indent:]
+        if body.startswith("- "):
+            while stack and stack[-1][0] > indent:
+                stack.pop()
+            body, indent = body[2:], indent + 2
+            key = KEY.match(body)
+            if not key:
+                yield index, tuple(name for _, name in stack), body
+                continue
+        else:
+            key = KEY.match(body)
+            if not key:
+                continue
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        path = tuple(name for _, name in stack) + (key[1],)
+        yield index, path, key[2] or ""
+        if not key[2]:
+            stack.append((indent, key[1]))
+
+
+def matches(path, pattern):
+    return len(path) == len(pattern) and all(want in ("*", got) for got, want in zip(path, pattern))
+
+
+def unquote(text):
+    if len(text) >= 2 and text[0] in "\"'" and text[-1] == text[0]:
+        return text[1:-1], text[0]
+    return text, ""
+
+
+def rewrite_value(raw, rewrite):
+    """Apply rewrite to a scalar or to each item of a flow list, keeping quotes."""
+    if raw.startswith("[") and raw.endswith("]"):
+        items = [item.strip() for item in raw[1:-1].split(",") if item.strip()]
+        return "[" + ", ".join(rewrite_value(item, rewrite) for item in items) + "]"
+    value, quote = unquote(raw)
+    return quote + rewrite(value) + quote
+
+
+def rewrite_members(text, rules, name):
+    """Check and rewrite the members that hold an origin, each from its original value.
+
+    rules: (path pattern, old origin, new origin or None, whether a path may follow).
+    """
+    lines = text.split("\n")
+    owned = set()
+    for pattern, old, new, prefix in rules:
+        seen = False
+        for index, path, raw in list(walk(lines)):
+            # A block list's own line holds no value: its items follow.
+            if not raw or not matches(path, pattern):
+                continue
+            seen = True
+            if " #" in raw:
+                raise ConfigError(f"{name}: write {'.'.join(path)} without an inline comment.")
+
+            def rewrite(value, path=path, old=old, new=new, prefix=prefix):
+                if value != old and not (prefix and value.startswith(old + "/")):
+                    raise ConfigError(f"{name}: {'.'.join(path)} is {value}, not {old}, the origin "
+                                      "session.yaml names, so it belongs to another deployment.")
+                return value if new is None else new + value[len(old):]
+
+            written = rewrite_value(raw, rewrite)
+            lines[index] = lines[index][:len(lines[index]) - len(raw)] + written
+            owned.add(index)
+        if not seen:
+            raise ConfigError(f"{name} has no {'.'.join(pattern)} naming {old}, the origin session.yaml names.")
+    original = text.split("\n")
+    for _, old, new, _ in rules:
+        if new is None or new == old:
+            continue
+        stray = re.compile(re.escape(old) + r"(?=[/\]\s,'\"]|$)")
+        for index, line in enumerate(original):
+            if index not in owned and not line.strip().startswith("#") and stray.search(line):
+                raise ConfigError(f"{name}: line {index + 1} ({line.strip()}) names {old}, the origin session.yaml "
+                                  "names, outside the members this tool rewrites. Change or remove it first.")
+    return "\n".join(lines)
 
 
 def set_members(text, values, name):
     """Set each nested block-mapping member in values, found by its key path, once."""
     lines = text.split("\n")
-    stack = []
     found = set()
-    for index, line in enumerate(lines):
-        match = MEMBER.match(line)
-        if not match:
-            continue
-        indent, key, value = len(match[1]), match[2], match[3]
-        while stack and stack[-1][0] >= indent:
-            stack.pop()
-        path = tuple(entry[1] for entry in stack) + (key,)
+    for index, path, raw in list(walk(lines)):
         if path in values:
             if path in found:
                 raise ConfigError(f"{name} sets {'.'.join(path)} twice.")
             found.add(path)
-            lines[index] = f"{match[1]}{key}: {values[path]}"
-        elif not value:
-            stack.append((indent, key))
+            lines[index] = lines[index][:len(lines[index]) - len(raw)] + values[path]
     missing = [".".join(path) for path in values if path not in found]
     if missing:
         raise ConfigError(f"{name} must set {', '.join(missing)} as nested block members.")
@@ -128,13 +205,19 @@ def companion_files(args, source):
     if args.breg_runtime:
         name = f"The BReg runtime file {args.breg_runtime}"
         text = Path(args.breg_runtime).read_text(encoding="utf-8")
-        text = replace_origin(text, public, args.public_origin, name)
-        text = replace_origin(text, issuer, args.issuer_origin, name)
+        text = rewrite_members(text, [
+            (("listener", "publicOrigin"), public, args.public_origin, True),
+            (("authentication", "oidc", "issuers", "*", "issuer"), issuer, args.issuer_origin, False),
+        ], name)
         files[BREG_OUTPUT] = set_members(text, BREG_CHART_PATHS, name)
     if args.identity_deployment:
         name = f"The identity deployment {args.identity_deployment}"
         text = Path(args.identity_deployment).read_text(encoding="utf-8")
-        files[IDENTITY_OUTPUT] = replace_origin(text, public, args.public_origin, name)
+        files[IDENTITY_OUTPUT] = rewrite_members(text, [
+            (("sessionApps", "origin"), public, args.public_origin, False),
+            (("sessionApps", "redirectUris"), public, args.public_origin, True),
+            (("sessionApps", "postLogoutRedirectUris"), public, args.public_origin, True),
+        ], name)
     return files
 
 
