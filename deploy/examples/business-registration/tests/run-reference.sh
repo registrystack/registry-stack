@@ -432,34 +432,6 @@ if "$candidate"; then
   done
 fi
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
-if [[ "$profile" == coordinator ]]; then
-  phase 'read back an authenticated Coordinator completion'
-  # Every line the application logged for a Coordinator call, as logged, so an
-  # extra field fails the exact check below.
-  coordinator_calls() {
-    "${compose[@]}" logs --no-log-prefix --no-color application |
-      jq -Rsc '[split("\n")[] | fromjson? | select(type == "object" and .caller == "coordinator")]'
-  }
-  # Function code runs in the host's process and can log its own objects with a
-  # caller field. A failed proof prints only each line's validated function,
-  # caller and status, to show which side answered.
-  coordinator_outcome_fields='[.[] | {function: (.function | select(type == "string" and test("^[a-z][a-z0-9_-]{0,63}$")) // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
-  coordinator_outcomes() { coordinator_calls | jq -c "$coordinator_outcome_fields"; }
-  if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
-    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
-    refuse 'The Coordinator proof failed.'
-  fi
-  jq -es 'select(length == 1) | .[0] |
-    select(.workflow == "reference-coordinator" and .state == "finished"
-      and (.runId | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
-      and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
-    {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
-    "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
-  # The run's one function call reached the host's Coordinator listener.
-  [[ "$(coordinator_calls)" == '[{"function":"register-business","caller":"coordinator","status":400}]' ]] ||
-    refuse 'The Coordinator run did not call register-business once on the reference host.'
-fi
-
 app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mapping.'
 issuer_mapping=$("${compose[@]}" port edge 9443) || refuse 'Missing issuer edge mapping.'
 
@@ -510,6 +482,33 @@ wait_for_serving() {
   return 1
 }
 wait_for_serving || refuse "The $profile reference host did not become ready."
+if [[ "$profile" == coordinator ]]; then
+  phase 'read back an authenticated Coordinator completion'
+  # Every line the application logged for a Coordinator call, as logged, so an
+  # extra field fails the exact check below.
+  coordinator_calls() {
+    "${compose[@]}" logs --no-log-prefix --no-color application |
+      jq -Rsc '[split("\n")[] | fromjson? | select(type == "object" and .caller == "coordinator")]'
+  }
+  # Function code runs in the host's process and can log its own objects with a
+  # caller field. A failed proof prints only each line's validated function,
+  # caller and status, to show which side answered.
+  coordinator_outcome_fields='[.[] | {function: (.function | select(type == "string" and test("^[a-z][a-z0-9_-]{0,63}$")) // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
+  coordinator_outcomes() { coordinator_calls | jq -c "$coordinator_outcome_fields"; }
+  if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
+    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
+    refuse 'The Coordinator proof failed.'
+  fi
+  jq -es 'select(length == 1) | .[0] |
+    select(.workflow == "reference-coordinator" and .state == "finished"
+      and (.runId | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
+      and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
+    {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
+    "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
+  # The run's one function call reached the host's Coordinator listener.
+  [[ "$(coordinator_calls)" == '[{"function":"register-business","caller":"coordinator","status":400}]' ]] ||
+    refuse 'The Coordinator run did not call register-business once on the reference host.'
+fi
 
 phase 'start test-only browser edge'
 edge_ready="$scratch/browser-edge-ready"
