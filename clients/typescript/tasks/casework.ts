@@ -119,12 +119,18 @@ function pageOf<T>(data: { items: T[]; nextCursor?: string | null; status: Schem
  * Writes are safe to retry, and the commands keep no state between calls. Every write sends the revision of the
  * task copy the caller passes as `If-Match`, and an `Idempotency-Key`: the caller's, or one derived from the
  * command, the task, that revision and the body. Retrying a call on the same copy therefore sends the same request
- * under the same key. Casework first applies its current checks: access, result retention and the command's own
- * preconditions, any of which can refuse the retry on its own terms (for example 410 `review.result-expired` or
- * 409 `review.task-not-held`). A retry that passes them is answered by its idempotency rules: with the first
- * answer if the first attempt landed and Casework still keeps that answer, `idempotency.expired` (410) once it no
- * longer does, stale (412) if the task moved on and the first attempt never landed, and otherwise as a first
- * attempt.
+ * under the same key. Casework answers a write in three steps:
+ *
+ * 1. Before it looks up the key: current access, the source and result retention. Each can refuse on its own
+ *    terms, such as 403, 404 (for a supervisor's `assign`, a task no longer active) or 410 `review.result-expired`.
+ * 2. The key: if the first attempt landed, the stored first answer while Casework keeps it, and 410
+ *    `idempotency.expired` once the stored answer is gone.
+ * 3. Only if the first attempt never landed, the command's task-state checks, in its own order. `saveDraft` and
+ *    `deleteDraft`: 409 `review.task-not-held`, then 412 for an older copy, and a deletion with no draft is 404.
+ *    `claim`, `release`, `decide` and `ask`: 412 for an older copy (`ask` first refuses an inactive task with 409
+ *    `review.ask-task-inactive`), then 409 `review.task-not-held`. `delegate` and `assign`: 412 for an older copy
+ *    or an inactive task, then 403 when the caller does not hold the task (`delegate`) or serve its queue
+ *    (`assign`).
  *
  * To chain writes, pass the task the last write returned. A write on an older copy is refused as stale. Writes on
  * one task run one at a time, in the order they were called.
