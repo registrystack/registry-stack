@@ -1437,3 +1437,12 @@ test('bundles track outbound writes through an imported fetch alias with one wra
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
   assert.equal((await once(child, 'close'))[0], 0, stderr)
 })
+
+test('the preview build refuses a function entry that hides another declared name', async t => {
+  const source = 'import { defineFunction } from "@registrystack/client/functions"\n'
+  const build = await buildFunctionFixture(t, {
+    draft: source + 'const other = defineFunction("publish", () => new Response(null)); export default other',
+    publish: source + 'export default defineFunction("publish", () => new Response(null))',
+  })
+  await assert.rejects(build('artifact'), /functions\/draft\/index\.ts must export default defineFunction\("draft", handler\)/u)
+})

@@ -121,17 +121,22 @@ function typecheck(page, functions, staged) {
     })
     throw new Error('Preview TypeScript check failed.\n' + details.join('\n'))
   }
+  if (!ts.sys.fileExists(generated)) return
   const checker = program.getTypeChecker()
+  const packageBinding = ts.sys.realpath(join(staged, 'node_modules', '@registrystack', 'client', 'dist', 'functions', 'index.d.ts'))
   for (const [name, path] of functions) {
     const exported = program.getSourceFile(path)?.statements.find(statement => ts.isExportAssignment(statement))
     const call = exported?.expression
-    if (!call || !ts.isCallExpression(call) || call.arguments.length === 0) continue
-    const symbol = checker.getSymbolAtLocation(call.expression)
+    const reference = call && ts.isCallExpression(call) ? call.expression : undefined
+    const symbol = reference && checker.getSymbolAtLocation(reference)
     const target = symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
-    if (target?.name !== 'defineFunction') continue
-    const declaredName = checker.getTypeAtLocation(call.arguments[0])
-    if (declaredName.isStringLiteral() && declaredName.value !== name) {
-      throw new Error('Function ' + name + ' defines ' + JSON.stringify(declaredName.value) + ' in its entry.')
+    const binding = target?.name === 'defineFunction' && target.declarations?.some(declaration => {
+      const file = ts.sys.realpath(declaration.getSourceFile().fileName)
+      return file === generated || file === packageBinding
+    })
+    const literal = call && ts.isCallExpression(call) ? call.arguments[0] : undefined
+    if (!binding || !literal || !ts.isStringLiteralLike(literal) || literal.text !== name) {
+      throw new Error('functions/' + name + '/index.ts must export default defineFunction(' + JSON.stringify(name) + ', handler).')
     }
   }
 }
