@@ -2064,6 +2064,8 @@ fn stand_in_for(pointer: &str) -> &'static str {
         "/listener/bind" => "127.0.0.1:8080",
         "/checkListener" => "127.0.0.1:8081",
         "/senderListener" => "127.0.0.1:8082",
+        "/passListener" => "127.0.0.1:8083",
+        "/gateway/internalListener" => "127.0.0.1:8084",
         TLS_TERMINATION_POINTER => "operator-controlled-upstream",
         "/listener/networkExposure" => "private-address",
         "/publicOrigin" => "https://deferred.invalid",
@@ -2091,6 +2093,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
             "/"
         }
         other if other.starts_with("/pages/") && other.ends_with("/prefix") => "/deferred/",
+        other if other.starts_with("/functions/") && other.ends_with("/upstream/prefixRewrite") => {
+            "/deferred"
+        }
         _ => registry_platform_config::DEFAULT_STAND_IN,
     }
 }
@@ -2690,6 +2695,29 @@ audit:
                 "token: https://id.example/oauth2/token",
                 "token: ${SESSION_TEST_UNSET_TOKEN}",
             );
+        let (_directory, path) = written(&text);
+        let check = check_runtime(&path, false, TEST_PRODUCTION);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+    }
+
+    /// The function members still to come from the environment load
+    /// offline too.
+    #[test]
+    fn deferred_function_members_skip_their_value_checks() {
+        let text = include_str!("../tests/gateway/runtime-functions.yaml")
+            .replace(
+                "passListener: 10.0.0.5:8123",
+                "passListener: ${SESSION_TEST_UNSET_PASS}",
+            )
+            .replace(
+                "internalListener: 127.0.0.1:8130",
+                "internalListener: ${SESSION_TEST_UNSET_INTERNAL}",
+            )
+            .replace(
+                "prefixRewrite: /run/renew",
+                "prefixRewrite: ${SESSION_TEST_UNSET_REWRITE}",
+            );
+        assert_eq!(text.matches("SESSION_TEST_UNSET").count(), 3);
         let (_directory, path) = written(&text);
         let check = check_runtime(&path, false, TEST_PRODUCTION);
         assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);

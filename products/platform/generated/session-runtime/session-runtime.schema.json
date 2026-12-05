@@ -221,7 +221,8 @@
         },
         "prefixRewrite": {
           "$ref": "#/$defs/RewritePrefix",
-          "description": "The prefix the gateway puts in place of `/api/functions/<id>`. It\nends without `/`, as the function's own path does."
+          "description": "The prefix the gateway puts in place of `/api/functions/<id>`. It\nends without `/`, as the function's own path does.",
+          "pattern": "[^/]$"
         }
       },
       "required": [
@@ -479,7 +480,7 @@
           "description": "The path prefix the module owns: it starts with `/`. Ending with `/`,\nit holds the paths below it; without, also that exact path.",
           "maxLength": 256,
           "minLength": 2,
-          "pattern": "^/(?!session(?:/|$))(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
+          "pattern": "^/(?!session(?:/|$))(?!api/functions(?:/|$))(?!registry-call-pass$)(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
           "type": "string"
         },
         "product": {
@@ -581,7 +582,7 @@
           "description": "The path prefix the pages sit under: it starts with `/`. Ending with\n`/`, it holds the paths below it; without, also that exact path.",
           "maxLength": 256,
           "minLength": 2,
-          "pattern": "^/(?!session(?:/|$))(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
+          "pattern": "^/(?!session(?:/|$))(?!api/functions(?:/|$))(?!registry-call-pass$)(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
           "type": "string"
         },
         "signIn": {
@@ -1013,6 +1014,108 @@
         "required": [
           "passListener"
         ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "functions": {
+            "minProperties": 1
+          }
+        },
+        "required": [
+          "functions"
+        ]
+      },
+      "then": {
+        "properties": {
+          "modules": {
+            "items": {
+              "properties": {
+                "prefix": {
+                  "not": {
+                    "pattern": "^/api/?$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "else": {
+        "properties": {
+          "functions": {
+            "additionalProperties": {
+              "not": {
+                "required": [
+                  "upstream"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "required": [
+          "gateway"
+        ]
+      },
+      "then": {
+        "else": {
+          "properties": {
+            "gateway": {
+              "not": {
+                "required": [
+                  "internalListener"
+                ]
+              },
+              "properties": {
+                "service": {
+                  "not": {
+                    "required": [
+                      "passPort"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "functions": {
+              "minProperties": 1
+            }
+          },
+          "required": [
+            "functions"
+          ]
+        },
+        "then": {
+          "properties": {
+            "functions": {
+              "additionalProperties": {
+                "required": [
+                  "upstream"
+                ]
+              }
+            },
+            "gateway": {
+              "properties": {
+                "service": {
+                  "required": [
+                    "passPort"
+                  ]
+                }
+              },
+              "required": [
+                "internalListener"
+              ]
+            }
+          }
+        }
       }
     }
   ],

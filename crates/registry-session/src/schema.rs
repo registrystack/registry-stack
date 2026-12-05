@@ -77,8 +77,56 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
             },
             "then": {"required": ["passListener"]},
             "else": {"not": {"required": ["passListener"]}}
+        },
+        // With a function, no module prefix holds /api/functions/.
+        {
+            "if": {
+                "required": ["functions"],
+                "properties": {"functions": {"minProperties": 1}}
+            },
+            "then": {"properties": {"modules": {"items": {
+                "properties": {"prefix": {"not": {"pattern": "^/api/?$"}}}
+            }}}}
+        },
+        // With a gateway block, a function needs the pass port, the internal
+        // listener and an upstream each; without a function the gateway
+        // names neither. Without a gateway block no function names an
+        // upstream.
+        {
+            "if": {"required": ["gateway"]},
+            "then": {
+                "if": {
+                    "required": ["functions"],
+                    "properties": {"functions": {"minProperties": 1}}
+                },
+                "then": {
+                    "properties": {
+                        "gateway": {
+                            "required": ["internalListener"],
+                            "properties": {"service": {"required": ["passPort"]}}
+                        },
+                        "functions": {"additionalProperties": {"required": ["upstream"]}}
+                    }
+                },
+                "else": {
+                    "properties": {
+                        "gateway": {
+                            "not": {"required": ["internalListener"]},
+                            "properties": {"service": {"not": {"required": ["passPort"]}}}
+                        }
+                    }
+                }
+            },
+            "else": {
+                "properties": {
+                    "functions": {"additionalProperties": {"not": {"required": ["upstream"]}}}
+                }
+            }
         }
     ]);
+    // A function's path has no closing /, so neither has its rewrite.
+    runtime["$defs"]["FunctionUpstreamConfig"]["properties"]["prefixRewrite"]["pattern"] =
+        json!("[^/]$");
     let mut rendered = serde_json::to_string_pretty(&runtime)?;
     rendered.push('\n');
     let mut inventory = serde_json::to_string_pretty(&route_inventory_schema())?;
@@ -205,7 +253,7 @@ pub(crate) fn route_prefix_schema(_generator: &mut SchemaGenerator) -> Schema {
         "type": "string",
         "minLength": 2,
         "maxLength": 256,
-        "pattern": "^/(?!session(?:/|$))(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
+        "pattern": "^/(?!session(?:/|$))(?!api/functions(?:/|$))(?!registry-call-pass$)(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
     })
 }
 
@@ -584,6 +632,85 @@ mod tests {
         );
         assert!(!reader_accepts(&lone));
         assert!(!validator.is_valid(&as_json(&lone)));
+    }
+
+    /// The reserved paths, the function rewrite, and the gateway members a
+    /// function needs.
+    #[test]
+    fn function_routes_are_judged_alike_by_schema_and_reader() {
+        let validator = validator();
+        let alike = |text: &str, accepted: bool, what: &str| {
+            assert_eq!(reader_accepts(text), accepted, "reader: {what}");
+            assert_eq!(
+                validator.is_valid(&as_json(text)),
+                accepted,
+                "schema: {what}"
+            );
+        };
+        let declared = crate::config::functions_tests::with_function();
+        for (from, to, accepted) in [
+            (
+                "prefix: /api/documents/",
+                "prefix: /api/functions/x/",
+                false,
+            ),
+            ("prefix: /api/documents/", "prefix: /api/functions", false),
+            ("prefix: /api/documents/", "prefix: /api/functionsx/", true),
+            ("prefix: /api/documents/", "prefix: /api/", false),
+            ("prefix: /api/documents/", "prefix: /api", false),
+            ("prefix: /apply/", "prefix: /registry-call-pass/", true),
+            ("prefix: /apply/", "prefix: /registry-call-pass", false),
+            ("prefix: /apply/", "prefix: /registry-call-passes/", true),
+            (
+                "        signIns: [citizen]\n",
+                "        signIns: [citizen]\n    upstream: {cluster: host}\n",
+                false,
+            ),
+        ] {
+            let text = declared.replacen(from, to, 1);
+            assert_ne!(text, declared, "{to}");
+            alike(&text, accepted, to);
+        }
+        // Without a function, a module may hold /api/functions/.
+        let text = document().replacen("prefix: /api/documents/", "prefix: /api/", 1);
+        alike(&text, true, "/api/ without a function");
+
+        let gateway = include_str!("../tests/gateway/runtime-functions.yaml");
+        alike(gateway, true, "the gateway fixture");
+        for (from, to) in [
+            ("    passPort: 8123\n", ""),
+            ("  internalListener: 127.0.0.1:8130\n", ""),
+            (
+                "    upstream:\n      cluster: function-host\n      prefixRewrite: /run/renew\n",
+                "",
+            ),
+            ("prefixRewrite: /run/renew", "prefixRewrite: /run/renew/"),
+        ] {
+            let text = gateway.replacen(from, to, 1);
+            assert_ne!(text, gateway, "{from}");
+            alike(&text, false, from);
+        }
+        let start = gateway.find("functions:\n  renew:").expect("functions");
+        let end = gateway.find("callPasses:").expect("call passes");
+        let without = format!("{}{}", &gateway[..start], &gateway[end..]).replacen(
+            "passListener: 10.0.0.5:8123\n",
+            "",
+            1,
+        );
+        // Without a function, the gateway names neither function member.
+        for (removed, kept) in [
+            ("", "both"),
+            ("    passPort: 8123\n", "internalListener"),
+            ("  internalListener: 127.0.0.1:8130\n", "passPort"),
+        ] {
+            alike(&without.replacen(removed, "", 1), false, kept);
+        }
+        let bare = without.replacen("    passPort: 8123\n", "", 1).replacen(
+            "  internalListener: 127.0.0.1:8130\n",
+            "",
+            1,
+        );
+        alike(&bare, true, "no function and no function members");
     }
 
     #[test]

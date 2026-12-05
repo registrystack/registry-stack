@@ -205,11 +205,27 @@ pub(super) fn function_findings(
 ) {
     let any = !config.functions.is_empty();
     for (index, module) in config.modules.iter().enumerate() {
-        reserved_prefix(
-            &format!("/modules/{index}/prefix"),
-            &module.prefix,
-            findings,
-        );
+        let pointer = format!("/modules/{index}/prefix");
+        reserved_prefix(&pointer, &module.prefix, findings);
+        // With a function, a module above `/api/functions` would take a
+        // mistyped function call, and carry a product token on it.
+        if any
+            && clean_prefix(&module.prefix)
+            && !prefix_holds(&module.prefix, SESSION_PREFIX)
+            && !prefix_holds(
+                FUNCTIONS_PREFIX.trim_end_matches('/'),
+                module.prefix.trim_end_matches('/'),
+            )
+            && prefix_holds(&module.prefix, FUNCTIONS_PREFIX)
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.prefix-holds-functions",
+                &pointer,
+                "the module's prefix holds /api/functions/, so a call to a function the file \
+                 does not declare would reach the module with a product token",
+                "Choose a module prefix that does not hold /api/functions/.",
+            ));
+        }
     }
     for (index, page) in config.pages.iter().enumerate() {
         reserved_prefix(&format!("/pages/{index}/prefix"), &page.prefix, findings);
@@ -219,6 +235,67 @@ pub(super) fn function_findings(
     }
     pass_listener_findings(config, any, defers, findings);
     gateway_findings(config, any, findings);
+    internal_listener_findings(config, defers, findings);
+}
+
+/// `gateway.internalListener` follows the pass listener's exposure rules and
+/// differs from every listener of the service: only the function hosts may
+/// reach it.
+fn internal_listener_findings(
+    config: &RuntimeConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
+    const POINTER: &str = "/gateway/internalListener";
+    let Some(internal) = config
+        .gateway
+        .as_ref()
+        .and_then(|gateway| gateway.internal_listener)
+    else {
+        return;
+    };
+    if defers(POINTER) {
+        return;
+    }
+    let listener = PrivateListenerConfig {
+        bind: internal,
+        ..config.listener
+    };
+    if !listener.is_valid() {
+        findings.push(Finding::new(
+            "platform.session-runtime.internal-listener-public-bind",
+            POINTER,
+            "gateway.internalListener is not a loopback or private address the listener's \
+             tlsTermination and networkExposure allow",
+            "Bind a loopback address, or a private address only the function hosts can reach.",
+        ));
+    }
+    if config.listener.network_exposure == ListenerNetworkExposure::ContainerPrivate
+        && internal.ip().is_unspecified()
+    {
+        findings.push(Finding::warning(
+            "platform.session-runtime.internal-listener-unspecified",
+            POINTER,
+            "gateway.internalListener binds the unspecified address in a container network, so \
+             every peer on that network can swap a call pass it holds for a person's token",
+            "Bind the address only the function hosts reach, or restrict the port to them with \
+             a network policy.",
+        ));
+    }
+    let same = |other: ListenerBind| other == internal;
+    if (same(config.listener.bind) && !defers("/listener/bind"))
+        || (same(config.check_listener) && !defers("/checkListener"))
+        || (config.sender_listener.is_some_and(same) && !defers("/senderListener"))
+        || (config.pass_listener.is_some_and(same) && !defers("/passListener"))
+    {
+        findings.push(Finding::new(
+            "platform.session-runtime.internal-listener-not-distinct",
+            POINTER,
+            "gateway.internalListener is the same address as listener.bind, checkListener, \
+             senderListener or passListener",
+            "Give the internal listener its own address, reachable only by the function hosts.",
+        ));
+    }
 }
 
 /// A module or page may not sit at or under `/api/functions/`, or hold the
@@ -597,6 +674,62 @@ pub(crate) mod tests {
         ];
         for (text, name, pointer) in cases {
             refused(&text, &code(name), pointer);
+        }
+    }
+
+    const GATEWAY_FUNCTIONS: &str = include_str!("../../tests/gateway/runtime-functions.yaml");
+
+    #[test]
+    fn the_internal_listener_is_private_and_its_own() {
+        let at = |bind: &str| {
+            GATEWAY_FUNCTIONS.replace(
+                "internalListener: 127.0.0.1:8130",
+                &format!("internalListener: {bind}"),
+            )
+        };
+        refused(
+            &at("203.0.113.9:8130"),
+            &code("internal-listener-public-bind"),
+            "/gateway/internalListener",
+        );
+        for taken in ["10.0.0.5:8120", "10.0.0.5:8121", "10.0.0.5:8123"] {
+            refused(
+                &at(taken),
+                &code("internal-listener-not-distinct"),
+                "/gateway/internalListener",
+            );
+        }
+        let wildcard = at("0.0.0.0:8130").replace(
+            "  tlsTermination: operator-controlled-upstream\n",
+            "  tlsTermination: operator-controlled-upstream\n  networkExposure: container-private\n",
+        );
+        assert!(findings_of(&wildcard).contains(&(
+            code("internal-listener-unspecified"),
+            "/gateway/internalListener".to_owned()
+        )));
+        assert_eq!(
+            findings_of(GATEWAY_FUNCTIONS),
+            Vec::<(String, String)>::new()
+        );
+    }
+
+    /// A module whose prefix holds `/api/functions` would take a mistyped
+    /// function call, and carry a product token on it.
+    #[test]
+    fn no_module_prefix_holds_the_functions_prefix() {
+        for prefix in ["/api/", "/api"] {
+            let text = with_function().replace(
+                "    prefix: /api/documents/\n",
+                &format!("    prefix: {prefix}\n"),
+            );
+            assert!(
+                findings_of(&text).contains(&(
+                    code("prefix-holds-functions"),
+                    "/modules/1/prefix".to_owned()
+                )),
+                "{prefix}: {:?}",
+                findings_of(&text)
+            );
         }
     }
 

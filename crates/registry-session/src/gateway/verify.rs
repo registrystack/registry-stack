@@ -484,6 +484,7 @@ pub fn write_standalone<'a>(
         ));
     }
     let addresses = standalone_upstreams(&standalone_clusters(&expected), upstreams)?;
+    standalone_internal_listener(&loaded.config, listen, &addresses)?;
     if tls.is_some() {
         let ingress = validate_checked_transport(&loaded.config, addresses.values().copied())?;
         if ingress != listen {
@@ -500,6 +501,37 @@ pub fn write_standalone<'a>(
 
     write_output(output, &bytes)?;
     Ok(loaded.posture)
+}
+
+/// A standalone gateway's internal listener binds a numeric loopback socket
+/// of its own: no other gateway listener, Session listener or upstream uses
+/// it, so only a function host on the same machine reaches it.
+fn standalone_internal_listener(
+    config: &RuntimeConfig,
+    listen: SocketAddr,
+    upstreams: &BTreeMap<&str, SocketAddr>,
+) -> Result<(), GatewayError> {
+    let Some(internal) = config
+        .gateway
+        .as_ref()
+        .and_then(|gateway| gateway.internal_listener)
+    else {
+        return Ok(());
+    };
+    let internal = internal.0;
+    let taken = [config.listener.bind.0, config.check_listener.0]
+        .into_iter()
+        .chain(config.sender_listener.map(|bind| bind.0))
+        .chain(config.pass_listener.map(|bind| bind.0))
+        .chain([listen])
+        .chain(upstreams.values().copied());
+    if !loopback_socket(internal) || taken.into_iter().any(|socket| socket == internal) {
+        return Err(standalone_refusal(
+            "Set gateway.internalListener to a numeric loopback socket no other listener or \
+             upstream uses.",
+        ));
+    }
+    Ok(())
 }
 
 /// File paths as Envoy will see them. The generator reads neither file.
@@ -698,9 +730,15 @@ fn validate_checked_transport(
         .service
         .sender_port
         .map(|port| SocketAddr::from((host, port.get() as u16)));
+    let pass = gateway
+        .service
+        .pass_port
+        .map(|port| SocketAddr::from((host, port.get() as u16)));
+    let internal = gateway.internal_listener.map(|bind| bind.0);
     if public != config.listener.bind.0
         || check != config.check_listener.0
         || sender != config.sender_listener.map(|bind| bind.0)
+        || pass != config.pass_listener.map(|bind| bind.0)
     {
         return Err(standalone_refusal(
             "Match the gateway's Session sockets to the runtime listeners.",
@@ -710,6 +748,8 @@ fn validate_checked_transport(
     for socket in [ingress, public, check]
         .into_iter()
         .chain(sender)
+        .chain(pass)
+        .chain(internal)
         .chain(upstreams)
     {
         if !socket.is_ipv4() || !loopback_socket(socket) || !sockets.insert(socket) {
@@ -721,14 +761,23 @@ fn validate_checked_transport(
         .iter()
         .map(|module| module.upstream.as_ref())
         .chain(config.pages.iter().map(|page| page.upstream.as_ref()));
-    let mut clusters = BTreeSet::from([PUBLIC_CLUSTER, CHECK_CLUSTER, SENDER_CLUSTER]);
+    let functions = config.functions.iter().map(|function| {
+        function
+            .upstream
+            .as_ref()
+            .map(|upstream| (&upstream.keep_host_filters, upstream.cluster.as_str()))
+    });
+    let mut clusters =
+        BTreeSet::from([PUBLIC_CLUSTER, CHECK_CLUSTER, SENDER_CLUSTER, PASS_CLUSTER]);
     if !gateway.host_filters.is_empty()
-        || routes.into_iter().any(|upstream| {
-            upstream.is_none_or(|upstream| {
-                !upstream.keep_host_filters.is_empty()
-                    || !clusters.insert(upstream.cluster.as_str())
+        || routes
+            .map(|upstream| {
+                upstream.map(|upstream| (&upstream.keep_host_filters, upstream.cluster.as_str()))
             })
-        })
+            .chain(functions)
+            .any(|upstream| {
+                upstream.is_none_or(|(kept, cluster)| !kept.is_empty() || !clusters.insert(cluster))
+            })
     {
         return Err(standalone_refusal(
             "Checked routes require one exclusive cluster per route and no host filters.",

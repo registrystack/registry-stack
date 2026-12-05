@@ -388,6 +388,7 @@ value-free line per call.
 | Finding | Meaning and recovery |
 | --- | --- |
 | `platform.session-runtime.prefix-under-functions` | A module or page prefix is `/api/functions` or under it. Declare the function under `functions`, or move the prefix. |
+| `platform.session-runtime.prefix-holds-functions` | With a function, a module prefix holds `/api/functions/` (`/api` or `/api/`), so a call to an undeclared function would reach the module with a product token. Choose another prefix. |
 | `platform.session-runtime.prefix-holds-release-path` | A module or page prefix holds `/registry-call-pass`. Choose another prefix. |
 | `platform.session-runtime.function-module-unknown` | A function names a module that `modules` does not declare. |
 | `platform.session-runtime.function-module-without-product` | A function names a module without a `product`. |
@@ -402,6 +403,9 @@ value-free line per call.
 | `platform.session-runtime.gateway-pass-port-without-function` | `passPort` is named, but no function is declared. |
 | `platform.session-runtime.internal-listener-missing` | The file declares functions, but the gateway block names no `internalListener`. |
 | `platform.session-runtime.internal-listener-without-function` | `internalListener` is named, but no function is declared. |
+| `platform.session-runtime.internal-listener-public-bind` | `internalListener` is not an address the listener's exposure allows. |
+| `platform.session-runtime.internal-listener-not-distinct` | `internalListener` is the address of one of the service's listeners. |
+| `platform.session-runtime.internal-listener-unspecified` | Warning: `internalListener` binds the unspecified address on a container network. Restrict the port to the function hosts. |
 
 ## Build and test
 
@@ -466,7 +470,12 @@ The internal listener swaps a pass for the person's token on every call
 that carries one. Only the function hosts may reach its address: a pass
 read by anyone else acts for the person until its deadline. The assembled
 file must hold `internal-listener.yaml` whole and once, as generated, and no
-other listener may bind its address. No host cluster may point at it.
+other listener may bind its address. No host cluster may point at it. The
+runtime file refuses an `internalListener` the listener's exposure does not
+allow or that one of the service's listeners uses, and warns on the
+unspecified address on a container network. A standalone or checked
+assembly requires a numeric loopback socket no other listener or upstream
+uses.
 
 ### A function host acts as the person until the deadline
 

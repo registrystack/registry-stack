@@ -712,6 +712,80 @@ fn a_standalone_configuration_with_a_function_holds_the_internal_listener() {
 }
 
 #[test]
+fn a_standalone_internal_listener_is_loopback_and_its_own() {
+    for (internal, upstream) in [
+        ("10.0.0.9:8130", "127.0.0.1:8300"),
+        ("127.0.0.1:8080", "127.0.0.1:8300"),
+        ("127.0.0.1:8300", "127.0.0.1:8300"),
+    ] {
+        let root = tempfile::tempdir().expect("directory");
+        let runtime = root.path().join("runtime.yaml");
+        std::fs::write(
+            &runtime,
+            functions_standalone_runtime().replace(
+                "internalListener: 127.0.0.1:8130",
+                &format!("internalListener: {internal}"),
+            ),
+        )
+        .expect("runtime");
+        let (exit, _, stderr) = run_command(
+            runtime_command(&runtime)
+                .args(["gateway", "envoy", "--standalone-out"])
+                .arg(root.path().join("envoy.json"))
+                .args([
+                    "--listen",
+                    "127.0.0.1:8080",
+                    "--upstream",
+                    "registry=127.0.0.1:8100",
+                    "--upstream",
+                    "pages=127.0.0.1:8200",
+                    "--upstream",
+                    &format!("functions={upstream}"),
+                ]),
+        );
+        assert_eq!(exit, 1, "{internal}: {stderr}");
+        assert!(stderr.contains("internalListener"), "{internal}: {stderr}");
+    }
+}
+
+#[test]
+fn a_checked_assembly_matches_the_pass_socket_to_the_runtime_file() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let text = functions_standalone_runtime()
+        .replace("https://app.example", "https://127.0.0.1:8080")
+        .replace(
+            "passListener: 127.0.0.1:8123",
+            "passListener: 127.0.0.1:8124",
+        );
+    std::fs::write(&runtime, text).expect("runtime");
+    let certificate = root.path().join("cert.pem");
+    let key = root.path().join("key.pem");
+    std::fs::write(&key, "synthetic key placeholder").expect("key placeholder");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--standalone-out"])
+            .arg(root.path().join("envoy.json"))
+            .args([
+                "--listen",
+                "127.0.0.1:8080",
+                "--upstream",
+                "registry=127.0.0.1:8100",
+                "--upstream",
+                "pages=127.0.0.1:8200",
+                "--upstream",
+                "functions=127.0.0.1:8300",
+            ])
+            .arg("--tls-certificate")
+            .arg(&certificate)
+            .arg("--tls-key")
+            .arg(&key),
+    );
+    assert_eq!(exit, 1, "{stderr}");
+    assert!(stderr.contains("Session sockets"), "{stderr}");
+}
+
+#[test]
 #[ignore = "requires Docker and the pinned Envoy image"]
 fn envoy_validates_the_generated_standalone_configuration_with_a_function() {
     let root = tempfile::tempdir().expect("directory");
