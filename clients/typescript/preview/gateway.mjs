@@ -282,10 +282,12 @@ const functionTimeout = ['timeout', 'Function timed out', 'The function did not 
 const bodyTooLarge = ['body-too-large', 'Function body too large', 'The request body exceeds the function limit.']
 const answerTooLarge = ['answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB."]
 const answerUndecodable = ['failed', 'Function failed', "The function's answer could not be decoded."]
+const functionNotStarted = ['not-started', 'Function not started', 'The function did not start this call. Try again.']
+const functionUpstreamFailed = ['upstream-failed', 'Function upstream failed', 'The function host could not complete the call.']
 
-function sendFunctionProblem(response, status, callId, [suffix, title, detail], outcomeUnknown = true) {
+function sendFunctionProblem(response, status, callId, [suffix, title, detail], outcomeUnknown = true, headers = {}) {
   response.writeHead(status, { ...responseSecurity, connection: 'close', 'content-type': 'application/problem+json',
-    [functionCallHeaders.id]: callId })
+    [functionCallHeaders.id]: callId, ...headers })
   response.end(JSON.stringify({
     type: functionProblemType + suffix, title, status, code: 'function.' + suffix, detail, traceId: callId, outcomeUnknown,
   }))
@@ -739,6 +741,10 @@ export async function startPreviewGateway({
     const checkDeadline = () => {
       if (performance.now() >= deadline) throw new DOMException('The call deadline passed.', 'TimeoutError')
     }
+    const replyRetryable = (status, problem, outcomeUnknown = true) => {
+      sendFunctionProblem(response, machineCall ? 503 : status, callId, problem, outcomeUnknown,
+        machineCall ? { 'retry-after': '1' } : {})
+    }
     const limit = Object.hasOwn(functionLimits, name) ? functionLimits[name].bodyBytes : defaultFunctionBodyBytes
     let body
     let abortUpload
@@ -753,7 +759,7 @@ export async function startPreviewGateway({
       checkDeadline()
     } catch (error) {
       if (error?.name === 'TimeoutError') {
-        sendFunctionProblem(response, 504, callId, functionTimeout, false)
+        replyRetryable(504, functionTimeout, false)
         return
       }
       if (!(error instanceof RequestError) || error.status !== 413) throw error
@@ -816,10 +822,16 @@ export async function startPreviewGateway({
       }
       log('Function ' + name + ' call ' + callId + (late ? ' did not answer in time.' : ' could not complete.'))
       if (late) {
-        sendFunctionProblem(response, 504, callId, functionTimeout)
+        replyRetryable(504, functionTimeout)
         return
       }
-      throw new RequestError(502, 'Preview service unavailable')
+      if (error?.cause?.code === 'ECONNREFUSED') {
+        passes.end(pass)
+        sendFunctionProblem(response, 503, callId, functionNotStarted, false, { 'retry-after': '1' })
+        return
+      }
+      replyRetryable(502, functionUpstreamFailed)
+      return
     }
     if (upstream.headers.get(previewNotStartedHeader) === '1') passes.end(pass)
     response.writeHead(upstream.status, functionAnswerHeaders(upstream.headers, callId)).end(answer)

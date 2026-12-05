@@ -129,6 +129,38 @@ const officerProducts = (bregOrigin, caseworkOrigin, extra = {}) => ({
     allows: compileRoutes({}), ...extra },
 })
 
+test('the preview distinguishes a missing function host from a lost answer', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-down-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const peer = createServer(request => request.socket.destroy())
+  await new Promise(resolve => peer.listen(0, '127.0.0.1', resolve))
+  const application = 'http://127.0.0.1:' + peer.address().port
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, application, publicDirectory: root, preview: { page: '/', functions: ['draft'], breg: {} },
+    person: officer, products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), log() {},
+  })
+  t.after(() => gateway.close())
+  const call = () => fetch(gateway.origin + '/api/functions/draft', {
+    method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page' },
+  })
+  const assertAnswer = async (response, status, code, unknown, retryAfter) => {
+    assert.equal(response.status, status)
+    assert.equal(response.headers.get('content-type'), 'application/problem+json')
+    assert.equal(response.headers.get('retry-after'), retryAfter)
+    const id = response.headers.get(functionCallHeaders.id)
+    assert.match(id ?? '', callIdShape)
+    const body = await response.json()
+    assert.deepEqual([body.code, body.traceId, body.outcomeUnknown], [code, id, unknown])
+  }
+  try {
+    await assertAnswer(await call(), 502, 'function.upstream-failed', true, null)
+  } finally {
+    await new Promise(resolve => peer.close(resolve))
+  }
+  await assertAnswer(await call(), 503, 'function.not-started', false, '1')
+})
+
 test('the preview names the call headers as the client package does', () => {
   assert.deepEqual({ ...functionCallHeaders }, { ...clientCallHeaders })
   assert.deepEqual({ ...functionCallHeaders }, {
