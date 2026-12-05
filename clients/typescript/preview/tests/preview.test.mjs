@@ -486,16 +486,19 @@ test('a run gives each function only its declared secrets, connections and produ
   await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
   await writeFile(generator, '#!/usr/bin/env bash\nset -euo pipefail\nprintf "%s\\n" "$@" > "$(dirname "$0")/generator-arguments"\n', { mode: 0o700 })
   const entered = join(root, 'draft-entered')
+  const held = join(root, 'passes-held')
   const release = join(root, 'release-draft')
+  const releasePasses = join(root, 'release-passes')
   const functions = {}
-  for (const name of ['draft', 'publish']) {
+  for (const name of ['draft', 'publish', 'hold']) {
     const directory = join(root, 'functions', name)
     await mkdir(directory, { recursive: true })
     functions[name] = join(directory, 'index.ts')
     // Each function answers with what the run's host gives it, the call's caller and time left, the
     // path it sees, and the scheme of its own module URL: the run loads each function from its file.
     // Read the upload before answering, as the generated binding does. An unread upload can
-    // stall the next request on the host's HTTP connection.
+    // stall the next request on the host's HTTP connection. Release the pass
+    // when this handler finishes so completed calls do not hold a slot.
     await writeFile(functions[name], 'export default { name: ' + JSON.stringify(name) + ','
       + ' notStarted: () => Response.json({ code: "function.not-started" }, { status: 503, headers: { "retry-after": "1" } }),'
       + ' handle: async (request: Request, host: { secrets: object; productsUrl: string; limits: object; declarationDigest: string;'
@@ -507,6 +510,16 @@ test('a run gives each function only its declared secrets, connections and produ
       + ' await writeFile(' + JSON.stringify(entered) + ', "entered");'
       + ' while (!(await access(' + JSON.stringify(release) + ').then(() => true, () => false))) {'
       + ' await new Promise(resolve => setTimeout(resolve, 15)); } }'
+      + (name === 'hold'
+        ? ' const filesystem = "node:fs/promises";'
+          + ' const { access, appendFile } = await import(filesystem as string);'
+          + ' await appendFile(' + JSON.stringify(held) + ', "x");'
+          + ' while (!(await access(' + JSON.stringify(releasePasses) + ').then(() => true, () => false))) {'
+          + ' await new Promise(resolve => setTimeout(resolve, 15)); }'
+        : '')
+      + ' const pass = request.headers.get("registry-call-pass");'
+      + ' if (pass) await fetch("http://" + host.productsUrl + "/registry-call-pass",'
+      + ' { method: "DELETE", headers: { authorization: "Bearer " + pass } });'
       + ' return Response.json({ secrets: host.secrets, connections: host.connections,'
       + ' productsUrl: host.productsUrl, limits: host.limits, digests: [host.declarationDigest, host.bundleDigest, host.serviceId],'
       + ' dev: host.dev, caller: request.headers.get("registry-call-caller"),'
@@ -519,10 +532,10 @@ test('a run gives each function only its declared secrets, connections and produ
     routeProducts: [{ id: 'review', kind: 'casework', audience: 'urn:review' }],
     ui: { project: ui, output: join(ui, 'dist') }, functions,
     preview: {
-      page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], actor: 'officer', breg: {},
-      functionActors: { draft: ['officer'] },
+      page: '/', functions: ['draft', 'hold'], coordinatorFunctions: ['publish'], actor: 'officer', breg: {},
+      functionActors: { draft: ['officer'], hold: ['officer'] },
     },
-    functionProducts: { draft: ['permits', 'review'], publish: [] },
+    functionProducts: { draft: ['permits', 'review'], publish: [], hold: [] },
     machineFunctions: ['draft', 'publish'],
     serviceId: 'permit-service',
     connections: { ledger: { kind: 'postgres' }, mainframe: { kind: 'tcp' }, unused: { kind: 'tcp' } },
@@ -531,6 +544,7 @@ test('a run gives each function only its declared secrets, connections and produ
         concurrency: { perCaller: 1, total: 2 }, connections: [{ name: 'ledger', kind: 'postgres' }] },
       { ...manifestItem('publish'), secrets: ['signing_key'], timeoutSeconds: 120,
         connections: [{ name: 'mainframe', kind: 'tcp' }] },
+      { ...manifestItem('hold'), timeoutSeconds: 20, concurrency: { perCaller: 17, total: 17 } },
     ],
   }
   for (const [name, limits] of [
@@ -572,8 +586,8 @@ test('a run gives each function only its declared secrets, connections and produ
   const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
   assert.deepEqual(manifest.connections, plan.connections)
   assert.deepEqual(manifest.functions.map(item => item.connections),
-    [[{ name: 'ledger', kind: 'postgres' }], [{ name: 'mainframe', kind: 'tcp' }]])
-  assert.deepEqual(manifest.functionProducts, { draft: ['permits', 'review'], publish: [] })
+    [[{ name: 'ledger', kind: 'postgres' }], [{ name: 'mainframe', kind: 'tcp' }], undefined])
+  assert.deepEqual(manifest.functionProducts, { draft: ['permits', 'review'], publish: [], hold: [] })
   assert.deepEqual(manifest.machineFunctions, ['draft', 'publish'])
   // Each served function's timeout, as the plan declares it.
   assert.equal(Object.hasOwn(manifest, 'functionTimeouts'), false)
@@ -581,10 +595,10 @@ test('a run gives each function only its declared secrets, connections and produ
   const generatorArgs = (await readFile(join(root, 'generator-arguments'), 'utf8')).trim().split('\n')
   assert.deepEqual(generatorArgs.slice(generatorArgs.indexOf('--products'), generatorArgs.indexOf('--products') + 2), ['--products', 'casework'])
   assert.deepEqual(generatorArgs.filter((_, index) => generatorArgs[index - 1] === '--preview-function'),
-    ['draft=permits:breg,review:casework'])
+    ['draft=permits:breg,review:casework', 'hold'])
   assert.deepEqual(generatorArgs.filter((_, index) => generatorArgs[index - 1] === '--preview-machine-function'), ['publish'])
   assert.deepEqual(generatorArgs.filter((_, index) => generatorArgs[index - 1] === '--preview-function-connections'),
-    plan.manifestFunctions.map(item => item.id + '=' + JSON.stringify(item.connections)))
+    plan.manifestFunctions.filter(item => item.connections).map(item => item.id + '=' + JSON.stringify(item.connections)))
 
   const reservations = [createServer(), createServer(), createServer()]
   await Promise.all(reservations.map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
@@ -756,6 +770,35 @@ test('a run gives each function only its declared secrets, connections and produ
       assert.equal((await first).status, 200)
     }
     assert.equal((await call('')).status, 200)
+
+    const hold = () => fetch(origin + '/api/functions/hold', { headers: { 'registry-client': 'page' } })
+    const activePasses = Array.from({ length: 16 }, hold)
+    try {
+      let count = 0
+      for (let attempt = 0; attempt < 200 && count < 16; attempt++) {
+        count = await readFile(held).then(markers => markers.length, error => {
+          if (error.code !== 'ENOENT') throw error
+          return 0
+        })
+        if (count < 16) await delay(15)
+      }
+      assert.equal(count, 16)
+      const refusal = await fetch(origin + '/api/functions/hold', {
+        headers: { 'registry-client': 'page' }, signal: AbortSignal.timeout(2_000),
+      })
+      assert.deepEqual([refusal.status, refusal.headers.get('retry-after'), (await refusal.json()).code],
+        [503, '1', 'session.busy'])
+    } finally {
+      await writeFile(releasePasses, 'release')
+      assert.deepEqual(await Promise.all(activePasses.map(async pending => {
+        const response = await pending
+        await response.arrayBuffer()
+        return response.status
+      })), Array(16).fill(200))
+    }
+    const freed = await hold()
+    assert.equal(freed.status, 200)
+    await freed.arrayBuffer()
 
   } finally {
     runner.kill()

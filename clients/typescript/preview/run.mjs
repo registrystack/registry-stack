@@ -66,10 +66,7 @@ async function run() {
       // A function reaches its declared products only on the run's internal
       // listener, with the pass the gateway mints for each call.
       const functionLimits = manifestFunctionLimits(artifact.preview, artifact.functions)
-      // Leave room above the host's admission limits for a call to reach
-      // the host and receive its notStarted answer.
-      const limit = 16 + Object.values(functionLimits).reduce((sum, limits) => sum + limits.concurrency.perCaller, 0)
-      const passes = createCallPasses({ limit })
+      const passes = createCallPasses()
       const internal = await startCallListener({ passes })
       listeners.push(internal)
       const declared = functionProducts(artifact)
