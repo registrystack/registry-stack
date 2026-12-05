@@ -1324,3 +1324,116 @@ test('an actors preview names no Proposal author and refuses a register with Pro
   assert.equal(generationError('generator diagnostic', true).message, 'generator diagnostic')
   assert.match(generationError('', true).message, /Preview client generation failed/u)
 })
+
+async function buildFunctionFixture(t, sources, shared) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-functions-')))
+  t.after(() => rm(root, { recursive: true }))
+  const file = join(root, 'service.yaml')
+  const ui = join(root, 'web')
+  const manifest = 'fixture declaration'
+  await writeFile(file, manifest)
+  await mkdir(join(ui, 'src'), { recursive: true })
+  await mkdir(join(ui, 'public'))
+  await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Preview"')
+  await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
+  const compiler = join(root, 'bregctl')
+  await writeFile(compiler, [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'if [[ "$1" == --version ]]; then printf "bregctl %s\\n" "$BREG_TEST_VERSION"; exit; fi',
+    '[[ "$1" == generate && "$2" == openapi && -d "$3" && "$4" == --output ]]',
+    'mkdir -p "$5/generated"',
+    'cp "$BREG_TEST_OPENAPI" "$5/generated/openapi.json"',
+  ].join('\n'), { mode: 0o700 })
+  const version = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).version
+  const functions = {}
+  for (const [name, source] of Object.entries(sources)) {
+    const path = join(root, 'functions', name, 'index.ts')
+    await mkdir(join(root, 'functions', name), { recursive: true })
+    await writeFile(path, source)
+    functions[name] = path
+  }
+  if (shared !== undefined) await writeFile(join(root, 'functions', 'http-client.ts'), shared)
+  const names = Object.keys(functions)
+  const plan = {
+    file, workspaceRoot: root, declarationDigest: createHash('sha256').update(manifest).digest('hex'),
+    product: { id: 'licence-registry', member: 'licences', project: root, profile: 'licence-holder', audience: 'urn:preview' },
+    ui: { project: ui, output: join(ui, 'dist') }, functions,
+    preview: { page: '/', functions: names, actor: 'holder', breg: {} },
+    functionProducts: Object.fromEntries(names.map(name => [name, ['licence-registry']])),
+    machineFunctions: [], serviceId: 'licensing', manifestFunctions: names.map(manifestItem),
+  }
+  const env = { RSTACK_BREGCTL_BIN: compiler, BREG_TEST_VERSION: version,
+    BREG_TEST_OPENAPI: new URL('../../tests/fixtures/breg-list.openapi.json', import.meta.url).pathname }
+  return async name => {
+    const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
+    Object.assign(process.env, env)
+    const artifact = join(root, name)
+    try {
+      await buildPreview(plan, artifact)
+      return artifact
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  }
+}
+
+test('bundles track outbound writes through an imported fetch alias with one wrapper', async t => {
+  const entry = (name, method) => [
+    'import { send } from "../http-client.js"',
+    'import { defineFunction } from "@registrystack/client/functions"',
+    'export default defineFunction(' + JSON.stringify(name) + ', async request => {',
+    '  await send(request.headers.get("x-fixture-outbound")!, { method: ' + JSON.stringify(method) + ' })',
+    '  return new Response(null, { status: 429 })',
+    '})',
+  ].join('\n')
+  const build = await buildFunctionFixture(t, { draft: entry('draft', 'POST'), publish: entry('publish', 'GET') },
+    'export const send = fetch')
+  const artifact = await build('artifact')
+  const script = String.raw`
+    import assert from 'node:assert/strict'
+    import { pathToFileURL } from 'node:url'
+    const original = globalThis.fetch
+    const seen = []
+    globalThis.fetch = async (_url, init) => {
+      seen.push(init.method)
+      return new Response(null, { status: 204 })
+    }
+    const spy = globalThis.fetch
+    const root = pathToFileURL(process.argv[1] + '/')
+    const { default: write } = await import(new URL('functions/draft.mjs', root))
+    const wrapper = globalThis.fetch
+    const { default: read } = await import(new URL('functions/publish.mjs', root))
+    const caller = { kind: 'person', via: 'page', person: {
+      subject: 'fixture-subject', issuer: 'https://issuer.example', signInKind: 'holder', claims: {},
+    } }
+    const call = handler => handler.handle(new Request('http://127.0.0.1/api/functions/' + handler.name, {
+      headers: {
+        'registry-call-id': 'a'.repeat(32), 'registry-call-timeout': '1000',
+        'registry-call-caller': Buffer.from(JSON.stringify(caller)).toString('base64url'),
+        'registry-call-pass': 'rsp1_abcdefgh_' + 'A'.repeat(43),
+        'x-fixture-outbound': 'https://outbound.example',
+      },
+    }), { productsUrl: '127.0.0.1:1234', secrets: {}, bundleDigest: 'b'.repeat(64),
+      declarationDigest: 'd'.repeat(64), serviceId: 'licensing',
+      limits: { timeoutSeconds: 1, bodyBytes: 1024 }, log() {} })
+    for (let i = 0; i < 25; i++) {
+      const [wrote, readOnly] = await Promise.all([call(write), call(read)])
+      assert.equal(wrote.status, 503)
+      assert.equal((await wrote.json()).outcomeUnknown, true)
+      assert.equal(readOnly.status, 429)
+    }
+    assert.notEqual(wrapper, spy)
+    assert.equal(globalThis.fetch, wrapper)
+    assert.equal(seen.filter(method => method === 'POST').length, 25)
+    assert.equal(seen.filter(method => method === 'GET').length, 25)
+    globalThis.fetch = original
+  `
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script, artifact], { stdio: ['ignore', 'ignore', 'pipe'] })
+  let stderr = ''
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  assert.equal((await once(child, 'close'))[0], 0, stderr)
+})

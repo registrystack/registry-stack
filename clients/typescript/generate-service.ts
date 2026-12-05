@@ -611,26 +611,28 @@ type DispatchContext = {
 const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
 const AsyncLocalStorage = (node?.getBuiltinModule?.("node:async_hooks") as
   { AsyncLocalStorage: new () => DispatchContext } | undefined)?.AsyncLocalStorage
-const dispatchContext = AsyncLocalStorage === undefined ? undefined : new AsyncLocalStorage()
-let watchedFetch: typeof fetch | undefined
+const dispatchContextKey = Symbol.for("@registrystack/client/functions/dispatch")
+const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: DispatchContext }
 
-function fetchMethod(input: RequestInfo | URL, init?: RequestInit): string {
-  return (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
+function installFetchTracking(): DispatchContext | undefined {
+  if (AsyncLocalStorage === undefined) return undefined
+  const context = new AsyncLocalStorage()
+  const fetch = globalThis.fetch
+  globalThis.fetch = (input, init) => {
+    const current = context.getStore()
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+    if (current !== undefined && method !== "GET" && !signal?.aborted) current.writes++
+    return fetch(input, init)
+  }
+  return context
 }
 
+// Each function bundle has a copy of the binding. They share the host's tracker.
+const dispatchContext = hostGlobal[dispatchContextKey] ??= installFetchTracking()
+
 function runHandler(dispatch: Dispatch, invoke: () => Response | Promise<Response>): Response | Promise<Response> {
-  if (dispatchContext === undefined) return invoke()
-  if (globalThis.fetch !== watchedFetch) {
-    const fetch = globalThis.fetch
-    watchedFetch = (input, init) => {
-      const current = dispatchContext.getStore()
-      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-      if (current !== undefined && fetchMethod(input, init) !== "GET" && !signal?.aborted) current.writes++
-      return fetch(input, init)
-    }
-    globalThis.fetch = watchedFetch
-  }
-  return dispatchContext.run(dispatch, invoke)
+  return dispatchContext === undefined ? invoke() : dispatchContext.run(dispatch, invoke)
 }
 
 // A fetch over a Unix socket, which Node.js's own fetch cannot reach.

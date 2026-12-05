@@ -277,6 +277,14 @@ export async function buildPreview(plan, directory) {
   if (!(await collectStaticFiles(staticOutput)).has(policy.page)) {
     throw new Error('The preview output is missing the configured HTML page.')
   }
+  // The binding must run before any module the author imports can capture fetch.
+  const binding = join(staged, 'generated', 'server.ts')
+  const functionEntries = await Promise.all(entries.map(async ([name, path]) => {
+    if (!ts.sys.fileExists(binding)) return ['functions/' + name, path]
+    const entry = join(staged, 'generated', 'preview-entry-' + name + '.ts')
+    await writeFile(entry, "import './server.ts'\nexport { default } from '../functions/" + name + "/index.ts'\n", { flag: 'wx' })
+    return ['functions/' + name, entry]
+  }))
   await bundle({
     // Resolve paths from the staged project, and keep the staged
     // node_modules link rather than its target, so the module comments name
@@ -287,7 +295,6 @@ export async function buildPreview(plan, directory) {
     plugins: [{
       name: 'service-function-binding',
       setup(builder) {
-        const binding = join(staged, 'generated', 'server.ts')
         builder.onResolve({ filter: /^@registrystack\/client\/functions$/ }, args =>
           args.importer === binding ? undefined : { path: binding })
       },
@@ -295,7 +302,7 @@ export async function buildPreview(plan, directory) {
     entryPoints: {
       run: join(artifactDirectory, 'run.mjs'),
       configure: join(artifactDirectory, 'configure.mjs'),
-      ...Object.fromEntries(entries.map(([name, path]) => ['functions/' + name, path])),
+      ...Object.fromEntries(functionEntries),
     },
     outdir: directory,
     outExtension: { '.js': '.mjs' },

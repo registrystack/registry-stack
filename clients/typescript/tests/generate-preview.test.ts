@@ -514,7 +514,6 @@ import { once } from 'node:events'
 import { writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
-const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const receipt = { id: '00000000-0000-4000-8000-000000000001', status: 'queued', links: { cancel: '/cancel', self: '/message' } }
 const nativeFetch = globalThis.fetch
 let marked = true
@@ -540,6 +539,7 @@ globalThis.fetch = async (input, init) => {
     'content-type': 'application/problem+json', 'retry-after': '13', ...(marked ? { 'registry-session-answer': '1' } : {}),
   } })
 }
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const message = { idempotencyKey: 'test-key', body: {
   senderProfile: 'notifier', to: { email: 'holder@example.test' }, content: { text: 'Application received' },
 } }
@@ -647,9 +647,9 @@ test('K2 maps door and product failures and preserves write uncertainty', t => {
   runScript(callFixtures + String.raw`
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 let reply
 globalThis.fetch = async url => new URL(url).pathname === '/registry-call-pass' ? new Response(null, { status: 204 }) : reply()
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const door = (code, status) => () => Response.json({
   type: 'https://id.registrystack.org/problems/registry-platform/session/' + code, status, code: 'session.' + code,
 }, { status, headers: { 'content-type': 'application/problem+json', 'registry-session-answer': '1', 'retry-after': '4' } })
