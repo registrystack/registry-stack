@@ -7,15 +7,20 @@ on your own infrastructure.
 
 ## Supported releases
 
-The chart targets the v0.52.0 Registry Stack images. Every component is rendered and contract-tested, and the
-Session Pod had one local K3s run with the v0.52.0 `registry-session`
-executable. The `chart-cluster` CI job runs on every change to the chart and
-passes: it installs BReg, Session, the gateway and the application from this
+The chart's `appVersion` and example digests name the v0.52.0 Registry Stack
+images. That release predates the Session, gateway and application templates,
+and its tools refuse the stable-format (`v1`) project and runtime files this
+chart's examples and `one_host_config.py` use. To follow these examples, with
+or without Session, use `bregctl`, `registry-session`, `rstack` and the product
+images built from the commit that carries this chart, or from the first release
+that includes it. Every component is rendered and contract-tested. The
+`chart-cluster` CI job runs on every change to the chart and passes: it installs BReg, Session, the gateway and the application from this
 chart on a K3s cluster and serves the business-registration preview through
 them, from each commit's own binaries, not from a release. The other
 workloads are rendered and contract-tested only.
-Adopters pin every image by digest from the release manifest of the version
-they run. The chart `appVersion` stays 0.52.0 until the chart targets a later
+Adopters pin every image by digest: from the release manifest of the version
+they run, or, for images they build, with the `repository` they push them to
+and its `digest`. The chart `appVersion` stays 0.52.0 until the chart targets a later
 release, so it does not follow newer releases automatically.
 
 This chart deploys eight independently controlled workloads:
@@ -400,8 +405,9 @@ everyone out. Their data is kept, and they sign in again.
 ### Generate the runtime file and gateway from the Compose source
 
 The Compose reference host's `session.yaml` is the one source. Generate the
-chart's copy and its gateway with the `registry-session` executable of the
-release the chart runs, together with the chart's copies of the Compose BReg
+chart's copy and its gateway with the `registry-session` executable built from
+the same commit as this chart, or from the first release that includes it (not
+v0.52.0, which refuses these `v1` files), together with the chart's copies of the Compose BReg
 runtime file and identity deployment:
 
 ```bash
