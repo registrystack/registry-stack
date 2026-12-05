@@ -5195,10 +5195,12 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     .unwrap();
     fs::write(
         project.join("service.yaml"),
-        format!("{DIRECT_SERVICE}ui: {{project: web, output: dist}}\nfunctions: [renew]\n"),
+        format!(
+            "{DIRECT_SERVICE}ui: {{project: web, output: dist}}\nfunctions: {{renew: {{products: [demo]}}}}\n"
+        ),
     )
     .unwrap();
-    let preview = "preview:\n  actor: operator\n  page: /\n  breg: {get: [/v1/records/demo]}\n  functions: [renew]\n";
+    let preview = "preview:\n  actor: operator\n  page: /\n  breg: {get: [/v1/records/demo]}\n";
     fs::write(project.join("dev.yaml"), format!("{dev}{preview}")).unwrap();
     let checked = check(project, &state, true);
     assert!(checked.status.success(), "{checked:?}");
@@ -5259,7 +5261,7 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     );
     assert!(!state.exists());
     fs::write(project.join("dev.yaml"), format!("{dev}{preview}")).unwrap();
-    fs::write(&service, original).unwrap();
+    fs::write(&service, &original).unwrap();
 
     let started = dev_json(&state, &["start", utf8(project)]);
     assert!(!started.status.success(), "{started:?}");
@@ -5282,8 +5284,8 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
             "/preview/breg/get",
         ),
         (
-            "functions: [renew]",
-            "functions: [missing]",
+            "breg: {get: [/v1/records/demo]}\n",
+            "breg: {get: [/v1/records/demo]}\n  functions: [renew]\n",
             "/preview/functions",
         ),
     ] {
@@ -5296,6 +5298,43 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
         assert_eq!(checked.status.code(), Some(1), "{checked:?}");
         let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
         assert_eq!(report["diagnostics"][0]["path"], pointer, "{report}");
+        assert!(!state.exists());
+    }
+
+    // service.yaml declares who may call each function and its secrets. A
+    // function the preview cannot serve is refused there, and a declared
+    // secret without a development value in dev.yaml.
+    fs::write(project.join("dev.yaml"), format!("{dev}{preview}")).unwrap();
+    for (declaration, file, pointer, message) in [
+        (
+            "{renew: {callers: {webhook: {scheme: standard-webhooks}}}}",
+            "service.yaml",
+            "/functions/renew/callers",
+            "rstack dev does not serve webhook callers yet, and this function declares no other caller.",
+        ),
+        (
+            "{renew: {secrets: [smskey]}}",
+            "dev.yaml",
+            "/preview",
+            "Function renew declares secret smskey, which has no development value.",
+        ),
+    ] {
+        fs::write(
+            &service,
+            original.replace("{renew: {products: [demo]}}", declaration),
+        )
+        .unwrap();
+        let checked = check(project, &state, true);
+        assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+        let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["path"], pointer, "{report}");
+        assert_eq!(diagnostic["message"], message, "{report}");
+        assert_eq!(
+            diagnostic["source"]["file"],
+            utf8(&project.join(file)),
+            "{report}"
+        );
         assert!(!state.exists());
     }
 }

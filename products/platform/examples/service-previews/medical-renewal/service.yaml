@@ -11,7 +11,12 @@ products:
 ui:
   project: web
   output: dist
-functions: [renew]
+functions:
+  renew:
+    products: [licences]
+    callers:
+      page:
+        roles: [holder]
 roles:
   holder:
     actorKind: human

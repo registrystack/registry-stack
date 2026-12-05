@@ -888,7 +888,6 @@ impl<'a> ProductRunner<'a> {
             .context("missing preview Node executable")?;
         let source = self.root.join("application-preview-plan.json");
         let mut build = serde_json::to_value(&preview.plan)?;
-        build["preview"] = serde_json::to_value(&self.input.plan.preview)?;
         build["sourceProject"] = json!(self
             .preview_project
             .as_ref()
@@ -957,6 +956,7 @@ impl<'a> ProductRunner<'a> {
                 "declarationDigest": build.declaration_digest,
             });
             self.add_preview_function_host(&mut run_preview)?;
+            self.add_preview_function_secrets(&mut run_preview)?;
             if let Some(file) = &authorization.single {
                 run_preview["authorizationFile"] = json!(file);
             } else {
@@ -2083,10 +2083,9 @@ impl<'a> ProductRunner<'a> {
     fn reserve_function_host(&mut self) -> Result<()> {
         if self
             .input
-            .plan
             .preview
             .as_ref()
-            .is_none_or(|preview| preview.function_names().next().is_none())
+            .is_none_or(|preview| !preview.plan.serves_functions())
             || self.function_host.is_some()
         {
             return Ok(());
@@ -2116,8 +2115,8 @@ impl<'a> ProductRunner<'a> {
     }
 
     /// Bind each `service-function` connection to the preview function host
-    /// and its per-run key. The function must be one the preview serves,
-    /// which `service.yaml` declares.
+    /// and its per-run key. The function must be one the preview serves to
+    /// Coordinator: `service.yaml` declares it with a machine caller.
     fn bind_service_functions(&self, connections: &mut Value) -> Result<()> {
         let Some(connections) = connections.as_object_mut() else {
             return Ok(());
@@ -2127,19 +2126,19 @@ impl<'a> ProductRunner<'a> {
                 continue;
             }
             let host = self.function_host.as_ref().with_context(|| {
-                format!("Coordinator connection {id} calls a service function, which needs the preview function host. Declare preview.functions or preview.coordinatorFunctions in dev.yaml.")
+                format!("Coordinator connection {id} calls a service function, which needs the preview function host. Declare the function in service.yaml functions with callers.machine.")
             })?;
             let function = connection["function"]
                 .as_str()
                 .with_context(|| format!("Coordinator connection {id} names no function"))?;
-            let served = self.input.plan.preview.as_ref().is_some_and(|preview| {
-                preview
-                    .function_names()
-                    .any(|name| name.as_str() == function)
-            });
+            let callable = self
+                .input
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.plan.machine_callable(function));
             ensure!(
-                served,
-                "Coordinator connection {id} binds function {function}, which the preview does not serve. Declare it in service.yaml functions and select it in dev.yaml preview.functions or preview.coordinatorFunctions."
+                callable,
+                "Coordinator connection {id} binds function {function}, which the preview does not serve to Coordinator. Declare it in service.yaml functions with callers.machine."
             );
             let object = connection
                 .as_object_mut()
@@ -2154,20 +2153,69 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
-    /// Include the host reservation when the preview serves any selected function.
+    /// Include the host reservation when the preview serves any function.
     fn add_preview_function_host(&self, run_preview: &mut Value) -> Result<()> {
         if self
+            .input
+            .preview
+            .as_ref()
+            .context("missing preview build")?
+            .plan
+            .serves_functions()
+        {
+            run_preview["functionHost"] = self.function_host_input()?;
+        }
+        Ok(())
+    }
+
+    /// Copy each secret the served functions declare from its development
+    /// file into one owner-only run file, and name, for each function, the
+    /// files of its own secrets.
+    fn add_preview_function_secrets(&self, run_preview: &mut Value) -> Result<()> {
+        let declared = &self
+            .input
+            .preview
+            .as_ref()
+            .context("missing preview build")?
+            .plan
+            .declared_secrets;
+        if declared.is_empty() {
+            return Ok(());
+        }
+        let values = self
             .input
             .plan
             .preview
             .as_ref()
-            .context("missing preview routes")?
-            .function_names()
-            .next()
-            .is_some()
-        {
-            run_preview["functionHost"] = self.function_host_input()?;
+            .and_then(|preview| preview.secrets.as_ref())
+            .context("missing preview secret values")?;
+        let mut files = BTreeMap::new();
+        for name in declared.values().flatten() {
+            if files.contains_key(name) {
+                continue;
+            }
+            let reference = values
+                .get(name)
+                .with_context(|| format!("preview secret {} has no value", name.as_str()))?;
+            let value = super::external_breg::private_fixture(&self.input.project, reference)?;
+            let file = self.root.join(format!(
+                "{}{}",
+                super::preview::SECRET_FILE_PREFIX,
+                name.as_str()
+            ));
+            write_private(&file, &value)?;
+            files.insert(name, file);
         }
+        run_preview["functionSecrets"] = json!(declared
+            .iter()
+            .map(|(function, names)| {
+                let own = names
+                    .iter()
+                    .map(|name| (name, &files[&name]))
+                    .collect::<BTreeMap<_, _>>();
+                (function, own)
+            })
+            .collect::<BTreeMap<_, _>>());
         Ok(())
     }
 
@@ -7487,8 +7535,15 @@ exit 1
     }
 
     /// A Coordinator project whose runtime declares one service function
-    /// connection, run with a preview serving `served`.
+    /// connection, run with a preview serving `served` to Coordinator.
     fn function_runner_input(served: Option<&[&str]>) -> RunInput {
+        function_preview_input(
+            served.map(|machine| crate::preview::BuildPlan::serving(&[], machine)),
+        )
+    }
+
+    /// The same project, run with a preview that serves as `build` does.
+    fn function_preview_input(build: Option<crate::preview::BuildPlan>) -> RunInput {
         let mut input = breg_input(false);
         input.plan.products = serde_json::from_value(json!([
             {"product": "breg", "project": ".", "audience": "registry"},
@@ -7504,11 +7559,12 @@ exit 1
             }))
             .unwrap(),
         );
-        input.plan.preview = served.map(|functions| {
-            serde_json::from_value(json!({
-                "actor": "tester", "page": "/", "breg": {}, "functions": functions
-            }))
-            .unwrap()
+        input.plan.preview = build.as_ref().map(|_| {
+            serde_json::from_value(json!({"actor": "tester", "page": "/", "breg": {}})).unwrap()
+        });
+        input.preview = build.map(|plan| crate::preview::Build {
+            helper: PathBuf::from("/tmp/project/node_modules/.bin/registry-preview"),
+            plan,
         });
         input
     }
@@ -7653,14 +7709,7 @@ exit 1
         let root = tempfile::tempdir().unwrap();
         let package = function_project(root.path());
         let terminate = AtomicBool::new(false);
-        let mut input = function_runner_input(Some(&[]));
-        input.plan.preview = Some(
-            serde_json::from_value(json!({
-                "actor": "tester", "page": "/", "breg": {}, "functions": [],
-                "coordinatorFunctions": ["draft-notice"]
-            }))
-            .unwrap(),
-        );
+        let input = function_runner_input(Some(&["draft-notice"]));
         let mut runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
         runner.reserve_function_host().unwrap();
         let host = runner.function_host.as_ref().unwrap();
@@ -7700,7 +7749,7 @@ exit 1
         let error = coordinator_config(&runner, root.path(), &package)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("preview.functions"), "{error}");
+        assert!(error.contains("callers.machine"), "{error}");
     }
 
     #[test]
@@ -7719,7 +7768,28 @@ exit 1
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("draft-notice") && error.contains("service.yaml"),
+            error.contains("draft-notice") && error.contains("callers.machine"),
+            "{error}"
+        );
+
+        // A function only the page may call is not Coordinator's to call.
+        let root = tempfile::tempdir().unwrap();
+        let package = function_project(root.path());
+        let mut runner = ProductRunner::new(
+            Arc::new(function_preview_input(Some(
+                crate::preview::BuildPlan::serving(&["draft-notice"], &[]),
+            ))),
+            root.path(),
+            &terminate,
+        )
+        .unwrap();
+        runner.reserve_function_host().unwrap();
+        assert!(runner.function_host.is_some());
+        let error = coordinator_config(&runner, root.path(), &package)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("draft-notice") && error.contains("callers.machine"),
             "{error}"
         );
 
@@ -7736,7 +7806,70 @@ exit 1
         let error = coordinator_config(&runner, root.path(), &package)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("preview.functions"), "{error}");
+        assert!(error.contains("callers.machine"), "{error}");
+    }
+
+    #[test]
+    fn each_served_function_receives_owner_only_copies_of_its_own_secrets() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = tempfile::tempdir().unwrap();
+        let project_root = project.path().canonicalize().unwrap();
+        fs::create_dir(project_root.join("fixture")).unwrap();
+        for (name, value) in [("smskey", "sms-value\n"), ("mapkey", "map-value")] {
+            let file = project_root.join("fixture").join(name);
+            fs::write(&file, value).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let build = crate::preview::BuildPlan::serving(&["lookup", "plain"], &["notify"])
+            .declaring_secrets("notify", &["smskey"])
+            .declaring_secrets("lookup", &["smskey", "mapkey"]);
+        let mut input = function_preview_input(Some(build));
+        input.project = project_root;
+        input.plan.preview = Some(
+            serde_json::from_value(json!({
+                "actor": "tester", "page": "/", "breg": {},
+                "secrets": {"smskey": "secret:file/smskey", "mapkey": "secret:file/mapkey"}
+            }))
+            .unwrap(),
+        );
+        let run = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let runner = ProductRunner::new(Arc::new(input), run.path(), &terminate).unwrap();
+        let mut run_preview = json!({});
+        runner
+            .add_preview_function_secrets(&mut run_preview)
+            .unwrap();
+        let file = |name: &str| {
+            run.path()
+                .join(format!("{}{name}", crate::preview::SECRET_FILE_PREFIX))
+        };
+        assert_eq!(
+            run_preview["functionSecrets"],
+            json!({
+                "lookup": {"mapkey": file("mapkey"), "smskey": file("smskey")},
+                "notify": {"smskey": file("smskey")}
+            })
+        );
+        for (name, value) in [("smskey", "sms-value\n"), ("mapkey", "map-value")] {
+            assert_eq!(fs::read_to_string(file(name)).unwrap(), value);
+            assert_eq!(
+                fs::metadata(file(name)).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        // Without declared secrets, the run names none.
+        let runner = ProductRunner::new(
+            Arc::new(function_runner_input(Some(&["notify"]))),
+            run.path(),
+            &terminate,
+        )
+        .unwrap();
+        let mut run_preview = json!({});
+        runner
+            .add_preview_function_secrets(&mut run_preview)
+            .unwrap();
+        assert!(run_preview.get("functionSecrets").is_none());
     }
 
     #[test]

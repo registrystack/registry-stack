@@ -87,6 +87,14 @@ pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
             replacement: "Move the inline journey steps into a journeys file (for example dev-journeys.yaml, under `journeys`) and set `journeyFile` to its project-relative path.",
         },
         RemovedKey {
+            pointer: "/preview/functions",
+            replacement: "Remove `preview.functions`. Declare each function in `service.yaml` under `functions.<id>`, with who may call it under `callers`. The preview serves every function with a page or machine caller.",
+        },
+        RemovedKey {
+            pointer: "/preview/coordinatorFunctions",
+            replacement: "Remove `preview.coordinatorFunctions`. In `service.yaml`, declare a function only Coordinator calls with `callers.machine` and no page caller.",
+        },
+        RemovedKey {
             pointer: "/people/*/caseworkContext",
             replacement: "Remove `caseworkContext` and assign roles with separate BReg and Casework profiles in `service.yaml`. `rstack dev` issues one-audience tokens for each product and sends the BReg token in `Registry-Source-Authorization` when calling Casework.",
         },
@@ -1399,6 +1407,28 @@ pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
     load_with_signals(root, &AtomicBool::new(false))
 }
 
+/// The service roles each authored person holds.
+fn person_roles(document: &Document) -> BTreeMap<String, BTreeSet<String>> {
+    let authored = document.to_json_value();
+    let Some(people) = authored.get("people").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    people
+        .iter()
+        .map(|(name, person)| {
+            let roles = person
+                .get("roles")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            (name.clone(), roles)
+        })
+        .collect()
+}
+
 fn preview_plan(
     root: &Path,
     decoded: &AuthoredPlan,
@@ -1415,7 +1445,7 @@ fn preview_plan(
         );
         return Err(refusal_report(decoded, &refusal).into());
     }
-    let build = preview.build_plan(root, &decoded.value);
+    let build = preview.build_plan(root, &decoded.value, &person_roles(&decoded.document));
     match build {
         Ok(build) => {
             anyhow::ensure!(
@@ -2447,6 +2477,41 @@ mod tests {
         assert_eq!(diagnostic.path, "/people/reader/grants");
         assert!(diagnostic.suggested_action.contains("roles"));
         assert!(diagnostic.suggested_action.contains("service.yaml"));
+    }
+
+    #[test]
+    fn preview_function_selections_are_removed_in_favour_of_service_yaml_callers() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("dev.yaml"),
+            format!(
+                "apiVersion: {API_VERSION}\nkind: {KIND}\npreview: {{page: /, functions: [renew], coordinatorFunctions: [remind]}}\n"
+            ),
+        )
+        .unwrap();
+        let error = decode_authored_plan(root.path(), &AtomicBool::new(false))
+            .err()
+            .unwrap();
+        let report = error.downcast_ref::<Report>().unwrap();
+        let removed = |path: &str| {
+            report
+                .diagnostics()
+                .iter()
+                .find(|item| item.code == "config.removed-key" && item.path == path)
+                .unwrap_or_else(|| panic!("no removed-key finding at {path}"))
+                .suggested_action
+                .clone()
+        };
+        let functions = removed("/preview/functions");
+        assert!(
+            functions.contains("service.yaml") && functions.contains("callers"),
+            "{functions}"
+        );
+        let coordinator = removed("/preview/coordinatorFunctions");
+        assert!(
+            coordinator.contains("callers.machine") && coordinator.contains("page"),
+            "{coordinator}"
+        );
     }
 
     #[test]

@@ -930,8 +930,6 @@ formats:
         whenOmitted: closed
       - pointer: /preview/actor
         whenOmitted: refused
-      - pointer: /preview/functions
-        whenOmitted: refused
       - pointer: /preview/breg/get
         whenOmitted: closed
       - pointer: /preview/breg/post
@@ -1037,8 +1035,26 @@ formats:
       reference: none
       operand: none
       relativePath: /products/breg/projects/businesses/path
-    securityMembers: []
-    restrictingMembers: []
+    securityMembers:
+      - pointer: /functions/*/callers
+        whenOmitted: open
+      - pointer: /functions/*/callers/page/roles
+        whenOmitted: open
+      - pointer: /functions/*/callers/machine/roles
+        whenOmitted: refused
+      - pointer: /functions/*/callers/webhook/scheme
+        whenOmitted: refused
+      - pointer: /functions/*/products
+        whenOmitted: closed
+      - pointer: /functions/*/principal
+        whenOmitted: closed
+      - pointer: /functions/*/principal/role
+        whenOmitted: refused
+      - pointer: /functions/*/principal/products
+        whenOmitted: refused
+      - pointer: /functions/*/secrets
+        whenOmitted: closed
+    restrictingMembers: [/functions/*/callers, /functions/*/callers/page/roles, /functions/*/callers/machine/roles, /functions/*/products, /functions/*/principal/products]
   - id: breg/example-scenarios
     product: breg
     title: Example scenarios

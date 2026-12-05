@@ -11,7 +11,12 @@ products:
 ui:
   project: web
   output: dist
-functions: [register-business]
+functions:
+  register-business:
+    products: [businesses]
+    callers:
+      page:
+        roles: [registrar]
 roles:
   registrar:
     actorKind: human

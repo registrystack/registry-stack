@@ -13,7 +13,7 @@ products:
     projects:
       medical-licences: {path: ./registry}
 ui: {project: web, output: dist}
-functions: [renew]
+functions: {renew: {products: [medical-licences]}}
 session: session.yaml
 "#;
 
@@ -205,6 +205,32 @@ fn emits_native_dev_plan_and_generator_arguments_from_one_register_reference() {
 }
 
 #[test]
+fn refuses_a_function_list_and_a_dangling_function_product_in_service_yaml() {
+    let fixture = Fixture::new();
+    let declared = "functions: {renew: {products: [medical-licences]}}\n";
+    fs::write(
+        fixture.root.join("service.yaml"),
+        SERVICE.replace(declared, "functions: [renew]\n"),
+    )
+    .unwrap();
+    assert_refusal(
+        fixture.run("service.yaml", &[]),
+        "rstack.service.functions-list",
+        "/functions",
+    );
+    fs::write(
+        fixture.root.join("service.yaml"),
+        SERVICE.replace(declared, "functions: {renew: {products: [ledger]}}\n"),
+    )
+    .unwrap();
+    assert_refusal(
+        fixture.run("service.yaml", &[]),
+        "rstack.service.function-product",
+        "/functions/renew/products/0",
+    );
+}
+
+#[test]
 fn resolves_studio_sibling_projects_within_an_explicit_workspace() {
     let fixture = Fixture::new();
     fs::create_dir(fixture.root.join("nested")).unwrap();
@@ -212,7 +238,7 @@ fn resolves_studio_sibling_projects_within_an_explicit_workspace() {
         .replace("manifest.yaml", "../manifest.yaml")
         .replace("./registry", "../registry")
         .replace("project: web", "project: ../web")
-        .replace("functions: [renew]\n", "")
+        .replace("functions: {renew: {products: [medical-licences]}}\n", "")
         .replace("session: session.yaml", "session: ../session.yaml");
     fs::write(fixture.root.join("nested/service.yaml"), service).unwrap();
     assert_refusal(

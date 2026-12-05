@@ -71,7 +71,6 @@ bindings:
     identity: coordinator-service
 preview:
   page: /
-  functions: [assess-permit, digest-application]
   actors:
     # The applicant submits and follows its own run. It reads no
     # application from BReg, and Casework refuses its decisions.

@@ -17,7 +17,16 @@ products:
 ui:
   project: web
   output: dist
-functions: [assess-permit, digest-application]
+# Coordinator calls both functions. Neither reaches a product.
+functions:
+  assess-permit:
+    callers:
+      machine:
+        roles: [coordinator-service]
+  digest-application:
+    callers:
+      machine:
+        roles: [coordinator-service]
 roles:
   applicant:
     actorKind: human

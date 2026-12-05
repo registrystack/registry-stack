@@ -106,7 +106,7 @@ const identity = await read(new URL('identity-deployment.yaml', recipe))
 const { apiVersion, kind, roles } = await read(join(previewProject, '..', 'service.yaml'))
 const service = { apiVersion, kind, roles }
 const session = await read(new URL('session.yaml', recipe))
-const routeDifferences = functionRouteDifferences(session, await read(join(previewProject, '..', 'dev.yaml')))
+const routeDifferences = functionRouteDifferences(session, await read(join(previewProject, '..', 'service.yaml')))
 if (routeDifferences.length) {
   throw new Error('session.yaml must forward exactly the declared browser functions: ' + routeDifferences.join('; '))
 }

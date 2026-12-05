@@ -542,31 +542,24 @@
           "$ref": "#/$defs/Routes",
           "description": "BReg paths exposed to the page of the single `actor`, grouped by method."
         },
-        "coordinatorFunctions": {
-          "default": [],
-          "description": "Declared functions callable only by Coordinator. These names must be distinct from functions.",
-          "items": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "functions": {
-          "description": "Declared functions callable by the page and Coordinator.",
-          "items": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
         "page": {
           "description": "Initial page on the loopback preview origin.",
           "type": "string"
+        },
+        "secrets": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SecretReference"
+          },
+          "description": "Development values of the secrets the served functions declare in service.yaml, keyed by secret name. Each value is a `secret:file/<file>` reference to an owner-only file in `fixture/` beside dev.yaml. Omit when no served function declares a secret.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         }
       },
       "required": [
-        "page",
-        "functions"
+        "page"
       ],
       "type": "object"
     },

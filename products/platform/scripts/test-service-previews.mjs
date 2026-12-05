@@ -46,6 +46,15 @@ async function treeDigest(root) {
   return digest.digest('hex')
 }
 
+// Edit an installed copy of an example. An edit that no longer matches fails
+// rather than leaving the example unchanged.
+async function replaceIn(file, from, to) {
+  const source = await readFile(file, 'utf8')
+  const edited = source.replace(from, to)
+  assert.notEqual(edited, source, `The edit to ${basename(file)} no longer matches.`)
+  await writeFile(file, edited)
+}
+
 function loopback(value) {
   const url = new URL(value)
   assert.equal(url.protocol, 'http:')
@@ -813,10 +822,9 @@ async function main() {
       const service = join(pageOnly, 'service.yaml')
       const plan = join(pageOnly, 'dev.yaml')
       await rm(join(pageOnly, 'functions'), { recursive: true })
-      await writeFile(service, (await readFile(service, 'utf8')).replace('functions: [register-business]\n', ''))
-      await writeFile(plan, (await readFile(plan, 'utf8')).replace(
-        '  functions: [register-business]', '    post: [/v1/actions/register-business]\n  functions: []',
-      ))
+      await replaceIn(service, /^functions:\n(?: {2}.*\n)+/mu, '')
+      await replaceIn(plan, '      - "/v1/records/businesses/{recordId}"\n',
+        '      - "/v1/records/businesses/{recordId}"\n    post: [/v1/actions/register-business]\n')
       await writeFile(join(pageOnly, 'web', 'src', 'page.ts'), 'document.title = "Function-free registration"\n')
       const exported = await exportPageOnlyPreview({ rstack, devArgs, env, project: pageOnly, scratch })
       const { result } = await runProject(pageOnly, null, null, undefined, functionFreeBusiness)
@@ -841,17 +849,10 @@ async function main() {
       // Exercise the new authoring and binding only with the source build.
       // Managed candidate runs use the examples and capabilities they shipped.
       if (!managed) {
-        const plan = join(permitProject, 'dev.yaml')
-        await writeFile(plan, (await readFile(plan, 'utf8')).replace(
-          '  functions: [assess-permit, digest-application]',
-          '  functions: []\n  coordinatorFunctions: [assess-permit, digest-application]',
-        ))
         const digest = join(permitProject, 'functions', 'digest-application', 'index.ts')
-        await writeFile(digest, (await readFile(digest, 'utf8')).replace(
-          'async (request) => handleDigest(request)',
-          'async (request, _client, caller) => caller === "coordinator" && !request.headers.has("authorization")'
-            + ' ? handleDigest(request) : new Response(null, { status: 403 })',
-        ))
+        await replaceIn(digest, 'async (request) => handleDigest(request)',
+          'async (request, _clients, context) => context.caller === "coordinator" && !request.headers.has("authorization")'
+            + ' ? handleDigest(request) : new Response(null, { status: 403 })')
       }
       permit = await runProject(permitProject, 'assess-permit', null, undefined,
         (browser, url, _journey, report) => permitReview(browser, url, report, !managed))

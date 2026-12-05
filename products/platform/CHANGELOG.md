@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
+  their declarations. The list form is refused with
+  `rstack.service.functions-list`, which shows the mapping. A declaration
+  names `products`, the service products the function reaches as the person
+  who calls it, and `callers`: `page`, with optional human `roles`,
+  `machine`, with service `roles`, and `webhook`, with its `scheme`. Without
+  `callers`, any signed-in person may call the function from a page. It may
+  also name a `principal`, a service `role` and the `products` the function
+  reaches as itself, and a function with a principal must declare its
+  callers. `secrets` lists the secret names it receives, and
+  `limits.timeoutSeconds` bounds one call: 10 seconds by default, at most 60
+  with a page caller and 900 otherwise. Every product and role resolves in
+  the same file, and `rstack service plan` reports every finding at once.
+- BREAKING: `preview.functions` and `preview.coordinatorFunctions` are
+  removed from `dev.yaml`. The preview serves every function with a page or
+  machine caller. A function with a page caller is the page's, and only the
+  actors holding one of its page roles may call it. Coordinator may call only
+  a function with a machine caller, and stands in for every machine caller
+  under `rstack dev`. A call stops at the function's declared timeout.
+  `rstack dev` does not serve a function with a `principal` or with only a
+  webhook caller yet, and refuses it in `service.yaml`. It also refuses a
+  function that reaches a product the preview does not route, naming the
+  product: Messaging, Scheduling, a second BReg, or Casework and Coordinator
+  outside an actors preview. `preview.secrets` maps each secret name a served
+  function declares to a `secret:file/<file>` reference under `fixture/`.
+  `rstack dev` copies each value into an owner-only run file, which only the
+  functions that declare the secret receive. A declared secret without a
+  value refuses the preview, naming the function and the secret.
+
 - BREAKING: under `rstack dev`, a function call gets a call pass instead of
   the person's credential. A generated `defineFunction` handler is
   `(request, clients, context)`, replacing `(request, client, caller)`.
@@ -24,8 +53,7 @@
   never sees the pass or a credential. Function calls take any method, subpaths under
   `/api/functions/<name>/` and queries, with bodies up to 1 MiB. A function's
   answer keeps its own headers and cookies, except the session service's
-  cookies, and gets `nosniff`. Until `service.yaml` declares them, a function
-  declares the BReg product alone and has no secrets.
+  cookies, and gets `nosniff`.
 - Under `rstack dev`, `context.person` names the person the run signs in as
   the actor (subject, issuer and sign-in kind). The gateway sends these facts
   in one `Registry-Call-Person` header from the run's own records, as base64url

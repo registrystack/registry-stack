@@ -3855,7 +3855,7 @@ mod tests {
         let mut previewed = coordinator_breg_plan();
         previewed.preview = Some(
             serde_json::from_value(json!({
-                "actor": "coordinator-service", "page": "/", "breg": {}, "functions": ["renew"]
+                "actor": "coordinator-service", "page": "/", "breg": {}
             }))
             .unwrap(),
         );

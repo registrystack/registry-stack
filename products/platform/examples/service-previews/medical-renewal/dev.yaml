@@ -27,4 +27,3 @@ preview:
       - /v1/records/licences
       - /v1/records/licences/{recordId}
     post: [/v1/actions/renew/target-conditions]
-  functions: [renew]

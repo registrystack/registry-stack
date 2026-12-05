@@ -2,11 +2,13 @@
 
 use super::{clock, issuer, plan, write_private, Issuer, Product, RunInput};
 use anyhow::{ensure, Context, Result};
-use registry_platform_config::service_compiler::{self as service, UiReference};
-use registry_platform_yaml::{LocalId, UniqueList};
+use registry_platform_config::service_compiler::{self as service, PageAccess, UiReference};
+use registry_platform_config::{SecretProvider, SecretReference};
+use registry_platform_yaml::{LocalId, Report, Severity, UniqueList};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
@@ -18,6 +20,10 @@ pub(super) const CONFIG_SCHEMA: &str = "registry-stack.local-service-preview/v1"
 pub(super) const CONFIG_ENVIRONMENT: &str = "RSTACK_PREVIEW_CONFIG";
 pub(super) const AUTHORIZATION_FILE: &str = "application-preview-authorization";
 pub(super) const HEALTH: &str = "/_rstack/ready";
+/// Prefix of the owner-only run files that hold function secret values.
+pub(super) const SECRET_FILE_PREFIX: &str = "preview-secret-";
+/// The most functions one preview serves.
+const MAXIMUM_FUNCTIONS: usize = 64;
 
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -31,11 +37,10 @@ pub(super) struct Preview {
     /// BReg paths exposed to the page of the single `actor`, grouped by method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breg: Option<Routes>,
-    /// Declared functions callable by the page and Coordinator.
-    pub functions: UniqueList<LocalId>,
-    /// Declared functions callable only by Coordinator. These names must be distinct from functions.
-    #[serde(default, rename = "coordinatorFunctions")]
-    pub coordinator_functions: UniqueList<LocalId>,
+    /// Development values of the secrets the served functions declare in service.yaml, keyed by secret name. Each value is a `secret:file/<file>` reference to an owner-only file in `fixture/` beside dev.yaml. Omit when no served function declares a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "secrets_schema"))]
+    pub secrets: Option<BTreeMap<LocalId, SecretReference>>,
     /// One to eight synthetic identities, each served on its own loopback gateway origin over the same page, with the product paths it may reach. Use instead of `actor` and `breg`. Every actor needs a BReg grant, and a grant for each other product it reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
@@ -43,6 +48,13 @@ pub(super) struct Preview {
         schemars(schema_with = "super::plan::keyed_schema::<LocalId, ActorRoutes>")
     )]
     pub actors: Option<BTreeMap<LocalId, ActorRoutes>>,
+}
+
+#[cfg(feature = "schema")]
+fn secrets_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = super::plan::keyed_schema::<LocalId, SecretReference>(generator);
+    schema.insert("minProperties".into(), 1.into());
+    schema
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -120,7 +132,19 @@ pub(super) struct BuildPlan {
     pub file: PathBuf,
     workspace_root: PathBuf,
     ui: UiReference,
+    /// Entry files of the functions the preview serves.
     functions: BTreeMap<LocalId, PathBuf>,
+    /// The service products each served function reaches as the person
+    /// who calls it.
+    function_products: BTreeMap<LocalId, Vec<LocalId>>,
+    /// The gateway policy: the authored preview, with each function's
+    /// callers, actors and timeout from service.yaml.
+    pub preview: Value,
+    /// Served functions a Coordinator machine client may call.
+    machine_functions: BTreeSet<LocalId>,
+    /// The secret names each served function declares.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub declared_secrets: BTreeMap<LocalId, Vec<LocalId>>,
     pub product: PreviewProduct,
     pub declaration_digest: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -136,6 +160,203 @@ pub(super) struct PreviewProduct {
     pub profile: String,
 }
 
+impl BuildPlan {
+    /// Whether the preview serves any function, and so runs its host.
+    pub(super) fn serves_functions(&self) -> bool {
+        !self.functions.is_empty()
+    }
+
+    /// Whether Coordinator may call this served function.
+    pub(super) fn machine_callable(&self, name: &str) -> bool {
+        self.machine_functions.iter().any(|id| id.as_str() == name)
+    }
+}
+
+#[cfg(test)]
+impl BuildPlan {
+    /// A plan that serves `page` functions to the page and `machine`
+    /// functions to Coordinator alone.
+    pub(super) fn serving(page: &[&str], machine: &[&str]) -> Self {
+        let entry = |name: &&str| {
+            (
+                name.to_string(),
+                format!("/tmp/project/functions/{name}/index.ts"),
+            )
+        };
+        serde_json::from_value(json!({
+            "file": "/tmp/project/service.yaml",
+            "workspaceRoot": "/tmp/project",
+            "ui": {"project": "/tmp/project/web", "output": "/tmp/project/web/dist"},
+            "functions": page.iter().chain(machine).map(entry).collect::<BTreeMap<_, _>>(),
+            "functionProducts": page.iter().chain(machine).map(|name| (name.to_string(), Vec::<String>::new())).collect::<BTreeMap<_, _>>(),
+            "preview": {"actor": "tester", "page": "/", "breg": {}, "functions": page, "coordinatorFunctions": machine},
+            "machineFunctions": machine,
+            "product": {"id": "registry", "member": "registry", "project": "/tmp/project",
+                "audience": "registry", "profile": "reader"},
+            "declarationDigest": "0".repeat(64),
+        }))
+        .unwrap()
+    }
+
+    /// The same plan, with `function` declaring `secrets`.
+    pub(super) fn declaring_secrets(mut self, function: &str, secrets: &[&str]) -> Self {
+        self.declared_secrets.insert(
+            LocalId::new(function).unwrap(),
+            secrets
+                .iter()
+                .map(|name| LocalId::new(*name).unwrap())
+                .collect(),
+        );
+        self
+    }
+}
+
+/// What the preview serves of the service's functions.
+struct ServedFunctions {
+    entries: BTreeMap<LocalId, PathBuf>,
+    page: Vec<LocalId>,
+    coordinator_only: Vec<LocalId>,
+    machine: BTreeSet<LocalId>,
+    actors: BTreeMap<LocalId, Vec<String>>,
+    timeouts: BTreeMap<LocalId, u32>,
+    products: BTreeMap<LocalId, Vec<LocalId>>,
+    secrets: BTreeMap<LocalId, Vec<LocalId>>,
+}
+
+/// Serve every function with a page or machine caller. A function the
+/// preview cannot serve, or one that reaches a product the preview does not
+/// route, is refused in service.yaml, with every finding at once.
+fn serve_functions(
+    service: &service::ServicePlan,
+    root: &Path,
+    multi: bool,
+    actors: &[&str],
+    people_roles: &BTreeMap<String, BTreeSet<String>>,
+) -> Result<ServedFunctions, Report> {
+    let document = service.document();
+    let finding = |pointer: &str, code: &str, message: &str, next: &str| {
+        document.diagnostic_at_value(Severity::Error, code, pointer, message, next)
+    };
+    let bregs = service
+        .products
+        .iter()
+        .filter(|product| product.product == "breg")
+        .count();
+    let mut findings = Vec::new();
+    let mut served = ServedFunctions {
+        entries: BTreeMap::new(),
+        page: Vec::new(),
+        coordinator_only: Vec::new(),
+        machine: BTreeSet::new(),
+        actors: BTreeMap::new(),
+        timeouts: BTreeMap::new(),
+        products: BTreeMap::new(),
+        secrets: BTreeMap::new(),
+    };
+    for (id, function) in &service.function_declarations {
+        let name = id.as_str();
+        let at = format!("/functions/{name}");
+        if function.principal.is_some() {
+            findings.push(finding(
+                &format!("{at}/principal"),
+                "rstack.dev.preview-function-principal",
+                "rstack dev does not serve a function that acts as its own service principal yet.",
+                "Remove principal to preview the function as the person who calls it.",
+            ));
+            continue;
+        }
+        if function.page.is_none() && function.machine_roles.is_empty() {
+            findings.push(finding(
+                &format!("{at}/callers"),
+                "rstack.dev.preview-function-callers",
+                "rstack dev does not serve webhook callers yet, and this function declares no other caller.",
+                "Add a page or machine caller to preview the function.",
+            ));
+            continue;
+        }
+        for (index, product_id) in function.products.iter().enumerate() {
+            let Some(product) = service
+                .products
+                .iter()
+                .find(|product| product.id == *product_id)
+            else {
+                continue;
+            };
+            let product_id = product_id.as_str();
+            let (message, next) = match product.product {
+                "breg" if bregs == 1 => continue,
+                "casework" | "coordinator" if multi => continue,
+                "breg" => (
+                    format!("Function {name} reaches {product_id}, but the preview routes one BReg product and this service declares more."),
+                    "Keep one BReg project in service.yaml to preview this function.".to_owned(),
+                ),
+                kind @ ("casework" | "coordinator") => (
+                    format!("Function {name} reaches {product_id}, a {kind} product the preview routes only for actors."),
+                    format!("Use actors in the dev.yaml preview, or remove {product_id} from this function's products."),
+                ),
+                kind => (
+                    format!("Function {name} reaches {product_id}, a {kind} product the preview does not route yet."),
+                    format!("Remove {product_id} from this function's products to preview it."),
+                ),
+            };
+            findings.push(finding(
+                &format!("{at}/products/{index}"),
+                "rstack.dev.preview-function-product",
+                &message,
+                &next,
+            ));
+        }
+        let entry = &service.functions[id];
+        if *entry != root.join("functions").join(name).join("index.ts") {
+            findings.push(finding(
+                &at,
+                "rstack.dev.preview-function-entry",
+                "A preview function needs its entry file directly at functions/<id>/index.ts.",
+                "Place the function's index.ts at its declared functions/<id> path, without a link.",
+            ));
+        }
+        served.entries.insert(id.clone(), entry.clone());
+        if let Some(access) = &function.page {
+            served.page.push(id.clone());
+            let admitted = actors.iter().filter(|actor| match access {
+                PageAccess::AnyRole => true,
+                PageAccess::Roles(roles) => people_roles
+                    .get(**actor)
+                    .is_some_and(|held| roles.iter().any(|role| held.contains(role.as_str()))),
+            });
+            served.actors.insert(
+                id.clone(),
+                admitted.map(|actor| (*actor).to_owned()).collect(),
+            );
+        } else {
+            served.coordinator_only.push(id.clone());
+        }
+        if !function.machine_roles.is_empty() {
+            served.machine.insert(id.clone());
+        }
+        served.timeouts.insert(id.clone(), function.timeout_seconds);
+        served
+            .products
+            .insert(id.clone(), function.products.clone());
+        if !function.secrets.is_empty() {
+            served.secrets.insert(id.clone(), function.secrets.clone());
+        }
+    }
+    if served.entries.len() > MAXIMUM_FUNCTIONS {
+        findings.push(finding(
+            "/functions",
+            "rstack.dev.preview-functions",
+            "The preview serves at most 64 functions.",
+            "Declare at most 64 functions with a page or machine caller.",
+        ));
+    }
+    if findings.is_empty() {
+        Ok(served)
+    } else {
+        Err(document.report_with(findings))
+    }
+}
+
 impl Preview {
     /// The synthetic identities the preview serves.
     pub(super) fn actor_names(&self) -> Vec<&str> {
@@ -146,13 +367,67 @@ impl Preview {
             .collect()
     }
 
-    pub(super) fn function_names(&self) -> impl Iterator<Item = &LocalId> {
-        self.functions
-            .iter()
-            .chain(self.coordinator_functions.iter())
+    /// Each served function's secrets have a development value in an
+    /// owner-only file under `fixture/`, and every value belongs to one.
+    fn check_secrets(
+        &self,
+        root: &Path,
+        declared: &BTreeMap<LocalId, Vec<LocalId>>,
+    ) -> plan::SemanticResult<()> {
+        let values = self.secrets.as_ref();
+        if values.is_some_and(BTreeMap::is_empty) {
+            return plan::refuse(
+                "/preview/secrets",
+                "This mapping is empty.",
+                "Remove secrets, or give each secret a served function declares a value.",
+            );
+        }
+        for (function, names) in declared {
+            if let Some(name) = names
+                .iter()
+                .find(|name| !values.is_some_and(|values| values.contains_key(*name)))
+            {
+                let (function, name) = (function.as_str(), name.as_str());
+                return Err(plan::SemanticRefusal::new(
+                    if values.is_some() { "/preview/secrets" } else { "/preview" },
+                    format!("Function {function} declares secret {name}, which has no development value."),
+                    format!("Add {name} under preview.secrets as secret:file/<file>, with the file in fixture/ beside dev.yaml."),
+                ));
+            }
+        }
+        for (name, reference) in values.into_iter().flatten() {
+            let field = format!("/preview/secrets/{}", name.as_str());
+            if !declared.values().flatten().any(|declared| declared == name) {
+                return plan::refuse(
+                    &field,
+                    "No function the preview serves declares this secret.",
+                    "Remove it, or declare it under secrets of a function in service.yaml.",
+                );
+            }
+            if reference.provider() != SecretProvider::File {
+                return plan::refuse(
+                    &field,
+                    "A preview secret is read from a file.",
+                    "Use secret:file/<file>, with an owner-only file in fixture/ beside dev.yaml.",
+                );
+            }
+            super::external_breg::private_fixture(root, reference).map_err(|error| {
+                plan::SemanticRefusal::new(
+                    &field,
+                    format!("{error:#}"),
+                    "Write the value to an owner-only regular file in fixture/ beside dev.yaml.",
+                )
+            })?;
+        }
+        Ok(())
     }
 
-    pub(super) fn build_plan(&self, root: &Path, native: &plan::Plan) -> Result<BuildPlan> {
+    pub(super) fn build_plan(
+        &self,
+        root: &Path,
+        native: &plan::Plan,
+        people_roles: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<BuildPlan> {
         let refusal = || {
             plan::refuse(
             "/preview",
@@ -174,21 +449,6 @@ impl Preview {
         // Casework and the Coordinator are reachable only through actors.
         let route_kinds =
             |product: Product| multi && matches!(product, Product::Casework | Product::Coordinator);
-        if native.application.is_some()
-            || native.issuer != "run"
-            || native
-                .products
-                .iter()
-                .filter(|entry| entry.product == Product::Breg)
-                .count()
-                != 1
-            || native
-                .products
-                .iter()
-                .any(|entry| entry.product != Product::Breg && !route_kinds(entry.product))
-        {
-            return refusal().map_err(Into::into);
-        }
         let root = root.canonicalize()?;
         let service_file = root.join("service.yaml");
         if service_file.canonicalize()? != service_file {
@@ -208,6 +468,24 @@ impl Preview {
                 ..Default::default()
             },
         )?;
+        // A function the preview cannot serve is named before the service
+        // as a whole is refused.
+        let served = serve_functions(&service, &root, multi, &self.actor_names(), people_roles)?;
+        if native.application.is_some()
+            || native.issuer != "run"
+            || native
+                .products
+                .iter()
+                .filter(|entry| entry.product == Product::Breg)
+                .count()
+                != 1
+            || native
+                .products
+                .iter()
+                .any(|entry| entry.product != Product::Breg && !route_kinds(entry.product))
+        {
+            return refusal().map_err(Into::into);
+        }
         if service.session.is_some() {
             return plan::refuse(
                 "/preview",
@@ -260,18 +538,6 @@ impl Preview {
                 "Set ui.project and ui.output in service.yaml and add the preview page sources.",
             ).map_err(Into::into);
         }
-        if service
-            .functions
-            .iter()
-            .any(|(id, entry)| *entry != root.join("functions").join(id.as_str()).join("index.ts"))
-        {
-            return plan::refuse(
-                "/preview/functions",
-                "Preview functions require direct entry paths.",
-                "Place each index.ts at its declared functions/<id> path.",
-            )
-            .map_err(Into::into);
-        }
         let profile = match (&self.actor, &self.actors) {
             (Some(actor), None) => native
                 .people
@@ -308,33 +574,7 @@ impl Preview {
         if let Some(routes) = &self.breg {
             check_routes(routes, "/preview/breg")?;
         }
-        let selected = &self.functions;
-        if (self.function_names().next().is_none() && !service.functions.is_empty())
-            || selected.len() > 64
-            || selected
-                .iter()
-                .any(|id| !service.functions.contains_key(id))
-        {
-            return plan::refuse(
-                "/preview/functions",
-                "Select preview functions from the service inventory.",
-                "Select declared names, or leave both lists empty for a service without functions.",
-            )
-            .map_err(Into::into);
-        }
-        if selected.len() + self.coordinator_functions.len() > 64
-            || self
-                .coordinator_functions
-                .iter()
-                .any(|id| selected.contains(id) || !service.functions.contains_key(id))
-        {
-            return plan::refuse(
-                "/preview/coordinatorFunctions",
-                "Select distinct declared Coordinator-only functions within the 64-function preview limit.",
-                "Use names from service.yaml that do not appear in preview.functions.",
-            )
-            .map_err(Into::into);
-        }
+        self.check_secrets(&root, &served.secrets)?;
         let mut route_products: Vec<RouteProduct> = service
             .products
             .iter()
@@ -379,11 +619,29 @@ impl Preview {
             declaration == read_declaration()?,
             "The service declaration changed while checking the preview. Start again."
         );
+        // The gateway reads the authored preview with the callers, actors and
+        // timeouts service.yaml declares. Secret references stay in the run.
+        let mut gateway = serde_json::to_value(self)?;
+        let policy = gateway
+            .as_object_mut()
+            .context("the preview is a mapping")?;
+        policy.remove("secrets");
+        policy.insert("functions".into(), json!(served.page));
+        policy.insert(
+            "coordinatorFunctions".into(),
+            json!(served.coordinator_only),
+        );
+        policy.insert("functionActors".into(), json!(served.actors));
+        policy.insert("functionTimeoutSeconds".into(), json!(served.timeouts));
         Ok(BuildPlan {
             file: service.file,
             workspace_root: service.workspace_root,
             ui,
-            functions: service.functions,
+            functions: served.entries,
+            function_products: served.products,
+            preview: gateway,
+            machine_functions: served.machine,
+            declared_secrets: served.secrets,
             product: PreviewProduct {
                 id: product.id,
                 member: product.member.context("missing preview client member")?,
@@ -752,7 +1010,19 @@ products:
     projects:
       permit-flow: {path: coordinator}
 ui: {project: web, output: dist}
-functions: [assess-permit]
+roles:
+  applicant:
+    actorKind: human
+    accessProfiles: {breg: [permit-applicant]}
+  officer:
+    actorKind: human
+    accessProfiles: {breg: [permit-reader]}
+  flow:
+    actorKind: service
+    accessProfiles: {breg: [permit-reader]}
+functions:
+  assess-permit:
+    products: [permits]
 ";
 
     /// A service with BReg, Casework and the Coordinator, a UI and one
@@ -808,7 +1078,6 @@ functions: [assess-permit]
     fn actors() -> Value {
         json!({
             "page": "/",
-            "functions": ["assess-permit"],
             "actors": {
                 "applicant": {
                     "breg": {"post": ["/v1/actions/submit-application"]},
@@ -827,6 +1096,17 @@ functions: [assess-permit]
         build_with(preview, |_| {})
     }
 
+    /// The service roles each development person holds.
+    fn people_roles() -> BTreeMap<String, BTreeSet<String>> {
+        BTreeMap::from([
+            (
+                "applicant".to_owned(),
+                BTreeSet::from(["applicant".to_owned()]),
+            ),
+            ("officer".to_owned(), BTreeSet::from(["officer".to_owned()])),
+        ])
+    }
+
     fn build_with(preview: Value, edit: impl FnOnce(&Path)) -> Result<BuildPlan> {
         let root = tempfile::tempdir().unwrap();
         project(root.path());
@@ -835,7 +1115,63 @@ functions: [assess-permit]
         plan.preview
             .as_ref()
             .unwrap()
-            .build_plan(root.path(), &plan)
+            .build_plan(root.path(), &plan, &people_roles())
+    }
+
+    /// Rewrite the service with `products` added to its inventory and
+    /// `functions` as its functions section, and give each named function
+    /// an entry file.
+    fn declare(root: &Path, products: &str, functions: &str, names: &[&str]) {
+        let service = SERVICE
+            .split("functions:\n")
+            .next()
+            .unwrap()
+            .replace("ui: {", &format!("{products}ui: {{"));
+        fs::write(root.join("service.yaml"), format!("{service}{functions}")).unwrap();
+        for name in names {
+            let directory = root.join("functions").join(name);
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(directory.join("index.ts"), "").unwrap();
+        }
+    }
+
+    /// A refusal located in service.yaml, as its codes and pointers.
+    fn service_findings(built: Result<BuildPlan>) -> (Report, BTreeSet<(String, String)>) {
+        let Err(error) = built else {
+            panic!("the preview plan was accepted");
+        };
+        let report = error
+            .downcast::<Report>()
+            .unwrap_or_else(|error| panic!("not a service.yaml report: {error:#}"));
+        let found = report
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| {
+                let source = diagnostic.source.as_ref().expect("a located finding");
+                assert!(
+                    source.file.ends_with("service.yaml") && source.line.is_some(),
+                    "{diagnostic:?}"
+                );
+                (diagnostic.code.clone(), diagnostic.path.clone())
+            })
+            .collect();
+        (report, found)
+    }
+
+    fn findings(items: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+        items
+            .iter()
+            .map(|(code, path)| ((*code).to_owned(), (*path).to_owned()))
+            .collect()
+    }
+
+    fn message(report: &Report, path: &str) -> String {
+        report
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.path == path)
+            .map(|diagnostic| diagnostic.message.clone())
+            .unwrap_or_else(|| panic!("no finding at {path}"))
     }
 
     fn pointer(preview: Value) -> String {
@@ -853,75 +1189,330 @@ functions: [assess-permit]
     }
 
     #[test]
-    fn coordinator_only_functions_are_selected_and_disjoint_from_page_functions() {
-        let mut preview = actors();
-        preview["functions"] = json!([]);
-        preview["coordinatorFunctions"] = json!(["assess-permit"]);
-        let input = native(preview.clone());
-        let selected = input.preview.as_ref().unwrap();
+    fn the_preview_serves_each_page_and_machine_function_service_yaml_declares() {
+        let built = build_with(actors(), |root| {
+            declare(
+                root,
+                "",
+                "functions:
+  assess-permit:
+    products: [permits]
+    callers:
+      page: {roles: [officer]}
+  notify-applicant:
+    callers:
+      machine: {roles: [flow]}
+    limits: {timeoutSeconds: 120}
+  lookup: {}
+  review-and-notify:
+    products: [permits, casework]
+    callers:
+      page: {}
+      machine: {roles: [flow]}
+    limits: {timeoutSeconds: 45}
+",
+                &["notify-applicant", "lookup", "review-and-notify"],
+            );
+        })
+        .unwrap();
         assert_eq!(
-            selected
-                .function_names()
+            built
+                .functions
+                .keys()
                 .map(LocalId::as_str)
                 .collect::<Vec<_>>(),
-            ["assess-permit"]
+            [
+                "assess-permit",
+                "lookup",
+                "notify-applicant",
+                "review-and-notify"
+            ]
         );
-        build(preview.clone()).unwrap();
-
-        preview["functions"] = json!(["assess-permit"]);
-        assert!(pointer(preview.clone()).contains("/preview/coordinatorFunctions"));
-        preview["functions"] = json!([]);
-        preview["coordinatorFunctions"] = json!(["unlisted"]);
-        assert!(pointer(preview).contains("/preview/coordinatorFunctions"));
+        // A function with a page caller is the page's. One with only a
+        // machine caller is Coordinator's alone.
+        assert_eq!(
+            built.preview["functions"],
+            json!(["assess-permit", "lookup", "review-and-notify"])
+        );
+        assert_eq!(
+            built.preview["coordinatorFunctions"],
+            json!(["notify-applicant"])
+        );
+        // The actors whose roles may call each page function.
+        assert_eq!(
+            built.preview["functionActors"],
+            json!({
+                "assess-permit": ["officer"],
+                "lookup": ["applicant", "officer"],
+                "review-and-notify": ["applicant", "officer"]
+            })
+        );
+        assert_eq!(
+            built.preview["functionTimeoutSeconds"],
+            json!({"assess-permit": 10, "lookup": 10, "notify-applicant": 120, "review-and-notify": 45})
+        );
+        let input = serde_json::to_value(&built).unwrap();
+        assert_eq!(
+            input["functionProducts"],
+            json!({
+                "assess-permit": ["permits"],
+                "lookup": [],
+                "notify-applicant": [],
+                "review-and-notify": ["permits", "casework"]
+            })
+        );
+        // The gateway keeps the authored page and actors.
+        assert_eq!(built.preview["page"], "/");
+        assert_eq!(
+            built.preview["actors"]["applicant"]["breg"]["post"],
+            json!(["/v1/actions/submit-application"])
+        );
+        assert!(built.serves_functions());
+        assert!(built.machine_callable("notify-applicant"));
+        assert!(built.machine_callable("review-and-notify"));
+        assert!(!built.machine_callable("assess-permit"));
+        assert!(!built.machine_callable("lookup"));
     }
 
     #[test]
-    fn the_combined_function_selection_cannot_exceed_64() {
+    fn the_preview_refuses_in_service_yaml_every_function_it_cannot_serve() {
+        let (report, found) = service_findings(build_with(actors(), |root| {
+            declare(
+                root,
+                "",
+                "functions:
+  fee-paid:
+    callers:
+      webhook: {scheme: standard-webhooks}
+  apply-for-permit:
+    principal: {role: flow, products: [permits]}
+    callers: {page: {}}
+",
+                &["fee-paid", "apply-for-permit"],
+            );
+        }));
+        assert_eq!(
+            found,
+            findings(&[
+                (
+                    "rstack.dev.preview-function-principal",
+                    "/functions/apply-for-permit/principal"
+                ),
+                (
+                    "rstack.dev.preview-function-callers",
+                    "/functions/fee-paid/callers"
+                ),
+            ])
+        );
+        assert_eq!(
+            message(&report, "/functions/apply-for-permit/principal"),
+            "rstack dev does not serve a function that acts as its own service principal yet."
+        );
+        assert_eq!(
+            message(&report, "/functions/fee-paid/callers"),
+            "rstack dev does not serve webhook callers yet, and this function declares no other caller."
+        );
+    }
+
+    #[test]
+    fn the_preview_names_each_function_product_it_does_not_route() {
+        let (report, found) = service_findings(build_with(actors(), |root| {
+            fs::create_dir_all(root.join("messaging")).unwrap();
+            fs::write(root.join("messaging/messaging.yaml"), "{}\n").unwrap();
+            declare(
+                root,
+                "  messaging: {path: messaging}\n",
+                "functions:\n  remind:\n    products: [permits, messaging]\n",
+                &["remind"],
+            );
+        }));
+        assert_eq!(
+            found,
+            findings(&[(
+                "rstack.dev.preview-function-product",
+                "/functions/remind/products/1"
+            )])
+        );
+        assert_eq!(
+            message(&report, "/functions/remind/products/1"),
+            "Function remind reaches messaging, a messaging product the preview does not route yet."
+        );
+
+        let (report, _) = service_findings(build_with(actors(), |root| {
+            fs::create_dir_all(root.join("licensing")).unwrap();
+            fs::write(root.join("licensing/registry.yaml"), "{}\n").unwrap();
+            declare(
+                root,
+                "",
+                "functions:\n  renew:\n    products: [licences]\n",
+                &["renew"],
+            );
+            let service = fs::read_to_string(root.join("service.yaml"))
+                .unwrap()
+                .replace(
+                    "      permits: {path: project}\n",
+                    "      permits: {path: project}\n      licences: {path: licensing}\n",
+                );
+            fs::write(root.join("service.yaml"), service).unwrap();
+        }));
+        assert_eq!(
+            message(&report, "/functions/renew/products/0"),
+            "Function renew reaches licences, but the preview routes one BReg product and this service declares more."
+        );
+
+        // A single-actor preview routes BReg alone.
+        let single =
+            json!({"actor": "applicant", "page": "/", "breg": {"get": ["/v1/records/permits"]}});
+        let (report, _) = service_findings(build_with(single, |root| {
+            declare(
+                root,
+                "",
+                "functions:\n  review:\n    products: [casework]\n",
+                &["review"],
+            );
+        }));
+        assert_eq!(
+            message(&report, "/functions/review/products/0"),
+            "Function review reaches casework, a casework product the preview routes only for actors."
+        );
+    }
+
+    #[test]
+    fn the_preview_serves_at_most_64_functions() {
         let names = (0..65)
             .map(|index| format!("function-{index}"))
             .collect::<Vec<_>>();
-        let with_inventory = |root: &Path| {
-            let declaration = SERVICE.replace(
-                "functions: [assess-permit]",
-                &format!("functions: [{}]", names.join(", ")),
-            );
-            fs::write(root.join("service.yaml"), declaration).unwrap();
-            for name in &names {
-                let directory = root.join("functions").join(name);
-                fs::create_dir(&directory).unwrap();
-                fs::write(directory.join("index.ts"), "").unwrap();
+        let with_inventory = |count: usize| {
+            let names = &names[..count];
+            move |root: &Path| {
+                let section = names
+                    .iter()
+                    .map(|name| format!("  {name}: {{}}\n"))
+                    .collect::<String>();
+                let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+                declare(root, "", &format!("functions:\n{section}"), &names);
             }
         };
-        let mut preview = actors();
-        preview["functions"] = json!(&names[..32]);
-        preview["coordinatorFunctions"] = json!(&names[32..64]);
-        build_with(preview.clone(), with_inventory).unwrap();
-
-        preview["coordinatorFunctions"] = json!(&names[32..]);
-        assert!(
-            refusal(build_with(preview, with_inventory)).contains("/preview/coordinatorFunctions")
+        assert_eq!(
+            build_with(actors(), with_inventory(64))
+                .unwrap()
+                .functions
+                .len(),
+            64
+        );
+        let (report, found) = service_findings(build_with(actors(), with_inventory(65)));
+        assert_eq!(
+            found,
+            findings(&[("rstack.dev.preview-functions", "/functions")])
+        );
+        assert_eq!(
+            message(&report, "/functions"),
+            "The preview serves at most 64 functions."
         );
     }
 
     #[test]
-    fn a_preview_accepts_an_empty_function_inventory_and_selection() {
-        let without_functions = |root: &Path| {
+    fn a_preview_without_functions_serves_none() {
+        let built = build_with(actors(), |root| {
             fs::remove_dir_all(root.join("functions")).unwrap();
-            fs::write(
-                root.join("service.yaml"),
-                SERVICE.replace("functions: [assess-permit]\n", ""),
+            declare(root, "", "", &[]);
+        })
+        .unwrap();
+        assert!(built.functions.is_empty());
+        assert!(!built.serves_functions());
+        assert_eq!(built.preview["functions"], json!([]));
+        assert_eq!(built.preview["coordinatorFunctions"], json!([]));
+        assert_eq!(built.preview["functionActors"], json!({}));
+        assert_eq!(built.preview["functionTimeoutSeconds"], json!({}));
+    }
+
+    #[test]
+    fn each_served_function_secret_takes_an_owner_only_file_value() {
+        use std::os::unix::fs::PermissionsExt;
+        let notify = |root: &Path| {
+            declare(
+                root,
+                "",
+                "functions:
+  notify:
+    callers: {machine: {roles: [flow]}}
+    secrets: [smskey]
+  unserved:
+    callers: {webhook: {scheme: path-token}}
+    secrets: [hookkey]
+",
+                &["notify", "unserved"],
+            );
+            fs::create_dir(root.join("fixture")).unwrap();
+            fs::write(root.join("fixture/smskey"), "value\n").unwrap();
+            fs::set_permissions(
+                root.join("fixture/smskey"),
+                fs::Permissions::from_mode(0o600),
             )
             .unwrap();
         };
-        let mut preview = actors();
-        preview["functions"] = json!([]);
-        let build = build_with(preview.clone(), without_functions).unwrap();
-        assert!(build.functions.is_empty());
+        let served = |root: &Path| {
+            notify(root);
+            let service = fs::read_to_string(root.join("service.yaml")).unwrap();
+            let service = &service[..service.find("  unserved:").unwrap()];
+            fs::write(root.join("service.yaml"), service).unwrap();
+        };
+        let with_secrets = |secrets: Value| {
+            let mut preview = actors();
+            preview["secrets"] = secrets;
+            preview
+        };
+        let built = build_with(
+            with_secrets(json!({"smskey": "secret:file/smskey"})),
+            served,
+        )
+        .unwrap();
+        assert_eq!(
+            built.declared_secrets,
+            BTreeMap::from([(
+                LocalId::new("notify").unwrap(),
+                vec![LocalId::new("smskey").unwrap()]
+            )])
+        );
+        // The bundle carries no secret reference.
+        assert!(built.preview.get("secrets").is_none());
 
-        // An empty selection still cannot silently discard a declared function.
-        assert!(pointer(preview).contains("/preview/functions"));
-        // Conversely, choosing a function requires declaring it.
-        assert!(refusal(build_with(actors(), without_functions)).contains("/preview/functions"));
+        assert_eq!(
+            refusal(build_with(actors(), served)),
+            "dev.yaml /preview: Function notify declares secret smskey, which has no development value. Next: Add smskey under preview.secrets as secret:file/<file>, with the file in fixture/ beside dev.yaml."
+        );
+        assert_eq!(
+            refusal(build_with(with_secrets(json!({"smskey": "secret:env/SMS_KEY"})), served)),
+            "dev.yaml /preview/secrets/smskey: A preview secret is read from a file. Next: Use secret:file/<file>, with an owner-only file in fixture/ beside dev.yaml."
+        );
+        assert_eq!(
+            refusal(build_with(
+                with_secrets(json!({"smskey": "secret:file/smskey", "other": "secret:file/smskey"})),
+                served
+            )),
+            "dev.yaml /preview/secrets/other: No function the preview serves declares this secret. Next: Remove it, or declare it under secrets of a function in service.yaml."
+        );
+        assert_eq!(
+            refusal(build_with(with_secrets(json!({})), served)),
+            "dev.yaml /preview/secrets: This mapping is empty. Next: Remove secrets, or give each secret a served function declares a value."
+        );
+        assert!(refusal(build_with(
+            with_secrets(json!({"smskey": "secret:file/absent"})),
+            served
+        ))
+        .starts_with("dev.yaml /preview/secrets/smskey: "));
+        // A function the preview cannot serve is refused before its secrets.
+        let (_, found) = service_findings(build_with(
+            with_secrets(json!({"smskey": "secret:file/smskey"})),
+            notify,
+        ));
+        assert_eq!(
+            found,
+            findings(&[(
+                "rstack.dev.preview-function-callers",
+                "/functions/unserved/callers"
+            )])
+        );
     }
 
     #[test]
@@ -955,7 +1546,7 @@ functions: [assess-permit]
             .preview
             .as_ref()
             .unwrap()
-            .build_plan(root.path(), &plan)
+            .build_plan(root.path(), &plan, &people_roles())
             .unwrap();
         let paired = build
             .route_products
@@ -999,10 +1590,9 @@ functions: [assess-permit]
         });
         let mut routes = actors();
         routes["actors"]["officer"]["casework"] = casework.clone();
-        build(routes.clone()).unwrap();
+        let built = build(routes).unwrap();
         // The gateway's build input carries every method as written.
-        let input = serde_json::to_value(&native(routes).preview).unwrap();
-        assert_eq!(input["actors"]["officer"]["casework"], casework);
+        assert_eq!(built.preview["actors"]["officer"]["casework"], casework);
 
         for method in ["get", "post", "put", "delete"] {
             let mut route = actors();
@@ -1049,7 +1639,12 @@ functions: [assess-permit]
         let root = tempfile::tempdir().unwrap();
         project(root.path());
         assert_eq!(
-            refusal(plan.preview.as_ref().unwrap().build_plan(root.path(), &plan)),
+            refusal(
+                plan.preview
+                    .as_ref()
+                    .unwrap()
+                    .build_plan(root.path(), &plan, &people_roles())
+            ),
             "dev.yaml /preview/actors/officer: Each preview actor needs a BReg grant. Next: Give the person a BReg role."
         );
     }
@@ -1250,7 +1845,7 @@ functions: [assess-permit]
     #[test]
     fn a_single_actor_preview_keeps_one_breg_product() {
         let mut single = json!({
-            "actor": "applicant", "page": "/", "functions": ["assess-permit"],
+            "actor": "applicant", "page": "/",
             "breg": {"get": ["/v1/records/permits"]}
         });
         // Casework and the Coordinator are reachable only through actors.

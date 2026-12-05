@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { declaredFunctionRoutes, functionRouteDifferences } from './routes.mjs'
 
-const declaration = { preview: { functions: ['register-business'] } }
+const declaration = { functions: { 'register-business': { callers: { page: { roles: ['registrar'] } } } } }
 const narrowed = {
   modules: [
     {
@@ -60,14 +60,29 @@ test('a rewrite to another function is a difference', () => {
   assert.equal(functionRouteDifferences(crossed, declaration).length, 2)
 })
 
+test('a function without callers is a page function', () => {
+  assert.deepEqual(declaredFunctionRoutes({ functions: { 'register-business': { products: ['businesses'] } } }), [
+    { prefix: '/api/functions/register-business', rewrite: '/functions/register-business' },
+  ])
+})
+
+test('a function no page calls gets no browser route', () => {
+  const machine = { callers: { machine: { roles: ['coordinator-service'] } } }
+  assert.deepEqual(
+    declaredFunctionRoutes({ functions: { ...declaration.functions, 'digest-application': machine } }),
+    declaredFunctionRoutes(declaration),
+  )
+})
+
 test('the declaration must name its functions', () => {
-  for (const broken of [{}, { preview: {} }, { preview: { functions: [] } }, { preview: { functions: ['Bad Name'] } }]) {
+  const machineOnly = { functions: { digest: { callers: { machine: { roles: ['coordinator-service'] } } } } }
+  for (const broken of [{}, { functions: {} }, { functions: ['register-business'] }, { functions: { 'Bad Name': {} } }, machineOnly]) {
     assert.throws(() => declaredFunctionRoutes(broken), /function/)
   }
   // Checked routes need one exclusive cluster each, so a second function needs
   // its own cluster before the reference can forward it.
   assert.throws(
-    () => declaredFunctionRoutes({ preview: { functions: ['register-business', 'close-business'] } }),
+    () => declaredFunctionRoutes({ functions: { 'register-business': {}, 'close-business': {} } }),
     /one exclusive cluster/,
   )
 })
@@ -81,9 +96,9 @@ test('the reference session forwards exactly the preview declaration', async t =
   const { parse } = await import(pathToFileURL(module))
   const read = async url => parse(await readFile(url, 'utf8'))
   const session = await read(new URL('../session.yaml', import.meta.url))
-  const dev = await read(new URL(
-    '../../../../products/platform/examples/service-previews/business-registration/dev.yaml',
+  const service = await read(new URL(
+    '../../../../products/platform/examples/service-previews/business-registration/service.yaml',
     import.meta.url,
   ))
-  assert.deepEqual(functionRouteDifferences(session, dev), [])
+  assert.deepEqual(functionRouteDifferences(session, service), [])
 })

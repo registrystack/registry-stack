@@ -2993,14 +2993,14 @@ fn remove_run_dir(root: &Path) -> Result<()> {
     }
     for entry in fs::read_dir(root).context("cannot read the run directory")? {
         let entry = entry.context("cannot read the run directory")?;
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(preview::AUTHORIZATION_FILE))
-        {
+        if entry.file_name().to_str().is_some_and(|name| {
+            name.starts_with(preview::AUTHORIZATION_FILE)
+                || name.starts_with(preview::SECRET_FILE_PREFIX)
+        }) {
             match fs::remove_file(entry.path()) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error).context("cannot remove the run's preview authorization");
+                    return Err(error)
+                        .context("cannot remove the run's preview authorization or secret");
                 }
                 _ => {}
             }
@@ -4283,6 +4283,7 @@ mod tests {
         let actor_files = [
             format!("{}-applicant-breg", preview::AUTHORIZATION_FILE),
             format!("{}-officer-casework", preview::AUTHORIZATION_FILE),
+            format!("{}smskey", preview::SECRET_FILE_PREFIX),
         ];
         for file in &actor_files {
             fs::write(root.join(file), "Authorization: Bearer token\n").unwrap();
