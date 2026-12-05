@@ -14,6 +14,15 @@ from one_host_config import ConfigError, override_origins  # noqa: E402
 
 SCRIPT = DEPLOY / "one_host_config.py"
 COMPOSE_SESSION = DEPLOY / "examples" / "business-registration" / "session.yaml"
+COMPOSE_BREG = DEPLOY / "examples" / "business-registration" / "breg-runtime.yaml"
+COMPOSE_IDENTITY = DEPLOY / "examples" / "business-registration" / "identity-deployment.yaml"
+COMPANIONS = ["--breg-runtime", str(COMPOSE_BREG), "--identity-deployment", str(COMPOSE_IDENTITY)]
+CHART_PATHS = [
+    ("  bind: 127.0.0.1:8100", "  bind: 0.0.0.0:8080"),
+    ("    root: /run/breg/secrets", "    root: /etc/breg-secrets"),
+    ("  root: /run/breg/package", "  root: /var/lib/breg/package"),
+    ("  path: /var/lib/breg/audit.jsonl", "  path: /var/log/breg/audit.jsonl"),
+]
 UPSTREAMS = [
     "--upstream", "registry=127.0.0.1:8100",
     "--upstream", "pages=127.0.0.1:8200",
@@ -115,6 +124,70 @@ class GeneratorTest(unittest.TestCase):
                 "  jwks: https://id.example.org/oauth2/jwks",
             ],
         )
+
+    def changed(self, source, name):
+        before = source.read_text().splitlines()
+        after = (self.scratch / "out" / name).read_text().splitlines()
+        self.assertEqual(len(before), len(after), name)
+        return [(a, b) for a, b in zip(before, after) if a != b]
+
+    def test_breg_runtime_and_identity_take_the_chart_origins(self):
+        result = self.generate(*COMPANIONS, "--public-origin", "https://apply.example.org",
+                               "--issuer-origin", "https://id.example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.scratch / "out"
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         ["breg-runtime.yaml", "envoy.json", "identity-deployment.yaml", "session.yaml"])
+        self.assertCountEqual(self.changed(COMPOSE_BREG, "breg-runtime.yaml"), [
+            *CHART_PATHS,
+            ("  publicOrigin: https://127.0.0.1:8443/registry/businesses",
+             "  publicOrigin: https://apply.example.org/registry/businesses"),
+            ("        issuer: https://identity.reference.test:9443", "        issuer: https://id.example.org"),
+        ])
+        self.assertEqual(self.changed(COMPOSE_IDENTITY, "identity-deployment.yaml"), [
+            ("    origin: https://127.0.0.1:8443", "    origin: https://apply.example.org"),
+            ("    redirectUris: [https://127.0.0.1:8443/session/callback]",
+             "    redirectUris: [https://apply.example.org/session/callback]"),
+            ("    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]",
+             "    postLogoutRedirectUris: [https://apply.example.org/session/signed-out]"),
+        ])
+        for name in ("breg-runtime.yaml", "identity-deployment.yaml"):
+            text = (out / name).read_text()
+            self.assertNotIn("127.0.0.1:8443", text, name)
+            self.assertNotIn("identity.reference.test", text, name)
+            self.assertEqual(stat.S_IMODE((out / name).stat().st_mode), 0o644, name)
+
+    def test_without_overrides_breg_takes_only_the_chart_paths(self):
+        result = self.generate(*COMPANIONS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(self.changed(COMPOSE_BREG, "breg-runtime.yaml"), CHART_PATHS)
+        self.assertEqual((self.scratch / "out" / "identity-deployment.yaml").read_bytes(),
+                         COMPOSE_IDENTITY.read_bytes())
+
+    def test_companions_must_name_the_session_origins(self):
+        breg = COMPOSE_BREG.read_text()
+        identity = COMPOSE_IDENTITY.read_text()
+        cases = {
+            "breg-public": ("--breg-runtime", breg.replace("https://127.0.0.1:8443/", "https://127.0.0.1:9443/")),
+            "breg-issuer": ("--breg-runtime", breg.replace("identity.reference.test", "other.reference.test")),
+            "identity-origin": ("--identity-deployment", identity.replace("https://127.0.0.1:8443", "https://127.0.0.2:8443")),
+        }
+        for name, (flag, text) in cases.items():
+            with self.subTest(name=name):
+                drifted = self.scratch / f"{name}.yaml"
+                drifted.write_text(text)
+                result = self.generate(flag, str(drifted), "--public-origin", "https://apply.example.org")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("session.yaml", result.stderr)
+                self.assertFalse((self.scratch / "out").exists())
+
+    def test_check_names_a_stale_companion(self):
+        self.assertEqual(self.generate(*COMPANIONS).returncode, 0)
+        self.assertEqual(self.generate(*COMPANIONS, mode="--check").returncode, 0)
+        (self.scratch / "out" / "breg-runtime.yaml").write_text("stale\n")
+        result = self.generate(*COMPANIONS, mode="--check")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("breg-runtime.yaml", result.stderr)
 
     def test_identity_receipt_reaches_the_check(self):
         receipt = self.scratch / "identity-receipt.json"

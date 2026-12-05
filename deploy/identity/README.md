@@ -181,8 +181,13 @@ volume places the CA at the named path in setup and runtime. There is no
 ## Generate exact identity resources
 
 Start from your project's `identity-deployment.yaml` and `service.yaml`. The
-files in this directory are the App Kit example. For a machine client, create
-an owner-only synthetic key directory. It must not exist.
+files in this directory are the App Kit example. For the business-registration
+service on the chart, start from the copy `deploy/one_host_config.py` writes
+with `--identity-deployment`: the Compose file names the loopback origin
+`https://127.0.0.1:8443`, and the copy names the `--public-origin` you pass.
+Put that copy and the project's `service.yaml` in one directory before you
+generate. For a machine client, create an owner-only synthetic key directory.
+It must not exist.
 
 ```bash
 node deploy/identity/generate-qualification-key.mjs /absolute/private/qualification-key

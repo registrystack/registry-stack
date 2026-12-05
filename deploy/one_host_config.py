@@ -6,6 +6,12 @@ differs from it only in the public origin and the issuer origin, and only when
 the operator passes them. The matching registry-session CLI checks the file,
 generates the standalone Envoy gateway and verifies it, exactly as the Compose
 recipe does. --check regenerates and compares byte for byte.
+
+With --breg-runtime and --identity-deployment, the BReg runtime file and the
+identity deployment beside it take the same origins: every place either names
+session.yaml's public origin or issuer origin. The BReg copy also binds the
+chart's fixed paths. Each must name session.yaml's origins first, so a file
+from another deployment is refused rather than half rewritten.
 """
 
 import argparse
@@ -17,8 +23,18 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 OUTPUTS = ("session.yaml", "envoy.json")
+BREG_OUTPUT = "breg-runtime.yaml"
+IDENTITY_OUTPUT = "identity-deployment.yaml"
 ORIGIN = re.compile(r"https://[a-z0-9.-]+(:[0-9]{1,5})?")
 TOP_LEVEL = re.compile(r"[A-Za-z]")
+MEMBER = re.compile(r"( *)([A-Za-z][A-Za-z0-9]*):(?: (.*))?$")
+# The container paths the chart's BReg input contract fixes.
+BREG_CHART_PATHS = {
+    ("listener", "bind"): "0.0.0.0:8080",
+    ("secretProviders", "file", "root"): "/etc/breg-secrets",
+    ("package", "root"): "/var/lib/breg/package",
+    ("audit", "path"): "/var/log/breg/audit.jsonl",
+}
 
 
 class ConfigError(Exception):
@@ -60,6 +76,73 @@ def override_origins(source, public_origin, issuer_origin):
     return "\n".join(lines)
 
 
+def source_origins(source):
+    """session.yaml's public origin and issuer origin, as written."""
+    public = [line.removeprefix("publicOrigin: ").strip() for line in source.split("\n")
+              if line.startswith("publicOrigin: ")]
+    issuer = [line.removeprefix("  id: ").strip() for line in source.split("\n") if line.startswith("  id: https://")]
+    if len(public) != 1 or len(issuer) != 1:
+        raise ConfigError("session.yaml must name one public origin and one issuer id.")
+    issuer_url = urlsplit(issuer[0])
+    return public[0], f"https://{issuer_url.netloc}"
+
+
+def replace_origin(text, old, new, name):
+    """Replace old wherever it stands as a whole origin; refuse a file that never names it."""
+    pattern = re.compile(re.escape(old) + r"(?=[/\]\s,'\"]|$)", re.MULTILINE)
+    if not pattern.search(text):
+        raise ConfigError(f"{name} does not name {old}, the origin session.yaml names, so it belongs to another deployment.")
+    return text if new is None else pattern.sub(new, text)
+
+
+def set_members(text, values, name):
+    """Set each nested block-mapping member in values, found by its key path, once."""
+    lines = text.split("\n")
+    stack = []
+    found = set()
+    for index, line in enumerate(lines):
+        match = MEMBER.match(line)
+        if not match:
+            continue
+        indent, key, value = len(match[1]), match[2], match[3]
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        path = tuple(entry[1] for entry in stack) + (key,)
+        if path in values:
+            if path in found:
+                raise ConfigError(f"{name} sets {'.'.join(path)} twice.")
+            found.add(path)
+            lines[index] = f"{match[1]}{key}: {values[path]}"
+        elif not value:
+            stack.append((indent, key))
+    missing = [".".join(path) for path in values if path not in found]
+    if missing:
+        raise ConfigError(f"{name} must set {', '.join(missing)} as nested block members.")
+    return "\n".join(lines)
+
+
+def companion_files(args, source):
+    """The BReg runtime file and identity deployment, with the chart's origins."""
+    public, issuer = source_origins(source)
+    files = {}
+    if args.breg_runtime:
+        name = f"The BReg runtime file {args.breg_runtime}"
+        text = Path(args.breg_runtime).read_text(encoding="utf-8")
+        text = replace_origin(text, public, args.public_origin, name)
+        text = replace_origin(text, issuer, args.issuer_origin, name)
+        files[BREG_OUTPUT] = set_members(text, BREG_CHART_PATHS, name)
+    if args.identity_deployment:
+        name = f"The identity deployment {args.identity_deployment}"
+        text = Path(args.identity_deployment).read_text(encoding="utf-8")
+        files[IDENTITY_OUTPUT] = replace_origin(text, public, args.public_origin, name)
+    return files
+
+
+def outputs(args):
+    return OUTPUTS + ((BREG_OUTPUT,) if args.breg_runtime else ()) + \
+        ((IDENTITY_OUTPUT,) if args.identity_deployment else ())
+
+
 def run_session(session_bin, runtime, *arguments):
     command = [session_bin, "--runtime-config", str(runtime), *arguments]
     result = subprocess.run(command, capture_output=True, text=True)
@@ -71,6 +154,8 @@ def run_session(session_bin, runtime, *arguments):
 def generate(args, stage):
     """Write and check both files in stage, a new private directory."""
     source = Path(args.source).read_text(encoding="utf-8")
+    for name, text in companion_files(args, source).items():
+        (stage / name).write_text(text, encoding="utf-8")
     runtime = stage / "session.yaml"
     runtime.write_text(override_origins(source, args.public_origin, args.issuer_origin), encoding="utf-8")
     check = ["check", "--posture", "production", "--deny-warnings"]
@@ -87,7 +172,7 @@ def generate(args, stage):
     run_session(args.session_bin, runtime, *standalone)
     run_session(args.session_bin, runtime, "gateway", "envoy", "--posture", "production",
                 "--verify-assembled", str(gateway))
-    for name in OUTPUTS:
+    for name in outputs(args):
         (stage / name).chmod(0o644)
 
 
@@ -102,6 +187,8 @@ def parse(argv):
     parser.add_argument("--tls-certificate", help="certificate path inside the gateway container, under /run/tls")
     parser.add_argument("--tls-key", help="key path inside the gateway container, under /run/tls")
     parser.add_argument("--identity-receipt", help="identity generator receipt to check the runtime file against")
+    parser.add_argument("--breg-runtime", help="the Compose BReg runtime file, to write the chart's breg-runtime.yaml")
+    parser.add_argument("--identity-deployment", help="the Compose identity deployment, to write the chart's copy")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--output", help="new directory for session.yaml and envoy.json")
     target.add_argument("--check", help="directory to compare with a fresh generation")
@@ -120,17 +207,17 @@ def remove_stage(stage):
     stage.rmdir()
 
 
-def compare(stage, destination):
+def compare(stage, destination, names):
     present = sorted(path.name for path in destination.iterdir())
-    stale = [name for name in OUTPUTS
+    stale = [name for name in names
              if not (destination / name).is_file()
              or (destination / name).read_bytes() != (stage / name).read_bytes()]
     for name in stale:
         print(f"{destination / name} is missing or stale.", file=sys.stderr)
     for name in present:
-        if name not in OUTPUTS:
+        if name not in names:
             print(f"{destination / name} is not a generated file.", file=sys.stderr)
-    if stale or set(present) - set(OUTPUTS):
+    if stale or set(present) - set(names):
         return 1
     print(f"{destination} is current.")
     return 0
@@ -147,10 +234,10 @@ def main(argv=None):
     try:
         generate(args, stage)
         if args.check:
-            return compare(stage, destination)
+            return compare(stage, destination, outputs(args))
         stage.chmod(0o755)
         stage.rename(destination)
-        print(f"Wrote {', '.join(OUTPUTS)} to {destination}.")
+        print(f"Wrote {', '.join(outputs(args))} to {destination}.")
         return 0
     except (ConfigError, OSError) as error:
         print(error, file=sys.stderr)

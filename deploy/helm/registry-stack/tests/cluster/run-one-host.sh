@@ -172,11 +172,16 @@ node "$recipe/tests/build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_C
 
 phase 'generate the Session runtime file and gateway from the Compose source'
 one_host="$scratch/one-host"
+# BReg's runtime file takes the chart's fixed paths. Everything else is the Compose recipe's.
 python3 -I "$repo/deploy/one_host_config.py" --session-bin "$artifacts/registry-session" \
   --source "$recipe/session.yaml" --listen 127.0.0.1:8443 \
   --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300 \
-  --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key --output "$one_host"
+  --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key \
+  --breg-runtime "$REFERENCE_CONFIG/breg/admin/runtime.yaml" \
+  --identity-deployment "$REFERENCE_CONFIG/identity-deployment.yaml" --output "$one_host"
 cmp "$one_host/session.yaml" "$recipe/session.yaml" || refuse 'The chart runtime file differs from the Compose source.'
+cmp "$one_host/identity-deployment.yaml" "$REFERENCE_CONFIG/identity-deployment.yaml" ||
+  refuse 'The chart identity deployment differs from the Compose source.'
 
 phase 'start PostgreSQL and package BReg'
 for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
@@ -313,21 +318,8 @@ spec:
   resources: {requests: {storage: 1Gi}}
 EOF
 done
-# BReg's runtime file binds the chart's fixed paths. Everything else is the Compose recipe's.
-node --input-type=module - "$yaml" "$REFERENCE_CONFIG/breg/admin/runtime.yaml" "$scratch/breg-runtime.yaml" <<'JS'
-import { readFile, writeFile } from 'node:fs/promises'
-import { pathToFileURL } from 'node:url'
-const [yaml, source, target] = process.argv.slice(2)
-const { parse, stringify } = await import(pathToFileURL(yaml))
-const runtime = parse(await readFile(source, 'utf8'))
-runtime.listener.bind = '0.0.0.0:8080'
-runtime.secretProviders.file.root = '/etc/breg-secrets'
-runtime.package.root = '/var/lib/breg/package'
-runtime.audit.path = '/var/log/breg/audit.jsonl'
-await writeFile(target, stringify(runtime))
-JS
 secrets="$REFERENCE_CONFIG/breg/admin/secrets"
-kubectl -n "$namespace" create configmap breg-runtime --from-file=runtime.yaml="$scratch/breg-runtime.yaml"
+kubectl -n "$namespace" create configmap breg-runtime --from-file=runtime.yaml="$one_host/breg-runtime.yaml"
 kubectl -n "$namespace" create secret generic breg-runtime-inputs \
   --from-file="$secrets/runtime-database-url" --from-file="$secrets/database-ca" \
   --from-file="$secrets/audit-key" --from-file="$secrets/cursor-key" \
