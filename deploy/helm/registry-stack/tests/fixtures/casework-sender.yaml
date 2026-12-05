@@ -1,0 +1,18 @@
+# Layered over one-host.yaml: the slot for the Session sender's direct calls to
+# Casework through Casework's TLS ingress.
+session:
+  caseworkSender:
+    enabled: true
+    peer: https://casework.registry.example
+    caBundleKey: casework-ingress-ca.pem
+    egress:
+      - to:
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+        ports:
+          - protocol: TCP
+            port: 8443

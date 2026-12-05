@@ -1,10 +1,13 @@
 # Reference ThunderID identity prerequisite
 
 This reference pins the upstream ThunderID 1.0.1 OCI chart and image and
-prepares them for Restricted admission and recovery. It tests one synthetic
-App Kit human sign-in and one machine token against the same-release BReg.
+prepares them for Restricted admission and recovery for any registry
+project's `identity-deployment.yaml`. That covers browser apps, `sessionApps`,
+users and machine clients, including a deployment with zero machine clients.
+Its defaults are a test identity that signs in one synthetic App Kit user and
+issues one machine token against the same-release BReg.
 
-## Fixed test identity
+## Default test identity
 
 | Input | Value |
 | --- | --- |
@@ -24,20 +27,60 @@ The issuer string is an identity key. Do not change its spelling, port, or
 trailing slash after generation without treating every generated `sub` as a
 migration.
 
+## Deployment names
+
+Do not edit kit files for your names. `prepare-material.sh` reads the issuer
+and the required environment from the generated `identity-receipt.json`, and
+these variables for the rest. Unset variables keep the defaults shown. The
+commands below use the same shell variables.
+
+```bash
+export IDENTITY_NAMESPACE=registry-identity-qualification
+export IDENTITY_CREDENTIALS_SECRET=registry-identity-fixture-credentials
+export POSTGRES_NAMESPACE=directory
+export POSTGRES_HOST=registry-postgres.directory.svc.cluster.local
+IDENTITY_ISSUER=https://identity.registry-qualification.test
+```
+
+The script writes `helm/values.deployment.yaml`, which sets the issuer, public
+URL, server identifier (the namespace), the PostgreSQL host of all four
+databases, and both `secretEnv` lists. Helm replaces a list whole, so pass it
+after `values.reference.yaml` and the lists name exactly the receipt's
+`requiredEnvironment`. It also writes `manifests/` with the kit's
+`edge.yaml`, `front-gateway.yaml`, `network-policy.yaml`,
+`postgres-network-policy.yaml` and, when
+the deployment has a machine client, `schema-bootstrap-job.yaml`, each with
+these names. Apply the rendered copies, not the kit files.
+
 ## Environment prerequisites
 
-These objects must already exist in the test namespace. The chart
+Create the identity namespace and enforce the Restricted Pod Security
+profile before anything is placed in it:
+
+```bash
+sudo k3s kubectl create namespace "$IDENTITY_NAMESPACE"
+sudo k3s kubectl label namespace "$IDENTITY_NAMESPACE" \
+  pod-security.kubernetes.io/enforce=restricted
+```
+
+These objects must already exist in the identity namespace. The chart
 references them and never creates their values.
 
 - `registry-identity-postgres`, key `password`, for the dedicated
   `registry_identity` role. The four databases are owned by that role.
 - `registry-identity-admin`, keys `username` and `password`.
-- `registry-identity-fixture-credentials`, keys `app-kit-client-secret` and
-  `qualification-officer-password`. Use synthetic values only.
+- The Secret named by `IDENTITY_CREDENTIALS_SECRET`, with one key for each
+  variable in the receipt's `requiredEnvironment`. The key is the variable
+  name in lowercase with `-` for `_`: `APP_KIT_CLIENT_SECRET` reads
+  `app-kit-client-secret` and `QUALIFICATION_OFFICER_PASSWORD` reads
+  `qualification-officer-password`. List the variables with
+  `jq -r '.requiredEnvironment[]' /absolute/private/identity-out/identity-receipt.json`.
+  Use synthetic values only.
   File-backed values must not contain a trailing newline or other surrounding
   whitespace. Kubernetes preserves those bytes in an environment variable,
   while an HTML password input cannot submit a newline. Normalise and compare
-  byte digests before creating both the identity and App Kit Secrets.
+  byte digests before creating both the identity and App Kit or Session
+  Secrets.
 - `registry-identity-tls`, keys `tls.crt` and `tls.key`. The leaf must have the
   issuer DNS SAN, critical `CA:FALSE`, and `serverAuth`, and must be signed by
   a private test CA. Do not use a self-signed leaf as its own trust
@@ -45,29 +88,89 @@ references them and never creates their values.
 - The corresponding pure CA certificate, without the leaf or private key,
   available as `qualification-root-ca.pem` to Registry Stack workloads and
   local test clients.
-- PostgreSQL serving a certificate for
+- PostgreSQL serving a certificate for `POSTGRES_HOST`, by default
   `registry-postgres.directory.svc.cluster.local`, the service in the
-  `directory` namespace used by the [main guide](../README.md). If your
-  PostgreSQL service has another name, replace it in `values.reference.yaml`
-  and `schema-bootstrap-job.yaml`. Its CA becomes the `postgres-ca.pem` member
-  of both `registry-identity-material` and `registry-identity-postgres-ca`.
+  `directory` namespace used by the [main guide](../README.md). Its CA becomes
+  the `postgres-ca.pem` member of both `registry-identity-material` and
+  `registry-identity-postgres-ca`.
 - The database owner has applied each matching upstream schema from ThunderID
   commit `12f517c4384004e360e26eb7eb1ab0501b678bb2`: `backend/dbscripts/configdb/postgres.sql`
   to `thunderid_config`, `backend/dbscripts/runtime_transient/postgres.sql` to
   `thunderid_runtime_transient`, `backend/dbscripts/entitydb/postgres.sql` to
   `thunderid_entity`, and `backend/dbscripts/runtime_persistent/postgres.sql`
   to `thunderid_runtime_persistent`. The ThunderID 1.0.1 chart's database
-  init container covers SQLite. Apply the PostgreSQL schemas separately.
-- DNS, or hosts entries for the test only, mapping both stable hostnames to
-  the K3s Traefik endpoint.
+  init container covers SQLite. Apply the PostgreSQL schemas separately, as
+  below.
+- DNS, or hosts entries for the test only, mapping the issuer hostname and
+  each application hostname to the K3s Traefik endpoint.
 
-Only `registry_identity` may connect to the four databases. PostgreSQL lets
-every role connect to a new database until that is revoked. After creating
-them, run this as the PostgreSQL superuser:
+### Identity databases
 
-```sql
+The pinned image ships the same schemas at
+`/opt/thunderid/dbscripts/<db>/postgres.sql`. Copy them out of the exact image
+with Docker:
+
+```bash
+image=ghcr.io/thunder-id/thunderid@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e
+schemas=/absolute/private/thunderid-schemas
+install -d -m 0700 "$schemas"
+for db in configdb runtime_transient entitydb runtime_persistent; do
+  docker run --rm --entrypoint cat "$image" "/opt/thunderid/dbscripts/$db/postgres.sql" >"$schemas/$db.sql"
+done
+```
+
+On the K3s host without Docker, pull the image into containerd and run the
+same read with `k3s ctr run`:
+
+```bash
+sudo k3s ctr images pull "$image"
+for db in configdb runtime_transient entitydb runtime_persistent; do
+  sudo k3s ctr run --rm "$image" "thunderid-schema-$db" \
+    cat "/opt/thunderid/dbscripts/$db/postgres.sql" >"$schemas/$db.sql"
+done
+```
+
+`deploy/postgres/postgres.yaml` admits the `postgres` superuser only over
+local peer authentication on the Unix socket, and rejects it over the
+network. Run the superuser steps through `kubectl exec` into
+`registry-postgres-0`. Only `registry_identity` may connect to the four
+databases. PostgreSQL lets every role connect to a new database until that is
+revoked. Create the role and the databases, then revoke and grant:
+
+```bash
+sudo k3s kubectl -n "$POSTGRES_NAMESPACE" exec -i registry-postgres-0 -c postgres -- \
+  psql -X -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE registry_identity LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+CREATE DATABASE thunderid_config OWNER registry_identity;
+CREATE DATABASE thunderid_runtime_transient OWNER registry_identity;
+CREATE DATABASE thunderid_entity OWNER registry_identity;
+CREATE DATABASE thunderid_runtime_persistent OWNER registry_identity;
 REVOKE ALL ON DATABASE thunderid_config, thunderid_runtime_transient, thunderid_entity, thunderid_runtime_persistent FROM PUBLIC;
 GRANT CONNECT ON DATABASE thunderid_config, thunderid_runtime_transient, thunderid_entity, thunderid_runtime_persistent TO registry_identity;
+SQL
+```
+
+Set the role's password from the owner-only file that also becomes the
+`registry-identity-postgres` Secret. psql reads it twice from standard input
+and sends only its SCRAM hash, so it never appears in a command line:
+
+```bash
+password_file=/absolute/private/registry-identity-postgres-password
+{ cat "$password_file"; printf '\n'; cat "$password_file"; printf '\n'; } |
+  sudo k3s kubectl -n "$POSTGRES_NAMESPACE" exec -i registry-postgres-0 -c postgres -- \
+    psql -X -U postgres -v ON_ERROR_STOP=1 -c '\password registry_identity'
+```
+
+Apply each schema as the owning role, so every table belongs to
+`registry_identity`:
+
+```bash
+for pair in configdb:thunderid_config runtime_transient:thunderid_runtime_transient \
+  entitydb:thunderid_entity runtime_persistent:thunderid_runtime_persistent; do
+  { printf 'SET ROLE registry_identity;\n'; cat "$schemas/${pair%%:*}.sql"; } |
+    sudo k3s kubectl -n "$POSTGRES_NAMESPACE" exec -i registry-postgres-0 -c postgres -- \
+      psql -X -U postgres -v ON_ERROR_STOP=1 --single-transaction -d "${pair#*:}"
+done
 ```
 
 `values.reference.yaml` uses `sslmode=verify-full` for every database. lib/pq
@@ -77,7 +180,14 @@ volume places the CA at the named path in setup and runtime. There is no
 
 ## Generate exact identity resources
 
-Create an owner-only synthetic machine key directory. It must not exist.
+Start from your project's `identity-deployment.yaml` and `service.yaml`. The
+files in this directory are the App Kit example. For the business-registration
+service on the chart, start from the copy `deploy/one_host_config.py` writes
+with `--identity-deployment`: the Compose file names the loopback origin
+`https://127.0.0.1:8443`, and the copy names the `--public-origin` you pass.
+Put that copy and the project's `service.yaml` in one directory before you
+generate. For a machine client, create an owner-only synthetic key directory.
+It must not exist.
 
 ```bash
 node deploy/identity/generate-qualification-key.mjs /absolute/private/qualification-key
@@ -86,16 +196,33 @@ cp /absolute/private/qualification-key/qualification-client.jwks.json deploy/ide
 ```
 
 Do not commit the generated `keys/` directory or private JWK. Configure BReg
-with the exact HTTPS issuer, its resource audience, and
-`allowedClients: [app-kit, qualification-client]`. The example deployment uses
-the `directory-editor` profile from `products/breg/examples/minimal`:
-`registry:directory:write`, purpose `directory-administration`, and the literal
-`jurisdiction` row claim. The sibling `service.yaml` defines the roles used by
+with the exact HTTPS issuer, its resource audience, and every client the
+deployment names in `allowedClients`. The App Kit example uses
+`allowedClients: [app-kit, qualification-client]` and the `directory-editor`
+profile from `products/breg/examples/minimal`: `registry:directory:write`,
+purpose `directory-administration`, and the literal `jurisdiction` row claim.
+The sibling `service.yaml` defines the roles used by
 `identity-deployment.yaml`. The profile gives each role its scopes and purpose.
 The deployment holds each principal’s `registry_principal` and `jurisdiction`
 values.
 
+The generator reads the BReg runtime file on this host. A runtime file shaped
+for the chart names Pod paths: package root `/var/lib/breg/package` and file
+secrets `/etc/breg-secrets`. Generation then fails with
+`breg.runtime.package-root-unavailable`. Write a host copy whose
+`package.root` and `secretProviders.file.root` point at the staged inputs:
+
+```bash
+sed -e 's|/var/lib/breg/package|/absolute/breg/staged/package|' \
+  -e 's|/etc/breg-secrets|/absolute/breg/staged/secrets|' \
+  /absolute/breg/runtime.yaml >/absolute/private/breg-runtime.host.yaml
+```
+
 Run the same-release generator. The output directory must not exist.
+`rstack identity check` reads the deployment file alone and does not evaluate
+BReg facts, so it can accept a file that `generate` then refuses with
+`client-not-admitted` or `actor-kind-mismatch`. Run `generate` before relying
+on a passing check.
 
 ```bash
 rstack identity check deploy/identity/identity-deployment.yaml
@@ -103,30 +230,72 @@ rstack identity generate thunderid \
   --deployment deploy/identity/identity-deployment.yaml \
   --output /absolute/private/identity-out \
   --breg-project /absolute/breg/project \
-  --breg-runtime-config /absolute/breg/runtime.yaml \
-  --breg-production
+  --breg-runtime-config /absolute/private/breg-runtime.host.yaml \
+  --breg-production \
+  --expected-issuer "$IDENTITY_ISSUER"
+```
+
+For App Kit only, add its role attributes:
+
+```bash
 node deploy/identity/augment-app-kit-resources.mjs \
   /absolute/private/identity-out/resources/resources.yaml \
   /absolute/private/identity-out/resources/resources.app-kit.yaml
 ```
 
-Use `resources.app-kit.yaml` as the `resources` key prepared below. The narrow
-augmentation adds the App Kit-only `registry_role=contact-editor` and
-`registry_scopes=registry:directory:write` user attributes to ThunderID's
+When `resources.app-kit.yaml` exists, `prepare-material.sh` uses it as the
+`resources` key. Any other project skips this step and the script uses the
+generated `resources.yaml` unchanged. The narrow augmentation accepts only
+the App Kit example. It adds the App Kit-only `registry_role=contact-editor`
+and `registry_scopes=registry:directory:write` user attributes to ThunderID's
 upstream declarative input and token attributes. App Kit selects the
 configured role from the former and checks the configured BReg scope against
 the latter. BReg facts remain the authority for principal, purpose, scope and
 row claims.
 
-`identity-receipt.json` must pin the image digest in `chart-lock.json` and list only
-`APP_KIT_CLIENT_SECRET` and `QUALIFICATION_OFFICER_PASSWORD` under
-`requiredEnvironment`. Preserve the receipt as deployment evidence. The
-database, TLS and key custody remain environment-owned.
+For a `sessionApps` project, Registry Session and its Envoy gateway run from
+the Registry Stack Helm chart's `session` values, as
+[Session, gateway and application input contract](../helm/registry-stack/README.md#session-gateway-and-application-input-contract)
+describes. Pass this issuer's HTTPS origin as the Session issuer origin, and
+put the Session client secret in the credentials Secret under the key derived
+from its `requiredEnvironment` name.
+
+## Issuer front gateway
+
+The generator also writes `front-gateway/envoy.yaml`, the issuer front
+gateway. `front-gateway.yaml` runs it unedited in front of ThunderID, and the
+ingress routes to the front, never to ThunderID's port 8090. The front
+refuses method-override headers, forwards only its allow-list and answers 404
+otherwise. People cannot change their own user record through the identity
+provider's self-service API. Administrators manage it.
+
+- `prepare-material.sh` puts the generated file in the
+  `thunderid-front-gateway` ConfigMap (`front-gateway-config.yaml`) and writes
+  its SHA-256 digest on the front's Pod template, so regenerating the file and
+  reapplying both rolls the Pods.
+- The front runs the pinned Envoy image that the Compose reference host uses,
+  as a non-root user with a read-only root filesystem and no service-account
+  token, in two replicas behind the `thunderid-front` Service on 8080.
+- The generated file names its provider `thunderid:8090`. The `thunderid`
+  ExternalName Service gives that name to the chart's `thunderid-service`.
+- `network-policy.yaml` admits only the ingress controller to the front on
+  8080, and only the front to ThunderID on 8090. The front may reach only
+  cluster DNS and ThunderID.
+
+`identity-receipt.json` must pin the image digest in `chart-lock.json`. Its
+`requiredEnvironment` lists every variable ThunderID needs, and
+`prepare-material.sh` copies exactly that list into the Helm values and the
+schema Job. The App Kit example lists only `APP_KIT_CLIENT_SECRET` and
+`QUALIFICATION_OFFICER_PASSWORD`. Preserve the receipt as deployment
+evidence. The database, TLS and key custody remain environment-owned.
 
 Prepare Kubernetes material from the generated public resources and PostgreSQL
 CA. This command prints no value. It writes two ConfigMaps. One holds the
 resources with the CA, and the other holds the CA alone for the first install.
-It also writes the two Secrets for the registry schema. It needs `kubectl` or `k3s`. Treat its output as private
+With one machine client it also writes the two Secrets for the registry
+schema. It writes `helm/values.deployment.yaml` and `manifests/` as described
+in [Deployment names](#deployment-names). It needs `node`, and `kubectl` or
+`k3s`. Treat its output as private
 deployment material even though the generated identities contain only public
 keys and secret placeholders. The output folder must not exist. The command
 writes into a temporary folder beside it and moves it into place only on
@@ -141,17 +310,20 @@ deploy/identity/prepare-material.sh \
 
 ## Render and install in the isolated namespace
 
-Verify the exact OCI chart content before rendering:
+Verify the exact OCI chart content before rendering. `helm pull` does not
+create its destination folder, so create it first:
 
 ```bash
+install -d -m 0700 /absolute/private/chart
 /usr/local/lib/registry-stack/helm pull oci://ghcr.io/thunder-id/helm-charts/thunderid \
   --version 1.0.1 --destination /absolute/private/chart
 printf '%s  %s\n' \
   f6fd424047932405d3d8f50d6ef69798f10626563828c1d1bed186efba99dc4d \
   /absolute/private/chart/thunderid-1.0.1.tgz | shasum -a 256 -c -
 /usr/local/lib/registry-stack/helm template thunderid /absolute/private/chart/thunderid-1.0.1.tgz \
-  --namespace registry-identity-qualification \
+  --namespace "$IDENTITY_NAMESPACE" \
   --values deploy/identity/values.reference.yaml \
+  --values /absolute/private/identity-k8s-material/helm/values.deployment.yaml \
   >/absolute/private/thunderid-rendered.yaml
 ```
 
@@ -168,36 +340,40 @@ deploy/identity/prepare-restricted-chart.sh \
   /absolute/private/chart/thunderid-1.0.1.tgz \
   /absolute/private/chart-restricted
 /usr/local/lib/registry-stack/helm template thunderid /absolute/private/chart-restricted/thunderid \
-  --namespace registry-identity-qualification \
+  --namespace "$IDENTITY_NAMESPACE" \
   --values deploy/identity/values.reference.yaml \
+  --values /absolute/private/identity-k8s-material/helm/values.deployment.yaml \
   >/absolute/private/thunderid-rendered-restricted.yaml
 ```
 
 Review the restricted render, then apply only inside the new namespace.
-The material includes the namespace-scoped ConfigMaps and Secrets. The
-NetworkPolicy admits only the ingress controller to ThunderID's plain-HTTP port
-8090. Registry Stack Pods reach ThunderID through its HTTPS origin at the
-ingress. Edit the selectors if your ingress controller differs. Apply it before the first install. The additive
-`postgres-network-policy.yaml` admits the identity namespace to the reference
-PostgreSQL workload in `directory`, which otherwise admits only Registry Stack
-database clients.
+The material includes the namespace-scoped ConfigMaps and Secrets, among
+them the front gateway's. The NetworkPolicies admit only the ingress
+controller to the issuer front gateway, and only the front gateway to
+ThunderID's plain-HTTP port 8090. Registry Stack Pods reach ThunderID through
+its HTTPS origin at the ingress and the front. Edit the rendered selectors if your ingress controller differs. Apply it before the first install. The additive
+rendered PostgreSQL policy admits the identity namespace to the
+PostgreSQL workload in `POSTGRES_NAMESPACE`, which otherwise admits only
+Registry Stack database clients.
 
 ```bash
 sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/
-sudo k3s kubectl apply -f deploy/identity/network-policy.yaml
-sudo k3s kubectl apply -f deploy/identity/postgres-network-policy.yaml
+sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/network-policy.yaml
+sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/postgres-network-policy.yaml
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml \
   /usr/local/lib/registry-stack/helm install thunderid \
   /absolute/private/chart-restricted/thunderid \
-  --namespace registry-identity-qualification \
+  --namespace "$IDENTITY_NAMESPACE" \
   --values deploy/identity/values.reference.yaml \
+  --values /absolute/private/identity-k8s-material/helm/values.deployment.yaml \
   --values deploy/identity/values.bootstrap-defaults.yaml \
   --wait --wait-for-jobs --timeout 10m
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml \
   /usr/local/lib/registry-stack/helm upgrade thunderid \
   /absolute/private/chart-restricted/thunderid \
-  --namespace registry-identity-qualification \
+  --namespace "$IDENTITY_NAMESPACE" \
   --values deploy/identity/values.reference.yaml \
+  --values /absolute/private/identity-k8s-material/helm/values.deployment.yaml \
   --wait --timeout 10m
 ```
 
@@ -205,8 +381,8 @@ The first install deliberately requests zero serving replicas, disables
 declarative resources and makes the explicit stores mutable. It mounts only the
 PostgreSQL CA into the setup Job from the `registry-identity-postgres-ca`
 ConfigMap that `prepare-material.sh` created. This creates ThunderID's built-in password
-flow before the upgrade starts the declarative App Kit application. Combining
-both stages on a fresh database fails because the application references that
+flow before the upgrade starts the declarative applications. Combining
+both stages on a fresh database fails because an application references that
 flow before it exists.
 
 The generator's `registry-schema/` output needs one additional stateful setup
@@ -219,26 +395,47 @@ client changes. The script stops if the generator produced more than one agent
 document. Do not rerun the Job against retained state without reviewing
 upstream bootstrap semantics.
 
+A deployment with zero machine clients has no agent document. The script
+then writes no agent Secrets and no schema Job. Skip the scale-down, the Job
+and the scale-up below, and apply only `manifests/front-gateway.yaml` and
+`manifests/edge.yaml`.
+
 ```bash
-sudo k3s kubectl -n registry-identity-qualification scale deployment/thunderid-deployment --replicas=0
-sudo k3s kubectl -n registry-identity-qualification rollout status deployment/thunderid-deployment --timeout=2m
-sudo k3s kubectl apply -f deploy/identity/schema-bootstrap-job.yaml
-sudo k3s kubectl -n registry-identity-qualification wait \
+sudo k3s kubectl -n "$IDENTITY_NAMESPACE" scale deployment/thunderid-deployment --replicas=0
+sudo k3s kubectl -n "$IDENTITY_NAMESPACE" rollout status deployment/thunderid-deployment --timeout=2m
+sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/schema-bootstrap-job.yaml
+sudo k3s kubectl -n "$IDENTITY_NAMESPACE" wait \
   --for=condition=complete job/thunderid-registry-schema --timeout=5m
-sudo k3s kubectl -n registry-identity-qualification scale deployment/thunderid-deployment --replicas=1
-sudo k3s kubectl apply -f deploy/identity/edge.yaml
-sudo k3s kubectl -n registry-identity-qualification rollout status deployment/thunderid-deployment --timeout=5m
+sudo k3s kubectl -n "$IDENTITY_NAMESPACE" scale deployment/thunderid-deployment --replicas=1
+sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/front-gateway.yaml
+sudo k3s kubectl -n "$IDENTITY_NAMESPACE" rollout status deployment/thunderid-front --timeout=2m
+sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/edge.yaml
+sudo k3s kubectl -n "$IDENTITY_NAMESPACE" rollout status deployment/thunderid-deployment --timeout=5m
+```
+
+ThunderID exits when PostgreSQL is unreachable at start, and Kubernetes
+restarts it. `kubectl rollout status` can therefore report success before the
+issuer serves. Wait for the issuer's discovery document over HTTPS, not only
+the rollout. Add `--resolve` when the issuer hostname is not in DNS.
+
+```bash
+for attempt in $(seq 60); do
+  curl --fail --silent --cacert /absolute/private/qualification-root-ca.pem \
+    --output /dev/null "$IDENTITY_ISSUER/.well-known/openid-configuration" && break
+  [[ "$attempt" -lt 60 ]] || { printf 'issuer discovery is not served\n' >&2; false; }
+  sleep 5
+done
 ```
 
 ## Test a real token and browser session
 
-The token driver signs a one-minute client assertion, requests a resource-bound
+For a machine client, the token driver signs a one-minute client assertion, requests a resource-bound
 token, verifies its JWT signature, issuer, audience and expiry, then discards
 it. It never prints the assertion, key, bearer token or response body.
 
 ```bash
 NODE_EXTRA_CA_CERTS=/absolute/private/qualification-root-ca.pem \
-IDENTITY_ISSUER=https://identity.registry-qualification.test \
+IDENTITY_ISSUER="$IDENTITY_ISSUER" \
 IDENTITY_CLIENT_ID=qualification-client \
 IDENTITY_PRIVATE_JWK_FILE=/absolute/private/qualification-key/qualification-client.private.jwk \
 IDENTITY_RESOURCE=urn:registry:qualification:breg \
@@ -251,7 +448,9 @@ When the test DNS must remain unchanged, set
 still sends and verifies TLS for the stable issuer hostname. The override
 selects the test socket. Port 80 must not serve issuer discovery.
 
-The browser driver uses App Kit's installed Playwright. It opens App Kit and
+The browser driver is for the App Kit example and uses App Kit's installed
+Playwright. For a `sessionApps` project, sign in through the Session
+gateway's public origin instead. It opens App Kit and
 follows its real Authorization Code with PKCE redirect. It signs in the synthetic
 officer, waits for the callback and confirms App Kit created a server session.
 The password stays in an owner-only file.
@@ -292,8 +491,9 @@ password into the serving Deployment. Before a pilot, change the following.
 
 - Remove the `qualification-officer` user and its `QUALIFICATION_OFFICER_PASSWORD`
   reference from `identity-deployment.yaml`, then regenerate the resources.
-- Remove the `QUALIFICATION_OFFICER_PASSWORD` entry from both `secretEnv`
-  blocks in `values.reference.yaml` and from `schema-bootstrap-job.yaml`.
+- Rerun `prepare-material.sh` into a new folder. The receipt no longer lists
+  `QUALIFICATION_OFFICER_PASSWORD`, so the generated `secretEnv` lists and
+  schema Job no longer reference it.
 - Delete the `qualification-officer-password` key from the fixture Secret.
 - Replace the test hostnames, CA and App Kit client secret with your
   own. Connect staff sign-in to your institutional identity provider.
@@ -327,8 +527,8 @@ augmented declarative bundle and the CA-signed issuer leaf. Preserve the
 issuer hostname and callback exactly.
 
 Prepare the digest-verified Restricted chart as above, apply
-`deploy/identity/network-policy.yaml` and
-`deploy/identity/postgres-network-policy.yaml`, then make a restore-only
+the rendered `manifests/network-policy.yaml` and
+`manifests/postgres-network-policy.yaml`, then make a restore-only
 copy. This prepares both durable claims and their runtime mounts independently
 of `setup.enabled`. Keep the setup Job disabled during recovery.
 
@@ -346,8 +546,9 @@ database state:
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml \
   /usr/local/lib/registry-stack/helm install thunderid \
   /absolute/private/chart-restored-state \
-  --namespace registry-identity-qualification \
+  --namespace "$IDENTITY_NAMESPACE" \
   --values deploy/identity/values.reference.yaml \
+  --values /absolute/private/identity-k8s-material/helm/values.deployment.yaml \
   --values deploy/identity/values.restore-create.yaml \
   --wait --timeout 5m
 ```
@@ -359,20 +560,23 @@ filenames listed above. Keep `setup.sh` and the fresh schema Job disabled
 against restored state.
 
 Start the retained state with setup still disabled, then expose only the
-HTTPS Ingress:
+issuer front gateway through the HTTPS Ingress:
 
 ```bash
 sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml \
   /usr/local/lib/registry-stack/helm upgrade thunderid \
   /absolute/private/chart-restored-state \
-  --namespace registry-identity-qualification \
+  --namespace "$IDENTITY_NAMESPACE" \
   --values deploy/identity/values.reference.yaml \
+  --values /absolute/private/identity-k8s-material/helm/values.deployment.yaml \
   --values deploy/identity/values.restored-state.yaml \
   --wait --timeout 5m
-sudo k3s kubectl apply -f deploy/identity/edge.yaml
+sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/front-gateway.yaml
+sudo k3s kubectl -n "$IDENTITY_NAMESPACE" rollout status deployment/thunderid-front --timeout=2m
+sudo k3s kubectl apply -f /absolute/private/identity-k8s-material/manifests/edge.yaml
 ```
 
-Before connecting App Kit, verify HTTPS discovery, the exact issuer, HTTP
+Before connecting App Kit or Session, wait for HTTPS discovery as above, then verify the exact issuer, HTTP
 refusal, and the signing JWK thumbprint. Then issue a fresh synthetic machine
 token and run the real browser driver. Prove a pre-backup browser cookie
 separately when session retention is a restore acceptance criterion.

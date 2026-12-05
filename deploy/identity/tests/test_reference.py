@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 import re
@@ -13,6 +14,7 @@ import unittest
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+ENVOY = "docker.io/envoyproxy/envoy@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed"
 
 
 class ReferenceIdentityContract(unittest.TestCase):
@@ -74,6 +76,14 @@ class ReferenceIdentityContract(unittest.TestCase):
         self.assertIn("serverAuth", runbook)
         self.assertIn("pure CA certificate", runbook)
         self.assertIn("qualification-root-ca.pem", runbook)
+
+    def test_runbook_creates_every_helm_pull_destination_first(self) -> None:
+        runbook = (ROOT / "README.md").read_text()
+        pulls = list(re.finditer(r"helm pull .*?--destination (\S+)", runbook, re.DOTALL))
+        self.assertTrue(pulls)
+        for pull in pulls:
+            before = runbook[: pull.start()]
+            self.assertRegex(before, rf"install -d -m 0700 {re.escape(pull.group(1))}\n", pull.group(1))
 
     def test_runbook_rejects_line_terminated_secret_files(self) -> None:
         runbook = (ROOT / "README.md").read_text()
@@ -260,24 +270,91 @@ class ReferenceIdentityContract(unittest.TestCase):
         self.assertIn("qualification-officer", runbook[runbook.index("Before a pilot") :])
         self.assertIn("QUALIFICATION_OFFICER_PASSWORD", runbook[runbook.index("Before a pilot") :])
 
-    def test_network_policy_admits_only_the_ingress_controller(self) -> None:
+    def test_network_policy_admits_the_ingress_only_to_the_front_gateway(self) -> None:
         # Registry Stack Pods reach ThunderID through its HTTPS origin at the
         # ingress, and the chart does not label Pods with part-of, so a rule
         # for them would match nothing.
         policy = (ROOT / "network-policy.yaml").read_text()
-        self.assertIn("kind: NetworkPolicy", policy)
-        self.assertIn("namespace: registry-identity-qualification", policy)
-        self.assertIn("policyTypes:\n    - Ingress", policy)
-        self.assertIn("kubernetes.io/metadata.name: kube-system", policy)
-        self.assertIn("app.kubernetes.io/name: traefik", policy)
-        self.assertEqual(policy.count("namespaceSelector:"), 1)
-        self.assertEqual(policy.count("podSelector:"), 2)
-        self.assertNotIn("part-of", policy)
-        self.assertEqual(policy.count("port: 8090"), 1)
-        self.assertNotIn("ipBlock", policy)
+        documents = policy.split("\n---\n")
+        self.assertEqual(len(documents), 2)
+        provider, front = documents
+        # ThunderID's Pods: only the front gateway's Pods, only on 8090.
+        self.assertIn("name: thunderid-ingress", provider)
+        self.assertIn("policyTypes:\n    - Ingress\n", provider)
+        self.assertIn("operator: NotIn\n        values:\n          - thunderid-front", provider)
+        self.assertIn("from:\n        - podSelector:\n            matchLabels:\n"
+                      "              app.kubernetes.io/name: thunderid-front", provider)
+        self.assertEqual(provider.count("port: 8090"), 1)
+        self.assertNotIn("traefik", provider)
+        self.assertNotIn("namespaceSelector", provider)
+        # The front gateway's Pods: the ingress controller on 8080; out to DNS and ThunderID only.
+        self.assertIn("name: thunderid-front", front)
+        self.assertIn("policyTypes:\n    - Ingress\n    - Egress\n", front)
+        self.assertIn("app.kubernetes.io/name: traefik", front)
+        self.assertEqual(front.count("port: 8080"), 1)
+        self.assertEqual(front.count("port: 8090"), 1)
+        self.assertEqual(front.count("port: 53"), 2)
+        for text in documents:
+            self.assertIn("namespace: registry-identity-qualification", text)
+            self.assertIn("kind: NetworkPolicy", text)
+            self.assertNotIn("part-of", text)
+            self.assertNotIn("ipBlock", text)
         runbook = (ROOT / "README.md").read_text()
-        self.assertIn("deploy/identity/network-policy.yaml", runbook)
+        self.assertIn("identity-k8s-material/manifests/network-policy.yaml", runbook)
         self.assertNotIn("Registry Stack Pods in\nthe `directory` namespace", runbook)
+
+    def test_ingress_routes_to_the_front_gateway(self) -> None:
+        edge = (ROOT / "edge.yaml").read_text()
+        self.assertIn("name: thunderid-front\n                port:\n                  number: 8080", edge)
+        self.assertNotIn("thunderid-service", edge)
+        self.assertNotIn("8090", edge)
+
+    def test_front_gateway_runs_the_generated_file_unedited(self) -> None:
+        text = (ROOT / "front-gateway.yaml").read_text()
+        deployment, service, alias = text.split("\n---\n")
+        self.assertIn("kind: Deployment", deployment)
+        self.assertIn(f"image: {ENVOY}", deployment)
+        self.assertIn('command: ["envoy", "--disable-hot-restart", "--config-path", "/etc/envoy/envoy.yaml"]',
+                      deployment)
+        # The generated file is mounted read-only from the ConfigMap prepare-material.sh writes.
+        self.assertIn("name: thunderid-front-gateway\n", deployment)
+        self.assertIn("mountPath: /etc/envoy\n              readOnly: true", deployment)
+        self.assertIn("registrystack.org/front-gateway-sha256: unset", deployment)
+        for field in ("runAsNonRoot: true", "allowPrivilegeEscalation: false",
+                      "readOnlyRootFilesystem: true", "automountServiceAccountToken: false",
+                      "type: RuntimeDefault", "- ALL"):
+            self.assertIn(field, deployment)
+        self.assertIn("tcpSocket:\n              port: http", deployment)
+        self.assertIn("kind: Service", service)
+        self.assertIn("name: thunderid-front\n", service)
+        self.assertIn("port: 8080", service)
+        # The generated file names its provider thunderid:8090; this alias
+        # points that name at the chart's Service.
+        self.assertIn("name: thunderid\n", alias)
+        self.assertIn("type: ExternalName", alias)
+        self.assertIn(
+            "externalName: thunderid-service.registry-identity-qualification.svc.cluster.local", alias
+        )
+
+    def test_runbook_applies_the_front_gateway_with_the_ingress(self) -> None:
+        runbook = (ROOT / "README.md").read_text()
+        self.assertNotIn("This kit does not run it yet", runbook)
+        before_pilot = runbook[runbook.index("## Before a pilot") :]
+        before_pilot = before_pilot[: before_pilot.index("\n## ", 1)]
+        self.assertNotIn("front-gateway", before_pilot)
+        self.assertIn(
+            "People cannot change their own user record through the identity provider's "
+            "self-service API. Administrators manage it.",
+            runbook.replace("\n", " "),
+        )
+        front = "kubectl apply -f /absolute/private/identity-k8s-material/manifests/front-gateway.yaml"
+        edge = "kubectl apply -f /absolute/private/identity-k8s-material/manifests/edge.yaml"
+        self.assertEqual(runbook.count(front), 2)
+        for position in (0, 1):
+            starts = [i for i in range(len(runbook)) if runbook.startswith(front, i)]
+            ends = [i for i in range(len(runbook)) if runbook.startswith(edge, i)]
+            self.assertLess(starts[position], ends[position])
+        self.assertIn("rollout status deployment/thunderid-front", runbook)
 
     def test_postgres_network_policy_admits_only_the_identity_namespace(self) -> None:
         policy = (ROOT / "postgres-network-policy.yaml").read_text()
@@ -289,7 +366,61 @@ class ReferenceIdentityContract(unittest.TestCase):
         self.assertEqual(policy.count("port: 5432"), 1)
         self.assertNotIn("ipBlock", policy)
         runbook = (ROOT / "README.md").read_text()
-        self.assertEqual(runbook.count("deploy/identity/postgres-network-policy.yaml"), 2)
+        self.assertEqual(runbook.count("manifests/postgres-network-policy.yaml"), 2)
+
+    def test_runbook_creates_the_restricted_identity_namespace(self) -> None:
+        runbook = (ROOT / "README.md").read_text()
+        self.assertIn('sudo k3s kubectl create namespace "$IDENTITY_NAMESPACE"', runbook)
+        self.assertIn("pod-security.kubernetes.io/enforce=restricted", runbook)
+        self.assertLess(
+            runbook.index("kubectl create namespace"),
+            runbook.index("kubectl apply -f /absolute/private/identity-k8s-material/"),
+        )
+
+    def test_runbook_gives_identity_database_commands(self) -> None:
+        runbook = (ROOT / "README.md").read_text()
+        self.assertIn("/opt/thunderid/dbscripts/$db/postgres.sql", runbook)
+        self.assertIn("k3s ctr run", runbook)
+        self.assertIn("--entrypoint cat", runbook)
+        self.assertIn("exec -i registry-postgres-0 -c postgres", runbook)
+        self.assertIn("local peer", runbook)
+        self.assertIn("CREATE ROLE registry_identity LOGIN", runbook)
+        for database in (
+            "thunderid_config",
+            "thunderid_runtime_transient",
+            "thunderid_entity",
+            "thunderid_runtime_persistent",
+        ):
+            self.assertIn(f"CREATE DATABASE {database} OWNER registry_identity;", runbook)
+        self.assertIn("SET ROLE registry_identity;", runbook)
+
+    def test_runbook_follows_the_receipt_and_any_project(self) -> None:
+        runbook = (ROOT / "README.md").read_text()
+        self.assertIn("sessionApps", runbook)
+        self.assertIn("front-gateway/envoy.yaml", runbook)
+        self.assertIn("Session, gateway and application input contract", runbook)
+        self.assertIn("values.deployment.yaml", runbook)
+        self.assertIn("requiredEnvironment", runbook)
+        self.assertIn("zero machine clients", runbook)
+        self.assertIn("/absolute/private/identity-k8s-material/manifests/schema-bootstrap-job.yaml", runbook)
+        self.assertIn("/absolute/private/identity-k8s-material/manifests/edge.yaml", runbook)
+        self.assertNotIn("kubectl apply -f deploy/identity/", runbook)
+
+    def test_runbook_rewrites_the_chart_runtime_roots_for_the_host(self) -> None:
+        runbook = (ROOT / "README.md").read_text()
+        self.assertIn("s|/var/lib/breg/package|", runbook)
+        self.assertIn("s|/etc/breg-secrets|", runbook)
+        self.assertIn("breg.runtime.package-root-unavailable", runbook)
+
+    def test_runbook_warns_check_is_weaker_than_generate(self) -> None:
+        runbook = (ROOT / "README.md").read_text()
+        self.assertIn("`client-not-admitted`", runbook)
+        self.assertIn("`actor-kind-mismatch`", runbook)
+
+    def test_runbook_waits_for_https_discovery_not_only_rollout(self) -> None:
+        runbook = (ROOT / "README.md").read_text()
+        self.assertIn('"$IDENTITY_ISSUER/.well-known/openid-configuration"', runbook)
+        self.assertIn("rollout status", runbook)
 
     def test_dead_post_renderer_is_not_referenced(self) -> None:
         for path in ROOT.iterdir():
@@ -310,11 +441,13 @@ class PreparerScripts(unittest.TestCase):
             "printf 'kind: Fake\\n'\n"
         )
         fake.chmod(0o755)
+        (self.bin / "node").symlink_to(shutil.which("node"))
 
-    def run_script(self, name, *args, path=None):
+    def run_script(self, name, *args, path=None, extra_env=None):
         env = {
             "PATH": path or f"{self.bin}:/usr/bin:/bin",
             "FAKE_KUBECTL_LOG": str(self.log),
+            **(extra_env or {}),
         }
         return subprocess.run(
             [shutil.which("bash"), str(ROOT / name), *map(str, args)],
@@ -323,13 +456,29 @@ class PreparerScripts(unittest.TestCase):
             text=True,
         )
 
-    def generated(self, agents=1):
+    APP_KIT_ENVIRONMENT = ["APP_KIT_CLIENT_SECRET", "QUALIFICATION_OFFICER_PASSWORD"]
+
+    def generated(
+        self,
+        agents=1,
+        app_kit=True,
+        issuer="https://identity.registry-qualification.test",
+        environment=None,
+    ):
         root = self.scratch / "generated"
         (root / "resources").mkdir(parents=True)
         (root / "registry-schema" / "agents").mkdir(parents=True)
-        (root / "identity-receipt.json").write_text("{}")
-        (root / "resources" / "resources.app-kit.yaml").write_text("a: b\n")
+        receipt = {
+            "issuer": issuer,
+            "requiredEnvironment": self.APP_KIT_ENVIRONMENT if environment is None else environment,
+        }
+        (root / "identity-receipt.json").write_text(json.dumps(receipt))
+        (root / "resources" / "resources.yaml").write_text("generated: true\n")
+        if app_kit:
+            (root / "resources" / "resources.app-kit.yaml").write_text("a: b\n")
         (root / "registry-schema" / "agent-type.yaml").write_text("a: b\n")
+        (root / "front-gateway").mkdir()
+        (root / "front-gateway" / "envoy.yaml").write_text("static_resources: {}\n")
         for number in range(agents):
             (root / "registry-schema" / "agents" / f"0000000{number}-agent.yaml").write_text("a: b\n")
         ca = self.scratch / "ca.pem"
@@ -343,24 +492,163 @@ class PreparerScripts(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             sorted(p.name for p in out.iterdir()),
-            ["agent-type.yaml", "agents.yaml", "material.yaml", "postgres-ca.yaml"],
+            ["agent-type.yaml", "agents.yaml", "front-gateway-config.yaml", "helm", "manifests",
+             "material.yaml", "postgres-ca.yaml"],
         )
         calls = self.log.read_text()
+        self.assertIn(
+            f"create configmap thunderid-front-gateway --namespace registry-identity-qualification "
+            f"--from-file=envoy.yaml={root}/front-gateway/envoy.yaml",
+            calls,
+        )
         self.assertIn("create configmap registry-identity-postgres-ca", calls)
         self.assertIn("--from-file=agent.yaml=", calls)
         self.assertEqual([p.name for p in self.scratch.glob("out.partial.*")], [])
+
+    def test_missing_front_gateway_is_refused(self) -> None:
+        root, ca = self.generated()
+        (root / "front-gateway" / "envoy.yaml").unlink()
+        out = self.scratch / "out"
+        result = self.run_script("prepare-material.sh", root, ca, out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("front-gateway/envoy.yaml is absent", result.stderr)
+        self.assertFalse(out.exists())
 
     def test_material_failure_leaves_no_output_that_blocks_a_rerun(self) -> None:
         root, ca = self.generated(agents=2)
         out = self.scratch / "out"
         result = self.run_script("prepare-material.sh", root, ca, out)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("exactly one agent", result.stderr)
+        self.assertIn("at most one agent", result.stderr)
         self.assertFalse(out.exists())
         (root / "registry-schema" / "agents" / "00000001-agent.yaml").unlink()
         rerun = self.run_script("prepare-material.sh", root, ca, out)
         self.assertEqual(rerun.returncode, 0, rerun.stderr)
         self.assertTrue(out.is_dir())
+
+    def test_default_render_reproduces_the_kit_manifests(self) -> None:
+        root, ca = self.generated()
+        out = self.scratch / "out"
+        result = self.run_script("prepare-material.sh", root, ca, out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("edge.yaml", "network-policy.yaml", "postgres-network-policy.yaml", "schema-bootstrap-job.yaml"):
+            self.assertEqual((out / "manifests" / name).read_text(), (ROOT / name).read_text(), name)
+        # The front gateway differs from the kit only in the generated file's digest.
+        digest = hashlib.sha256(b"static_resources: {}\n").hexdigest()
+        self.assertEqual(
+            (out / "manifests" / "front-gateway.yaml").read_text(),
+            (ROOT / "front-gateway.yaml").read_text().replace(
+                "registrystack.org/front-gateway-sha256: unset",
+                f'registrystack.org/front-gateway-sha256: "{digest}"',
+            ),
+        )
+        values = (out / "helm" / "values.deployment.yaml").read_text()
+        self.assertEqual(values.count('- name: "APP_KIT_CLIENT_SECRET"'), 2)
+        self.assertEqual(values.count('secretKey: "qualification-officer-password"'), 2)
+        self.assertIn('issuer: "https://identity.registry-qualification.test"', values)
+        self.assertEqual(values.count('hostname: "registry-postgres.directory.svc.cluster.local"'), 4)
+        self.assertIn('identifier: "registry-identity-qualification"', values)
+
+    def test_session_only_project_follows_its_receipt(self) -> None:
+        root, ca = self.generated(
+            agents=0,
+            app_kit=False,
+            issuer="https://identity.example",
+            environment=["REGISTRAR_CLIENT_SECRET", "REGISTRAR_PASSWORD", "SECOND_REGISTRAR_PASSWORD"],
+        )
+        out = self.scratch / "out"
+        result = self.run_script(
+            "prepare-material.sh",
+            root,
+            ca,
+            out,
+            extra_env={
+                "IDENTITY_NAMESPACE": "business-identity",
+                "IDENTITY_CREDENTIALS_SECRET": "business-identity-credentials",
+                "POSTGRES_NAMESPACE": "registry-data",
+                "POSTGRES_HOST": "postgres.registry-data.svc.cluster.local",
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("no machine client", result.stdout)
+        self.assertEqual(
+            sorted(p.name for p in out.iterdir()),
+            ["front-gateway-config.yaml", "helm", "manifests", "material.yaml", "postgres-ca.yaml"],
+        )
+        self.assertEqual(
+            sorted(p.name for p in (out / "manifests").iterdir()),
+            ["edge.yaml", "front-gateway.yaml", "network-policy.yaml", "postgres-network-policy.yaml"],
+        )
+        front = (out / "manifests" / "front-gateway.yaml").read_text()
+        self.assertIn(
+            "externalName: thunderid-service.business-identity.svc.cluster.local", front
+        )
+        calls = self.log.read_text()
+        self.assertIn(f"resources={root}/resources/resources.yaml", calls)
+        self.assertIn("--namespace business-identity", calls)
+        self.assertNotIn("registry-identity-qualification", calls)
+        values = (out / "helm" / "values.deployment.yaml").read_text()
+        for name in ("REGISTRAR_CLIENT_SECRET", "REGISTRAR_PASSWORD", "SECOND_REGISTRAR_PASSWORD"):
+            self.assertEqual(values.count(f'- name: "{name}"'), 2)
+        self.assertEqual(values.count('secretKey: "second-registrar-password"'), 2)
+        self.assertEqual(values.count('secretName: "business-identity-credentials"'), 6)
+        self.assertNotIn("APP_KIT", values)
+        self.assertIn('publicUrl: "https://identity.example"', values)
+        self.assertEqual(values.count('hostname: "postgres.registry-data.svc.cluster.local"'), 4)
+        edge = (out / "manifests" / "edge.yaml").read_text()
+        self.assertEqual(edge.count("identity.example\n"), 2)
+        self.assertIn("namespace: business-identity\n", edge)
+        database_policy = (out / "manifests" / "postgres-network-policy.yaml").read_text()
+        self.assertIn("namespace: registry-data\n", database_policy)
+        self.assertIn("kubernetes.io/metadata.name: business-identity\n", database_policy)
+        for path in (out / "manifests").iterdir():
+            self.assertNotIn("registry-qualification", path.read_text(), path.name)
+
+    def test_schema_job_names_only_the_receipt_environment(self) -> None:
+        root, ca = self.generated(environment=["OPERATOR_PASSWORD"])
+        out = self.scratch / "out"
+        result = self.run_script("prepare-material.sh", root, ca, out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        job = (out / "manifests" / "schema-bootstrap-job.yaml").read_text()
+        self.assertIn("- name: OPERATOR_PASSWORD\n", job)
+        self.assertIn("key: operator-password\n", job)
+        self.assertNotIn("APP_KIT_CLIENT_SECRET", job)
+        self.assertNotIn("QUALIFICATION_OFFICER_PASSWORD", job)
+
+    def test_empty_environment_writes_empty_lists(self) -> None:
+        root, ca = self.generated(environment=[])
+        out = self.scratch / "out"
+        result = self.run_script("prepare-material.sh", root, ca, out)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values = (out / "helm" / "values.deployment.yaml").read_text()
+        self.assertEqual(values.count("secretEnv: []"), 2)
+
+    def test_unsafe_receipt_values_are_refused(self) -> None:
+        for issuer, environment, message in (
+            ("https://identity.example/realm", ["A"], "issuer must be an HTTPS origin"),
+            ("http://identity.example", ["A"], "issuer must be an HTTPS origin"),
+            ("https://identity.example", ["bad name"], "unsupported environment name"),
+        ):
+            with self.subTest(issuer=issuer, environment=environment):
+                scratch = self.scratch / "generated"
+                if scratch.exists():
+                    shutil.rmtree(scratch)
+                root, ca = self.generated(issuer=issuer, environment=environment)
+                out = self.scratch / "out"
+                result = self.run_script("prepare-material.sh", root, ca, out)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(out.exists())
+
+    def test_unsafe_names_are_refused(self) -> None:
+        root, ca = self.generated()
+        out = self.scratch / "out"
+        result = self.run_script(
+            "prepare-material.sh", root, ca, out, extra_env={"IDENTITY_NAMESPACE": "Bad_Namespace"}
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("IDENTITY_NAMESPACE", result.stderr)
+        self.assertFalse(out.exists())
 
     def fake_chart(self, gates=3):
         chart = self.scratch / "chart"

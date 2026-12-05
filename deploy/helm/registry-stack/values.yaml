@@ -223,6 +223,148 @@ casework:
   tolerations: []
   affinity: {}
 
+coordinator:
+  enabled: false
+  # Serving remains fenced until the reviewed package is active.
+  serve: false
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  runtimeConfig:
+    configMapName: ""
+    key: runtime.yaml
+  runtimeSecrets:
+    secretName: ""
+  # Migration database files, mounted only by the apply operation Job.
+  migrationSecrets:
+    secretName: ""
+  # Optional key in runtimeSecrets holding PEM roots for native HTTPS clients.
+  caBundleKey: ""
+  package:
+    existingClaim: ""
+    expectedDigest: ""
+    mountPath: /var/lib/registry-coordinator/package
+  audit:
+    existingClaim: ""
+    mountPath: /var/lib/registry-coordinator/audit
+  service:
+    type: ClusterIP
+    port: 8108
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    path: /
+    pathType: Prefix
+    tls:
+      secretName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  # One coordinatorctl command as a Job: plan, apply, deployment-status or doctor.
+  operation:
+    enabled: false
+    name: ""
+    kind: plan
+    ttlSecondsAfterFinished: 86400
+    activeDeadlineSeconds: 1800
+  # Casework's completion hook is admitted automatically when Casework is
+  # served. List the intake callers here.
+  networkPolicy:
+    enabled: true
+    ingress: []
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    dependencyEgress: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+messaging:
+  enabled: false
+  # Serving remains fenced until the reviewed package is active.
+  serve: false
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  runtimeConfig:
+    configMapName: ""
+    key: runtime.yaml
+  runtimeSecrets:
+    secretName: ""
+  # Migration database files, mounted only by the apply operation Job.
+  migrationSecrets:
+    secretName: ""
+  # Optional key in runtimeSecrets holding PEM roots for native HTTPS clients.
+  caBundleKey: ""
+  package:
+    existingClaim: ""
+    expectedDigest: ""
+    mountPath: /var/lib/registry-messaging/package
+  audit:
+    existingClaim: ""
+    mountPath: /var/lib/registry-messaging/audit
+  service:
+    type: ClusterIP
+    port: 8107
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    path: /
+    pathType: Prefix
+    tls:
+      secretName: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  # One messagingctl command as a Job: plan, apply or status.
+  operation:
+    enabled: false
+    name: ""
+    kind: plan
+    operatorReference: ""
+    backupReferences: []
+    ttlSecondsAfterFinished: 86400
+    activeDeadlineSeconds: 1800
+  # Coordinator is admitted automatically when it is served. dependencyEgress
+  # must admit PostgreSQL, the issuer and the mail relay.
+  networkPolicy:
+    enabled: true
+    ingress: []
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    dependencyEgress: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
 evidence:
   enabled: false
   # Serving is fenced until the reviewed authority has been activated.
@@ -323,6 +465,178 @@ evidence:
           k8s-app: kube-dns
     dependencyEgress: []
     transitEgress: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# The Envoy image shared by the Session gateway and the one-host relays.
+envoy:
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+
+# Registry Session, its generated Envoy gateway and a relay, in one Pod. The
+# gateway reaches Session's check listener and its upstreams on the Pod's
+# loopback, as the standalone gateway that `registry-session gateway envoy`
+# generates requires. Generate both files with deploy/one_host_config.py.
+session:
+  enabled: false
+  serve: false
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  # The Session runtime file (PlatformSessionRuntimeConfig).
+  runtimeConfig:
+    configMapName: ""
+    key: session.yaml
+  # Files the runtime file names under secretProviders.file.root
+  # (/run/session-secrets), for example the sign-in client secret and audit key.
+  runtimeSecrets:
+    secretName: ""
+  # Optional key in runtimeSecrets holding PEM roots for the issuer's HTTPS.
+  caBundleKey: ""
+  audit:
+    existingClaim: ""
+    mountPath: /var/lib/session
+  # The loopback port of the runtime file's checkListener.
+  checkPort: 8121
+  # For the Session sender, which calls Casework directly through Casework's
+  # TLS ingress. Off by default. Enabling it only admits egress to the ingress
+  # controller and records the peer and CA path on the Deployment. The chart
+  # writes nothing into the runtime file: supply a runtime file with
+  # sourcePair, senderListener and gateway.service.senderPort, and the gateway
+  # generated from it (see the chart README).
+  caseworkSender:
+    enabled: false
+    # https URL of Casework's ingress host.
+    peer: ""
+    # Key in runtimeSecrets holding the PEM roots that verify that ingress.
+    caBundleKey: ""
+    # Egress rules, like networkPolicy.dependencyEgress, that admit the ingress
+    # controller serving the peer host.
+    egress: []
+  gateway:
+    # The standalone Envoy file the matching Session CLI generated and verified.
+    config:
+      configMapName: ""
+      key: envoy.json
+    # The loopback port passed to `gateway envoy --listen 127.0.0.1:<port>`.
+    listenPort: 8443
+    # Optional TLS pair for a gateway generated with --tls-certificate and
+    # --tls-key. Every key is staged under /run/tls.
+    tls:
+      secretName: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 256Mi
+  # One entry per module or page cluster in the runtime file. listenPort is the
+  # loopback port passed to `gateway envoy --upstream <cluster>=127.0.0.1:<port>`.
+  # target is the served chart component the relay forwards to: breg, casework,
+  # pages or functions (the last two are the application host).
+  upstreams: []
+  relay:
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
+  service:
+    type: ClusterIP
+    port: 8080
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    path: /
+    pathType: Prefix
+    tls:
+      secretName: ""
+  # The Session sender can hold about 136 MiB in flight at its defaults and
+  # about 320 MiB at its maxima, on top of the session store.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  networkPolicy:
+    enabled: true
+    # Admit the ingress controller explicitly. An empty list admits no Pod.
+    ingress: []
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    # The issuer's endpoints. The chart adds the paths to its own upstreams.
+    dependencyEgress: []
+  hostAliases: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# The reference host's Node page and function host, built from
+# deploy/examples/business-registration/Dockerfile by the adopter and pinned by
+# digest. It serves the checked preview bundle on its Pod's loopback, calls BReg
+# through the relay, and is reachable only from the Session Pod.
+application:
+  enabled: false
+  serve: false
+  image:
+    repository: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  bundle:
+    existingClaim: ""
+    # The bundle digest `rstack dev export-preview` printed, 64 hex characters.
+    expectedDigest: ""
+    mountPath: /run/bundle
+  # Must match the non-root user of the host image (node in node:24).
+  securityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+  service:
+    type: ClusterIP
+    annotations: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  relay:
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 250m
+        memory: 128Mi
+  networkPolicy:
+    enabled: true
+    dns:
+      enabled: true
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
   nodeSelector: {}
   tolerations: []
   affinity: {}

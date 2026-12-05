@@ -15,6 +15,9 @@ from pathlib import Path
 CHART = Path(__file__).resolve().parent.parent
 FIXTURE = CHART / "tests" / "fixtures" / "complete.yaml"
 EXTENSIONS = CHART / "tests" / "fixtures" / "extensions.yaml"
+ONE_HOST = CHART / "tests" / "fixtures" / "one-host.yaml"
+CASEWORK_SENDER = CHART / "tests" / "fixtures" / "casework-sender.yaml"
+WORKFLOW = CHART / "tests" / "fixtures" / "workflow.yaml"
 NAMESPACE = "registry-pilot"
 RELEASE = "pilot"
 
@@ -179,6 +182,7 @@ class Invariants:
     STAGING = {
         "runtime-private", "secret-private", "config-private",
         "compiled-authority-private", "proxy-config-private", "proxy-secret-private",
+        "tls-private",
     }
     READ_ONLY_CLAIMS = {"package", "candidate", "bundle", "runtime-inputs"}
 
@@ -1037,6 +1041,835 @@ class SchemaRefusalTest(ChartTest):
                 ["--set-string", f"{product}.operation.operatorReference={'x' * 257}"],
                 f"at '/{product}/operation/operatorReference'", "maxLength",
             )
+
+
+def render_one_host(args=(), show_only=None):
+    return render(args, show_only, values=(ONE_HOST,))
+
+
+def relay_config(c):
+    """The inline Envoy configuration a relay container receives."""
+    args = c["args"]
+    return json.loads(args[args.index("--config-yaml") + 1])
+
+
+def relay_routes(config):
+    """Each relay listener as (address, port) -> (cluster address, port)."""
+    clusters = {}
+    for cluster in config["static_resources"]["clusters"]:
+        endpoint = cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]
+        address = endpoint["address"]["socket_address"]
+        clusters[cluster["name"]] = (address["address"], address["port_value"])
+    routes = {}
+    for listener in config["static_resources"]["listeners"]:
+        address = listener["address"]["socket_address"]
+        typed = listener["filter_chains"][0]["filters"][0]["typed_config"]
+        if "cluster" in typed:
+            routes[(address["address"], address["port_value"])] = clusters[typed["cluster"]]
+    return routes
+
+
+class OneHostTest(ChartTest):
+    """Session, its gateway and the page and function host on the chart."""
+
+    SESSION = "pilot-registry-stack-session"
+    APPLICATION = "pilot-registry-stack-application"
+    BREG = "pilot-registry-stack-breg"
+    SVC = ".registry-pilot.svc.cluster.local"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render_one_host()
+
+    def selector(self, component):
+        return {"matchLabels": {
+            "app.kubernetes.io/name": "registry-stack",
+            "app.kubernetes.io/instance": RELEASE,
+            "app.kubernetes.io/component": component,
+        }}
+
+    def test_lint_passes(self):
+        result = run([HELM, "lint", str(CHART), "--values", str(ONE_HOST)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_shared_invariants(self):
+        self.assert_invariants(self.docs, "one host")
+
+    def test_resource_inventory(self):
+        self.assertEqual(
+            sorted((d["kind"], d["metadata"]["name"]) for d in self.docs),
+            sorted(
+                [(kind, self.SESSION) for kind in ("Deployment", "Service", "Ingress", "NetworkPolicy")]
+                + [(kind, self.APPLICATION) for kind in ("Deployment", "Service", "NetworkPolicy")]
+                + [(kind, self.BREG) for kind in ("Deployment", "Service", "NetworkPolicy")]
+            ),
+        )
+
+    def test_components_are_off_by_default(self):
+        docs = render(NO_SERVE + ["--set", "appKit.enabled=false"])
+        self.assertEqual(docs, [])
+        docs = render_one_host(["--set", "session.serve=false", "--set", "application.serve=false"])
+        self.assertEqual({d["metadata"]["name"] for d in docs}, {self.BREG})
+
+    def test_session_pod_runs_session_gateway_and_relay(self):
+        session = named(self.docs, "Deployment", self.SESSION)
+        self.assertEqual(session["spec"]["replicas"], 1)
+        self.assertEqual(session["spec"]["strategy"], {"type": "Recreate"})
+        envoy = "docker.io/envoyproxy/envoy@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed"
+        image = "ghcr.io/registrystack/registry-session@sha256:" + "5" * 64
+        self.assertEqual(
+            {c["name"]: c["image"] for c in containers(session)},
+            {"session": image, "gateway": envoy, "relay": envoy},
+        )
+        main = container(session, "session")
+        self.assertEqual(main["args"], ["--runtime-config", "/etc/registry-session/runtime.yaml",
+                                        "--posture", "production"])
+        self.assertEqual(
+            {k: v["mountPath"] for k, v in mounts(main).items()},
+            {"runtime-private": "/etc/registry-session", "secret-private": "/run/session-secrets",
+             "audit": "/var/lib/session"},
+        )
+        self.assertNotIn("ports", main)
+        gateway = container(session, "gateway")
+        self.assertEqual(gateway["command"], ["envoy", "--disable-hot-restart"])
+        self.assertEqual(gateway["args"], ["-c", "/etc/registry-gateway/envoy.json"])
+        self.assertEqual(
+            {k: v["mountPath"] for k, v in mounts(gateway).items()},
+            {"config-private": "/etc/registry-gateway", "tls-private": "/run/tls"},
+        )
+        self.assertNotIn("ports", gateway)
+        self.assertEqual(claims(session), {"audit": "session-audit"})
+        self.assertEqual(secret_names(session), {"session-runtime-inputs", "session-gateway-tls"})
+
+    def test_generated_files_are_checked_before_serving(self):
+        session = named(self.docs, "Deployment", self.SESSION)
+        inits = {c["name"]: c for c in init_containers(session)}
+        self.assertEqual(list(inits), ["stage-runtime-inputs", "check-runtime", "verify-gateway"])
+        image = "ghcr.io/registrystack/registry-session@sha256:" + "5" * 64
+        runtime = ["--runtime-config", "/etc/registry-session/runtime.yaml"]
+        self.assertEqual(inits["check-runtime"]["image"], image)
+        self.assertEqual(inits["check-runtime"]["args"],
+                         runtime + ["check", "--posture", "production", "--deny-warnings"])
+        self.assertEqual(inits["verify-gateway"]["args"], runtime + [
+            "gateway", "envoy", "--posture", "production",
+            "--verify-assembled", "/etc/registry-gateway/envoy.json"])
+        for name in ("check-runtime", "verify-gateway"):
+            self.assertEqual(writable(inits[name]), set(), name)
+            self.assertNotIn("secret-private", mounts(inits[name]), name)
+        staging = inits["stage-runtime-inputs"]["args"][0]
+        for line in ("/work/runtime/private/runtime.yaml", "/work/gateway/private/envoy.json",
+                     'target="/work/secrets/private/', 'target="/work/tls/private/'):
+            self.assertIn(line, staging)
+
+    def test_relay_maps_loopback_upstreams_to_services(self):
+        session = named(self.docs, "Deployment", self.SESSION)
+        relay = container(session, "relay")
+        self.assertEqual(relay["command"], ["envoy", "--disable-hot-restart"])
+        self.assertEqual(
+            relay_routes(relay_config(relay)),
+            {
+                ("0.0.0.0", 8080): ("127.0.0.1", 8443),
+                ("127.0.0.1", 8100): (self.BREG + self.SVC, 8080),
+                ("127.0.0.1", 8200): (self.APPLICATION + self.SVC, 9200),
+                ("127.0.0.1", 8300): (self.APPLICATION + self.SVC, 9300),
+            },
+        )
+        self.assertEqual([(p["name"], p["containerPort"]) for p in relay["ports"]],
+                         [("http", 8080), ("health", 8081)])
+
+    def test_session_health_reaches_only_the_health_routes(self):
+        session = named(self.docs, "Deployment", self.SESSION)
+        config = relay_config(container(session, "relay"))
+        health = [listener for listener in config["static_resources"]["listeners"]
+                  if listener["name"] == "health"][0]
+        manager = health["filter_chains"][0]["filters"][0]["typed_config"]
+        routes = manager["route_config"]["virtual_hosts"][0]["routes"]
+        self.assertEqual([r["match"] for r in routes],
+                         [{"path": "/readyz"}, {"path": "/healthz"}, {"prefix": "/"}])
+        self.assertEqual(routes[0]["route"]["cluster"], "session_check")
+        self.assertEqual(routes[2]["direct_response"], {"status": 404})
+        check = [c for c in config["static_resources"]["clusters"] if c["name"] == "session_check"][0]
+        address = check["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"]
+        self.assertEqual(address["socket_address"], {"address": "127.0.0.1", "port_value": 8121})
+        probe = container(session, "session")["readinessProbe"]["httpGet"]
+        self.assertEqual((probe["path"], probe["port"]), ("/readyz", 8081))
+
+    def test_session_service_and_ingress_expose_only_the_relay(self):
+        service = named(self.docs, "Service", self.SESSION)
+        self.assertEqual(service["spec"]["type"], "ClusterIP")
+        self.assertEqual(service["spec"]["ports"],
+                         [{"name": "http", "port": 8080, "targetPort": "http", "protocol": "TCP"}])
+        ingress = named(self.docs, "Ingress", self.SESSION)
+        self.assertEqual(ingress["spec"]["tls"], [{"hosts": ["apply.registry.example"], "secretName": "apply-tls"}])
+
+    def test_application_runs_the_checked_bundle_behind_its_relay(self):
+        app = named(self.docs, "Deployment", self.APPLICATION)
+        context = pod_spec(app)["securityContext"]
+        self.assertEqual((context["runAsUser"], context["runAsGroup"]), (1000, 1000))
+        host = container(app, "application")
+        self.assertEqual(host["image"], "registry.example/business-registration-host@sha256:" + "6" * 64)
+        self.assertEqual(env(host), {"BUSINESS_BUNDLE": "/run/bundle",
+                                     "BUSINESS_BUNDLE_SHA256": "7" * 64})
+        self.assertEqual({k: v["mountPath"] for k, v in mounts(host).items()}, {"bundle": "/run/bundle"})
+        self.assertTrue(mounts(host)["bundle"]["readOnly"])
+        self.assertEqual(claims(app), {"bundle": "business-bundle"})
+        self.assertEqual(init_containers(app), [])
+        self.assertEqual(pod_labels(app).get("registrystack.org/database-client"), None)
+        self.assertEqual(relay_routes(relay_config(container(app, "relay"))), {
+            ("0.0.0.0", 9200): ("127.0.0.1", 8200),
+            ("0.0.0.0", 9300): ("127.0.0.1", 8300),
+            ("127.0.0.1", 8100): (self.BREG + self.SVC, 8080),
+        })
+        probe = host["readinessProbe"]["httpGet"]
+        self.assertEqual((probe["path"], probe["port"]), ("/", 9200))
+        self.assertEqual(
+            sorted(p["port"] for p in named(self.docs, "Service", self.APPLICATION)["spec"]["ports"]),
+            [9200, 9300],
+        )
+
+    def test_network_policies_admit_only_the_one_host_paths(self):
+        dns = {
+            "to": [{
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+                "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}},
+            }],
+            "ports": [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}],
+        }
+        session = named(self.docs, "NetworkPolicy", self.SESSION)["spec"]
+        self.assertEqual(session["ingress"], [{
+            "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-system"}}}],
+            "ports": [{"protocol": "TCP", "port": 8080}],
+        }])
+        self.assertEqual(session["egress"], [
+            dns,
+            {"to": [{"podSelector": self.selector("breg")}], "ports": [{"protocol": "TCP", "port": 8080}]},
+            {"to": [{"podSelector": self.selector("application")}],
+             "ports": [{"protocol": "TCP", "port": 9200}, {"protocol": "TCP", "port": 9300}]},
+            {"to": [{"ipBlock": {"cidr": "203.0.113.10/32"}}], "ports": [{"protocol": "TCP", "port": 443}]},
+        ])
+        application = named(self.docs, "NetworkPolicy", self.APPLICATION)["spec"]
+        self.assertEqual(application["ingress"], [
+            {"from": [{"podSelector": self.selector("session")}], "ports": [{"protocol": "TCP", "port": 9200}]},
+            {"from": [{"podSelector": self.selector("session")}], "ports": [{"protocol": "TCP", "port": 9300}]},
+        ])
+        self.assertEqual(application["egress"], [
+            dns,
+            {"to": [{"podSelector": self.selector("breg")}], "ports": [{"protocol": "TCP", "port": 8080}]},
+        ])
+        breg = named(self.docs, "NetworkPolicy", self.BREG)["spec"]
+        self.assertEqual(breg["ingress"], [{
+            "from": [{"podSelector": self.selector("session")}, {"podSelector": self.selector("application")}],
+            "ports": [{"protocol": "TCP", "port": 8080}],
+        }])
+
+    def test_private_ca_reaches_session(self):
+        docs = render_one_host(["--set-string", "session.caBundleKey=https-ca.pem"],
+                               "templates/session-deployment.yaml")
+        main = container(named(docs, "Deployment", self.SESSION), "session")
+        self.assertEqual(env(main), {"SSL_CERT_FILE": "/run/session-secrets/https-ca.pem"})
+
+    def test_gateway_without_tls_stages_no_tls(self):
+        docs = render_one_host(["--set-string", "session.gateway.tls.secretName="],
+                               "templates/session-deployment.yaml")
+        session = named(docs, "Deployment", self.SESSION)
+        self.assertNotIn("tls-private", volumes(session))
+        self.assertEqual(secret_names(session), {"session-runtime-inputs"})
+        self.assertNotIn("/work/tls", init_containers(session)[0]["args"][0])
+
+    def test_upstreams_need_their_target_served(self):
+        self.assert_refused(["--set", "breg.serve=false"], "session.upstreams", "breg",
+                            values=(ONE_HOST,))
+        self.assert_refused(["--set", "application.serve=false"], "session.upstreams", "pages",
+                            values=(ONE_HOST,))
+
+    def test_application_needs_breg_served(self):
+        self.assert_refused(["--set", "breg.serve=false", "--set", "session.serve=false"],
+                            "application", "breg", values=(ONE_HOST,))
+
+    def test_schema_refuses_incomplete_one_host_values(self):
+        for args, fragment in (
+            (["--set-string", "session.image.digest="], "digest"),
+            (["--set-string", "envoy.image.repository=envoyproxy/envoy:v1"], "repository"),
+            (["--set-string", "session.runtimeConfig.configMapName="], "configMapName"),
+            (["--set-string", "application.bundle.expectedDigest=sha256:" + "7" * 64], "expectedDigest"),
+            (["--set", "session.enabled=false"], "enabled"),
+            (["--set", "session.upstreams[0].target=evidence"], "target"),
+            (["--set", "session.upstreams[0].listenPort=8121"], "reuses loopback port 8121"),
+            (["--set", "session.upstreams[1].listenPort=8100"], "reuses loopback port 8100"),
+            (["--set", "session.upstreams[0].listenPort=8080"], "listenPort"),
+        ):
+            with self.subTest(args=args):
+                self.assert_refused(args, fragment, values=(ONE_HOST,))
+
+    def test_cluster_run_merges_the_issuer_deployment_with_the_recipe_step(self):
+        """The cluster run writes ThunderID's deployment file as the Compose recipe does."""
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        self.assertIn('node "$recipe/merge-thunderid-deployment.mjs" "$yaml" '
+                      '"$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \\\n'
+                      '  "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"\n',
+                      script)
+        self.assertNotIn("...base.server", script)
+
+
+class CaseworkSenderSlotTest(ChartTest):
+    """The values slot for Session's direct calls to Casework's TLS ingress."""
+
+    SESSION = "pilot-registry-stack-session"
+    VALUES = (ONE_HOST, CASEWORK_SENDER)
+    INGRESS_PEER = {
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}},
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render(values=cls.VALUES)
+
+    def sender_egress(self, docs):
+        policy = named(docs, "NetworkPolicy", self.SESSION)
+        return [rule for rule in policy["spec"]["egress"] if rule["to"] == [self.INGRESS_PEER]]
+
+    def test_lint_and_invariants(self):
+        command = [HELM, "lint", str(CHART)]
+        for path in self.VALUES:
+            command += ["--values", str(path)]
+        result = run(command)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_invariants(self.docs, "casework sender slot")
+
+    def test_slot_is_off_by_default(self):
+        docs = render(values=(ONE_HOST,))
+        session = named(docs, "Deployment", self.SESSION)
+        self.assertFalse(any(key.startswith("registrystack.org/casework-sender")
+                             for key in session["metadata"].get("annotations", {})))
+        self.assertEqual(self.sender_egress(docs), [])
+
+    def test_enabled_slot_admits_the_ingress_and_records_the_peer(self):
+        self.assertEqual(self.sender_egress(self.docs),
+                         [{"to": [self.INGRESS_PEER], "ports": [{"protocol": "TCP", "port": 8443}]}])
+        annotations = named(self.docs, "Deployment", self.SESSION)["metadata"]["annotations"]
+        self.assertEqual(annotations["registrystack.org/casework-sender-peer"], "https://casework.registry.example")
+        self.assertEqual(annotations["registrystack.org/casework-sender-ca"],
+                         "/run/session-secrets/casework-ingress-ca.pem")
+
+    def test_casework_pod_gains_nothing(self):
+        docs = render(values=(FIXTURE, ONE_HOST, CASEWORK_SENDER))
+        casework = named(docs, "Deployment", "pilot-registry-stack-casework")
+        self.assertEqual([c["name"] for c in containers(casework)], ["casework"])
+        self.assertEqual([p["port"] for p in named(docs, "Service", "pilot-registry-stack-casework")["spec"]["ports"]],
+                         [8100])
+
+    def test_session_memory_holds_the_sender_headroom(self):
+        session = named(render(values=(ONE_HOST,)), "Deployment", self.SESSION)
+        resources = container(session, "session")["resources"]
+        self.assertEqual(resources["requests"]["memory"], "256Mi")
+        self.assertEqual(resources["limits"]["memory"], "512Mi")
+
+    def test_refusals(self):
+        cases = [
+            (["--set-string", "session.caseworkSender.peer="], "caseworkSender"),
+            (["--set-string", "session.caseworkSender.peer=http://casework.registry.example"], "caseworkSender"),
+            (["--set-string", "session.caseworkSender.caBundleKey="], "caseworkSender"),
+            (["--set-json", "session.caseworkSender.egress=[]"], "caseworkSender"),
+        ]
+        for args, fragment in cases:
+            with self.subTest(args=args):
+                self.assert_refused(args, fragment, values=self.VALUES)
+
+
+class WorkflowModulesTest(ChartTest):
+    """Coordinator and Messaging serving beside BReg and Casework."""
+
+    VALUES = (FIXTURE, WORKFLOW)
+    COORDINATOR = "pilot-registry-stack-coordinator"
+    MESSAGING = "pilot-registry-stack-messaging"
+    EXPECTED = {
+        "coordinator": {
+            "image": "ghcr.io/registrystack/coordinator@sha256:" + "8" * 64,
+            "args": ["--runtime-config", "/etc/registry-coordinator/runtime.yaml"],
+            "port": 8108,
+            "mounts": {
+                "runtime-private": "/etc/registry-coordinator/runtime.yaml",
+                "secret-private": "/etc/registry-coordinator/secrets",
+                "package": "/var/lib/registry-coordinator/package",
+                "audit": "/var/lib/registry-coordinator/audit",
+            },
+        },
+        "messaging": {
+            "image": "ghcr.io/registrystack/messaging@sha256:" + "4" * 64,
+            "args": ["--runtime-config", "/etc/registry-messaging/runtime.yaml", "serve"],
+            "port": 8107,
+            "mounts": {
+                "runtime-private": "/etc/registry-messaging/runtime.yaml",
+                "secret-private": "/etc/registry-messaging/secrets",
+                "package": "/var/lib/registry-messaging/package",
+                "audit": "/var/lib/registry-messaging/audit",
+            },
+        },
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls.docs = render(values=cls.VALUES)
+
+    def peer(self, component):
+        return {"podSelector": {"matchLabels": {
+            "app.kubernetes.io/name": "registry-stack",
+            "app.kubernetes.io/instance": RELEASE,
+            "app.kubernetes.io/component": component,
+        }}}
+
+    def ingress_ports(self, name):
+        """Each ingress rule of a component's policy as (port, peers)."""
+        policy = named(self.docs, "NetworkPolicy", f"pilot-registry-stack-{name}")
+        return [(rule["ports"][0]["port"], rule["from"]) for rule in policy["spec"]["ingress"]]
+
+    def egress_to(self, name, component):
+        policy = named(self.docs, "NetworkPolicy", f"pilot-registry-stack-{name}")
+        return [rule["ports"] for rule in policy["spec"]["egress"] if rule["to"] == [self.peer(component)]]
+
+    def test_lint_and_invariants(self):
+        command = [HELM, "lint", str(CHART)]
+        for path in self.VALUES:
+            command += ["--values", str(path)]
+        result = run(command)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_invariants(self.docs, "workflow")
+
+    def test_modules_are_off_by_default(self):
+        names = {d["metadata"]["name"] for d in render()}
+        self.assertNotIn(self.COORDINATOR, names)
+        self.assertNotIn(self.MESSAGING, names)
+
+    def test_resource_inventory(self):
+        found = sorted((d["kind"], d["metadata"]["name"]) for d in self.docs
+                       if d["metadata"]["name"] in (self.COORDINATOR, self.MESSAGING))
+        self.assertEqual(found, sorted(
+            [(kind, self.COORDINATOR) for kind in ("Deployment", "Service", "Ingress", "NetworkPolicy")]
+            + [(kind, self.MESSAGING) for kind in ("Deployment", "Service", "NetworkPolicy")]
+        ))
+
+    def test_serving_pods(self):
+        for part, expected in self.EXPECTED.items():
+            with self.subTest(part=part):
+                deployment = named(self.docs, "Deployment", f"pilot-registry-stack-{part}")
+                self.assertEqual(deployment["spec"]["replicas"], 1)
+                self.assertEqual(deployment["spec"]["strategy"], {"type": "Recreate"})
+                self.assertEqual(pod_labels(deployment)["registrystack.org/database-client"], "true")
+                [main] = containers(deployment)
+                self.assertEqual((main["name"], main["image"], main["args"]), (part, expected["image"], expected["args"]))
+                self.assertEqual(main["ports"], [{"name": "http", "containerPort": expected["port"], "protocol": "TCP"}])
+                self.assertEqual(main["livenessProbe"]["httpGet"], {"path": "/health", "port": "http"})
+                self.assertEqual(main["readinessProbe"]["httpGet"], {"path": "/ready", "port": "http"})
+                self.assertEqual({k: v["mountPath"] for k, v in mounts(main).items()}, expected["mounts"])
+                self.assertEqual(writable(main), {"audit"})
+                self.assertEqual(claims(deployment), {"package": f"{part}-package", "audit": f"{part}-audit"})
+                service = named(self.docs, "Service", f"pilot-registry-stack-{part}")
+                self.assertEqual(service["spec"]["type"], "ClusterIP")
+                self.assertEqual(service["spec"]["ports"][0]["port"], expected["port"])
+        coordinator = container(named(self.docs, "Deployment", self.COORDINATOR), "coordinator")
+        self.assertEqual(env(coordinator), {"SSL_CERT_FILE": "/etc/registry-coordinator/secrets/https-ca.pem"})
+
+    def test_workflow_paths_are_admitted(self):
+        ingress_system = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-system"}}}
+        # Coordinator: the listed peers and Casework's completion hook.
+        self.assertEqual(self.ingress_ports("coordinator"), [(8108, [ingress_system, self.peer("casework")])])
+        # Messaging: only Coordinator sends notices.
+        self.assertEqual(self.ingress_ports("messaging"), [(8107, [self.peer("coordinator")])])
+        # BReg and Casework admit Coordinator beside their listed peers.
+        self.assertIn(self.peer("coordinator"), self.ingress_ports("breg")[0][1])
+        self.assertIn(self.peer("coordinator"), self.ingress_ports("casework")[0][1])
+        # Coordinator reaches each served product at its Pod port.
+        for component, port in (("breg", 8080), ("casework", 8100), ("messaging", 8107)):
+            self.assertEqual(self.egress_to("coordinator", component), [[{"protocol": "TCP", "port": port}]])
+        self.assertEqual(self.egress_to("casework", "coordinator"), [[{"protocol": "TCP", "port": 8108}]])
+
+    def test_without_coordinator_nothing_is_admitted_for_it(self):
+        docs = render(["--set", "coordinator.serve=false"], values=self.VALUES)
+        for name in ("breg", "casework", "messaging"):
+            policy = named(docs, "NetworkPolicy", f"pilot-registry-stack-{name}")
+            self.assertNotIn(self.peer("coordinator"), [p for r in policy["spec"]["ingress"] for p in r["from"]])
+
+    def operation(self, product, kind, *extra):
+        args = ["--set", f"{product}.serve=false", *operation(product, "op1", kind), *extra]
+        return render(args, f"templates/{product}-operation-job.yaml", values=self.VALUES)
+
+    def test_operations(self):
+        cases = {
+            ("messaging", "plan"): ["/usr/local/bin/messagingctl", "plan", "--runtime-config",
+                                    "/etc/registry-messaging/runtime.yaml", "--format", "json"],
+            ("messaging", "status"): ["/usr/local/bin/messagingctl", "status", "--runtime-config",
+                                      "/etc/registry-messaging/runtime.yaml", "--format", "json"],
+            ("messaging", "apply"): ["/usr/local/bin/messagingctl", "apply", "--runtime-config",
+                                     "/etc/registry-messaging/runtime.yaml", "--format", "json",
+                                     "--operator-reference", "CHANGE-1"],
+            ("coordinator", "plan"): ["/usr/local/bin/coordinatorctl", "--format", "json", "--runtime-config",
+                                      "/etc/registry-coordinator/runtime.yaml", "plan"],
+            ("coordinator", "doctor"): ["/usr/local/bin/coordinatorctl", "--format", "json", "--runtime-config",
+                                        "/etc/registry-coordinator/runtime.yaml", "doctor"],
+            ("coordinator", "deployment-status"): ["/usr/local/bin/coordinatorctl", "--format", "json",
+                                                   "--runtime-config", "/etc/registry-coordinator/runtime.yaml",
+                                                   "deployment-status"],
+            ("coordinator", "apply"): ["/usr/local/bin/coordinatorctl", "--format", "json", "--runtime-config",
+                                       "/etc/registry-coordinator/runtime.yaml", "apply"],
+        }
+        for (product, kind), argv in cases.items():
+            with self.subTest(product=product, kind=kind):
+                # coordinatorctl apply takes no operator reference.
+                extra = ["--set-string", "messaging.operation.operatorReference=CHANGE-1"] if product == "messaging" else []
+                docs = self.operation(product, kind, *extra)
+                self.assert_invariants(docs, f"{product} {kind}")
+                job = named(docs, "Job", f"pilot-registry-stack-{product}-op1")
+                [main] = containers(job)
+                self.assertEqual(main["command"] + main["args"], argv)
+                self.assertEqual(pod_labels(job)["registrystack.org/database-client"], "true")
+                migration = f"{product}-migration-inputs"
+                self.assertEqual(migration in secret_names(job), kind == "apply")
+                named(docs, "NetworkPolicy", f"pilot-registry-stack-{product}-op1")
+
+    def test_refusals(self):
+        cases = [
+            (["--set-string", "coordinator.image.digest="], "/coordinator"),
+            (["--set-string", "messaging.package.existingClaim="], "/messaging"),
+            (["--set", "messaging.operation.enabled=true", "--set-string", "messaging.operation.name=op1"],
+             "/messaging"),
+            (["--set", "coordinator.serve=false", "--set", "coordinator.operation.enabled=true",
+              "--set-string", "coordinator.operation.name=op1",
+              "--set-string", "coordinator.operation.kind=provision"], "/coordinator"),
+            (["--set", "messaging.serve=false", "--set", "messaging.operation.enabled=true",
+              "--set-string", "messaging.operation.name=op1", "--set-string", "messaging.migrationSecrets.secretName=",
+              "--set-string", "messaging.operation.kind=apply"], "/messaging"),
+        ]
+        for args, fragment in cases:
+            with self.subTest(args=args):
+                self.assert_refused(args, fragment, values=self.VALUES)
+
+
+class OperatorValues(ChartTest):
+    """The operator module and the one-host values, with Session and the host enabled."""
+
+    def setUp(self):
+        import sys
+        import tempfile
+        from types import SimpleNamespace
+
+        sys.path.insert(0, str(CHART.parent.parent))
+        self.addCleanup(sys.path.remove, str(CHART.parent.parent))
+        import stack_operator
+
+        self.operator = stack_operator
+        converted = run([YQ, "-o=json", ".", str(ONE_HOST)])
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.target = json.loads(converted.stdout)
+        self.assertTrue(self.target["session"]["enabled"] and self.target["application"]["enabled"])
+        # Operation Jobs also mount the migration Secret, which serving values may omit.
+        self.target["breg"].setdefault("migrationSecrets", {"secretName": "pilot-migration-v1"})
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        values = Path(directory.name) / "values.json"
+        values.write_text(json.dumps(self.target))
+        self.args = SimpleNamespace(
+            namespace=NAMESPACE, release=RELEASE, kube_context="contract", kubectl_bin="kubectl",
+            helm_bin=HELM, chart=CHART, values=values, timeout=60, operator_reference="CHANGE-1",
+        )
+
+
+
+class OperatorRenderTest(OperatorValues):
+    """The operator's own values render with Session and the host enabled."""
+
+    def installation(self):
+        installation = self.operator.Installation(self.args)
+
+        def kubectl(*args, data=None, timeout=60):
+            # Stands in for "kubectl create --dry-run=client -o json".
+            self.assertEqual(args[:2], ("create", "--dry-run=client"))
+            converted = run([YQ, "-o=json", "-I=0", "."], input=data)
+            self.assertEqual(converted.returncode, 0, converted.stderr)
+            return converted.stdout
+
+        installation.kubectl = kubectl
+        return installation
+
+    def test_every_operation_job_renders(self):
+        digest = self.target["breg"]["package"]["expectedDigest"]
+        for kind in ("status", "doctor", "plan", "claim-status", "claim-adopt", "apply-initial"):
+            with self.subTest(kind=kind):
+                job, _, rendered = self.installation().render_job(kind)
+                self.assertEqual(rendered, digest)
+                self.assertEqual(job["kind"], "Job")
+
+    def test_successor_jobs_render_the_candidate_on_the_active_runtime(self):
+        # Helm records the active release; the values file stages the successor
+        # with its own package and runtime, as the upgrade command reads them.
+        deployed = self.operator.release_values(self.target, serve=True)["breg"]
+        active_runtime = deployed["runtimeConfig"]["configMapName"]
+        active_claim = deployed["package"]["existingClaim"]
+        candidate = "sha256:" + "c" * 64
+        self.target["breg"]["package"] = {
+            **self.target["breg"]["package"], "existingClaim": "candidate-package", "expectedDigest": candidate,
+        }
+        self.target["breg"]["runtimeConfig"] = {**self.target["breg"]["runtimeConfig"], "configMapName": "staged-runtime"}
+        self.args.values.write_text(json.dumps(self.target))
+        overrides = self.operator.successor_job_values(deployed, self.target["breg"]["package"])
+        for kind in ("plan", "apply-successor"):
+            with self.subTest(kind=kind):
+                job, _, rendered = self.installation().render_job(kind, overrides)
+                self.assertEqual(rendered, candidate)
+                pod = job["spec"]["template"]["spec"]
+                command = pod["containers"][0]["args"]
+                self.assertEqual(command[command.index("--expected-digest") + 1], candidate)
+                self.assertEqual(command[command.index("--package") + 1], "/var/lib/breg/candidate")
+                volumes = {volume["name"]: volume for volume in pod["volumes"]}
+                self.assertEqual(volumes["runtime-source"]["configMap"]["name"], active_runtime)
+                self.assertEqual(volumes["package"]["persistentVolumeClaim"]["claimName"], active_claim)
+                self.assertEqual(volumes["candidate"]["persistentVolumeClaim"]["claimName"], "candidate-package")
+
+    def test_every_release_state_renders(self):
+        serving = self.operator.release_values(self.target, serve=True)
+        states = {
+            "stopped": self.operator.release_values(self.target, serve=False),
+            "front off": self.operator.without_front(serving),
+            "serving": serving,
+        }
+        for label, values in states.items():
+            with self.subTest(state=label), tempfile_values(values) as path:
+                result = helm_template((), values=(path,))
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class OperatorCommandTest(OperatorValues):
+    """install, status, claim-status, stop and reopen run their own code paths against the real chart.
+
+    upgrade and adopt-restored run only as far as their serving render check,
+    which refuses before any Job, apply or checkpoint.
+
+    A fake cluster answers kubectl and Helm's release store. Every Job render
+    and every release apply goes through the chart with ``helm template``, so
+    a values set the chart refuses fails the command as it would on a cluster.
+    """
+
+    DATABASE_ID = "directory-db"
+
+    def setUp(self):
+        super().setUp()
+        self.digest = self.target["breg"]["package"]["expectedDigest"]
+        self.release = None  # The values Helm records, once a release exists.
+        self.active = None  # The package digest the BReg ledger reports as active.
+        self.jobs = {}  # Job name to operation kind, in creation order.
+        self.applied = []  # The (BReg, Session, host) serve flags of each release apply.
+        self.checkpoints = []  # Upgrade checkpoints the operator created.
+
+    def helm(self, args, data):
+        command = args[5]
+        if command == "template":
+            return run(args, input=data)
+        if command == "upgrade":
+            self.assertEqual(args[6:10], ["--install", RELEASE, str(CHART), "-f"])
+            rendered = run([HELM, "template", RELEASE, str(CHART), "--namespace", NAMESPACE, "-f", "-"], input=data)
+            if rendered.returncode == 0:
+                self.release = json.loads(data)
+                self.applied.append(tuple(
+                    self.release.get(module, {}).get("serve") for module in ("breg", "session", "application")
+                ))
+            return rendered
+        if command == "list":
+            return json.dumps([{"name": RELEASE, "status": "deployed"}] if self.release else [])
+        if command == "get":
+            self.assertEqual(args[6:8], ["values", RELEASE])
+            return json.dumps(self.release)
+        self.fail(f"Unexpected Helm command {command}")
+
+    def report(self, kind):
+        if kind == "plan":
+            initial = self.active is None
+            return {
+                "ok": True, "command": "plan", "packageDigest": self.digest, "roleMode": "split",
+                "pending": initial, "activation": "initial" if initial else "none", "activePackageDigest": self.active,
+                "resumesActivationId": None, "requiredBackups": [],
+            }
+        if kind == "apply-initial":
+            self.active = self.digest
+            return {"ok": True, "command": "apply", "packageDigest": self.digest}
+        if kind == "status":
+            return {
+                "ok": True, "command": "status", "databaseId": self.DATABASE_ID, "activePackageDigest": self.active,
+                "activationId": "contract-activation", "roleMode": "split", "maintenanceStatus": "ready",
+                "maintenanceTargetPackageDigest": None,
+            }
+        if kind == "claim-status":
+            return {"ok": True, "command": "claim-status", "instanceClaim": {"claim": "contract", "matches": True}}
+        return {"ok": True, "command": kind}
+
+    def kubectl(self, args, data):
+        match args:
+            case ["create", "--dry-run=client", "-f", "-", "-o", "json"]:
+                return run([YQ, "-o=json", "-I=0", "."], input=data)
+            case ["create", "-f", "-", "-o", "json"]:
+                created = json.loads(data)
+                created["metadata"]["uid"] = f"uid-{len(self.jobs)}"
+                if created["kind"] == "ConfigMap":
+                    self.checkpoints.append(created)
+                if created["kind"] == "Job":
+                    self.jobs[created["metadata"]["name"]] = created["metadata"]["labels"]["registry.stack/operation"]
+                return json.dumps(created)
+            case ["create", "-f", "-", "-o", "name"] | ["patch", *_] | ["delete", *_]:
+                return ""
+            case ["get", "job", name, "-o", "json"]:
+                self.assertIn(name, self.jobs)
+                return json.dumps({"status": {"conditions": [{"type": "Complete", "status": "True"}]}})
+            case ["logs", job, "--container", "bregctl"]:
+                return json.dumps(self.report(self.jobs[job.removeprefix("job/")]))
+            case ["get", "pods" | "deployments" | "replicasets", "-l", *_]:
+                return json.dumps({"items": []})
+            case ["get", "configmap", *_]:
+                return ""
+        self.fail(f"Unexpected kubectl call {args}")
+
+    def run_command(self, *command, refused=None):
+        """Run stack_operator.main for one command and return its standard output.
+
+        With refused, the command must exit 1 with that message instead.
+        """
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        def command_output(args, label, data=None, timeout=60):
+            if args[0] == HELM:
+                result = self.helm(list(args), data)
+            else:
+                self.assertEqual(args[:5], ["kubectl", "--context", "contract", "--namespace", NAMESPACE])
+                result = self.kubectl(list(args[5:]), data)
+            if isinstance(result, str):
+                return result
+            if result.returncode:
+                raise self.operator.CommandFailed(f"{label} failed: {result.stderr.strip()}", result.stderr)
+            return result.stdout
+
+        argv = [
+            "stack_operator.py", "--kube-context", "contract", "--namespace", NAMESPACE, "--release", RELEASE,
+            "--database-id", self.DATABASE_ID, "--values", str(self.args.values), "--chart", str(CHART),
+            "--helm-bin", HELM, "--kubectl-bin", "kubectl", "--timeout", "60", *command,
+        ]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch.object(self.operator, "command_output", command_output), patch("sys.argv", argv),
+            contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr),
+        ):
+            try:
+                self.operator.main()
+            except SystemExit as exit:
+                if refused is None:
+                    self.fail(f"{' '.join(command)} exited {exit.code}: {stderr.getvalue().strip()}")
+                self.assertEqual(exit.code, 1)
+                self.assertIn(refused, stderr.getvalue())
+                return stdout.getvalue()
+        if refused is not None:
+            self.fail(f"{' '.join(command)} did not refuse: {refused}")
+        return stdout.getvalue()
+
+    def serving(self):
+        self.release = self.operator.release_values(self.target, serve=True)
+        self.active = self.digest
+
+    def test_install(self):
+        self.run_command("install", "--operator-reference", "CHANGE-1")
+        self.assertEqual(list(self.jobs.values()), ["plan", "apply-initial", "status", "doctor"])
+        # Held, then the products, then the front.
+        self.assertEqual(self.applied, [(False, False, False), (True, False, False), (True, True, True)])
+
+    def test_status(self):
+        self.serving()
+        output = json.loads(self.run_command("status"))
+        self.assertEqual(output["database"]["activePackageDigest"], self.digest)
+        self.assertEqual(list(self.jobs.values()), ["status"])
+
+    def test_claim_status(self):
+        self.serving()
+        output = json.loads(self.run_command("claim-status"))
+        self.assertTrue(output["instanceClaim"]["matches"])
+        self.assertEqual(list(self.jobs.values()), ["claim-status"])
+
+    def test_stop(self):
+        self.serving()
+        self.assertIn("Serving workloads are stopped", self.run_command("stop"))
+        self.assertEqual(self.applied, [(True, False, False), (False, False, False)])
+
+    def break_the_front(self):
+        """Give two Session upstreams one loopback port, which only the serving render refuses."""
+        self.target["session"]["upstreams"][1]["listenPort"] = self.target["session"]["upstreams"][0]["listenPort"]
+        self.args.values.write_text(json.dumps(self.target))
+
+    def assert_nothing_changed(self, release, active):
+        self.assertEqual(self.jobs, {})
+        self.assertEqual(self.applied, [])
+        self.assertEqual(self.release, release)
+        self.assertEqual(self.active, active)
+        self.assertEqual(self.checkpoints, [])
+
+    def test_install_refuses_a_front_the_chart_refuses_before_any_change(self):
+        self.break_the_front()
+        self.run_command("install", "--operator-reference", "CHANGE-1", refused="reuses loopback port 8100")
+        self.assert_nothing_changed(None, None)
+
+    def test_reopen_refuses_a_front_the_chart_refuses_before_any_change(self):
+        # A stopped release renders no front, so Helm recorded the broken one.
+        self.break_the_front()
+        self.serving()
+        self.release = stopped = self.operator.release_values(self.target, serve=False)
+        self.run_command("install", refused="reuses loopback port 8100")
+        self.assert_nothing_changed(stopped, self.digest)
+
+    def test_upgrade_refuses_a_front_the_chart_refuses_before_any_change(self):
+        self.serving()
+        serving = self.release
+        self.target["breg"]["package"] = {
+            **self.target["breg"]["package"], "existingClaim": "candidate-package", "expectedDigest": "sha256:" + "c" * 64,
+        }
+        self.break_the_front()
+        receipt = self.args.values.with_name("receipt.json")
+        receipt.write_text("{}")
+        self.run_command(
+            "upgrade", "--backup-receipt", str(receipt), "--operator-reference", "CHANGE-2",
+            refused="reuses loopback port 8100",
+        )
+        self.assert_nothing_changed(serving, self.digest)
+
+    def test_adopt_restored_refuses_a_front_the_chart_refuses_before_any_change(self):
+        self.break_the_front()
+        receipt = self.args.values.with_name("receipt.json")
+        receipt.write_text("{}")
+        self.run_command(
+            "adopt-restored", "--backup-receipt", str(receipt), "--confirm-original-fenced",
+            refused="reuses loopback port 8100",
+        )
+        self.assert_nothing_changed(None, None)
+
+    def test_reopen_after_stop(self):
+        # OPERATIONS.md reopens a stopped release by running install again.
+        self.serving()
+        self.release = self.operator.release_values(self.target, serve=False)
+        self.run_command("install")
+        self.assertEqual(list(self.jobs.values()), ["plan", "status", "doctor"])
+        self.assertEqual(self.applied, [(True, False, False), (True, True, True)])
+
+
+class tempfile_values:
+    """A JSON values file for one render."""
+
+    def __init__(self, values):
+        import tempfile
+
+        self.file = tempfile.NamedTemporaryFile("w", suffix=".json")
+        json.dump(values, self.file)
+        self.file.flush()
+
+    def __enter__(self):
+        return Path(self.file.name)
+
+    def __exit__(self, *exc):
+        self.file.close()
 
 
 if __name__ == "__main__":

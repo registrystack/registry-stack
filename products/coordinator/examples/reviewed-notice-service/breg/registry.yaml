@@ -1,0 +1,109 @@
+# The application register: the authoritative application, its notice
+# permission and the address a notice goes to. Coordinator reads it through
+# its own service profile; the intake backend files it; a reviewer reads the
+# reviewed facts but never the address.
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: applications
+  canonicalBaseIri: https://applications.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  display:
+    label: Applications
+    description: Benefit applications awaiting or past review.
+
+package:
+  sourceRevision: applications-0.1.0
+
+datasets:
+  applications:
+    display:
+      label: Applications
+      description: Applications filed through intake.
+
+recordTypes:
+  application:
+    route: applications
+    primaryDataset: applications
+    mutationMode: create-only
+    display:
+      label: Application
+      titleField: applicant-name
+      description: One benefit application.
+    fields:
+      - id: applicant-name
+        apiName: applicantName
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 200
+        classification: internal
+      - id: benefit-program
+        apiName: benefitProgram
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 64
+        classification: internal
+      - id: requested-amount
+        apiName: requestedAmount
+        type: int64
+        required: true
+        classification: internal
+      - id: email
+        type: string
+        required: true
+        minimumLength: 3
+        maximumLength: 254
+        classification: internal
+      - id: notice-allowed
+        apiName: noticeAllowed
+        type: boolean
+        required: true
+        classification: internal
+
+accessProfiles:
+  intake:
+    actorKind: service
+    requesterClients: [application-intake]
+    display:
+      label: Application intake
+      description: Files applications and reads them back to start their review.
+    principalClaim: sub
+    requiredScopes: ["registry:applications:file"]
+    permissions:
+      records:
+        - recordType: application
+          operations: [create, get]
+          readableFields: [applicant-name, benefit-program, requested-amount, email, notice-allowed]
+          writableFields: [applicant-name, benefit-program, requested-amount, email, notice-allowed]
+          rowBoundaries: unrestricted
+  follow-up-reader:
+    actorKind: service
+    requesterClients: [coordinator-application-reader]
+    display:
+      label: Workflow reader
+      description: Reads an application before review and before its notice.
+    principalClaim: sub
+    requiredScopes: ["registry:applications:read"]
+    permissions:
+      records:
+        - recordType: application
+          operations: [get]
+          readableFields: [applicant-name, benefit-program, requested-amount, email, notice-allowed]
+          rowBoundaries: unrestricted
+  application-reviewer:
+    actorKind: human
+    requesterClients: [review-desk]
+    display:
+      label: Application reviewer
+      description: Reads the reviewed facts of an application, never its address.
+    principalClaim: sub
+    requiredScopes: ["registry:applications:review"]
+    permissions:
+      records:
+        - recordType: application
+          operations: [get]
+          readableFields: [applicant-name, benefit-program, requested-amount]
+          rowBoundaries: unrestricted

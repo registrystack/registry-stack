@@ -1,0 +1,27 @@
+{{- if and .Values.application.enabled .Values.application.serve }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "registry-stack.applicationName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: application
+  {{- with .Values.application.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.application.service.type }}
+  selector:
+    {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "application") | nindent 4 }}
+  ports:
+    - name: pages
+      port: 9200
+      targetPort: pages
+      protocol: TCP
+    - name: functions
+      port: 9300
+      targetPort: functions
+      protocol: TCP
+{{- end }}

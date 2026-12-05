@@ -6,6 +6,131 @@
   for RUSTSEC-2026-0633 to RUSTSEC-2026-0643 and RUSTSEC-2026-0646 to
   RUSTSEC-2026-0648.
 
+- In `dev.yaml`, a preview actor's product routes take `put` and `delete`
+  lists beside `get` and `post`, and a path may hold one `{requestId}`
+  segment, as the preview gateway's Casework source-pair routes need.
+
+- `registry-session` sends the 25 Casework staff calls that take a source
+  credential itself, so a reviewer page behind it handles no second token.
+  A Casework module's optional `sourcePair` names `sourceAudience`,
+  `sourceProfiles` keyed by sign-in kind, the Casework `peer`, and
+  `caBundleRef` for an `https` peer (the system roots are never used), or
+  `peerTransport: controlled-loopback` for plain HTTP to a numeric loopback
+  address, an explicit production setting
+  (`platform.posture.session-sender-controlled-loopback`). `deadlineSeconds`
+  (default 9), `maximumRequestBytes` (default 262144),
+  `maximumConcurrentSends` (default 32) and
+  `maximumConcurrentSendsPerSession` (default 8) bound each send. The calls
+  arrive on a third private listener, `senderListener`, which the gateway
+  reaches at `gateway.service.senderPort`. Every kind the module admits
+  fetches the source audience at sign-in. On a module with a `sourcePair`,
+  the check refuses (403 `session.refused`) those 25 calls, a `HEAD` on
+  their `GET` paths, and every other identifier spelling Casework reads as
+  one of them (any hex case, 32 hex digits, braced, `urn:uuid:`,
+  percent-encoded segments), so no check response carries the source
+  credential. Task and request identifiers reach the sender only in
+  lower-case hyphenated form. The module's ordinary route must reach the
+  same Casework path as the sender: its `prefixRewrite`, or its prefix when
+  it has none, must equal the peer's base path, or the check reports
+  `platform.session-runtime.source-pair-rewrite-differs`. An offline check
+  defers that comparison while the rewrite, prefix, peer or module audience
+  is still an expression, and makes it once the value resolves.
+- The sender answers `session.busy` with `Retry-After: 1` at once over
+  either send cap, before reading a body. Just before it sends, it reads the
+  session again under the same deadline, renewing a token now due. A
+  session that ended meanwhile answers 401 `session.expired`, and a deadline
+  passed before dispatch, a renewal's wait included, answers 408
+  `session.request-timeout` before any further body byte or session read. Neither
+  sends anything.
+  It passes on one well-formed `traceparent` from Casework's answer and
+  drops a malformed or repeated one. The token-echo backstop also finds a
+  token spelled with JSON string escapes in the body.
+- The sender answers its own failures with three marked problems:
+  `session.request-timeout` (408), `session.upstream-unavailable` (502) and
+  `session.upstream-timeout` (504). `session.refused` also answers 400, 413
+  and 415 on the sender, and `session.busy` carries `Retry-After: 1`. Each
+  send writes one value-free `session sender` log line; an answer that
+  contains a token is refused and logged as `sender.token-echo`.
+- With a `sourcePair`, `registry-session gateway envoy` writes 25 sender
+  routes before the Casework route, a `registry-session-sender` cluster
+  bounded by `maximumConcurrentSends`, local reply mappers that answer a full
+  sender cluster with the sender's own `session.busy`, a sender not reached
+  with `session.unavailable`, a failure after dispatch with a 502
+  `session.upstream-unavailable`, and Envoy's own timeouts on a sender call
+  (a route timeout, 504 `UT`, or a stream ended for time, `SI`, `DT` or
+  `UMSDR`, answered 408 or 504) with a 504
+  `session.upstream-timeout`, and an upstream protocol error (502 `UPE`)
+  with a 502 `session.upstream-unavailable`, each with the sender's
+  `nosniff` and content security policy. The generated routes and mappers
+  do not seal other gateway answers on a sender route, such as the
+  cross-site 403 or a codec 400, which carry no data from Casework. A
+  literal security header the host adds on the route configuration or
+  virtual host may still apply to them once Envoy has matched the route. Sender routes carry an `idle_timeout` equal to
+  their timeout. Also a fifth fragment, `runtime-layer.yaml`, that raises
+  Envoy's `re2.max_program_size.error_level` for the sender routes' path
+  patterns. A host with its own `layered_runtime` appends that layer last.
+  `--verify-assembled` checks the sender routes, and refuses a paired
+  assembly whose last static layer setting that key sets it below the
+  generated value. In every assembly it requires the generated Session
+  clusters and refuses a host route or cluster that reaches a Session
+  listener, another cluster whose endpoint at the check or sender port could
+  be that listener (a DNS name, loopback, the unspecified address, the
+  listener's own address in canonical form, any address when it is bound to
+  all (an IPv4-mapped unspecified bind included), or a `named_port`), a
+  listener address still written as an environment expression (also refused
+  by `--standalone-out`; fragment generation accepts one), `upstream_http_filters`
+  on any router, a host filter's per-route configuration that breaks the
+  rules for the filter itself, any other connection manager that names the check
+  or sender cluster or has a virtual host `matcher`, a request header added
+  above the routes that copies a credential, a host filter in the public
+  manager (or its per-route configuration) that names the check or sender
+  cluster, a change above the generated routes to a header the sender
+  reads, a public manager `stream_idle_timeout`, `request_timeout` or
+  `max_stream_duration` shorter than the sender routes' timeout, CDS, and clusters whose endpoints it cannot read. It also refuses a
+  response header added above the routes, a later local reply mapper or a
+  body format that copies `authorization`, `registry-source-authorization`,
+  `cookie` or `set-cookie`, and, with a `sourcePair`, any change above the
+  routes to the sender's answer headers other than five literal security
+  headers. `content-security-policy` and `x-content-type-options` may be
+  appended or added if absent, never overwritten, and an appended
+  `x-content-type-options` must be `nosniff`. The checked route inventory
+  lists the sender's calls under
+  `senderRoutes`.
+- Tightened: with a `sourcePair`, `--verify-assembled` is closed around the
+  sender routes. Their virtual host, the route configuration, the public
+  connection manager and its router may set only listed members: the
+  generator's own, literal security response headers, and a few protocol,
+  forwarded-for, logging and timeout settings. Any other member is refused.
+  The local reply configuration may hold only the generated mappers (no
+  host mapper, no `body_format`). Anywhere in the file, no typed
+  configuration may be a Lua, Wasm, Go or dynamic-module extension, in any
+  category (HTTP, network and listener filters, access logs, bootstrap
+  extensions, stat sinks, cluster specifiers), wrapped or not, nor an HTTP
+  tap filter or tap transport socket. The generated filters and a per-route
+  `disabled: true` are exempt.
+- Tightened: `--verify-assembled` reads `%CEL(...)%`, `%TYPED_CEL(...)%`
+  and `%COALESCE(...)%` (in any letter case) as copying a credential,
+  because they reach a header without naming it, and refuses them. It also
+  refuses `%SECRET(...)%` and `%FILE_CONTENT(...)%`, which write out a secret
+  or a file, and every `formatters` entry except the metadata and query-less
+  request header formatters. This holds for `access_log` and `upstream_log`
+  formats anywhere in the file and, in a manager serving the public
+  authority, for local reply mappers and body format, host and per-route
+  filter configurations, and headers added above the generated routes. The
+  CEL access-log filter and `%ENVIRONMENT(...)%` stay allowed.
+  A host that set a refused member on that virtual host must move it to a
+  separate virtual host. A refused route configuration, manager or router
+  member, a host local reply mapper or a `body_format` must move to
+  a separate connection manager on its own listener. Host code must move to
+  a separate Envoy process.
+- BREAKING: every connection manager that routes to a Session cluster must
+  set `normalize_path: false`, `merge_slashes: false` and
+  `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`),
+  and no `path_normalization_options`. `--verify-assembled` refuses
+  otherwise. `--standalone-out` writes these values. Regenerate a standalone
+  file written by an earlier binary, and add the three settings to a
+  hand-assembled gateway.
+
 ## 0.52.0
 
 - In `dev.yaml`, `preview.coordinatorFunctions` selects functions callable only by Coordinator.

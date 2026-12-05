@@ -6,8 +6,10 @@ import contextlib
 import copy
 import hashlib
 import json
+import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -32,6 +34,10 @@ REFUSED_REQUEST = re.compile(
     re.MULTILINE,
 )
 MODULES = ("breg", "appKit", "casework", "evidence")
+# The public front: Session with its gateway, and the page and function host.
+# They stop before the products and start after them, so nothing serves in
+# front of a stopped BReg.
+FRONT = ("session", "application")
 # BReg records an operator reference only for package activations. The chart
 # accepts up to 256 characters; BReg accepts up to 512 bytes.
 ACTIVATION_KINDS = ("apply-initial", "apply-successor")
@@ -105,14 +111,30 @@ def release_values(target, *, serve):
     values = copy.deepcopy(target)
     for module in ("breg", "casework", "evidence"):
         values.setdefault(module, {}).setdefault("operation", {})["enabled"] = False
+    # Their operation Jobs render whenever enabled. Leave values without them unchanged.
+    for module in ("coordinator", "messaging"):
+        if module in values:
+            values[module].setdefault("operation", {})["enabled"] = False
     if not serve:
         for module in MODULES:
             values.setdefault(module, {})["serve"] = False
+        values = without_front(values)
+    return values
+
+
+def without_front(values):
+    """The same values with every enabled front module not serving."""
+    values = copy.deepcopy(values)
+    for module in FRONT:
+        if values.get(module, {}).get("enabled"):
+            values[module]["serve"] = False
     return values
 
 
 def require_install_retry(target, deployed):
-    if deployed not in (release_values(target, serve=True), release_values(target, serve=False)):
+    serving = release_values(target, serve=True)
+    # A stop interrupted after the front stopped leaves the products serving.
+    if deployed not in (serving, without_front(serving), release_values(target, serve=False)):
         raise OperationError("Installed inputs differ from the requested values. Use upgrade for changes to an existing release.")
 
 
@@ -290,6 +312,20 @@ def rendered_operation(output):
     return job, policies[0] if policies else None, digest
 
 
+def named_item(item):
+    """A listed object with a name and, if any, annotations and a deletion time."""
+    metadata = item.get("metadata")
+    return isinstance(metadata, dict) and isinstance(metadata.get("name"), str) and bool(metadata["name"]) and \
+        isinstance(metadata.get("annotations"), (dict, type(None))) and \
+        isinstance(metadata.get("deletionTimestamp", ""), str)
+
+
+def phased_item(item):
+    """A listed object whose status, if any, is an object whose phase, if any, is a string."""
+    status = item.get("status", {})
+    return isinstance(status, dict) and isinstance(status.get("phase", ""), str)
+
+
 class Installation:
     def __init__(self, args):
         self.args = args
@@ -375,10 +411,16 @@ class Installation:
             if not reference:
                 raise OperationError("A package activation needs --operator-reference.")
             operation["operatorReference"] = reference
-        # The chart renders an operation Job only while BReg does not serve.
+        # The chart renders an operation Job only while BReg does not serve,
+        # and refuses a serving front whose upstream BReg does not serve.
+        # The release values keep every other product's operation Job off,
+        # because the chart validates the whole values document.
         # Values travel over standard input so the reference is never parsed
         # as a Helm --set expression.
-        values = {**self.target, "breg": {**self.target["breg"], **override, "serve": False, "operation": operation}}
+        release = release_values(self.target, serve=True)
+        values = without_front(
+            {**release, "breg": {**self.target["breg"], **override, "serve": False, "operation": operation}}
+        )
         manifest = command_output([
             *self.helm, "template", self.args.release, str(self.chart), "-f", "-",
             "--show-only", "templates/breg-operation-job.yaml",
@@ -474,14 +516,97 @@ class Installation:
         recorded = self.values(all_values=False) or {}
         stopped = release_values(recorded, serve=False)
         if recorded != stopped:
+            front_stopped = without_front(recorded)
+            if recorded != front_stopped:
+                self.apply_values(front_stopped, "Stop Session and the application host")
+            if any(recorded.get(module, {}).get("enabled") for module in FRONT):
+                front = f"{self.selector},app.kubernetes.io/component in (session,application)"
+                deadline = time.monotonic() + self.args.timeout
+                self.refuse_surviving_front(front, deadline)
+                # Helm's wait does not cover the Pods of removed Deployments,
+                # a terminating front Pod can still forward to BReg, and a
+                # ReplicaSet left by Helm's background deletion can start one.
+                self.wait_for_pods(
+                    front, "Session and application host Pods did not terminate. The products still serve.",
+                    ("replicasets", "pods"), deadline,
+                )
             self.apply_values(stopped, "Stop the Helm release")
-        deadline = time.monotonic() + self.args.timeout
-        while time.monotonic() < deadline:
-            pods = decode_json(self.kubectl("get", "pods", "-l", self.selector, "-o", "json"), "Pods")
-            if all(pod.get("status", {}).get("phase") in {"Succeeded", "Failed"} for pod in pods["items"]):
+        self.wait_for_pods(self.selector, "Serving Pods did not terminate. The release is held in maintenance.")
+
+    def refuse_surviving_front(self, selector, deadline):
+        """Refuse a front Deployment of this release that a failed apply left behind."""
+        message = "Could not check the front Deployments. The products still serve."
+        if (remaining := deadline - time.monotonic()) <= 0:
+            raise OperationError(message)
+        deployments = self.list_within("deployments", selector, remaining, message, named_item)
+        if deadline - time.monotonic() <= 0:
+            raise OperationError(message)
+        for deployment in deployments:
+            annotations = deployment["metadata"].get("annotations") or {}
+            owner = (annotations.get("meta.helm.sh/release-name"), annotations.get("meta.helm.sh/release-namespace"))
+            # One Kubernetes is deleting is left to the ReplicaSet and Pod wait.
+            if owner == (self.args.release, self.args.namespace) and \
+                    not deployment["metadata"].get("deletionTimestamp"):
+                name = deployment["metadata"]["name"]
+                command = shlex.join(["kubectl", "--context", self.args.kube_context, "--namespace",
+                                      self.args.namespace, "delete", "deployment", name])
+                raise OperationError(
+                    f"Deployment {name} of this release outlived its stopped front. The products still serve. "
+                    f"With the kubeconfig this operator used, run `{command}`, then retry stop."
+                )
+
+    def list_within(self, resource, selector, remaining, message, usable=phased_item):
+        """List resource by selector in the remaining budget; any failure names message's state.
+
+        usable says whether an item holds the fields its caller reads.
+        """
+        try:
+            listed = decode_json(self.kubectl(
+                "get", resource, "-l", selector, "-o", "json",
+                f"--request-timeout={math.ceil(remaining)}s", timeout=remaining,
+            ), resource)
+            if not isinstance(listed, dict) or not isinstance(listed.get("items"), list) or \
+                    not all(isinstance(item, dict) for item in listed["items"]):
+                raise OperationError(f"{resource} did not produce a list.")
+            if not all(usable(item) for item in listed["items"]):
+                raise OperationError(f"{resource} did not produce usable items.")
+        except OperationError as error:
+            raise OperationError(f"{message} {error}") from error
+        except (OSError, UnicodeDecodeError) as error:
+            raise OperationError(f"{message} {resource} could not be read: {error}") from error
+        return listed["items"]
+
+    def wait_for_pods(self, selector, message, resources=("pods",), deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + self.args.timeout
+        while (remaining := deadline - time.monotonic()) > 0:
+            items = []
+            for resource in resources:
+                # Bound each request by the budget left, and accept no answer
+                # that arrives after it. An unusable answer also names the state.
+                items += self.list_within(resource, selector, remaining, message)
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    raise OperationError(message)
+            # A listed ReplicaSet has no phase, so it holds the wait.
+            if all(item.get("status", {}).get("phase") in {"Succeeded", "Failed"} for item in items):
                 return
-            time.sleep(2)
-        raise OperationError("Serving Pods did not terminate. The release is held in maintenance.")
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
+        raise OperationError(message)
+
+    def check_serving_render(self):
+        """Refuse serving values the chart rejects, before anything changes.
+
+        Job renders and a stopped release leave the front out, so the chart
+        would otherwise first judge the serving front at the final apply,
+        after a stop or a package activation.
+        """
+        try:
+            command_output(
+                [*self.helm, "template", self.args.release, str(self.chart), "-f", "-"],
+                "Render the serving release", data=json.dumps(release_values(self.target, serve=True)),
+            )
+        except OperationError as error:
+            raise OperationError(f"The chart refuses the serving values. Nothing was changed. {error}") from error
 
     def apply_values(self, values, label):
         command_output([
@@ -490,7 +615,16 @@ class Installation:
         ], label, data=json.dumps(values), timeout=self.args.timeout + 30)
 
     def apply_release(self, serve):
-        self.apply_values(release_values(self.target, serve=serve), "Apply Helm release")
+        values = release_values(self.target, serve=serve)
+        # Helm waits for each apply, so a stopped or absent front starts after
+        # the products are ready. A front that already serves stays up: taking
+        # it down would recreate Session and sign everyone out.
+        if serve and without_front(values) != values:
+            deployed = self.values(all_values=False) if self.releases() else None
+            front = [(deployed or {}).get(module, {}) for module in FRONT]
+            if not any(module.get("enabled") and module.get("serve") for module in front):
+                self.apply_values(without_front(values), "Apply Helm release before Session and the application host")
+        self.apply_values(values, "Apply Helm release")
 
     def verify_ready(self, digest):
         status, _ = self.job("status", digest)
@@ -548,6 +682,7 @@ class Installation:
     def upgrade(self):
         if not self.releases():
             raise OperationError("Helm has no existing release to upgrade.")
+        self.check_serving_render()
         deployed = self.values()["breg"]
         current = deployed["package"]["expectedDigest"]
         target = self.target["breg"]["package"]
@@ -631,6 +766,7 @@ class Installation:
                 finally:
                     self.chart = self.args.chart
         self.require_no_upgrade_record()
+        self.check_serving_render()
         existing = bool(self.releases())
         if existing:
             require_install_retry(self.target, self.values(all_values=False))
@@ -656,6 +792,7 @@ class Installation:
     def adopt(self):
         receipt = self.read_receipt()
         self.require_no_upgrade_record()
+        self.check_serving_render()
         report, digest = self.job("claim-status")
         claim = report.get("instanceClaim")
         if not isinstance(claim, dict) or not claim.get("claim") or type(claim.get("matches")) is not bool:

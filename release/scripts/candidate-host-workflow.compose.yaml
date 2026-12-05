@@ -1,0 +1,28 @@
+# Apply after the reference host's reviewed-notice overlay in candidate mode.
+services:
+  coordinator:
+    image: ${CANDIDATE_COORDINATOR_IMAGE:?Set the verified Coordinator candidate image reference}
+    entrypoint: [/usr/local/bin/coordinator]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/coordinator/runtime:/run/coordinator:ro
+      - ${REFERENCE_CONFIG}/coordinator/audit:/var/lib/coordinator
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+  coordinator-admin:
+    image: ${CANDIDATE_COORDINATOR_IMAGE:?Set the verified Coordinator candidate image reference}
+    entrypoint: [/usr/local/bin/coordinatorctl]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/coordinator/admin:/run/coordinator:ro
+      - ${REFERENCE_CONFIG}/coordinator/audit:/var/lib/coordinator
+  messaging:
+    image: ${CANDIDATE_MESSAGING_IMAGE:?Set the verified Messaging candidate image reference}
+    entrypoint: [/usr/local/bin/messaging]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/messaging/runtime:/run/messaging:ro
+      - ${REFERENCE_CONFIG}/messaging/audit:/var/lib/messaging
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+  messaging-admin:
+    image: ${CANDIDATE_MESSAGING_IMAGE:?Set the verified Messaging candidate image reference}
+    entrypoint: [/usr/local/bin/messagingctl]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/messaging/admin:/run/messaging:ro
+      - ${REFERENCE_CONFIG}/messaging/audit:/var/lib/messaging

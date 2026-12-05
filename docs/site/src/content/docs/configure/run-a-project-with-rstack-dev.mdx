@@ -93,9 +93,34 @@ and it answers only the page: a request without `Registry-Client: page`, or with
 The generated client names no Proposal author in an actors preview, because each actor's
 origin pins its own BReg profile. A register with Proposals therefore needs the single-actor
 form, and the build refuses it in an actors preview.
-A path may hold one `{recordId}`, `{record_id}`, `{taskId}` or `{runId}` segment, each
+A path may hold one `{recordId}`, `{record_id}`, `{taskId}`, `{runId}` or `{requestId}` segment, each
 matching only a UUID, and one `{revision}` segment, matching only a Record revision number, for
 any product. The name documents the path and does not restrict where it may appear.
+An actor lists paths under `get`, `post`, `put` and `delete`. Every call other than `GET` needs the
+page's own `Origin`.
+A page never sends `Registry-Source-Authorization` or `Registry-Source-Profile`: the gateway refuses
+either header with 403.
+
+A plan can bind the Casework project as a context provider with `bindings.caseworkContextProvider`
+(see [Native review handoff](#native-review-handoff)).
+Its reviewers then read current source data with their own BReg credential.
+The gateway then treats each Casework review route that takes that credential as the session
+service does in a deployment.
+It adds the actor's BReg credential as `Registry-Source-Authorization` and the actor's BReg profile
+as `Registry-Source-Profile`, beside the actor's Casework credential.
+It does not pin `accessProfile` on those routes, so the page may name one.
+It accepts only the query names Casework defines for the route.
+A route that takes a body needs `application/json` of at most 256 KiB. Any other route, a claim or a draft deletion included, takes no body.
+It passes back a JSON answer, or an empty one, with its content type, `ETag`, `Retry-After`,
+`Content-Language` and `Registry-Posture` headers, and one well-formed `traceparent`.
+It reads both credential files before reading any body byte, and again just before sending.
+A credential file it cannot read gets 503, or 408 once the deadline has passed.
+One 9-second deadline runs from the call's arrival. If it passes before the call is sent, the gateway
+answers 408 and sends nothing. If Casework has not answered by then, it answers 504.
+Each of these answers is the session service's marked problem.
+The gateway has no concurrency limits on these calls, unlike the session service.
+A Casework project without that binding is submitted-only. The gateway sends its routes with the
+actor's Casework credential alone and pins the actor's profile, so its lists keep working.
 
 ```yaml
 preview:
@@ -171,6 +196,8 @@ serves an exported bundle under that pin.
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/gateway.mjs;
+    clients/typescript/preview/source-pair.mjs;
+    clients/typescript/preview/tests/source-pair.test.mjs;
     clients/typescript/preview/host.mjs, functionHostAuthorizer, startFunctionHost;
     clients/typescript/preview/run.mjs;
     clients/typescript/generate-service.ts, generatePreviewFunctionBinding;

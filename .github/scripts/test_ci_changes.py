@@ -978,6 +978,7 @@ class CiChangesTest(unittest.TestCase):
             "release-linux-node-clients",
             "deployment",
             "reference-host-smoke",
+            "chart-cluster",
             "ci-binaries",
             "ci-result",
         }
@@ -1067,6 +1068,7 @@ class CiChangesTest(unittest.TestCase):
                 "release-linux-node-clients",
                 "deployment",
                 "reference-host-smoke",
+                "chart-cluster",
                 "ci-binaries",
             ),
         }
@@ -1118,10 +1120,10 @@ class CiChangesTest(unittest.TestCase):
         self.assertEqual(
             final_needs,
             previous_final_needs.difference({"rust-result"}).union(
-                rust_needs, {"typescript-live", "reference-host-smoke"}
+                rust_needs, {"typescript-live", "reference-host-smoke", "chart-cluster"}
             ),
         )
-        self.assertEqual(52, len(final_needs))
+        self.assertEqual(53, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -1491,6 +1493,7 @@ class CiChangesTest(unittest.TestCase):
             "adapter-openbao": "adapter_openbao",
             "deployment": "deployment",
             "reference-host-smoke": "reference_host_smoke",
+            "chart-cluster": "chart_cluster",
         }
 
         def status(job: str, selected: str, result: str) -> int:
@@ -3796,6 +3799,7 @@ class CiChangesTest(unittest.TestCase):
         inputs = set(re.findall(r"readJson\('\.\./\.\./\.\./(products/[^']+)\b'\)", test))
         self.assertEqual(inputs, {
             "products/breg/generated/facility/generated/openapi.json",
+            "products/casework/generated/registry-casework.openapi.json",
             "products/documents/generated/registry-documents.openapi.json",
         })
         for path in sorted(inputs):
@@ -4338,13 +4342,19 @@ on:
             "crates/registry-casework/src/lib.rs",
             "crates/registry-breg/src/lib.rs",
             "products/platform/examples/service-previews/business-registration/dev.yaml",
+            "products/coordinator/examples/reviewed-notice/workflow.yaml",
+            "products/coordinator/examples/reviewed-notice-service/service.yaml",
+            "products/breg/acceptance/reviewed-evidence-journey/casework/casework.yaml",
+            "products/casework/contracts/source-pair-routes.json",
+            "crates/registry-coordinator/src/lib.rs",
+            "crates/registry-messaging/src/lib.rs",
         ):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
         self.assertFalse(classify(self.workspace, ("README.md",))["reference_host_smoke"])
         job = self.workflow_jobs["reference-host-smoke"]
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
-        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework"])
+        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework", "workflow", "source"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
@@ -4363,10 +4373,12 @@ on:
             "Pass the absolute directory containing the CI-profile or release-profile binaries",
             script,
         )
-        run = next(
-            step["run"] for step in job["steps"]
+        browser = next(
+            step for step in job["steps"]
             if step.get("name") == "Run the reference host and verify its browser receipt"
         )
+        self.assertEqual("matrix.profile == 'breg' || matrix.profile == 'casework'", browser["if"])
+        run = browser["run"]
         logical_lines = run.replace("\\\n", "").splitlines()
         commands = [words for line in logical_lines if (words := shlex.split(line, comments=True))]
         # Pin the sequence so an earlier successful exit cannot bypass either check.
@@ -4377,6 +4389,8 @@ on:
             [
                 "REFERENCE_YAML_MODULE=$client/node_modules/yaml/dist/index.js",
                 "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
+                "$recipe/tests/relays.test.mjs", "$recipe/tests/prepare-inputs.test.mjs",
+                "$recipe/tests/operator-steps.test.mjs",
             ],
             [
                 "REFERENCE_ESBUILD_PACKAGE=$client/node_modules/esbuild",
@@ -4389,6 +4403,82 @@ on:
                 "$RUNNER_TEMP/reference-host-receipt.json",
             ],
         ])
+        journey = next(
+            step for step in job["steps"]
+            if step.get("name") == "Run the reviewed-notice workflow journey"
+        )
+        self.assertEqual("matrix.profile == 'workflow'", journey["if"])
+        commands = [
+            words for line in journey["run"].replace("\\\n", "").splitlines()
+            if (words := shlex.split(line, comments=True))
+        ]
+        self.assertEqual(commands, [
+            ["set", "-euo", "pipefail"],
+            ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
+            ["yaml_module=$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"],
+            [
+                "REFERENCE_YAML_MODULE=$yaml_module", "node", "--test",
+                "$recipe/tests/reviewed-notice-inputs.test.mjs", "$recipe/tests/jwks-diff.test.mjs",
+            ],
+            [
+                "bash", "$recipe/tests/run-reviewed-notice.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",
+                "$RUNNER_TEMP/reference-host-receipt.json",
+            ],
+        ])
+        source = next(
+            step for step in job["steps"]
+            if step.get("name") == "Run the reviewed-source journey"
+        )
+        self.assertEqual("matrix.profile == 'source'", source["if"])
+        commands = [
+            words for line in source["run"].replace("\\\n", "").splitlines()
+            if (words := shlex.split(line, comments=True))
+        ]
+        self.assertEqual(commands, [
+            ["set", "-euo", "pipefail"],
+            ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
+            ["yaml_module=$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"],
+            [
+                "REFERENCE_YAML_MODULE=$yaml_module", "node", "--test",
+                "$recipe/tests/reviewed-source-inputs.test.mjs", "$recipe/tests/token-scan.test.mjs",
+                "$recipe/tests/source-pairs.test.mjs",
+            ],
+            [
+                "bash", "$recipe/tests/run-reviewed-source.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",
+                "$RUNNER_TEMP/reference-host-receipt.json",
+            ],
+        ])
+
+    def test_chart_changes_run_the_cluster_one_host(self) -> None:
+        for path in (
+            "deploy/helm/registry-stack/templates/session-deployment.yaml",
+            "deploy/helm/registry-stack/tests/cluster/run-one-host.sh",
+            "deploy/one_host_config.py",
+            "deploy/stack_operator.py",
+            "deploy/state_bundle.py",
+            "deploy/examples/business-registration/session.yaml",
+            "crates/registry-session/src/gateway.rs",
+            "crates/registry-breg/src/lib.rs",
+            "products/platform/examples/service-previews/business-registration/dev.yaml",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,))
+                self.assertTrue(outputs["chart_cluster"])
+                self.assertTrue(outputs["ci_binaries"])
+        self.assertFalse(classify(self.workspace, ("README.md",))["chart_cluster"])
+        job = self.workflow_jobs["chart-cluster"]
+        self.assertIn("needs.changes.outputs.chart_cluster", job["if"])
+        self.assertEqual(["changes", "ci-binaries"], job["needs"])
+        self.assertIn("chart-cluster", self.workflow_jobs["ci-result"]["needs"])
+        self.assertIn("chart_cluster", CI_BINARY_CONSUMERS)
+        for step in job["steps"]:
+            self.assertNotIn("cargo", step.get("run", ""))
+        run = next(
+            step["run"] for step in job["steps"]
+            if step.get("name") == "Serve the preview from the chart on a k3d cluster"
+        )
+        self.assertIn("deploy/helm/registry-stack/tests/cluster/run-one-host.sh", run)
+        self.assertIn('"$RUNNER_TEMP/ci-binaries"', run)
 
     def test_the_shared_preview_bundle_fixture_runs_the_export_pin(self) -> None:
         # registry-rstack-dev pins the digest of this fixture, which the

@@ -1,0 +1,109 @@
+{{- if and .Values.application.enabled .Values.application.serve }}
+{{- $breg := include "registry-stack.oneHostTarget" (dict "root" . "target" "breg" "owner" "application") | fromJson }}
+{{- /* The host binds its page and function listeners and reaches BReg on the
+Pod's loopback, as in the Compose reference host. The relay publishes the two
+listeners on Pod ports and carries the host's BReg calls to the BReg Service. */}}
+{{- $listeners := list
+  (include "registry-stack.envoyTcpListener" (dict "name" "pages" "address" "0.0.0.0" "port" 9200 "cluster" "pages") | fromYaml)
+  (include "registry-stack.envoyTcpListener" (dict "name" "functions" "address" "0.0.0.0" "port" 9300 "cluster" "functions") | fromYaml)
+  (include "registry-stack.envoyTcpListener" (dict "name" "registry" "address" "127.0.0.1" "port" 8100 "cluster" "registry") | fromYaml) }}
+{{- $clusters := list
+  (include "registry-stack.envoyCluster" (dict "name" "pages" "address" "127.0.0.1" "port" 8200) | fromYaml)
+  (include "registry-stack.envoyCluster" (dict "name" "functions" "address" "127.0.0.1" "port" 8300) | fromYaml)
+  (include "registry-stack.envoyCluster" (dict "name" "registry" "type" "STRICT_DNS" "address" $breg.host "port" (int $breg.port)) | fromYaml) }}
+{{- $relay := dict "static_resources" (dict "listeners" $listeners "clusters" $clusters) }}
+{{- $ids := .Values.application.securityContext }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "registry-stack.applicationName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: application
+  annotations:
+    registrystack.org/bundle-digest: {{ .Values.application.bundle.expectedDigest | quote }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "application") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "application") | nindent 8 }}
+      annotations:
+        registrystack.org/bundle-digest: {{ .Values.application.bundle.expectedDigest | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ $ids.runAsUser }}
+        runAsGroup: {{ $ids.runAsGroup }}
+        seccompProfile:
+          type: RuntimeDefault
+      {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: application
+          image: {{ include "registry-stack.image" .Values.application.image | quote }}
+          imagePullPolicy: {{ .Values.application.image.pullPolicy }}
+          env:
+            - name: BUSINESS_BUNDLE
+              value: {{ .Values.application.bundle.mountPath | quote }}
+            - name: BUSINESS_BUNDLE_SHA256
+              value: {{ .Values.application.bundle.expectedDigest | quote }}
+          # The page listener answers through the relay.
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 9200
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          securityContext:
+            {{- include "registry-stack.oneHostContainerSecurityContext" $ids | nindent 12 }}
+          resources:
+            {{- toYaml .Values.application.resources | nindent 12 }}
+          volumeMounts:
+            - name: bundle
+              mountPath: {{ .Values.application.bundle.mountPath }}
+              readOnly: true
+        - name: relay
+          image: {{ include "registry-stack.image" .Values.envoy.image | quote }}
+          imagePullPolicy: {{ .Values.envoy.image.pullPolicy }}
+          command: ["envoy", "--disable-hot-restart"]
+          args:
+            - --config-yaml
+            - {{ toJson $relay | quote }}
+          ports:
+            - name: pages
+              containerPort: 9200
+              protocol: TCP
+            - name: functions
+              containerPort: 9300
+              protocol: TCP
+          securityContext:
+            {{- include "registry-stack.oneHostContainerSecurityContext" $ids | nindent 12 }}
+          resources:
+            {{- toYaml .Values.application.relay.resources | nindent 12 }}
+      volumes:
+        - name: bundle
+          persistentVolumeClaim:
+            claimName: {{ .Values.application.bundle.existingClaim }}
+            readOnly: true
+      {{- with .Values.application.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.application.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.application.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

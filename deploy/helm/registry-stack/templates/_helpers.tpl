@@ -30,12 +30,133 @@
 {{- printf "%s-casework-%s" (include "registry-stack.fullname" .) .Values.casework.operation.name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
+{{- define "registry-stack.coordinatorName" -}}
+{{- printf "%s-coordinator" (include "registry-stack.fullname" . | trunc 51 | trimSuffix "-") }}
+{{- end }}
+
+{{- define "registry-stack.coordinatorOperationName" -}}
+{{- printf "%s-coordinator-%s" (include "registry-stack.fullname" .) .Values.coordinator.operation.name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "registry-stack.messagingName" -}}
+{{- printf "%s-messaging" (include "registry-stack.fullname" . | trunc 53 | trimSuffix "-") }}
+{{- end }}
+
+{{- define "registry-stack.messagingOperationName" -}}
+{{- printf "%s-messaging-%s" (include "registry-stack.fullname" .) .Values.messaging.operation.name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
 {{- define "registry-stack.evidenceName" -}}
 {{- printf "%s-evidence" (include "registry-stack.fullname" . | trunc 54 | trimSuffix "-") }}
 {{- end }}
 
 {{- define "registry-stack.evidenceOperationName" -}}
 {{- printf "%s-evidence-%s" (include "registry-stack.fullname" .) .Values.evidence.operation.name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "registry-stack.sessionName" -}}
+{{- printf "%s-session" (include "registry-stack.fullname" . | trunc 55 | trimSuffix "-") }}
+{{- end }}
+
+{{- define "registry-stack.applicationName" -}}
+{{- printf "%s-application" (include "registry-stack.fullname" . | trunc 51 | trimSuffix "-") }}
+{{- end }}
+
+{{/*
+A served chart component a one-host relay forwards to, as a dict with the
+Service host, the Pod target port and the component label. Fails visibly when
+the component is not served in this release.
+*/}}
+{{- define "registry-stack.oneHostTarget" -}}
+{{- $root := .root -}}
+{{- $suffix := printf ".%s.svc.cluster.local" $root.Release.Namespace -}}
+{{- if eq .target "breg" -}}
+{{- if not (and $root.Values.breg.enabled $root.Values.breg.serve) -}}
+{{- fail (printf "%s targets breg, which this release does not serve." .owner) -}}
+{{- end -}}
+{{- dict "host" (printf "%s%s" (include "registry-stack.bregName" $root) $suffix) "port" $root.Values.breg.service.port "podPort" 8080 "component" "breg" | toJson -}}
+{{- else if eq .target "casework" -}}
+{{- if not (and $root.Values.casework.enabled $root.Values.casework.serve) -}}
+{{- fail (printf "%s targets casework, which this release does not serve." .owner) -}}
+{{- end -}}
+{{- dict "host" (printf "%s%s" (include "registry-stack.caseworkName" $root) $suffix) "port" $root.Values.casework.service.port "podPort" 8100 "component" "casework" | toJson -}}
+{{- else if or (eq .target "pages") (eq .target "functions") -}}
+{{- if not (and $root.Values.application.enabled $root.Values.application.serve) -}}
+{{- fail (printf "%s targets %s, which needs the application host served in this release." .owner .target) -}}
+{{- end -}}
+{{- $port := ternary 9200 9300 (eq .target "pages") -}}
+{{- dict "host" (printf "%s%s" (include "registry-stack.applicationName" $root) $suffix) "port" $port "podPort" $port "component" "application" | toJson -}}
+{{- else -}}
+{{- fail (printf "%s names an unknown target %s." .owner .target) -}}
+{{- end -}}
+{{- end }}
+
+{{/* A static Envoy cluster to one address. */}}
+{{- define "registry-stack.envoyCluster" -}}
+name: {{ .name }}
+type: {{ .type | default "STATIC" }}
+connect_timeout: 2s
+load_assignment:
+  cluster_name: {{ .name }}
+  endpoints:
+    - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address: {address: {{ .address | quote }}, port_value: {{ .port }}}
+{{- end }}
+
+{{/* An Envoy listener that passes TCP to one cluster. */}}
+{{- define "registry-stack.envoyTcpListener" -}}
+name: {{ .name }}
+address:
+  socket_address: {address: {{ .address | quote }}, port_value: {{ .port }}}
+filter_chains:
+  - filters:
+      - name: envoy.filters.network.tcp_proxy
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
+          stat_prefix: {{ .name }}
+          cluster: {{ .cluster }}
+{{- end }}
+
+{{/* Only Session's health routes, for the kubelet. Every other path is 404. */}}
+{{- define "registry-stack.sessionHealthListener" -}}
+name: health
+address:
+  socket_address: {address: "0.0.0.0", port_value: 8081}
+filter_chains:
+  - filters:
+      - name: envoy.filters.network.http_connection_manager
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+          stat_prefix: health
+          route_config:
+            name: health
+            virtual_hosts:
+              - name: health
+                domains: ["*"]
+                routes:
+                  - match: {path: /readyz}
+                    route: {cluster: session_check}
+                  - match: {path: /healthz}
+                    route: {cluster: session_check}
+                  - match: {prefix: /}
+                    direct_response: {status: 404}
+          http_filters:
+            - name: envoy.filters.http.router
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+{{- end }}
+
+{{- define "registry-stack.oneHostContainerSecurityContext" -}}
+allowPrivilegeEscalation: false
+capabilities:
+  drop:
+    - ALL
+readOnlyRootFilesystem: true
+runAsNonRoot: true
+runAsUser: {{ .runAsUser }}
+runAsGroup: {{ .runAsGroup }}
 {{- end }}
 
 {{- define "registry-stack.labels" -}}

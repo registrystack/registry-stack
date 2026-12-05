@@ -156,6 +156,15 @@ pub struct RuntimeConfig {
     /// public listener's `tlsTermination` and `networkExposure` and must
     /// differ from `listener.bind`.
     pub check_listener: ListenerBind,
+    /// The address the gateway sends the source-pair calls of a Casework
+    /// module to. Required when a module has `sourcePair`, refused otherwise.
+    /// It follows `checkListener`'s rules and differs from both listeners.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
+    )]
+    pub sender_listener: Option<ListenerBind>,
     /// The browser-facing origin of the gateway, such as
     /// `https://app.example`: an https URL with no path, query, or fragment;
     /// plain http is accepted only on a loopback host under
@@ -344,6 +353,14 @@ pub struct ModuleConfig {
         schemars(with = "UpstreamConfig", skip_serializing_if = "Option::is_none")
     )]
     pub upstream: Option<UpstreamConfig>,
+    /// On a Casework module: the service sends the calls that need a source
+    /// credential to Casework itself, with the source pair this block fixes.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "SourcePairConfig", skip_serializing_if = "Option::is_none")
+    )]
+    pub source_pair: Option<SourcePairConfig>,
 }
 
 impl Identified for ModuleConfig {
@@ -359,6 +376,13 @@ impl ModuleConfig {
         self.sign_ins
             .as_ref()
             .is_none_or(|kinds| kinds.iter().any(|allowed| allowed.as_str() == kind))
+    }
+
+    /// The audiences a kind admitted to the module needs: the module's own,
+    /// then the source audience of its `sourcePair`.
+    pub fn audiences(&self) -> impl Iterator<Item = &ModuleAudience> {
+        std::iter::once(&self.audience)
+            .chain(self.source_pair.as_ref().map(|pair| &pair.source_audience))
     }
 }
 
@@ -425,6 +449,14 @@ pub struct GatewayServiceConfig {
     pub public_port: BoundedU32<1, 65535>,
     /// The port of the service's check listener.
     pub check_port: BoundedU32<1, 65535>,
+    /// The port of the service's sender listener. Required when a module has
+    /// `sourcePair`, refused otherwise.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
+    )]
+    pub sender_port: Option<BoundedU32<1, 65535>>,
 }
 
 /// Where the gateway forwards the calls of one module or page route.
@@ -896,6 +928,11 @@ checked_text!(
     )
 );
 
+mod source_pair;
+#[cfg(test)]
+pub(crate) use source_pair::tests as source_pair_tests;
+pub use source_pair::{PeerTransport, SourcePairConfig, SourceProfile};
+
 fn name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':')
 }
@@ -1075,10 +1112,7 @@ impl RuntimeConfig {
     /// person audience. `None` only for a document the loader refuses.
     #[must_use]
     pub fn module_audience<'a>(&'a self, module: &'a ModuleConfig) -> Option<&'a str> {
-        match &module.audience {
-            ModuleAudience::Person => self.person_audience.as_ref().map(ResourceUri::as_str),
-            ModuleAudience::Resource(resource) => Some(resource.as_str()),
-        }
+        self.audience_of(&module.audience)
     }
 
     pub(crate) fn check_timeout(&self) -> Duration {
@@ -1091,9 +1125,10 @@ impl RuntimeConfig {
         )
     }
 
-    /// The distinct audiences of the modules `kind` may call, the person
-    /// audience first when any of them uses it, then the others in module
-    /// order.
+    /// The distinct audiences of the modules `kind` may call, with the source
+    /// audience of a module's `sourcePair` right after the module's own: the
+    /// person audience first when any of them uses it, then the others in
+    /// module order.
     #[must_use]
     pub fn audience_set(&self, kind: &str) -> Vec<&str> {
         if self.sign_in(kind).is_none() {
@@ -1105,14 +1140,18 @@ impl RuntimeConfig {
             .filter(|module| module.admits(kind))
             .collect();
         let mut audiences = Vec::new();
-        if reached
-            .iter()
-            .any(|module| module.audience == ModuleAudience::Person)
-        {
+        if reached.iter().any(|module| {
+            module
+                .audiences()
+                .any(|audience| *audience == ModuleAudience::Person)
+        }) {
             audiences.extend(self.person_audience.as_ref().map(ResourceUri::as_str));
         }
         for module in reached {
-            if let Some(audience) = self.module_audience(module) {
+            for audience in module
+                .audiences()
+                .filter_map(|audience| self.audience_of(audience))
+            {
                 if !audiences.contains(&audience) {
                     audiences.push(audience);
                 }
@@ -1272,9 +1311,15 @@ pub(crate) fn read_runtime_file(
 fn deferred_audience_inputs(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> bool {
     defers("/personAudience")
         || (0..config.modules.len()).any(|index| {
-            ["id", "audience", "signIns", "product"]
-                .iter()
-                .any(|member| defers(&format!("/modules/{index}/{member}")))
+            [
+                "id",
+                "audience",
+                "signIns",
+                "product",
+                "sourcePair/sourceAudience",
+            ]
+            .iter()
+            .any(|member| defers(&format!("/modules/{index}/{member}")))
         })
         || config.sign_ins.iter().any(|sign_in| {
             defers(&format!(
@@ -1351,8 +1396,9 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
             }
         }
     }
-    route_findings(config, &mut findings);
+    route_findings(config, defers, &mut findings);
     module_findings(config, defers, &mut findings);
+    source_pair::source_pair_findings(config, defers, &mut findings);
     kind_findings(config, &mut findings);
     let check_timeout = config
         .gateway
@@ -1579,7 +1625,11 @@ pub(crate) fn clean_prefix(prefix: &str) -> bool {
 /// Prefix rules for modules and pages: clean, outside the service's own
 /// routes, and not shared. A module that takes the person audience needs
 /// one declared.
-fn route_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
+fn route_findings(
+    config: &RuntimeConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
     let prefixes = config
         .modules
         .iter()
@@ -1623,7 +1673,7 @@ fn route_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
         }
         seen.push(bare);
     }
-    rewrite_findings(config, findings);
+    rewrite_findings(config, defers, findings);
     for (index, module) in config.modules.iter().enumerate() {
         if module.audience == ModuleAudience::Person && config.person_audience.is_none() {
             findings.push(Finding::new(
@@ -1723,7 +1773,11 @@ fn module_findings(
 /// swaps one for the other, so `/a/b` with `/v1/` turns `/a/b/x` into
 /// `/v1//x`, and `/a/b/` with `/v1` turns it into `/v1x`. A rewrite of `/`
 /// therefore needs a prefix that ends with `/`.
-fn rewrite_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
+fn rewrite_findings(
+    config: &RuntimeConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
     let routes = config
         .modules
         .iter()
@@ -1749,6 +1803,12 @@ fn rewrite_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
         else {
             continue;
         };
+        // A value still to come from the environment is compared once it does.
+        if defers(&format!("{pointer}/prefix"))
+            || defers(&format!("{pointer}/upstream/prefixRewrite"))
+        {
+            continue;
+        }
         if prefix.ends_with('/') != rewrite.as_str().ends_with('/') {
             findings.push(Finding::new(
                 "platform.session-runtime.prefix-rewrite-slash-mismatch",
@@ -1937,6 +1997,7 @@ fn stand_in_for(pointer: &str) -> &'static str {
     match pointer {
         "/listener/bind" => "127.0.0.1:8080",
         "/checkListener" => "127.0.0.1:8081",
+        "/senderListener" => "127.0.0.1:8082",
         TLS_TERMINATION_POINTER => "operator-controlled-upstream",
         "/listener/networkExposure" => "private-address",
         "/publicOrigin" => "https://deferred.invalid",
@@ -1947,8 +2008,22 @@ fn stand_in_for(pointer: &str) -> &'static str {
             "https://deferred.invalid"
         }
         other if other.starts_with("/modules/") && other.ends_with("/audience") => "person",
+        other
+            if other.starts_with("/modules/") && other.ends_with("/sourcePair/sourceAudience") =>
+        {
+            "urn:deferred"
+        }
+        other if other.starts_with("/modules/") && other.ends_with("/sourcePair/peer") => {
+            "https://deferred.invalid/"
+        }
         other if other.starts_with("/modules/") && other.ends_with("/product") => "breg",
         other if other.starts_with("/modules/") && other.ends_with("/prefix") => "/deferred/",
+        other
+            if (other.starts_with("/modules/") || other.starts_with("/pages/"))
+                && other.ends_with("/upstream/prefixRewrite") =>
+        {
+            "/"
+        }
         other if other.starts_with("/pages/") && other.ends_with("/prefix") => "/deferred/",
         _ => registry_platform_config::DEFAULT_STAND_IN,
     }
@@ -2064,7 +2139,7 @@ pub(crate) mod tests {
         posture: Posture::Production,
         source: PostureSource::Default,
     };
-    const TEST_DEVELOPMENT: DeclaredPosture = DeclaredPosture {
+    pub(crate) const TEST_DEVELOPMENT: DeclaredPosture = DeclaredPosture {
         posture: Posture::Development,
         source: PostureSource::Flag,
     };
@@ -2293,7 +2368,7 @@ audit:
 
     /// The codes and paths of every finding other than the declaration of
     /// development loopback, in report order.
-    fn findings_of(text: &str) -> Vec<(String, String)> {
+    pub(crate) fn findings_of(text: &str) -> Vec<(String, String)> {
         let (_directory, path) = written(text);
         check_runtime(&path, true, TEST_DEVELOPMENT)
             .diagnostics
@@ -2303,7 +2378,7 @@ audit:
             .collect()
     }
 
-    fn refused(text: &str, code: &str, path: &str) {
+    pub(crate) fn refused(text: &str, code: &str, path: &str) {
         let found = findings_of(text);
         assert_eq!(
             found,
@@ -2312,7 +2387,7 @@ audit:
         );
     }
 
-    fn found(text: &str, code: &str, path: &str) {
+    pub(crate) fn found(text: &str, code: &str, path: &str) {
         let found = findings_of(text);
         assert!(
             found.contains(&(code.to_owned(), path.to_owned())),
@@ -2320,7 +2395,7 @@ audit:
         );
     }
 
-    fn code(name: &str) -> String {
+    pub(crate) fn code(name: &str) -> String {
         format!("platform.session-runtime.{name}")
     }
 
@@ -2514,6 +2589,20 @@ audit:
                 ),
             ]
         );
+    }
+
+    /// A source audience still to come from the environment loads offline
+    /// and is checked once it resolves.
+    #[test]
+    fn a_deferred_source_audience_skips_its_value_checks() {
+        let text = crate::config::source_pair_tests::paired().replace(
+            "      sourceAudience: person\n",
+            "      sourceAudience: ${SESSION_TEST_UNSET_SOURCE_AUDIENCE}\n",
+        );
+        assert_ne!(text, crate::config::source_pair_tests::paired());
+        let (_directory, path) = written(&text);
+        let check = check_runtime(&path, false, TEST_PRODUCTION);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
     }
 
     #[test]

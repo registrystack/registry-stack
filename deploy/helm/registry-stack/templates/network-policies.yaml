@@ -14,11 +14,33 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  {{- if .Values.breg.networkPolicy.ingress }}
+  {{- /* The one-host Session gateway and application host reach BReg through their relays. */}}
+  {{- $oneHost := list }}
+  {{- if and .Values.session.enabled .Values.session.serve }}
+  {{- range .Values.session.upstreams }}
+  {{- if eq .target "breg" }}
+  {{- $oneHost = append $oneHost "session" }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- if and .Values.application.enabled .Values.application.serve }}
+  {{- $oneHost = append $oneHost "application" }}
+  {{- end }}
+  {{- /* Coordinator reads and writes through BReg's API. */}}
+  {{- if and .Values.coordinator.enabled .Values.coordinator.serve }}
+  {{- $oneHost = append $oneHost "coordinator" }}
+  {{- end }}
+  {{- $oneHost = uniq $oneHost }}
+  {{- if or .Values.breg.networkPolicy.ingress $oneHost }}
   ingress:
     - from:
       {{- range .Values.breg.networkPolicy.ingress }}
         - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- range $oneHost }}
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" $.Chart "Release" $.Release "Values" $.Values "component" .) | nindent 14 }}
       {{- end }}
       ports:
         - protocol: TCP
@@ -120,11 +142,30 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  {{- if .Values.casework.networkPolicy.ingress }}
+  {{- $sessionReaches := false }}
+  {{- if and .Values.session.enabled .Values.session.serve }}
+  {{- range .Values.session.upstreams }}
+  {{- if eq .target "casework" }}
+  {{- $sessionReaches = true }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- $coordinator := and .Values.coordinator.enabled .Values.coordinator.serve }}
+  {{- if or .Values.casework.networkPolicy.ingress $sessionReaches $coordinator }}
   ingress:
     - from:
       {{- range .Values.casework.networkPolicy.ingress }}
         - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- if $sessionReaches }}
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "session") | nindent 14 }}
+      {{- end }}
+      {{- if $coordinator }}
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "coordinator") | nindent 14 }}
       {{- end }}
       ports:
         - protocol: TCP
@@ -132,7 +173,7 @@ spec:
   {{- else }}
   ingress: []
   {{- end }}
-  {{- if or .Values.casework.networkPolicy.dns.enabled .Values.casework.networkPolicy.dependencyEgress .Values.casework.networkPolicy.bregContextEgress }}
+  {{- if or .Values.casework.networkPolicy.dns.enabled .Values.casework.networkPolicy.dependencyEgress .Values.casework.networkPolicy.bregContextEgress $coordinator }}
   egress:
     {{- if .Values.casework.networkPolicy.dns.enabled }}
     - to:
@@ -147,6 +188,148 @@ spec:
           port: 53
     {{- end }}
     {{- range concat .Values.casework.networkPolicy.dependencyEgress .Values.casework.networkPolicy.bregContextEgress }}
+    - to:
+        - {{- toYaml .to | nindent 10 }}
+      ports:
+        {{- toYaml .ports | nindent 8 }}
+    {{- end }}
+    {{- if $coordinator }}
+    # Casework's review-completion hook wakes Coordinator.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "coordinator") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8108
+    {{- end }}
+  {{- else }}
+  egress: []
+  {{- end }}
+---
+{{- end }}
+{{- if and .Values.coordinator.enabled .Values.coordinator.serve .Values.coordinator.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "registry-stack.coordinatorName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: coordinator
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "coordinator") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- $casework := and .Values.casework.enabled .Values.casework.serve }}
+  {{- if or .Values.coordinator.networkPolicy.ingress $casework }}
+  ingress:
+    - from:
+      {{- range .Values.coordinator.networkPolicy.ingress }}
+        - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- if $casework }}
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "casework") | nindent 14 }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: 8108
+  {{- else }}
+  ingress: []
+  {{- end }}
+  {{- /* Coordinator calls each served product it may connect to at its Pod port. */}}
+  {{- $products := list }}
+  {{- if and .Values.breg.enabled .Values.breg.serve }}{{ $products = append $products (list "breg" 8080) }}{{ end }}
+  {{- if $casework }}{{ $products = append $products (list "casework" 8100) }}{{ end }}
+  {{- if and .Values.messaging.enabled .Values.messaging.serve }}{{ $products = append $products (list "messaging" 8107) }}{{ end }}
+  {{- if or .Values.coordinator.networkPolicy.dns.enabled .Values.coordinator.networkPolicy.dependencyEgress $products }}
+  egress:
+    {{- if .Values.coordinator.networkPolicy.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.coordinator.networkPolicy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.coordinator.networkPolicy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- range $products }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" $.Chart "Release" $.Release "Values" $.Values "component" (index . 0)) | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ index . 1 }}
+    {{- end }}
+    {{- range .Values.coordinator.networkPolicy.dependencyEgress }}
+    - to:
+        - {{- toYaml .to | nindent 10 }}
+      ports:
+        {{- toYaml .ports | nindent 8 }}
+    {{- end }}
+  {{- else }}
+  egress: []
+  {{- end }}
+---
+{{- end }}
+{{- if and .Values.messaging.enabled .Values.messaging.serve .Values.messaging.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "registry-stack.messagingName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: messaging
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "messaging") | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  {{- $coordinator := and .Values.coordinator.enabled .Values.coordinator.serve }}
+  {{- if or .Values.messaging.networkPolicy.ingress $coordinator }}
+  ingress:
+    - from:
+      {{- range .Values.messaging.networkPolicy.ingress }}
+        - {{- toYaml . | nindent 10 }}
+      {{- end }}
+      {{- if $coordinator }}
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "coordinator") | nindent 14 }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: 8107
+  {{- else }}
+  ingress: []
+  {{- end }}
+  {{- if or .Values.messaging.networkPolicy.dns.enabled .Values.messaging.networkPolicy.dependencyEgress }}
+  egress:
+    {{- if .Values.messaging.networkPolicy.dns.enabled }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml .Values.messaging.networkPolicy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml .Values.messaging.networkPolicy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- range .Values.messaging.networkPolicy.dependencyEgress }}
     - to:
         - {{- toYaml .to | nindent 10 }}
       ports:

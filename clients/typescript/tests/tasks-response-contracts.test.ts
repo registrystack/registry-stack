@@ -16,6 +16,7 @@ const readJson = (relativePath: string): unknown =>
   JSON.parse(readFileSync(new URL(relativePath, import.meta.url), 'utf8'))
 const breg = readJson('../../../products/breg/generated/facility/generated/openapi.json') as OpenApi
 const documents = readJson('../../../products/documents/generated/registry-documents.openapi.json') as OpenApi
+const casework = readJson('../../../products/casework/generated/registry-casework.openapi.json') as OpenApi
 
 function responseValidator(api: OpenApi, path: string, method = 'get', status = '200') {
   // OpenAPI carries its local references in components and may annotate schemas with x- fields.
@@ -57,11 +58,29 @@ const documentResponses: Record<string, ReturnType<typeof responseValidator>> = 
   'document-reservation.json': responseValidator(documents, '/v1/documents', 'post', '201'),
   'document-grant.json': responseValidator(documents, '/v1/documents/{documentId}/grants', 'post', '201'),
 }
+const task = responseValidator(casework, '/v1/review-tasks/{taskId}')
+const taskPage = responseValidator(casework, '/v1/review-tasks')
+// Each Casework fixture is checked against every route whose answer the helper tests serve from it.
+const caseworkResponses: Record<string, ReturnType<typeof responseValidator>[]> = {
+  'casework-task-open.json': [task, responseValidator(casework, '/v1/review-tasks/next'),
+    responseValidator(casework, '/v1/review-tasks/{taskId}/release', 'post')],
+  'casework-task-held.json': [task,
+    ...['claim', 'delegate', 'assign'].map(command => responseValidator(casework, `/v1/review-tasks/{taskId}/${command}`, 'post'))],
+  'casework-task-decided.json': [task],
+  'casework-task-page.json': [taskPage, responseValidator(casework, '/v1/review-tasks/holdings')],
+  'casework-supervision-page.json': [responseValidator(casework, '/v1/review-tasks/supervision')],
+  'casework-own-decisions.json': [responseValidator(casework, '/v1/review-tasks/own-decisions')],
+  'casework-draft.json': [responseValidator(casework, '/v1/review-tasks/{taskId}/draft'),
+    responseValidator(casework, '/v1/review-tasks/{taskId}/draft', 'put')],
+  'casework-asked.json': [responseValidator(casework, '/v1/review-tasks/{taskId}/asks', 'post')],
+  'casework-context.json': [responseValidator(casework, '/v1/review-tasks/{taskId}/context')],
+}
 
 for (const name of readdirSync(new URL('./fixtures/tasks/', import.meta.url)).filter(name => name.endsWith('.json')).sort()) {
   test(`task response fixture ${name} matches its generated OpenAPI schema`, () => {
     const validators = name.startsWith('proposal-list') ? [proposalPage] :
-      name.startsWith('proposal-') ? [proposal, ...(proposalCommands[name] ?? [])] : [documentResponses[name]]
+      name.startsWith('proposal-') ? [proposal, ...(proposalCommands[name] ?? [])] :
+      name.startsWith('casework-') ? caseworkResponses[name] ?? [undefined] : [documentResponses[name]]
     const fixture = readJson(`./fixtures/tasks/${name}`)
     for (const validate of validators) {
       assert.ok(validate, `missing response schema for ${name}`)

@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,11 @@ OVERLAY = ROOT / "release/scripts/candidate-host.compose.yaml"
 DRIVER = ROOT / "release/scripts/candidate-host-smoke.sh"
 RUNNER = RECIPE / "tests/run-reference.sh"
 CASEWORK_OVERLAY = ROOT / "release/scripts/candidate-host-casework.compose.yaml"
+WORKFLOW_OVERLAY = ROOT / "release/scripts/candidate-host-workflow.compose.yaml"
+WORKFLOW_RUNNER = RECIPE / "tests/run-reviewed-notice.sh"
+WORKFLOW_IMAGES = ("breg", "registry-session", "casework", "coordinator", "messaging")
+SOURCE_RUNNER = RECIPE / "tests/run-reviewed-source.sh"
+SOURCE_IMAGES = ("breg", "registry-session", "casework")
 DIGEST = "sha256:" + "1" * 64
 
 
@@ -87,6 +93,87 @@ class CandidateHostSmokeTest(TestCase):
                 inputs.host_inputs({**manifest, "images": [
                     image for image in manifest["images"] if image["name"] != missing
                 ]}, "coordinator")
+
+    def test_workflow_profile_stages_every_product_and_no_browser_client(self):
+        manifest = {
+            "release": {"version": "0.52.0"},
+            "images": [
+                {"name": name, "digest": DIGEST, "candidate_ref": candidate_ref(name)}
+                for name in WORKFLOW_IMAGES
+            ],
+        }
+        paths, refs = inputs.host_inputs(manifest, "workflow")
+        self.assertEqual(refs, {name: candidate_ref(name) for name in WORKFLOW_IMAGES})
+        self.assertEqual(paths, {
+            name: f"{name}-v0.52.0-linux-amd64"
+            for name in ("rstack", "breg", "bregctl", "registry-session", "casework", "caseworkctl",
+                         "coordinator", "coordinatorctl", "messaging", "messagingctl")
+        })
+        for path in ("products/coordinator/examples/reviewed-notice",
+                     "products/coordinator/examples/reviewed-notice-service",
+                     "release/scripts/candidate-host-workflow.compose.yaml"):
+            self.assertIn(path, inputs.SOURCE_PATHS)
+        for missing in ("coordinator", "messaging"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(inputs.CandidateError, missing):
+                inputs.host_inputs({**manifest, "images": [
+                    image for image in manifest["images"] if image["name"] != missing
+                ]}, "workflow")
+
+    def test_source_profile_stages_breg_casework_and_session_and_no_browser_client(self):
+        manifest = {
+            "release": {"version": "0.52.0"},
+            "images": [
+                {"name": name, "digest": DIGEST, "candidate_ref": candidate_ref(name)}
+                for name in SOURCE_IMAGES
+            ],
+        }
+        paths, refs = inputs.host_inputs(manifest, "source")
+        self.assertEqual(refs, {name: candidate_ref(name) for name in SOURCE_IMAGES})
+        self.assertEqual(paths, {
+            name: f"{name}-v0.52.0-linux-amd64"
+            for name in ("rstack", "breg", "bregctl", "registry-session", "casework", "caseworkctl")
+        })
+        self.assertIn("products/breg/acceptance/reviewed-evidence-journey", inputs.SOURCE_PATHS)
+        with self.assertRaisesRegex(inputs.CandidateError, "casework"):
+            inputs.host_inputs({**manifest, "images": [
+                image for image in manifest["images"] if image["name"] != "casework"
+            ]}, "source")
+
+    def test_staged_source_holds_every_repository_file_the_host_journeys_read(self):
+        # The candidate stages only SOURCE_PATHS, so a runner, journey or
+        # helper in the recipe that reads a repository file outside the recipe
+        # would fail there and not in CI's full checkout. The scan reads the
+        # recipe's executable sources (unit tests run from the full checkout)
+        # and expands "dir/"{a,b} into each named file.
+        reference = re.compile(
+            r'(?<![A-Za-z0-9_.-])((?:products|release|clients|crates|docs|tools)/[A-Za-z0-9_./-]*[A-Za-z0-9_-])'
+            r'(/"?\{([A-Za-z0-9_.,-]+)\})?'
+        )
+        found = set()
+        for path in RECIPE.rglob("*"):
+            if (not path.is_file() or path.suffix not in (".sh", ".mjs")
+                    or path.name.endswith(".test.mjs") or "node_modules" in path.parts):
+                continue
+            for match in reference.finditer(path.read_text()):
+                if match.group(3):
+                    found.update(f"{match.group(1)}/{name}" for name in match.group(3).split(","))
+                elif (ROOT / match.group(1)).exists():
+                    found.add(match.group(1))
+        for path in ("products/casework/contracts/source-pair-routes.json",
+                     "products/breg/acceptance/reviewed-evidence-journey",
+                     "clients/typescript/package-lock.json"):
+            self.assertIn(path, found)
+
+        def staged(path):
+            return any(path == root or path.startswith(root + "/") for root in inputs.SOURCE_PATHS)
+
+        for path in sorted(found):
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).exists())
+                # A directory the runners read only named files from, such as
+                # the TypeScript client's package files, is staged in part.
+                self.assertTrue(staged(path) or (ROOT / path).is_dir() and any(
+                    root.startswith(path + "/") for root in inputs.SOURCE_PATHS))
 
     def test_image_selection_refuses_mutable_public_or_placeholder_refs(self):
         for name in ("breg", "registry-session", "casework", "coordinator"):
@@ -432,6 +519,63 @@ class CandidateHostSmokeTest(TestCase):
                                                  [(f"{work}/session.yaml", True)])
                             self.assertEqual(services["casework-seed"]["profiles"], ["setup"])
 
+    @skipUnless(shutil.which("docker"), "Compose v2 is required")
+    def test_workflow_model_serves_every_product_from_its_candidate_image(self):
+        with tempfile.TemporaryDirectory() as work:
+            files = (RECIPE / "compose.yaml", OVERLAY, RECIPE / "casework/compose.yaml", CASEWORK_OVERLAY,
+                     RECIPE / "reviewed-notice/compose.yaml", WORKFLOW_OVERLAY)
+            result = subprocess.run(
+                ["docker", "compose", "--env-file", "/dev/null", "--profile", "setup",
+                 *[item for path in files for item in ("--file", str(path))], "config", "--format", "json"],
+                check=True, capture_output=True, text=True,
+                env={
+                    **os.environ,
+                    "REFERENCE_CONFIG": work, "REFERENCE_ARTIFACTS": work, "REFERENCE_SESSION_DIGEST": DIGEST,
+                    "REFERENCE_HOST": "/nonexistent/unused", "REFERENCE_HOST_CLIENT": "/nonexistent/unused",
+                    "BUSINESS_BUNDLE": "/nonexistent/unused", "BUSINESS_BUNDLE_SHA256": "unused",
+                    "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
+                    "CANDIDATE_SESSION_IMAGE": candidate_ref("registry-session"),
+                    "CANDIDATE_CASEWORK_IMAGE": candidate_ref("casework"),
+                    "CANDIDATE_COORDINATOR_IMAGE": candidate_ref("coordinator"),
+                    "CANDIDATE_MESSAGING_IMAGE": candidate_ref("messaging"),
+                    "CANDIDATE_BREG_ADMIN_DIR": f"{work}/breg/admin",
+                },
+            )
+            services = json.loads(result.stdout)["services"]
+            self.assertNotIn("application", services)
+            for name, service in services.items():
+                self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$", name)
+                self.assertNotIn("build", service, name)
+            self.assertEqual([name for name, service in services.items() if service.get("ports")], ["edge"])
+            for product, tool in (("coordinator", "coordinatorctl"), ("messaging", "messagingctl")):
+                for name, binary, area in ((product, product, "runtime"), (f"{product}-admin", tool, "admin")):
+                    service = services[name]
+                    self.assertEqual(service["image"], candidate_ref(product), name)
+                    self.assertEqual(service["entrypoint"], [f"/usr/local/bin/{binary}"], name)
+                    self.assertTrue(all("/opt/native" not in v["target"] for v in service["volumes"]), name)
+                    mounts = [v for v in service["volumes"] if v["target"] == f"/run/{product}"]
+                    self.assertEqual([(v["source"], v["read_only"]) for v in mounts],
+                                     [(f"{work}/{product}/{area}", True)], name)
+
+    def test_driver_routes_the_workflow_profile_to_its_own_runner(self):
+        driver = DRIVER.read_text()
+        self.assertIn("tests/run-reviewed-notice.sh\" --candidate \"$@\"", driver)
+        self.assertIn(".profile", driver)
+        runner = WORKFLOW_RUNNER.read_text()
+        self.assertIn('[[ "$(jq -er .profile "$binding")" == workflow ]]', runner)
+        self.assertIn('CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/rehearsal"', runner)
+        self.assertIn('run+=(--pull never)', runner)
+        self.assertIn("image_id \"$name\" \"$ref\"", runner)
+
+    def test_driver_routes_the_source_profile_to_its_own_runner(self):
+        driver = DRIVER.read_text()
+        self.assertIn("tests/run-reviewed-source.sh\" --candidate \"$@\"", driver)
+        runner = SOURCE_RUNNER.read_text()
+        self.assertIn('[[ "$(jq -er .profile "$binding")" == source ]]', runner)
+        self.assertIn('CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/rehearsal"', runner)
+        self.assertIn('run+=(--pull never)', runner)
+        self.assertIn("image_id \"$name\" \"$ref\"", runner)
+
     def test_driver_selects_rehearsal_mount_without_cli_override(self):
         driver = RUNNER.read_text()
         self.assertIn('export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"', driver)
@@ -521,9 +665,9 @@ class CandidateHostSmokeTest(TestCase):
         script = step["run"]
         selection = script[script.index("reference_host_profiles="):script.index('if [[ ! "${REQUEST_RELEASE_ID}"')]
         for opt_in, unit, images, expected in (
-            ("null", "stack", "breg registry-session coordinator", ["breg", "casework"]),
-            ("false", "stack", "breg registry-session coordinator", ["breg", "casework"]),
-            ("true", "stack", "breg registry-session coordinator", ["breg", "casework", "coordinator"]),
+            ("null", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow", "source"]),
+            ("false", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow", "source"]),
+            ("true", "stack", "breg registry-session coordinator", ["breg", "casework", "workflow", "source", "coordinator"]),
             ("true", "stack", "breg registry-session coordinator-other", None),
             ("true", "stack", "breg coordinator registry-session-other", None),
             ("true", "discovery", "breg registry-session coordinator", None),
