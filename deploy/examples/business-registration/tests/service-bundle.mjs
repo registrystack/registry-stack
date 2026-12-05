@@ -253,8 +253,8 @@ export async function stubBreg() {
 
 // Session's side of a page call, built from the client package's own stand-in for Session's
 // wire, preview/call-pass.mjs: the code rstack dev's run uses, so both sides of a parity test
-// speak one wire. For each call it mints a pass bound to the function, its declared products
-// and its deadline, and sets the platform headers as Session's check does, in place of any
+// speak one wire. For each call it mints a pass bound to the function, its declared products,
+// its declaration digest and its deadline, and sets the platform headers in place of any
 // the page sent. Its functions door admits a live pass only for the function's declared
 // products and forwards the call to BReg with the actor's own credential and BReg profile,
 // as rstack dev's gateway does, so BReg never sees the pass or anything the page sent.
@@ -305,7 +305,7 @@ export async function startSession({ manifest, breg, credential, person, passes 
     const timeout = timeoutFor(name)
     const pass = caller === pageCaller ? store.mint({
       owner, functionName: name, callId, products: manifest.functionProducts[name] ?? [],
-      deadline: performance.now() + timeout, forward,
+      declarationDigest: manifest.declarationDigest, deadline: performance.now() + timeout, forward,
     }) : null
     if (pass === undefined) throw new Error('The stand-in Session holds its limit of live passes.')
     const sent = new Headers(headers)

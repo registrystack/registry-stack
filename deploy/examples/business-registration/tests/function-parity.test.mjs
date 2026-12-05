@@ -73,6 +73,7 @@ before(async () => {
   // functions door share one set of live passes.
   const devBundle = join(scratch, 'development-bundle')
   await cp(bundle, devBundle, { recursive: true })
+  const devBundleDigest = await bundleDigest(devBundle)
   const preview = pathToFileURL(join(clientPackage, 'preview') + '/')
   const { functionHostAuthorizer, startFunctionHost } = await import(new URL('host.mjs', preview).href)
   const { previewPolicy, startPreviewGateway } = await import(new URL('gateway.mjs', preview).href)
@@ -85,7 +86,7 @@ before(async () => {
   const handlers = new Map()
   for (const { id: name, timeoutSeconds, bodyBytes } of manifest.functions) {
     const hostCall = Object.freeze({
-      productsUrl: devSession.productsUrl, secrets: Object.freeze({}), bundleDigest: '',
+      productsUrl: devSession.productsUrl, secrets: Object.freeze({}), bundleDigest: devBundleDigest,
       declarationDigest: manifest.declarationDigest, serviceId: manifest.serviceId,
       limits: Object.freeze({ timeoutSeconds, bodyBytes }),
       log: line => console.error(functionLogLine(line)), dev: Object.freeze({ showErrors: true }),
@@ -105,6 +106,7 @@ before(async () => {
     port: 0, productId: manifest.product.id, profile: manifest.product.profile, breg: breg.origin,
     authorization: async () => credential, application: development.origin, functionKey: hostKey,
     publicDirectory: join(devBundle, manifest.staticOutput), preview: manifest.preview,
+    declarationDigest: manifest.declarationDigest,
     passes, functionProducts: functionProducts(manifest), functionLimits, functionTimeouts: timeouts, person: signedIn,
   })
   assert.deepEqual(JSON.parse(await readFile(join(bundle, 'manifest.json'), 'utf8')).preview.coordinatorFunctions, ['digest-application'])
@@ -403,7 +405,7 @@ test('only the preview exposes the function failure detail and stack', { skip },
   const { callId, ...line } = JSON.parse(entry.arguments[0])
   assert.equal(logged.mock.calls.length, 1)
   assert.match(callId, callIdShape)
-  assert.deepEqual(line, { level: 'error', function: 'fail-always', message: 'The function failed: synthetic failure' })
+  assert.deepEqual(line, { level: 'error', function: 'fail-always', message: 'The function failed.' })
 })
 
 test('the reference host caps encoded bytes before decoding a function answer', { skip }, async () => {

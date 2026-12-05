@@ -100,11 +100,12 @@ test('a page call reaches BReg through the functions door with its pass, and a C
   const machine = await coordinator('list-records')
   assert.equal(machine.status, 500)
   const problem = await machine.json()
-  assert.deepEqual([problem.code, problem.detail], ['function.failed', 'The function failed.'])
+  assert.deepEqual([problem.code, problem.detail, problem.outcomeUnknown],
+    ['function.failed', 'The function failed.', false])
   assert.equal(breg.calls.length, before + 1)
   const lines = logged.mock.calls.map(call => JSON.parse(call.arguments[0]))
   assert.deepEqual(lines.filter(line => line.level === 'error').map(line => [line.function, line.message]), [
-    ['list-records', 'The function failed: A coordinator call has no person for asCaller to act as.'],
+    ['list-records', 'The function failed.'],
   ])
 })
 
@@ -134,7 +135,7 @@ test('a handler that answers past its deadline gets 504 function.timeout in abou
   const id = response.headers.get('registry-call-id')
   assert.match(id, callIdShape)
   const problem = await response.json()
-  assert.deepEqual([problem.code, problem.traceId, problem.outcomeUnknown], ['function.timeout', id, true])
+  assert.deepEqual([problem.code, problem.traceId, problem.outcomeUnknown], ['function.timeout', id, false])
   assert.ok(elapsed >= 950 && elapsed < 1_400, String(elapsed))
   assert.equal((await page('assess-permit')).status, 200)
   const lines = logged.mock.calls.map(call => JSON.parse(call.arguments[0]))
