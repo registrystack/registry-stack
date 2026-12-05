@@ -214,6 +214,25 @@ test('an error that escapes a function answers a generic 500 alike', { skip }, a
     Array(2).fill(['A preview function could not complete its request.']))
 })
 
+// The rstack dev gateway reads at most 4 MiB of a function's answer and answers 502 past it.
+const answerLimit = 4 * 1024 * 1024
+
+test('a page function answer past 4 MiB answers 502 alike', { skip }, async t => {
+  const logged = t.mock.method(console, 'error', () => {})
+  // A whole answer at the limit stays out of a failure message: its length stands in.
+  const sized = answer => ({ ...answer, body: answer.body.length > 1024 ? answer.body.length : answer.body })
+  for (const [size, status] of [[answerLimit, 200], [answerLimit + 1, 502]]) {
+    const body = json({ size })
+    const browser = await seen(gateway.origin + '/api/functions/sized-answer', { ...pageHeaders, origin: gateway.origin }, body)
+    const ref = await seen(reference.functionsOrigin + '/functions/sized-answer', { ...pageHeaders, authorization: person }, body)
+    assert.deepEqual(sized(ref), sized(browser), String(size))
+    assert.equal(ref.status, status, String(size))
+  }
+  // The rstack dev gateway logs its own line for the refused answer; the reference host
+  // reports the status in its outcome line instead.
+  assert.deepEqual(logged.mock.calls.map(call => call.arguments), [['The preview could not complete a request.']])
+})
+
 test('a bare ? is an empty query on both hosts', { skip }, async () => {
   const coordinator = { authorization: 'Bearer ' + hostKey }
   const path = '/functions/digest-application?'
