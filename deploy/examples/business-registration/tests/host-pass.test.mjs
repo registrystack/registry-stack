@@ -329,7 +329,7 @@ test('function error diagnostics scrub mounted secrets and credential patterns',
     secret: 'fixture secret with "quotes"\nand a second line',
     bearer: 'fixture.opaque-bearer.value',
     basic: 'Zml4dHVyZS1vbmx5OmNyZWRlbnRpYWw=',
-    jwt: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJmaXh0dXJlIn0.fixture-signature',
+    jwt: ['eyJhbGciOiJub25lIn0', 'eyJzdWIiOiJmaXh0dXJlIn0', 'fixture-signature'].join("."),
     password: 'fixture-connection-password',
   }
   await writeFile(join(secrets, 'api-key'), canaries.secret + '\n', { mode: 0o600 })
