@@ -6583,11 +6583,11 @@
       "description": "Registry Casework runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-casework/src/schema.rs",
-        "sha256": "541f536e2be4f482f8f8bb2eea71c0f28ed675875137b5cec8187b6fdaf18589"
+        "sha256": "2d50495ffb89999ba6374981a1986bab287708d923c702192cdecee1c38d4268"
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
-        "sha256": "92f28c8c23df24527e558c301432b730ad7843e507e748105d810b8b6a3c24e7",
+        "sha256": "95b06e38f6c2d7db82cc1aadab9679d6b452b5033249d7b361af1a0bc0948b18",
         "mediaType": "application/schema+json"
       }
     },
@@ -7393,7 +7393,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "908580bd3c739598d47c705d3c9d9cea4b509634a40cc51a1cae28fbf527de84"
+        "sha256": "5bb943cb1b83a9eb564d6dcb7a7c4b78fd65c30de899657a308ef12f4f0d8e2e"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
