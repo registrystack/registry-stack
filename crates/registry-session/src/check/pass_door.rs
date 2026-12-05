@@ -122,7 +122,7 @@ impl<G: Grants> Checker<G> {
         if !grant.reaches(module.id.as_str()) || !module.admits(kind) {
             return refused;
         }
-        let Some(live) = self.inner.store.live(session) else {
+        let Some(live) = self.inner.store.still_live(session) else {
             return Answer::Decided(Decision::Expired);
         };
         // A swap the journal cannot record is refused before the issuer is
@@ -144,7 +144,8 @@ impl<G: Grants> Checker<G> {
         }
         // A renewal can take a while: the pass may have been released, or
         // its session ended, meanwhile.
-        if self.inner.passes.find(pass).is_none() || self.inner.store.live(session).is_none() {
+        if self.inner.passes.find(pass).is_none() || self.inner.store.still_live(session).is_none()
+        {
             return Answer::Decided(Decision::Expired);
         }
         Answer::Decided(self.record_swap(&grant, module.id.as_str(), decision).await)
@@ -358,6 +359,27 @@ mod tests {
         let reply = harness.swap(&pass, "/pass/api/registry/records").await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
         assert_eq!(reply.authorization(), None);
+    }
+
+    /// A swap is the host's use of the session, not the person's: only the
+    /// person's own calls keep the session from going idle.
+    #[tokio::test]
+    async fn a_swap_does_not_keep_a_session_from_going_idle() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let idle = harness.config.session.idle_lifetime_seconds();
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        harness.clock.advance(Duration::from_secs(8));
+        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        harness.clock.advance(Duration::from_secs(idle - 8));
+        assert!(
+            harness
+                .store
+                .live(&SessionKey::of_cookie(&cookie))
+                .is_none(),
+            "idle since the page call"
+        );
     }
 
     #[tokio::test]

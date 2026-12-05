@@ -493,7 +493,9 @@ A host holding a pass reaches the declared modules as the person, within
 what the person's session reaches, until the pass's deadline, at most 60
 seconds after the call. A sign-out, a refused renewal or any other end of
 the session removes its passes at once, and a swap whose renewal was under
-way when the pass or session ended carries no token.
+way when the pass or session ended carries no token. A swap is the host's use
+of the session, not the person's, so it does not keep the session from
+going idle.
 The host's own answers to the page, and what it does with what it reads,
 are its own. Each product still checks the token and decides.
 

@@ -694,6 +694,17 @@ impl Store {
     /// lifetime is removed, its refresh tokens queued for revocation, and not
     /// returned.
     pub fn live(&self, key: &SessionKey) -> Option<Live> {
+        self.live_touching(key, true)
+    }
+
+    /// [`Store::live`] for a use that is not the person's own, such as a
+    /// function host swapping a call pass: it does not keep the session
+    /// from going idle.
+    pub fn still_live(&self, key: &SessionKey) -> Option<Live> {
+        self.live_touching(key, false)
+    }
+
+    fn live_touching(&self, key: &SessionKey, touch: bool) -> Option<Live> {
         let key = *key;
         let now = self.now();
         let mut sessions = lock(&self.sessions);
@@ -706,7 +717,9 @@ impl Store {
             return None;
         }
         let session = sessions.entries.get_mut(&key)?;
-        session.last_seen = now;
+        if touch {
+            session.last_seen = now;
+        }
         Some(Live {
             kind: session.kind.clone(),
             renewal: session.renewal.clone(),
