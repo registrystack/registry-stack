@@ -570,6 +570,33 @@ test('the internal listener itself forwards only a path whose segments mean what
   assert.deepEqual(forwarded, [['permits', '/v1/records/permit%20applications', 'limit=5']])
 })
 
+test('the outbound function URL keeps the configured authority and the checked route', async t => {
+  const run = await functionRun(t, {
+    handlers: { probe: request => Response.json({ url: request.url }) },
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
+  })
+  const nativeFetch = globalThis.fetch
+  const outbound = []
+  t.mock.method(globalThis, 'fetch', (target, options) => {
+    if (String(target).startsWith(run.host.origin + '/')) {
+      outbound.push({ target, redirect: options.redirect })
+    }
+    return nativeFetch(target, options)
+  })
+  const search = '?reference=https%3A%2F%2Fexample.invalid%2Freport'
+  const path = '/api/functions/probe/report'
+  const response = await run.page(path + search)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { url: run.gateway.origin + path + search })
+  assert.equal(outbound.length, 1)
+  const [{ target, redirect }] = outbound
+  assert.ok(target instanceof URL, 'The relay sends a URL constructed from the configured origin')
+  assert.equal(target.origin, run.host.origin)
+  assert.equal(target.pathname, '/functions/probe/report')
+  assert.equal(target.search, search)
+  assert.equal(redirect, 'manual')
+})
+
 test('a function call takes any method, subpaths and queries, with bodies up to 1 MiB', async t => {
   const seen = []
   const origins = new Set()

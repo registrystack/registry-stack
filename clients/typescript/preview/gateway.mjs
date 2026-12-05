@@ -503,7 +503,11 @@ export async function startPreviewGateway({
     let upstream
     let answer
     try {
-      upstream = await fetchRelay(applicationOrigin + '/functions/' + name + below + query, {
+      // Only the configured origin supplies the authority. The admitted route supplies the path and query.
+      const target = new URL(applicationOrigin)
+      target.pathname = '/functions/' + name + below
+      target.search = query
+      upstream = await fetchRelay(target, {
         method: request.method, body, headers, redirect: 'manual',
         signal,
       }, traceparent)
