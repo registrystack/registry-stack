@@ -22,6 +22,7 @@ REPO = RECIPE.parents[2]
 CANDIDATE = REPO / "release" / "scripts"
 DOCKER = shutil.which("docker")
 NODE = shutil.which("node")
+BASH = shutil.which("bash")
 # Without Docker Compose or Node.js the check skips. The reference-host CI job
 # sets REFERENCE_COMPOSE_REQUIRED, and then a missing tool fails it instead.
 REQUIRED = bool(os.environ.get("REFERENCE_COMPOSE_REQUIRED"))
@@ -106,7 +107,8 @@ def runner_files(script, profile, candidate):
 
     The block runs from the top-level statement that first sets compose_files
     to the line that builds the compose command, and holds only assignments
-    and conditions, so it runs here without the rest of the runner.
+    and conditions, so it runs here without the rest of the runner, and
+    without a PATH, so a program it names fails rather than runs.
     """
     lines = script.splitlines()
     first = next(index for index, line in enumerate(lines) if "compose_files" in line)
@@ -116,10 +118,10 @@ def runner_files(script, profile, candidate):
     if "$(" in block or "`" in block:
         raise AssertionError("the compose_files block runs a command")
     program = block + '\nprintf "%s\\n" "${compose_files[@]}"\n'
-    env = {"PATH": os.environ["PATH"], "recipe": str(RECIPE), "repo": str(REPO), "profile": profile or "",
+    env = {"PATH": "/nonexistent", "recipe": str(RECIPE), "repo": str(REPO), "profile": profile or "",
            "candidate": "true" if candidate else "false", "scratch": "/scratch",
            "REFERENCE_CONFIG": "/reference/config"}
-    listed = subprocess.run(["bash", "-euo", "pipefail", "-c", program], env=env, capture_output=True,
+    listed = subprocess.run([BASH, "-euo", "pipefail", "-c", program], env=env, capture_output=True,
                             text=True)
     if listed.returncode:
         raise AssertionError(listed.stderr)
@@ -139,8 +141,8 @@ class FunctionHostNetwork(unittest.TestCase):
             missing = "Docker Compose is needed to render the reference"
         elif subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
             missing = "The Docker Compose plugin is unavailable"
-        elif not NODE:
-            missing = "Node.js is needed to check the relay routes"
+        elif not BASH:
+            missing = "Bash is needed to read the runners' file lists"
         if missing and REQUIRED:
             raise AssertionError(missing + ", and REFERENCE_COMPOSE_REQUIRED is set")
         if missing:
@@ -297,6 +299,7 @@ class FunctionHostNetwork(unittest.TestCase):
         for label, changed in (
             ("the overlays swap places", script.replace(local + "\n" + casework, casework + "\n" + local)),
             ("the list runs a command", script.replace(local, local + "\nprofile=$(printf breg)")),
+            ("the list runs a program", script.replace(local, local + "\nenv >/dev/null")),
         ):
             with self.subTest(label), self.assertRaises(AssertionError):
                 self.assert_runner_order(COMPOSITIONS["casework"], changed)
