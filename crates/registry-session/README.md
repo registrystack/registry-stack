@@ -68,8 +68,8 @@ derived audience set against the identity generator's receipt.
 
 `registry-session --runtime-config /absolute/path/session-runtime.yaml gateway envoy --out /absolute/path/fragments`
 writes the four Envoy fragments, `runtime-layer.yaml` when a module has a
-`sourcePair`, and `internal-listener.yaml` when the file declares
-`functions`. `--check /absolute/path/fragments` compares
+`sourcePair`, and `internal-listener.yaml` and `access-log.yaml` when the
+file declares `functions`. `--check /absolute/path/fragments` compares
 them byte for byte. `--verify-assembled /absolute/path/envoy.yaml` checks the
 assembled static gateway configuration against the runtime file.
 Regenerate, splice and verify after every runtime change.
@@ -454,6 +454,33 @@ function, the call id and, for a swap, the module id. It names no path,
 query, pass, token or subject. The check and the pass door log one
 value-free line per call.
 
+The gateway writes an access log line, one JSON object on its standard
+output, for each request under `/api/functions/` (the `access-log.yaml`
+fragment, which the host adds to the `access_log` of the connection manager
+that holds the generated routes) and each request to the internal door (the
+generated internal listener holds its own). The fields:
+
+| Field | Value |
+| --- | --- |
+| `time` | When the request started, in UTC to the millisecond. |
+| `door` | `cookie` on the function routes, `pass` on the internal door. |
+| `callId` | The call id the answer carries, or on the internal door the call id of the pass door's swap. |
+| `method` | The request method. |
+| `route` | The path's route value: after `/api/functions` (so it keeps the function's id), or after `/products/<product>` on the internal door, without the query. Each segment that is not a route word becomes `{id}`. A route word is lower-case letters and hyphens of at most 40 bytes, or `v` and digits: `/renew/bn-20261/step` is `/renew/{id}/step`, `/v1/review-context` stays as it is. |
+| `module` | On the internal door, the module the product route reaches. |
+| `status` | The status the gateway answered. |
+| `checkStatus` | The check's status, when the check or the pass door answered the request itself. |
+| `responseFlags` | Envoy's response flags, which tell its own answer (`UF`, `UT`, `UAEX` and so on) from the upstream's. |
+| `durationMs` | The whole request, in milliseconds. |
+| `upstreamMs` | From the first byte sent upstream to the last received, in milliseconds. |
+| `bytesIn`, `bytesOut` | The body bytes received and sent. |
+
+No field reads a header but the method, so no line holds a cookie, bearer,
+pass, path or query. Envoy writes a field it has no value for as `null`.
+The route value rule is `registry_session::route_value::route_value`; the
+generated Lua head filter computes the same value, and tests hold the two
+equal.
+
 When the audit destination fails, the journal's writer stops, and every
 admission and swap is refused with `session.unavailable`. Module calls do not
 use the journal and keep working. The next call that needs the journal opens
@@ -829,6 +856,10 @@ scheme and host, no default port, no path, no trailing slash. Under
 `registry-session gateway envoy` writes four fragments from the runtime file.
 Splice them in as their header comments say, and check the result with
 `registry-session --runtime-config <file> gateway envoy --verify-assembled <envoy.yaml>`.
+With functions, `access-log.yaml` is added to the connection manager's
+`access_log`. The verifier checks it as it checks any access log, for
+credentials, but does not require it: a host that leaves it out has no
+access log on the function routes.
 
 With a `sourcePair`, the routes fragment starts with 25 sender routes, named
 `registry-session.sender.<operationId>`, just before the Casework module's
@@ -974,7 +1005,9 @@ it does not try to model the rest of Envoy.
   (`envoy.extensions.formatter.req_without_query.v3.ReqWithoutQuery`), which
   name what they read. The CEL formatter, dynamic modules, and the secret and file content
   formatters are refused. Every other built-in operator names what it reads
-  and is refused when it names a credential header. `%ENVIRONMENT(NAME)%`
+  and is refused when it names a credential header. In a JSON format a value
+  that holds no operator, such as `cookie`, is only text and passes.
+  `%ENVIRONMENT(NAME)%`
   stays allowed: it prints the named variable of the Envoy process, and
   keeping secrets out of Envoy's environment is the operator's duty. The CEL
   access-log filter

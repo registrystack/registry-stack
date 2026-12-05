@@ -951,6 +951,8 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     let refused_id = "0".repeat(31) + "b";
     let forged = "0".repeat(31) + "f";
     let traceparent = format!("00-{ok_id}-00f067aa0ba902b7-01");
+    let pass_id = "0".repeat(31) + "c";
+    let pass_traceparent = format!("00-{pass_id}-00f067aa0ba902b7-01");
     let root = tempfile::tempdir().expect("directory");
     let (config, mut document) = functions_standalone(root.path());
     let listeners = document
@@ -1023,7 +1025,10 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         json!([stub_route(
             "/pass/",
             200,
-            &[("authorization", "Bearer swapped")]
+            &[
+                ("authorization", "Bearer swapped"),
+                ("traceparent", &pass_traceparent),
+            ]
         )]),
     ));
     listeners.push(stub_listener(
@@ -1214,7 +1219,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     // The service's refusal reaches the browser marked, with its call id.
     let refused = get("/api/functions/renew/refuse").await.expect("answer");
     assert_eq!(refused.status(), 401);
-    assert_eq!(header(&refused, "registry-call-id"), [refused_id]);
+    assert_eq!(header(&refused, "registry-call-id"), [refused_id.as_str()]);
     assert_eq!(header(&refused, "registry-session-answer"), ["1"]);
     assert_eq!(
         header(&refused, "content-type"),
@@ -1348,6 +1353,102 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             "{path}"
         );
     }
+
+    // The access log: one JSON line per request on the function routes and
+    // the internal door, with the route value and never the query, a
+    // credential or a record id. A product route on the public listener
+    // writes none. Envoy writes a metadata field it does not have as null.
+    let mut lines: Vec<serde_json::Value> = Vec::new();
+    for _ in 0..50 {
+        let output = Command::new("docker")
+            .args(["logs", &container.0])
+            .output()
+            .expect("the gateway's output");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        for secret in ["Bearer", "rcp_", "q=1", "x=1", "registry-call-pass"] {
+            assert!(!stdout.contains(secret), "{secret} in {stdout}");
+        }
+        lines = stdout
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect();
+        if lines.len() >= 11 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let find = |door: &str, route: &str| {
+        lines
+            .iter()
+            .find(|line| line["door"] == door && line["route"] == route)
+            .unwrap_or_else(|| panic!("no line for {door} {route}: {lines:#?}"))
+            .clone()
+    };
+    let allowed = find("cookie", "/renew/step");
+    assert_eq!(allowed["callId"], ok_id.as_str());
+    assert_eq!(allowed["method"], "GET");
+    assert_eq!(allowed["status"], 200);
+    assert!(allowed["checkStatus"].is_null(), "{allowed}");
+    assert!(allowed["module"].is_null(), "{allowed}");
+    for field in ["durationMs", "upstreamMs", "bytesIn", "bytesOut"] {
+        assert!(allowed[field].is_u64(), "{field}: {allowed}");
+    }
+    let time = allowed["time"].as_str().expect("time");
+    assert!(
+        time.len() == 24 && time.ends_with('Z') && time.as_bytes()[10] == b'T',
+        "{time}"
+    );
+    let refused = find("cookie", "/renew/refuse");
+    assert_eq!(refused["callId"], refused_id.as_str());
+    assert_eq!(refused["status"], 401);
+    assert_eq!(refused["checkStatus"], 401);
+    assert_eq!(refused["responseFlags"], "UAEX");
+    let busy = find("cookie", "/renew/busy");
+    assert_eq!(busy["status"], 503);
+    assert_eq!(busy["checkStatus"], 503);
+    assert_eq!(busy["responseFlags"], "UAEX");
+    for (route, status, flags) in [("/renew/down", 503, "UF"), ("/renew/slow", 502, "UT")] {
+        let line = find("cookie", route);
+        assert_eq!(line["callId"], ok_id.as_str(), "{route}");
+        assert_eq!(line["status"], status, "{route}");
+        assert_eq!(line["responseFlags"], flags, "{route}");
+        assert!(line["checkStatus"].is_null(), "{route}");
+    }
+    let reset = find("cookie", "/renew/reset");
+    assert_eq!(reset["status"], 502);
+    eprintln!("a host that closes its connection: {reset}");
+    let missing = find("cookie", "/missing/step");
+    assert_eq!(missing["status"], 404);
+    assert_eq!(missing["checkStatus"], 404);
+    assert!(missing["callId"].is_null(), "{missing}");
+    assert!(lines
+        .iter()
+        .all(|line| line["route"] != "/api/registry/records" || line["door"] == "pass"));
+    let pass_lines = |route: &str| {
+        lines
+            .iter()
+            .filter(|line| line["door"] == "pass" && line["route"] == route)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    // The swap for the permits product reaches its breg module; a
+    // product no function reaches has no module.
+    let mut records = pass_lines("/records");
+    records.sort_by_key(|line| line["status"].as_u64());
+    assert_eq!(records.len(), 2, "{records:#?}");
+    let swap = &records[0];
+    assert_eq!(swap["callId"], pass_id.as_str());
+    assert_eq!(swap["module"], "breg");
+    assert_eq!(swap["status"], 200);
+    assert!(swap["checkStatus"].is_null(), "{swap}");
+    let unreached = &records[1];
+    assert_eq!(unreached["status"], 404);
+    assert!(unreached["module"].is_null(), "{unreached}");
+    let public = pass_lines("/api/registry/records");
+    assert_eq!(public.len(), 1, "{public:#?}");
+    assert_eq!(public[0]["status"], 404);
+    assert!(public[0]["module"].is_null());
     drop(container);
 }
 

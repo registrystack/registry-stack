@@ -43,6 +43,26 @@ filter_chains:
                     status: 503
                     code: "session.unavailable"
                   content_type: application/problem+json
+          access_log:
+            - name: "registry-session.access-log"
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                log_format:
+                  omit_empty_values: true
+                  json_format:
+                    time: "%START_TIME(%Y-%m-%dT%H:%M:%S.%3fZ)%"
+                    door: "pass"
+                    callId: "%DYNAMIC_METADATA(registry-session.log:callId)%"
+                    method: "%REQ(:METHOD)%"
+                    route: "%DYNAMIC_METADATA(registry-session.log:route)%"
+                    module: "%METADATA(ROUTE:registry-session.log:module)%"
+                    status: "%RESPONSE_CODE%"
+                    checkStatus: "%DYNAMIC_METADATA(registry-session.log:checkStatus)%"
+                    responseFlags: "%RESPONSE_FLAGS%"
+                    durationMs: "%DURATION%"
+                    upstreamMs: "%COMMON_DURATION(US_TX_BEG:US_RX_END:ms)%"
+                    bytesIn: "%BYTES_RECEIVED%"
+                    bytesOut: "%BYTES_SENT%"
           route_config:
             name: "registry-session.internal"
             virtual_hosts:
@@ -68,6 +88,10 @@ filter_chains:
                   response_headers_to_remove:
                     - "registry-session-answer"
                     - "registry-source-authorization"
+                  metadata:
+                    filter_metadata:
+                      "registry-session.log":
+                        module: "casework"
                 - name: "registry-session.internal.product-permits"
                   match:
                     prefix: "/products/permits/"
@@ -81,6 +105,10 @@ filter_chains:
                   response_headers_to_remove:
                     - "registry-session-answer"
                     - "registry-source-authorization"
+                  metadata:
+                    filter_metadata:
+                      "registry-session.log":
+                        module: "registry"
                 - name: "registry-session.internal.reserved"
                   match:
                     prefix: "/"
@@ -98,6 +126,9 @@ filter_chains:
                     local call_id_header = "registry-call-id"
                     local answer_marker = "registry-session-answer"
                     local call_namespace = "registry-session.call"
+                    local log_namespace = "registry-session.log"
+                    local check_namespace = "envoy.filters.http.ext_authz"
+                    local door_pattern = "^/products/[^/]+(.*)$"
                     -- Removes the source authorization and every call header.
                     local function strip(headers)
                       local found = {}
@@ -116,21 +147,73 @@ filter_chains:
                     local function well_formed(id)
                       return id ~= nil and #id == 32 and string.find(id, "^[0-9a-f]+$") ~= nil
                     end
+                    -- Whether a path segment is a route word, as the service's route_value
+                    -- reads one: empty, or lower-case letters and hyphens and at most 40 bytes,
+                    -- or "v" and digits.
+                    local function route_word(segment)
+                      if #segment <= 40 and string.find(segment, "^[a-z%-]*$") ~= nil then
+                        return true
+                      end
+                      return string.find(segment, "^v[0-9]+$") ~= nil
+                    end
+                    -- The route value of a path without its query: every segment that is not a
+                    -- route word becomes {id}.
+                    local function route_value(path)
+                      local parts = {}
+                      for segment in string.gmatch(path .. "/", "([^/]*)/") do
+                        if route_word(segment) then
+                          table.insert(parts, segment)
+                        else
+                          table.insert(parts, "{id}")
+                        end
+                      end
+                      return table.concat(parts, "/")
+                    end
+                    -- The call id in the trace context the pass door set, if any.
+                    local function checked_trace_id(check)
+                      if check == nil or check["traceparent"] == nil then
+                        return nil
+                      end
+                      return string.match(check["traceparent"], "^00%-([0-9a-f]+)%-[0-9a-f]+%-[0-9a-f][0-9a-f]$")
+                    end
                     function envoy_on_request(handle)
-                      strip(handle:headers())
+                      local headers = handle:headers()
+                      local path = headers:get(":path")
+                      if path ~= nil then
+                        path = string.match(path, "^[^?]*")
+                        local rest = string.match(path, door_pattern) or path
+                        if rest == "" then
+                          rest = "/"
+                        end
+                        handle:streamInfo():dynamicMetadata():set(log_namespace, "route", route_value(rest))
+                      end
+                      strip(headers)
                     end
                     function envoy_on_response(handle)
                       local headers = handle:headers()
+                      local metadata = handle:streamInfo():dynamicMetadata()
+                      local marked = headers:get(answer_marker) ~= nil
                       local id = nil
-                      local call = handle:streamInfo():dynamicMetadata():get(call_namespace)
+                      local call = metadata:get(call_namespace)
                       if call ~= nil then
                         id = call["id"]
-                      elseif headers:get(answer_marker) ~= nil then
+                      elseif marked then
                         id = headers:get(call_id_header)
                       end
                       strip(headers)
                       if well_formed(id) then
                         headers:add(call_id_header, id)
+                      else
+                        id = checked_trace_id(metadata:get(check_namespace))
+                      end
+                      if well_formed(id) then
+                        metadata:set(log_namespace, "callId", id)
+                      end
+                      if marked then
+                        local status = tonumber(headers:get(":status") or "")
+                        if status ~= nil then
+                          metadata:set(log_namespace, "checkStatus", status)
+                        end
                       end
                     end
             - name: "registry-session.pass"
@@ -155,6 +238,9 @@ filter_chains:
                         - exact: "content-type"
                         - exact: "cache-control"
                         - exact: "registry-session-answer"
+                    dynamic_metadata_from_headers:
+                      patterns:
+                        - exact: "traceparent"
                 allowed_headers:
                   patterns:
                     - exact: "authorization"

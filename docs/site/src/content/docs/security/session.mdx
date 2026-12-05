@@ -239,6 +239,7 @@ A runtime file with `functions` changes the boundary for calls under `/api/funct
    Treat local session termination and the provider's browser session as separate outcomes.
 9. Use explicit inline file log formats limited to literals and stream statistics for listener, connection manager, and router logs.
    This keeps credential headers and callback query values out of those logs.
+   With functions, the generated access log on the function routes and the internal door writes the method, a route value with each record identifier replaced by `{id}`, the call id and stream statistics, and reads no other header, path or query.
 10. With a Casework source pair, reach the Casework peer over `https` with a CA bundle.
     Write `peerTransport: controlled-loopback` only when every process that can bind or read that loopback hop may be trusted with reviewers' tokens.
 11. With a Casework source pair, set the container's memory limit above the sender's bound: `maximumConcurrentSends` x (`maximumRequestBytes` + 4 MiB).

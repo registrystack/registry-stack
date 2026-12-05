@@ -175,6 +175,12 @@ struct Expected {
     /// With a function, the generated cluster of the function host, which no
     /// private manager may reach.
     function_clusters: Vec<String>,
+    /// With a function, the generated internal listener's filters, which are
+    /// held there exactly as generated: its head filter reads the internal
+    /// door's prefix where the public one reads the functions'.
+    internal_filters: Vec<Value>,
+    /// With a function, the generated access log for the function routes.
+    access_log: Vec<Value>,
 }
 
 impl Expected {
@@ -295,6 +301,21 @@ impl Expected {
                 .iter()
                 .map(|_| FUNCTIONS_CLUSTER.to_owned())
                 .collect(),
+            internal_filters: internal_listener
+                .as_ref()
+                .and_then(|(listener, _)| {
+                    listener.pointer("/filter_chains/0/filters/0/typed_config/http_filters")
+                })
+                .cloned()
+                .map(items)
+                .unwrap_or_default(),
+            access_log: files
+                .iter()
+                .find(|file| file.name == "access-log.yaml")
+                .map(parse_fragment)
+                .transpose()?
+                .map(items)
+                .unwrap_or_default(),
             internal_listener,
         })
     }
@@ -617,6 +638,7 @@ fn standalone_document(
                         },
                         "local_reply_config": {"mappers": &expected.mappers},
                         "http_filters": filters,
+                        "access_log": &expected.access_log,
                     },
                 }]}],
             }],
@@ -2099,8 +2121,11 @@ fn log_can_read_credentials(value: &Value) -> bool {
         Value::String(format) => reads(format),
         Value::Array(items) => items.iter().any(log_can_read_credentials),
         Value::Object(map) => map.iter().any(|(key, value)| {
+            // A JSON format's text is written out as given: only a command
+            // operator in it reads anything. A literal that names a header,
+            // such as the door value `cookie`, reads nothing.
             if key == "json_format" {
-                return any_text(value, &reads);
+                return any_text(value, &formats_credential);
             }
             (key == "text_format_source" && text(value, "inline_string").is_none())
                 || (key == "formatters" && unnamed_formatters(value))
@@ -2553,7 +2578,10 @@ fn refused_extension(kind: &str) -> Option<&'static str> {
 fn refused_extensions(expected: &Expected, value: &Value, place: &str, findings: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
-            if expected.filters.contains(value) || only_disables(map) {
+            if expected.filters.contains(value)
+                || expected.internal_filters.contains(value)
+                || only_disables(map)
+            {
                 return;
             }
             if let Some(kind) = text(value, "@type") {
@@ -3627,6 +3655,9 @@ mod tests {
         {
             listeners(&mut document).push(fragment_of(&generated, "internal-listener.yaml"));
         }
+        if generated.iter().any(|file| file.name == "access-log.yaml") {
+            manager(&mut document)["access_log"] = fragment_of(&generated, "access-log.yaml");
+        }
         document
     }
 
@@ -4042,6 +4073,28 @@ end
         function_refuses(&document, "reaches the cluster registry-session-functions");
     }
 
+    /// The generated access logs pass the rule against credentials in a log,
+    /// which still refuses one that names a credential header beside them.
+    #[test]
+    fn the_generated_access_logs_pass_and_a_credential_beside_them_does_not() {
+        let document = assembled_from(&functions_fixture_text());
+        assert!(manager(&mut document.clone())["access_log"]
+            .as_array()
+            .is_some_and(|logs| !logs.is_empty()));
+        verified_against(&functions_fixture_text(), &document).expect("the assembly passes");
+        for field in [
+            "%REQ(registry-call-pass)%",
+            "%REQ(Authorization)%",
+            "%REQ(cookie)%",
+            "%RESP(set-cookie)%",
+        ] {
+            let mut document = assembled_from(&functions_fixture_text());
+            manager(&mut document)["access_log"][0]["typed_config"]["log_format"]["json_format"]
+                ["leak"] = json!(field);
+            function_refuses(&document, "access_log references a credential");
+        }
+    }
+
     /// The route that sends a path no function holds to the check is held
     /// as generated, and no host route below it may take a path under the
     /// functions' prefix.
@@ -4208,6 +4261,14 @@ end
             verified_against(FIXTURE, &document),
             Err(GatewayError::Assembled(_))
         ));
+        // In a JSON format a literal that names a header is only text, and a
+        // command that reads one is refused.
+        manager(&mut document)["access_log"] =
+            file_log(json!({"json_format": {"door": "cookie", "kind": "Authorization"}}));
+        verified_against(FIXTURE, &document).expect("a literal in a JSON format");
+        manager(&mut document)["access_log"] =
+            file_log(json!({"json_format": {"door": "cookie", "seen": "%REQ(cookie)%"}}));
+        refuses(&document, "access_log references a credential");
     }
 
     #[test]

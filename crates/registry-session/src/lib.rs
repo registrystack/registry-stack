@@ -19,6 +19,7 @@ pub mod pages;
 pub mod pass;
 mod public;
 pub mod revoker;
+pub mod route_value;
 pub mod runtime;
 #[cfg(feature = "schema")]
 pub mod schema;

@@ -239,6 +239,10 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
     }
     if let Some(internal) = &internal {
         files.push(GeneratedFile {
+            name: "access-log.yaml",
+            content: public_access_log(),
+        });
+        files.push(GeneratedFile {
             name: "internal-listener.yaml",
             content: internal_listener(internal, gateway.check_timeout_milliseconds.get()),
         });
@@ -555,6 +559,28 @@ end
 /// strip, after the check, and the head filter, which writes the answer last.
 pub(super) const CALL_NAMESPACE: &str = "registry-session.call";
 
+/// The stream metadata namespace that holds what the access log writes and
+/// only the head filter knows: the route value, the call id and the check's
+/// status. It is apart from [`CALL_NAMESPACE`], whose presence tells the head
+/// filter the check allowed a function call.
+pub(super) const LOG_NAMESPACE: &str = "registry-session.log";
+
+/// The stream metadata namespace where Envoy's check filter keeps the
+/// headers of the check's allow that `dynamic_metadata_from_headers` names:
+/// on the internal listener, the pass door's `traceparent`.
+pub(super) const CHECK_METADATA_NAMESPACE: &str = "envoy.filters.http.ext_authz";
+
+/// The Lua pattern that takes the public door's prefix off a function path:
+/// `/api/functions`, so the route value keeps the function's id, which the
+/// access log names nowhere else. It matches no other path, whose route
+/// value is then the whole path's.
+pub(super) const PUBLIC_DOOR_PATTERN: &str = "^/api/functions(/.*)$";
+
+/// The Lua pattern that takes the internal door's prefix off a product path:
+/// `/products/<product>`, so the route value is the product's own path. The
+/// access log names the product's module apart.
+pub(super) const INTERNAL_DOOR_PATTERN: &str = "^/products/[^/]+(.*)$";
+
 fn lua_source(functions: bool) -> String {
     let cookies = own_cookies()
         .iter()
@@ -597,40 +623,99 @@ end
 local function well_formed(id)
   return id ~= nil and #id == 32 and string.find(id, "^[0-9a-f]+$") ~= nil
 end
+-- Whether a path segment is a route word, as the service's route_value
+-- reads one: empty, or lower-case letters and hyphens and at most 40 bytes,
+-- or "v" and digits.
+local function route_word(segment)
+  if #segment <= 40 and string.find(segment, "^[a-z%-]*$") ~= nil then
+    return true
+  end
+  return string.find(segment, "^v[0-9]+$") ~= nil
+end
+-- The route value of a path without its query: every segment that is not a
+-- route word becomes {id}.
+local function route_value(path)
+  local parts = {}
+  for segment in string.gmatch(path .. "/", "([^/]*)/") do
+    if route_word(segment) then
+      table.insert(parts, segment)
+    else
+      table.insert(parts, "{id}")
+    end
+  end
+  return table.concat(parts, "/")
+end
+-- The call id in the trace context the pass door set, if any.
+local function checked_trace_id(check)
+  if check == nil or check["traceparent"] == nil then
+    return nil
+  end
+  return string.match(check["traceparent"], "^00%-([0-9a-f]+)%-[0-9a-f]+%-[0-9a-f][0-9a-f]$")
+end
 function envoy_on_request(handle)
-  strip(handle:headers())
+  local headers = handle:headers()
+  local path = headers:get(":path")
+  if path ~= nil then
+    path = string.match(path, "^[^?]*")
+    local rest = string.match(path, door_pattern) or path
+    if rest == "" then
+      rest = "/"
+    end
+    handle:streamInfo():dynamicMetadata():set(log_namespace, "route", route_value(rest))
+  end
+  strip(headers)
 end
 function envoy_on_response(handle)
   local headers = handle:headers()
+  local metadata = handle:streamInfo():dynamicMetadata()
+  local marked = headers:get(answer_marker) ~= nil
   local id = nil
-  local call = handle:streamInfo():dynamicMetadata():get(call_namespace)
+  local call = metadata:get(call_namespace)
   if call ~= nil then
     id = call["id"]
-  elseif headers:get(answer_marker) ~= nil then
+  elseif marked then
     id = headers:get(call_id_header)
   end
   strip(headers)
   if well_formed(id) then
     headers:add(call_id_header, id)
+  else
+    id = checked_trace_id(metadata:get(check_namespace))
+  end
+  if well_formed(id) then
+    metadata:set(log_namespace, "callId", id)
+  end
+  if marked then
+    local status = tonumber(headers:get(":status") or "")
+    if status ~= nil then
+      metadata:set(log_namespace, "checkStatus", status)
+    end
   end
 end
 "#;
 
-fn call_strip_source() -> String {
+/// The head filter's Lua with functions, for the listener whose door's
+/// prefix `door_pattern` takes off a path.
+fn call_strip_source(door_pattern: &str) -> String {
     format!(
         "local call_prefix = {}\nlocal source_header = {}\nlocal call_id_header = {}\n\
-         local answer_marker = {}\nlocal call_namespace = {}\n{CALL_STRIP_LUA}",
+         local answer_marker = {}\nlocal call_namespace = {}\nlocal log_namespace = {}\n\
+         local check_namespace = {}\nlocal door_pattern = {}\n{CALL_STRIP_LUA}",
         quoted(CALL_HEADER_PREFIX),
         quoted(SOURCE_AUTHORIZATION_HEADER),
         quoted(CALL_ID_HEADER),
         quoted(ANSWER_MARKER_HEADER),
-        quoted(CALL_NAMESPACE)
+        quoted(CALL_NAMESPACE),
+        quoted(LOG_NAMESPACE),
+        quoted(CHECK_METADATA_NAMESPACE),
+        quoted(door_pattern)
     )
 }
 
 /// The head filter: it removes the source authorization both ways, and with
-/// functions every call header too.
-fn head_filter(out: &mut String, functions: bool) {
+/// functions every call header too, on the listener whose door's prefix
+/// `door_pattern` takes off a path.
+fn head_filter(out: &mut String, door_pattern: Option<&str>) {
     out.push_str(&format!(
         "- name: {}\n\
          \x20 typed_config:\n\
@@ -640,8 +725,8 @@ fn head_filter(out: &mut String, functions: bool) {
          \x20     inline_string: |\n",
         quoted(SOURCE_STRIP_FILTER)
     ));
-    if functions {
-        lua_lines(out, &call_strip_source());
+    if let Some(door_pattern) = door_pattern {
+        lua_lines(out, &call_strip_source(door_pattern));
     } else {
         out.push_str(&format!(
             "\x20       function envoy_on_request(handle)\n\
@@ -670,7 +755,7 @@ fn http_filters(check_timeout_milliseconds: u64, functions: bool) -> String {
         "HTTP filters, to splice at the head of the host's chain, in this order, ahead of the \
          host's own filters and its router",
     );
-    head_filter(&mut out, functions);
+    head_filter(&mut out, functions.then_some(PUBLIC_DOOR_PATTERN));
     out.push_str(&format!(
         "- name: {csrf}\n\
          \x20 disabled: true\n\
@@ -773,6 +858,9 @@ struct GuardedRoute<'a> {
     /// Whether the route is the module that carries the source pair: the
     /// sender routes go just before it.
     source_pair: bool,
+    /// On the internal listener, the module a product route reaches, which
+    /// the access log names.
+    log_module: Option<&'a str>,
 }
 
 impl<'a> GuardedRoute<'a> {
@@ -799,6 +887,7 @@ impl<'a> GuardedRoute<'a> {
                 .map(|filter| filter.as_str())
                 .collect(),
             source_pair,
+            log_module: None,
         }
     }
 }
@@ -837,6 +926,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         timeout_seconds: function.timeout_seconds.get(),
         keep_host_filters: Vec::new(),
         source_pair: false,
+        log_module: None,
     });
     // With a function, nothing else may hold the functions' prefix, so the
     // rest of it goes to the check, after every longer function route. A
@@ -850,6 +940,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         timeout_seconds: 0,
         keep_host_filters: Vec::new(),
         source_pair: false,
+        log_module: None,
     });
     let mut routes: Vec<GuardedRoute<'_>> = modules
         .chain(pages)
@@ -1359,6 +1450,88 @@ pub(crate) struct Internal<'a> {
     routes: Vec<GuardedRoute<'a>>,
 }
 
+/// The door the access log names on the public listener's function routes.
+const PUBLIC_DOOR: &str = "cookie";
+
+/// The door the access log names on the internal listener.
+const INTERNAL_DOOR: &str = "pass";
+
+/// The access log on the public listener: one line for each request under
+/// the functions' prefix. With a function, no module or page holds it, so
+/// these are the function routes and the route for a function that does not
+/// exist.
+fn public_access_log() -> String {
+    let mut out = header(
+        "access log, to add to the access_log of the host's HTTP connection manager that \
+         holds the generated routes",
+    );
+    out.push_str(&access_log(PUBLIC_DOOR, Some(FUNCTIONS_PREFIX), false));
+    out
+}
+
+/// One access logger, as a YAML list item: a JSON object per request, on
+/// the gateway's standard output, for requests under `path_prefix` or every
+/// request, naming `door`, and with `module`, the module a product route
+/// reaches. Each field comes from Envoy's own record of the stream or from
+/// what the head filter keeps in [`LOG_NAMESPACE`]: the route value, never
+/// the path or its query, the call id and the check's status when the check
+/// answered. No field reads a request or answer header but the method, so
+/// none can copy a credential. A field with no value is left out.
+fn access_log(door: &str, path_prefix: Option<&str>, module: bool) -> String {
+    let mut out = format!("- name: {}\n", quoted(&format!("{OWN_PREFIX}access-log")));
+    if let Some(prefix) = path_prefix {
+        out.push_str(&format!(
+            "  filter:\n\
+             \x20   header_filter:\n\
+             \x20     header:\n\
+             \x20       name: \":path\"\n\
+             \x20       string_match:\n\
+             \x20         prefix: {}\n",
+            quoted(prefix)
+        ));
+    }
+    out.push_str(
+        "  typed_config:\n\
+         \x20   \"@type\": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog\n\
+         \x20   log_format:\n\
+         \x20     omit_empty_values: true\n\
+         \x20     json_format:\n",
+    );
+    let metadata = |key: &str| format!("%DYNAMIC_METADATA({LOG_NAMESPACE}:{key})%");
+    let mut fields = vec![
+        ("time", "%START_TIME(%Y-%m-%dT%H:%M:%S.%3fZ)%".to_owned()),
+        ("door", door.to_owned()),
+        ("callId", metadata("callId")),
+        ("method", "%REQ(:METHOD)%".to_owned()),
+        ("route", metadata("route")),
+    ];
+    if module {
+        fields.push((
+            "module",
+            format!("%METADATA(ROUTE:{LOG_NAMESPACE}:module)%"),
+        ));
+    }
+    fields.extend([
+        ("status", "%RESPONSE_CODE%".to_owned()),
+        ("checkStatus", metadata("checkStatus")),
+        // Envoy's own flags, which tell its local reply from an upstream's
+        // answer.
+        ("responseFlags", "%RESPONSE_FLAGS%".to_owned()),
+        ("durationMs", "%DURATION%".to_owned()),
+        // From the first byte sent to the upstream to the last received.
+        (
+            "upstreamMs",
+            "%COMMON_DURATION(US_TX_BEG:US_RX_END:ms)%".to_owned(),
+        ),
+        ("bytesIn", "%BYTES_RECEIVED%".to_owned()),
+        ("bytesOut", "%BYTES_SENT%".to_owned()),
+    ]);
+    for (key, value) in fields {
+        out.push_str(&format!("        {key}: {}\n", quoted(&value)));
+    }
+    out
+}
+
 /// The internal listener `config` generates, or `None` without a function. A
 /// function that reaches a product through a module without an upstream is
 /// refused: the listener would have no route to it.
@@ -1464,6 +1637,7 @@ fn product_route<'a>(
         false,
     );
     route.prefix_rewrite = Some(route.prefix_rewrite.unwrap_or(module.prefix.as_str()));
+    route.log_module = Some(module.id.as_str());
     route
 }
 
@@ -1514,6 +1688,10 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
     for line in reply.lines() {
         out.push_str(&format!("          {line}\n"));
     }
+    out.push_str("          access_log:\n");
+    for line in access_log(INTERNAL_DOOR, None, true).lines() {
+        out.push_str(&format!("            {line}\n"));
+    }
     out.push_str(&format!(
         "\x20         route_config:\n\
          \x20           name: {name}\n\
@@ -1554,6 +1732,13 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
             quoted(SOURCE_AUTHORIZATION_HEADER)
         ));
         marker_removal_lines(&mut routes);
+        if let Some(module) = route.log_module {
+            routes.push_str(&format!(
+                "  metadata:\n    filter_metadata:\n      {}:\n        module: {}\n",
+                quoted(LOG_NAMESPACE),
+                quoted(module)
+            ));
+        }
     }
     routes.push_str(&format!(
         "- name: {}\n  match:\n    prefix: \"/\"\n  direct_response:\n    status: 404\n",
@@ -1564,7 +1749,7 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
     }
     out.push_str("          http_filters:\n");
     let mut filters = String::new();
-    head_filter(&mut filters, true);
+    head_filter(&mut filters, Some(INTERNAL_DOOR_PATTERN));
     filters.push_str(&format!(
         "- name: {pass}\n\
          \x20 typed_config:\n\
@@ -1596,6 +1781,12 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
     for name in ["content-type", "cache-control", ANSWER_MARKER_HEADER] {
         filters.push_str(&format!("            - exact: {}\n", quoted(name)));
     }
+    // The allow's trace context, whose trace id is the call id, for the head
+    // filter to keep for the access log.
+    filters.push_str(&format!(
+        "        dynamic_metadata_from_headers:\n          patterns:\n            - exact: {}\n",
+        quoted(TRACEPARENT_HEADER)
+    ));
     // The door reads the pass and what the binding sends, and refuses a
     // cookie or a source selector.
     filters.push_str("    allowed_headers:\n      patterns:\n");
@@ -3360,8 +3551,15 @@ end
             ]
         );
         let head = sequence(fragment_of(&generated, "http-filters.yaml"));
+        // The public chain's head filter, with the internal door's prefix.
+        let public = serde_json::to_string(&head[0]).expect("json").replace(
+            &quoted(PUBLIC_DOOR_PATTERN)[1..PUBLIC_DOOR_PATTERN.len() + 1],
+            &quoted(INTERNAL_DOOR_PATTERN)[1..INTERNAL_DOOR_PATTERN.len() + 1],
+        );
+        assert_ne!(chain[0], head[0]);
         assert_eq!(
-            chain[0], head[0],
+            serde_json::to_string(&chain[0]).expect("json"),
+            public,
             "the same head filter as the public chain"
         );
         let pass = &chain[1]["typed_config"];
@@ -3640,7 +3838,7 @@ end
     #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_head_filter_removes_every_call_header_and_the_source_authorization_when_run() {
         let lua = lua();
-        let mut script = call_strip_source();
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN);
         script.push_str(HEADERS_DRIVER);
         script.push_str(
             "run('request', {{'registry-call-pass', 'rcp_x'}, {'Registry-Call-Id', 'c'}, \
@@ -3667,7 +3865,7 @@ end
         let lua = lua();
         let id = "0123456789abcdef".repeat(2);
         let other = "fedcba9876543210".repeat(2);
-        let mut script = call_strip_source();
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN);
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
             "local id = '{id}'\nlocal other = '{other}'\nlocal call = {{['{CALL_NAMESPACE}'] = {{id = id}}}}\n\
@@ -3688,11 +3886,16 @@ end
         assert_eq!(
             lines,
             [
+                // The id the answer leaves with is the one the access log
+                // writes.
                 format!(
                     "response content-type=text/html; registry-call-id={id} | \
-                     {CALL_NAMESPACE}.id={id}"
+                     {CALL_NAMESPACE}.id={id}; {LOG_NAMESPACE}.callId={id}"
                 ),
-                format!("response registry-call-id={other}; registry-session-answer=1"),
+                format!(
+                    "response registry-call-id={other}; registry-session-answer=1 | \
+                     {LOG_NAMESPACE}.callId={other}"
+                ),
                 "response content-type=text/html".to_owned(),
                 "response registry-session-answer=1".to_owned(),
                 "response registry-session-answer=1".to_owned(),
@@ -3736,6 +3939,261 @@ end
         assert_eq!(
             run_lua(&lua, &script),
             [format!("request cookie=a=1; registry-call-id={id}")]
+        );
+    }
+
+    /// The head filter's Lua computes the route value exactly as
+    /// [`crate::route_value::route_value`] does: over the shared cases, and
+    /// over every path of up to three segments drawn from words, versions,
+    /// ids and edge cases.
+    #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
+    fn the_head_filter_computes_the_route_value_as_the_service_does_when_run() {
+        let lua = lua();
+        let pool = [
+            "",
+            "a",
+            "v",
+            "v1",
+            "v1a",
+            "V2",
+            "bn-20261",
+            "a1b2c3",
+            "review-context",
+            "proposals",
+            "-",
+            "x_y",
+            "%41",
+            "caf\u{e9}",
+            &"a".repeat(40),
+            &"a".repeat(41),
+            "0",
+        ];
+        let mut paths: Vec<String> = crate::route_value::CASES
+            .iter()
+            .map(|(path, _)| (*path).to_owned())
+            .collect();
+        for first in pool {
+            paths.push(format!("/{first}"));
+            for second in pool {
+                paths.push(format!("/{first}/{second}"));
+                for third in pool {
+                    paths.push(format!("/{first}/{second}/{third}"));
+                }
+            }
+        }
+        for door in [PUBLIC_DOOR_PATTERN, INTERNAL_DOOR_PATTERN] {
+            let mut script = call_strip_source(door);
+            for path in &paths {
+                script.push_str(&format!("print(route_value([==[{path}]==]))\n"));
+            }
+            let lines = run_lua(&lua, &script);
+            assert_eq!(lines.len(), paths.len());
+            for (path, line) in paths.iter().zip(&lines) {
+                assert_eq!(*line, crate::route_value::route_value(path), "{path:?}");
+            }
+        }
+        for (path, want) in crate::route_value::CASES {
+            assert_eq!(crate::route_value::route_value(path), want);
+        }
+    }
+
+    /// On a request the head filter keeps the route value of the path after
+    /// the door's prefix, without the query, for the access log. On an
+    /// answer it keeps the call id, from the check's own id or, on the
+    /// internal listener, from the trace context the pass door set, and the
+    /// check's status when the check answered.
+    #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
+    fn the_head_filter_keeps_what_the_access_log_writes_when_run() {
+        let lua = lua();
+        let id = "0123456789abcdef".repeat(2);
+        let log = LOG_NAMESPACE;
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN);
+        script.push_str(HEADERS_DRIVER);
+        script.push_str(&format!(
+            "run('request', {{{{':path', '/api/functions/renew/bn-20261/step?q=a1b2'}}}})\n\
+             run('request', {{{{':path', '/api/functions/renew'}}}})\n\
+             run('request', {{{{':path', '/api/functions/'}}}})\n\
+             run('request', {{{{':path', '/api/registry/records/7'}}}})\n\
+             run('request', {{{{'x', '1'}}}})\n\
+             run('response', {{{{':status', '200'}}}}, {{['{CALL_NAMESPACE}'] = {{id = '{id}'}}}})\n\
+             run('response', {{{{':status', '401'}}, {{'registry-session-answer', '1'}}, \
+             {{'registry-call-id', '{id}'}}}})\n\
+             run('response', {{{{':status', '404'}}, {{'registry-session-answer', '1'}}}})\n\
+             run('response', {{{{':status', '200'}}}})\n"
+        ));
+        assert_eq!(
+            run_lua(&lua, &script),
+            [
+                format!("request :path=/api/functions/renew/bn-20261/step?q=a1b2 | {log}.route=/renew/{{id}}/step"),
+                format!("request :path=/api/functions/renew | {log}.route=/renew"),
+                format!("request :path=/api/functions/ | {log}.route=/"),
+                format!("request :path=/api/registry/records/7 | {log}.route=/api/registry/records/{{id}}"),
+                "request x=1".to_owned(),
+                format!(
+                    "response :status=200; registry-call-id={id} | {CALL_NAMESPACE}.id={id}; \
+                     {log}.callId={id}"
+                ),
+                format!(
+                    "response :status=401; registry-call-id={id}; registry-session-answer=1 | \
+                     {log}.callId={id}; {log}.checkStatus=401"
+                ),
+                format!("response :status=404; registry-session-answer=1 | {log}.checkStatus=404"),
+                "response :status=200".to_owned(),
+            ]
+        );
+        let mut script = call_strip_source(INTERNAL_DOOR_PATTERN);
+        script.push_str(HEADERS_DRIVER);
+        script.push_str(&format!(
+            "run('request', {{{{':path', '/products/permits/v1/records/bn-20261?x=1'}}}})\n\
+             run('request', {{{{':path', '/products/permits'}}}})\n\
+             run('request', {{{{':path', '/registry-call-pass'}}}})\n\
+             run('request', {{{{':path', '/api/functions/renew'}}}})\n\
+             run('response', {{{{':status', '200'}}}}, \
+             {{['{CHECK_METADATA_NAMESPACE}'] = {{traceparent = '00-{id}-00f067aa0ba902b7-01'}}}})\n\
+             run('response', {{{{':status', '200'}}}}, \
+             {{['{CHECK_METADATA_NAMESPACE}'] = {{traceparent = '00-{upper}-00f067aa0ba902b7-01'}}}})\n\
+             run('response', {{{{':status', '403'}}, {{'registry-session-answer', '1'}}}})\n",
+            upper = id.to_uppercase(),
+        ));
+        assert_eq!(
+            run_lua(&lua, &script),
+            [
+                format!("request :path=/products/permits/v1/records/bn-20261?x=1 | {log}.route=/v1/records/{{id}}"),
+                format!("request :path=/products/permits | {log}.route=/"),
+                format!("request :path=/registry-call-pass | {log}.route=/registry-call-pass"),
+                format!("request :path=/api/functions/renew | {log}.route=/api/functions/renew"),
+                format!(
+                    "response :status=200 | {CHECK_METADATA_NAMESPACE}.traceparent=00-{id}-00f067aa0ba902b7-01; \
+                     {log}.callId={id}"
+                ),
+                format!(
+                    "response :status=200 | {CHECK_METADATA_NAMESPACE}.traceparent=00-{}-00f067aa0ba902b7-01",
+                    id.to_uppercase()
+                ),
+                format!("response :status=403; registry-session-answer=1 | {log}.checkStatus=403"),
+            ]
+        );
+    }
+
+    /// The gateway writes one JSON line per request on the function routes
+    /// and on the internal door, to its standard output, with the fields of
+    /// the access log and no credential.
+    #[test]
+    fn the_access_log_covers_the_function_routes_and_the_internal_door() {
+        let generated = files(&functions_fixture());
+        let public = sequence(fragment_of(&generated, "access-log.yaml"));
+        assert_eq!(public.len(), 1);
+        let mut fields = json!({
+            "time": "%START_TIME(%Y-%m-%dT%H:%M:%S.%3fZ)%",
+            "door": "cookie",
+            "callId": "%DYNAMIC_METADATA(registry-session.log:callId)%",
+            "method": "%REQ(:METHOD)%",
+            "route": "%DYNAMIC_METADATA(registry-session.log:route)%",
+            "status": "%RESPONSE_CODE%",
+            "checkStatus": "%DYNAMIC_METADATA(registry-session.log:checkStatus)%",
+            "responseFlags": "%RESPONSE_FLAGS%",
+            "durationMs": "%DURATION%",
+            "upstreamMs": "%COMMON_DURATION(US_TX_BEG:US_RX_END:ms)%",
+            "bytesIn": "%BYTES_RECEIVED%",
+            "bytesOut": "%BYTES_SENT%",
+        });
+        let logger = &public[0];
+        assert_eq!(
+            logger["typed_config"]["@type"],
+            json!("type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog")
+        );
+        assert_eq!(logger["typed_config"]["log_format"]["json_format"], fields);
+        assert_eq!(
+            logger["typed_config"]["log_format"]["omit_empty_values"],
+            json!(true)
+        );
+        // Only the function routes, the route for a function that does not
+        // exist included, on the public listener.
+        assert_eq!(
+            logger["filter"],
+            json!({"header_filter": {"header": {
+                "name": ":path", "string_match": {"prefix": "/api/functions/"}}}})
+        );
+        let listener = parse_fragment(
+            generated
+                .iter()
+                .find(|file| file.name == "internal-listener.yaml")
+                .expect("the internal listener"),
+        )
+        .expect("valid YAML");
+        let manager = &listener["filter_chains"][0]["filters"][0]["typed_config"];
+        let internal = manager["access_log"].as_array().expect("an access log");
+        assert_eq!(internal.len(), 1);
+        assert!(internal[0].get("filter").is_none(), "every request");
+        fields["door"] = json!("pass");
+        fields["module"] = json!("%METADATA(ROUTE:registry-session.log:module)%");
+        assert_eq!(
+            internal[0]["typed_config"]["log_format"]["json_format"],
+            fields
+        );
+        // Each product route names its module for the line.
+        let modules: Vec<(String, Value)> = manager["route_config"]["virtual_hosts"][0]["routes"]
+            .as_array()
+            .expect("routes")
+            .iter()
+            .map(|route| {
+                (
+                    text(route, "name").expect("name").to_owned(),
+                    route
+                        .pointer("/metadata/filter_metadata/registry-session.log/module")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                )
+            })
+            .collect();
+        assert_eq!(
+            modules,
+            [
+                ("registry-session.internal.release".to_owned(), Value::Null),
+                (
+                    "registry-session.internal.product-casework".to_owned(),
+                    json!("casework")
+                ),
+                (
+                    "registry-session.internal.product-permits".to_owned(),
+                    json!("registry")
+                ),
+                ("registry-session.internal.reserved".to_owned(), Value::Null),
+            ]
+        );
+        // The pass door's trace context reaches the head filter, which
+        // takes the call id from it.
+        let pass = manager["http_filters"]
+            .as_array()
+            .expect("filters")
+            .iter()
+            .find(|filter| text(filter, "name") == Some(PASS_FILTER))
+            .expect("the pass door");
+        assert_eq!(
+            pass.pointer(
+                "/typed_config/http_service/authorization_response/dynamic_metadata_from_headers"
+            ),
+            Some(&json!({"patterns": [{"exact": "traceparent"}]}))
+        );
+        // No field reads a request or answer header but the method.
+        let text = serde_json::to_string(&(public, internal)).expect("json");
+        assert_eq!(text.matches("%REQ(").count(), 2);
+        assert_eq!(text.matches("%REQ(:METHOD)%").count(), 2);
+        assert!(!text.contains("%RESP("));
+        // Without a function, no access log is generated.
+        assert!(files(&fixture())
+            .iter()
+            .all(|file| file.name != "access-log.yaml"));
+        // The door patterns take off the prefixes the service routes by.
+        assert_eq!(
+            PUBLIC_DOOR_PATTERN,
+            format!("^{}(/.*)$", FUNCTIONS_PREFIX.trim_end_matches('/'))
+        );
+        assert_eq!(
+            INTERNAL_DOOR_PATTERN,
+            format!("^{PRODUCTS_PREFIX}[^/]+(.*)$")
         );
     }
 
