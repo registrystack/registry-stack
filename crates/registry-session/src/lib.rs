@@ -142,6 +142,22 @@ pub fn command() -> Command {
                                 .value_parser(value_parser!(PathBuf)),
                         )
                         .arg(
+                            Arg::new("functions-door-port")
+                                .long("functions-door-port")
+                                .hide(true)
+                                .requires("verify-assembled")
+                                .conflicts_with("route-inventory-out")
+                                .value_parser(value_parser!(u16)),
+                        )
+                        .arg(
+                            Arg::new("review-door-port")
+                                .long("review-door-port")
+                                .hide(true)
+                                .requires("verify-assembled")
+                                .conflicts_with("route-inventory-out")
+                                .value_parser(value_parser!(u16)),
+                        )
+                        .arg(
                             Arg::new("route-inventory-out")
                                 .long("route-inventory-out")
                                 .value_name("FILE")

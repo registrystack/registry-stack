@@ -161,7 +161,23 @@ spec:
         - name: verify-gateway
           image: {{ include "registry-stack.image" .Values.session.image | quote }}
           imagePullPolicy: {{ .Values.session.image.pullPolicy }}
-          args: ["--runtime-config", "/etc/registry-session/runtime.yaml", "gateway", "envoy", "--posture", "production", "--verify-assembled", "/etc/registry-gateway/envoy.json"]
+          args:
+            - --runtime-config
+            - /etc/registry-session/runtime.yaml
+            - gateway
+            - envoy
+            - --posture
+            - production
+            - --verify-assembled
+            - /etc/registry-gateway/envoy.json
+            {{- if $functionsDoor }}
+            - --functions-door-port
+            - "8130"
+            {{- end }}
+            {{- if $reviewDoor }}
+            - --review-door-port
+            - "8131"
+            {{- end }}
           securityContext:
             {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
           resources:

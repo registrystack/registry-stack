@@ -1473,6 +1473,35 @@ fn standalone_tls_accepts_both_chart_doors_on_the_pod_address() {
             .args(["--checked-route", "breg"]),
     );
     assert_eq!(exit, 0, "{stderr}");
+    for (functions, review, refused) in [
+        ("8130", "8131", None),
+        ("8132", "8131", Some("gateway.internalDoors.functions")),
+        ("8130", "8132", Some("gateway.internalDoors.review")),
+    ] {
+        let (exit, _, stderr) = run_command(
+            runtime_command(&runtime)
+                .args([
+                    "gateway",
+                    "envoy",
+                    "--posture",
+                    "production",
+                    "--verify-assembled",
+                ])
+                .arg(&assembly)
+                .args([
+                    "--functions-door-port",
+                    functions,
+                    "--review-door-port",
+                    review,
+                ]),
+        );
+        if let Some(field) = refused {
+            assert_eq!(exit, 1, "{stderr}");
+            assert!(stderr.contains(field), "{stderr}");
+        } else {
+            assert_eq!(exit, 0, "{stderr}");
+        }
+    }
 }
 
 #[test]

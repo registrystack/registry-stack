@@ -2164,7 +2164,8 @@ fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 
 mod verify;
 pub use verify::{
-    verify_assembled, write_standalone, write_verified_route_inventory, StandaloneTls,
+    verify_assembled, verify_assembled_with_door_ports, write_standalone,
+    write_verified_route_inventory, StandaloneTls,
 };
 #[cfg(feature = "schema")]
 pub(crate) use verify::{ROUTE_INVENTORY_API_VERSION, ROUTE_INVENTORY_KIND};

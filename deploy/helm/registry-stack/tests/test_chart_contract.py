@@ -1153,7 +1153,7 @@ class OneHostTest(ChartTest):
                          runtime + ["check", "--posture", "production", "--deny-warnings"])
         self.assertEqual(inits["verify-gateway"]["args"], runtime + [
             "gateway", "envoy", "--posture", "production",
-            "--verify-assembled", "/etc/registry-gateway/envoy.json"])
+            "--verify-assembled", "/etc/registry-gateway/envoy.json", "--functions-door-port", "8130"])
         for name in ("check-runtime", "verify-gateway"):
             self.assertEqual(writable(inits[name]), set(), name)
             self.assertNotIn("secret-private", mounts(inits[name]), name)
@@ -1654,6 +1654,24 @@ class CaseworkReviewDoorTest(ChartTest):
         init = {container["name"]: container["args"] for container in session["initContainers"]}
         self.assertEqual(init["check-runtime"][-4:], ["check", "--posture", "production", "--deny-warnings"])
         self.assertIn("--verify-assembled", init["verify-gateway"])
+
+    def test_gateway_verifier_checks_the_service_ports_for_both_doors(self):
+        for args, sections in (((), {"functions-door": 8130}),
+                               (self.ENABLE_REVIEW, {"functions-door": 8130, "review-door": 8131})):
+            with self.subTest(args=args):
+                docs = render(args, values=self.VALUES)
+                service = named(docs, "Service", self.SESSION)
+                deployment = named(docs, "Deployment", self.SESSION)
+                verify = next(item["args"] for item in init_containers(deployment)
+                              if item["name"] == "verify-gateway")
+                for name, port in sections.items():
+                    target = next(item["targetPort"] for item in service["spec"]["ports"] if item["name"] == name)
+                    self.assertEqual(target, port)
+                    flag = "--" + name + "-port"
+                    self.assertIn(flag, verify)
+                    self.assertEqual(verify[verify.index(flag) + 1], str(target))
+                if "review-door" not in sections:
+                    self.assertNotIn("--review-door-port", verify)
 
     def test_review_door_accepts_only_the_two_expected_door_warnings(self):
         docs = render(self.ENABLE_REVIEW, values=self.VALUES)

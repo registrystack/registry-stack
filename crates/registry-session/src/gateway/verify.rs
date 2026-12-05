@@ -983,7 +983,41 @@ pub fn verify_assembled(
     assembled: &Path,
     posture: DeclaredPosture,
 ) -> Result<PostureReport, GatewayError> {
+    verify_assembled_with_door_ports(runtime_config, assembled, posture, None, None)
+}
+
+/// Verify the assembly and any internal door ports selected by the deployment.
+pub fn verify_assembled_with_door_ports(
+    runtime_config: &Path,
+    assembled: &Path,
+    posture: DeclaredPosture,
+    functions: Option<u16>,
+    review: Option<u16>,
+) -> Result<PostureReport, GatewayError> {
+    use crate::config::AddressForm;
+
     let loaded = load_gateway_config(runtime_config, posture, false, true)?;
+    for (field, address, expected) in [
+        (
+            "gateway.internalDoors.functions",
+            loaded.config.internal_door(),
+            functions,
+        ),
+        (
+            "gateway.internalDoors.review",
+            loaded.config.review_door(),
+            review,
+        ),
+    ] {
+        if let Some(expected) = expected {
+            if !matches!(address.map(GatewayAddress::form), Some(AddressForm::Socket(_, port)) if port == expected)
+            {
+                return Err(standalone_refusal(format!(
+                    "{field} must listen on TCP port {expected} for this deployment."
+                )));
+            }
+        }
+    }
     verify_loaded(&loaded.config, assembled)?;
     Ok(loaded.posture)
 }

@@ -106,7 +106,13 @@ async fn main() -> ExitCode {
                         .expect("inventory requires a module"),
                     posture,
                 ),
-                None => gateway::verify_assembled(path, assembled, posture),
+                None => gateway::verify_assembled_with_door_ports(
+                    path,
+                    assembled,
+                    posture,
+                    arguments.get_one::<u16>("functions-door-port").copied(),
+                    arguments.get_one::<u16>("review-door-port").copied(),
+                ),
             }
         } else if let Some(out) = arguments.get_one::<PathBuf>("standalone-out") {
             let listen = *arguments
