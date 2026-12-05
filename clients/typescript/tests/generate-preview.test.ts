@@ -380,13 +380,13 @@ test('a machine function has only its declared service clients and the Coordinat
   runScript(callFixtures + String.raw`
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const calls = []
 globalThis.fetch = async (url, init) => {
   if (init.method === 'DELETE') return new Response(null, { status: 204 })
   calls.push([String(url), new Headers(init.headers).get('registry-function-authority')])
   return Response.json({ items: [], pageInfo: { nextCursor: null } })
 }
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const digest = defineFunction('digest', async (_request, ctx) => {
   assert.ok(!('asCaller' in ctx))
   await ctx.asService.licences.list('licence', { accessProfile: 'licence-officer' })
@@ -428,9 +428,9 @@ test('the package handler has the generated names and only the declared secrets'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 const output = pathToFileURL(process.argv[2] + '/')
+globalThis.fetch = async () => new Response(null, { status: 204 })
 await import(new URL('server.js', output))
 const { default: renew } = await import(new URL('typed-public-handler.js', output))
-globalThis.fetch = async () => new Response(null, { status: 204 })
 const answer = await renew.handle(new Request('http://127.0.0.1/api/functions/renew', { headers: platformHeaders() }),
   hostCall({ secrets: { 'sms-key': 'synthetic', 'other-key': 'synthetic-extra' } }))
 assert.equal(answer.status, 200)
@@ -448,7 +448,6 @@ test('function keys bind the caller and operation and fall back only for a page 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
-const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const sent = []
 const receipt = { id: '00000000-0000-4000-8000-000000000001', status: 'queued', links: { cancel: '/cancel', self: '/message' } }
 const body = { senderProfile: 'notifier', to: { email: 'holder@example.test' }, content: { text: 'Application received' } }
@@ -462,6 +461,7 @@ globalThis.fetch = async (url, init) => {
   sent.push(key?.replace(/^"|"$/gu, '') ?? null)
   return Response.json(receipt, { status: 202 })
 }
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const renew = defineFunction('renew', async (request, ctx) => {
   const client = ctx.asService.messaging
   const submit = idempotencyKey => client.call('submitMessage', { body, idempotencyKey })
@@ -1201,10 +1201,10 @@ globalThis.fetch = async (url, init) => {
 const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const circular = {}
 circular.self = circular
-for (const [index, extras] of [{ unsafe: 1n }, { unsafe: circular }].entries()) {
+for (const [index, extras] of [{ unsafe: 1n }, { unsafe: circular }, { unsafe: circular }].entries()) {
   const handler = defineFunction('renew', async (_request, ctx) => {
-    ctx.afterResponse(Promise.resolve().then(() => work.push(index)))
-    if (index) await fetch('https://outbound.example/', { method: 'POST' })
+    if (index === 1) ctx.afterResponse(Promise.resolve().then(() => work.push(index)))
+    if (index === 2) await fetch('https://outbound.example/', { method: 'POST' })
     throw new FunctionProblem(422, 'application.refused', 'synthetic author detail', extras)
   })
   const answer = await handler.handle(new Request('http://127.0.0.1/api/functions/renew', {
@@ -1218,8 +1218,8 @@ for (const [index, extras] of [{ unsafe: 1n }, { unsafe: circular }].entries()) 
   assert.doesNotMatch(JSON.stringify(body), /synthetic author detail/u)
 }
 await settle()
-assert.deepEqual(work, [0, 1])
-assert.deepEqual(releases, ['500', '500'])
+assert.deepEqual(work, [1])
+assert.deepEqual(releases, ['500', '500', '500'])
 `, compiled)
 })
 
@@ -1406,7 +1406,6 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 const generated = pathToFileURL(process.argv[2] + '/')
-const { defineFunction } = await import(new URL('server.js', generated))
 const calls = []
 globalThis.fetch = async (url, init = {}) => {
   const target = new URL(String(url))
@@ -1418,6 +1417,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (target.pathname.startsWith('/products/licence-registry/')) return Response.json({ items: [], pageInfo: { nextCursor: null } })
   return Response.json({ items: [], nextCursor: null })
 }
+const { defineFunction } = await import(new URL('server.js', generated))
 const request = (name, overrides = {}) => new Request('http://127.0.0.1:8080/api/functions/' + name, {
   method: 'POST', body: '{}', headers: platformHeaders(overrides),
 })
@@ -1599,7 +1599,6 @@ test('declared function references select typed clients for every callable produ
   runScript(callFixtures + String.raw`
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-const { process } = await import(new URL('process.js', pathToFileURL(globalThis.process.argv[2] + '/')))
 const references = []
 globalThis.fetch = async (url, init) => {
   const [, door, reference] = new URL(url).pathname.split('/')
@@ -1610,6 +1609,7 @@ globalThis.fetch = async (url, init) => {
   }
   return new Response(null, { status: 503 })
 }
+const { process } = await import(new URL('process.js', pathToFileURL(globalThis.process.argv[2] + '/')))
 const answer = await process.handle(new Request('http://127.0.0.1:8080/api/functions/process', { headers: platformHeaders() }), hostCall())
 assert.equal(answer.status, 204)
 assert.deepEqual(references.sort(), JSON.parse(globalThis.process.argv[3]).sort())
