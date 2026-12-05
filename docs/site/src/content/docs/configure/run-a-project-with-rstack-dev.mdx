@@ -236,6 +236,7 @@ receive 503 with `Retry-After` for timeout, upstream failure and busy problems. 
 problems, `outcomeUnknown` reflects whether a counted write may have left the function.
 The binding counts product mutations and outbound HTTP methods other than GET and HEAD
 sent through Node.js fetch, Undici, or Node.js HTTP and HTTPS clients.
+When Node.js reports a write through its HTTP diagnostics, the binding counts it for every handler running at that point.
 It cannot count traffic sent directly over sockets or through other transports.
 After a counted write, a 429 answer becomes a 503 and the binding logs the change.
 

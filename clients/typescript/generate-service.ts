@@ -606,37 +606,82 @@ type DispatchContext = {
   exit<T>(invoke: () => T): T
 }
 
-// Attribute outbound fetches to the calling handler, including concurrent handlers in one host.
-// Product clients use the same fetch infrastructure but track dispatch at the product door.
 const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
 const AsyncLocalStorage = (node?.getBuiltinModule?.("node:async_hooks") as
   { AsyncLocalStorage: new () => DispatchContext } | undefined)?.AsyncLocalStorage
+type OutboundTracking = {
+  context: DispatchContext
+  active: Set<Dispatch>
+  wrapFetch(): void
+}
 const dispatchContextKey = Symbol.for("@registrystack/client/functions/dispatch")
-const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: DispatchContext }
+const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: OutboundTracking }
 
 type RequestStarted = { request?: { method?: string } }
 
-function installOutboundTracking(): DispatchContext | undefined {
+function isWriteMethod(method: string): boolean {
+  const upper = method.toUpperCase()
+  return upper !== "GET" && upper !== "HEAD"
+}
+
+function fetchMayWrite(input: RequestInfo | URL, init?: RequestInit): boolean {
+  // Let fetch evaluate accessors and coerce method values just once. An
+  // option we cannot read without changing that behaviour may be a write.
+  try {
+    if (init !== undefined && init !== null) {
+      const method = Object.getOwnPropertyDescriptor(init, "method")
+      if (method !== undefined) {
+        if (!("value" in method)) return true
+        if (method.value !== undefined) return typeof method.value !== "string" || isWriteMethod(method.value)
+      } else {
+        const prototype = Object.getPrototypeOf(init)
+        if (prototype !== Object.prototype && prototype !== null) return true
+      }
+    }
+    return input instanceof Request && isWriteMethod(Reflect.get(Request.prototype, "method", input))
+  } catch {
+    return true
+  }
+}
+
+function installOutboundTracking(): OutboundTracking | undefined {
   const diagnostics = node?.getBuiltinModule?.("node:diagnostics_channel") as {
     subscribe(name: string, listener: (message: RequestStarted) => void): void
   } | undefined
   if (AsyncLocalStorage === undefined || diagnostics === undefined) return undefined
   const context = new AsyncLocalStorage()
+  const active = new Set<Dispatch>()
   const trackWrite = (message: RequestStarted) => {
-    const current = context.getStore()
-    if (current === undefined) return
-    const method = message.request?.method?.toUpperCase()
-    if (method !== undefined && method !== "GET" && method !== "HEAD") current.writes++
+    const method = message.request?.method
+    if (method === undefined || !isWriteMethod(method)) return
+    // A pool can dispatch a queued write in the async context of a
+    // different request. Conservatively count it against every live handler.
+    for (const dispatch of active) dispatch.writes++
+  }
+  let trackedFetch: typeof fetch | undefined
+  const wrapFetch = () => {
+    const original = globalThis.fetch
+    if (typeof original !== "function" || original === trackedFetch) return
+    trackedFetch = function (this: unknown, ...args: Parameters<typeof fetch>) {
+      const current = context.getStore()
+      if (current !== undefined && fetchMayWrite(...args)) current.writes++
+      return Reflect.apply(original, this, args)
+    }
+    globalThis.fetch = trackedFetch
   }
   diagnostics.subscribe("undici:request:create", trackWrite)
   diagnostics.subscribe("http.client.request.start", trackWrite)
-  return context
+  wrapFetch()
+  return { context, active, wrapFetch }
 }
 
 // Each function bundle has a copy of the binding. They share the host's tracker.
-const dispatchContext = hostGlobal[dispatchContextKey] ??= installOutboundTracking()
+const outboundTracking = hostGlobal[dispatchContextKey] ??= installOutboundTracking()
+const dispatchContext = outboundTracking?.context
 
 function runHandler(dispatch: Dispatch, invoke: () => Response | Promise<Response>): Response | Promise<Response> {
+  outboundTracking?.wrapFetch()
+  outboundTracking?.active.add(dispatch)
   return dispatchContext === undefined ? invoke() : dispatchContext.run(dispatch, invoke)
 }
 
@@ -1020,6 +1065,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
           undefined, shown)
       }
     }
+  } finally {
+    outboundTracking?.active.delete(dispatch)
   }
   // The call ends after the answer's last byte and the work passed to afterResponse, or at the deadline.
   let sent!: () => void

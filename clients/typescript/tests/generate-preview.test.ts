@@ -857,12 +857,7 @@ const native = method => new Promise((resolve, reject) => {
   outgoing.on('error', reject).end()
 })
 try {
-  const states = await Promise.all([
-    ['replacement', () => fetch(origin, { method: 'POST' })],
-    ['undici', () => undiciFetch(origin, { method: 'POST' })],
-    ['http', () => native('POST')],
-    ['read', () => native('HEAD')],
-  ].map(async ([name, write]) => {
+  const call = async ([name, write]) => {
     const handler = defineFunction('renew', async () => {
       await Promise.resolve()
       await write()
@@ -872,17 +867,129 @@ try {
       headers: platformHeaders(),
     }), hostCall({ productsUrl: new URL(origin).host }))
     return [name, answer.status, answer.status === 503 ? (await answer.json()).outcomeUnknown : null]
-  }))
+  }
+  const states = await Promise.all([
+    ['replacement', () => fetch(origin, { method: 'POST' })],
+    ['undici', () => undiciFetch(origin, { method: 'POST' })],
+    ['http', () => native('POST')],
+  ].map(call))
   assert.deepEqual(states, [
-    ['replacement', 503, true], ['undici', 503, true], ['http', 503, true], ['read', 429, null],
+    ['replacement', 503, true], ['undici', 503, true], ['http', 503, true],
   ])
-  assert.equal(globalThis.fetch, trackerFetch)
+  await settle()
+  assert.deepEqual(await call(['read', () => native('HEAD')]), ['read', 429, null])
+  assert.notEqual(globalThis.fetch, trackerFetch)
   assert.deepEqual(seen.sort(), ['HEAD', 'POST', 'POST', 'POST'])
 } finally {
   await settle()
   await new Promise(resolve => peer.close(resolve))
 }
 `, compiled, root)
+})
+
+test('a queued Undici write charges every handler still in flight', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+const { Pool } = createRequire(process.argv[3] + '/package.json')('undici')
+globalThis.fetch = async () => new Response(null, { status: 204 })
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+let blocked
+const peer = createServer((incoming, response) => {
+  if (incoming.method === 'GET') blocked.resolve(() => response.writeHead(204).end())
+  else response.writeHead(204).end()
+})
+peer.listen(0, '127.0.0.1')
+await once(peer, 'listening')
+const origin = 'http://127.0.0.1:' + peer.address().port
+const pool = new Pool(origin, { connections: 1, pipelining: 1 })
+const call = run => defineFunction('renew', async () => {
+  await run()
+  return new Response(null, { status: 429 })
+}).handle(new Request(origin + '/api/functions/renew', { headers: platformHeaders() }), hostCall())
+const send = async method => { await (await pool.request({ path: '/', method })).body.dump() }
+try {
+  for (const fromHandler of [true, false]) {
+    blocked = Promise.withResolvers()
+    const writeQueued = Promise.withResolvers()
+    const writeFinished = Promise.withResolvers()
+    const reader = call(async () => {
+      await send('GET')
+      await writeFinished.promise
+    })
+    const release = await blocked.promise
+    const write = async () => {
+      try {
+        const pending = send('POST')
+        writeQueued.resolve()
+        await pending
+      } finally {
+        writeFinished.resolve()
+      }
+    }
+    const writer = fromHandler ? call(write) : write()
+    await writeQueued.promise
+    release()
+    const [readAnswer, writeAnswer] = await Promise.all([reader, writer])
+    if (fromHandler) {
+      assert.equal(writeAnswer.status, 503)
+      assert.equal((await writeAnswer.json()).outcomeUnknown, true)
+    }
+    assert.equal(readAnswer.status, 503)
+    assert.equal((await readAnswer.json()).outcomeUnknown, true)
+    assert.equal((await call(() => {})).status, 429)
+  }
+} finally {
+  await settle()
+  await pool.destroy()
+  await new Promise(resolve => peer.close(resolve))
+}
+`, compile(), root)
+})
+
+test('the binding tracks writes at call time through the global fetch and its replacement', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const fixtureFetch = async (_input, init) => {
+  void init?.method
+  return new Response(null, { status: 204 })
+}
+globalThis.fetch = fixtureFetch
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const importedFetch = globalThis.fetch
+const call = send => defineFunction('renew', async () => {
+  await Promise.resolve()
+  await send()
+  return new Response(null, { status: 429 })
+}).handle(new Request('http://app.example/api/functions/renew', { headers: platformHeaders() }), hostCall())
+const write = await call(() => importedFetch(new Request('http://fixture.example', { method: 'POST' })))
+assert.equal(write.status, 503)
+assert.equal((await write.json()).outcomeUnknown, true)
+assert.notEqual(importedFetch, fixtureFetch)
+const replacement = (...args) => importedFetch(...args)
+globalThis.fetch = replacement
+let reads = 0
+const [replaced, readOnly] = await Promise.all([
+  call(() => fetch('http://fixture.example', { get method() { reads++; return 'POST' } })),
+  call(() => fetch('http://fixture.example', { method: 'HEAD' })),
+])
+assert.equal(replaced.status, 503)
+assert.equal((await replaced.json()).outcomeUnknown, true)
+assert.equal(readOnly.status, 429)
+assert.notEqual(globalThis.fetch, replacement)
+assert.equal(reads, 1)
+await settle()
+`, compile())
 })
 
 test('unserializable author problems return a typed failure and release the call', t => {
