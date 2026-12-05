@@ -45,11 +45,13 @@ const htmlPage = /^\/(?:[A-Za-z0-9][A-Za-z0-9_-]*\/)*[A-Za-z0-9][A-Za-z0-9_-]*\.
 // line prints it as it is.
 class HostError extends Error {}
 
-// Every bundle path below the root, files and links alike, sorted by bytes.
+// Every file path below the root, sorted by bytes. rstack dev export-preview writes only
+// directories and regular files, so a link or any other entry refuses the bundle.
 async function bundlePaths(root, directory = '') {
   const paths = []
   for (const entry of await readdir(join(root, directory), { withFileTypes: true })) {
     const path = join(directory, entry.name)
+    if (!entry.isDirectory() && !entry.isFile()) throw new HostError('A preview bundle holds only regular files.')
     paths.push(...entry.isDirectory() ? await bundlePaths(root, path) : [path])
   }
   return paths.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
@@ -66,7 +68,7 @@ function distinctIds(value) {
 function functionSelection(manifest) {
   const preview = manifest.preview
   const page = preview?.functions
-  const coordinatorOnly = preview?.coordinatorFunctions ?? []
+  const coordinatorOnly = preview?.coordinatorFunctions === undefined ? [] : preview.coordinatorFunctions
   const all = manifest.functions
   if (!distinctIds(page) || !distinctIds(coordinatorOnly) || !distinctIds(all)
     || coordinatorOnly.some(name => page.includes(name)) || all.length > maximumFunctions
@@ -102,8 +104,10 @@ async function readBundle(directory) {
   const manifest = JSON.parse(manifestBytes)
   const selection = functionSelection(manifest)
   const page = previewPage(manifest.preview)
+  // A relative static output with no empty, current or parent segment.
   if (typeof manifest.product?.id !== 'string' || !localId.test(manifest.product.id) || !selection || !page
-    || typeof manifest.staticOutput !== 'string' || !manifest.staticOutput || isAbsolute(manifest.staticOutput)) {
+    || typeof manifest.staticOutput !== 'string'
+    || !manifest.staticOutput.split('/').every(part => part && part !== '.' && part !== '..')) {
     throw new HostError('Use a preview bundle from rstack dev export-preview.')
   }
   const modulePaths = selection.all.map(name => [name, 'functions/' + name + '.mjs'])
@@ -179,13 +183,12 @@ async function readHostKey(path) {
   }
 }
 
-// Constant-time, as the rstack dev function host compares its key.
+// Compares fixed-size SHA-256 digests in constant time, so the timing shows neither the key
+// nor its length.
 function coordinatorAuthorizer(key) {
-  const expected = Buffer.from('Bearer ' + key)
-  return header => {
-    const given = Buffer.from(header ?? '')
-    return given.length === expected.length && timingSafeEqual(given, expected)
-  }
+  const digest = value => createHash('sha256').update(value).digest()
+  const expected = digest('Bearer ' + key)
+  return header => timingSafeEqual(digest(header ?? ''), expected)
 }
 
 // The function module URLs this process has loaded. The module cache keeps each module, so a
