@@ -447,15 +447,20 @@ The specific checks below still apply. The verifier also refuses each of these:
 - `upstream_http_filters` on any router
 - with a source pair, a Lua, Wasm, Go or dynamic-module extension anywhere in the file, in any category, wrapped or not
 - with a source pair, an HTTP tap filter or a tap transport socket anywhere in the file, wrapped or not
-- a `%CEL(...)%`, `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` or `%FILE_CONTENT(...)%` command, in any letter case, in a log format, a reply format, a header value or a host filter's configuration.
+- a `%CEL(...)%`, `%TYPED_CEL(...)%` or `%COALESCE(...)%` command, in any letter case, in a format the verifier inspects.
   These read a header without naming it where the check can see.
-- a `formatters` entry in those places other than the metadata or query-less request header formatter, which name what they read
+- a `%SECRET(...)%` or `%FILE_CONTENT(...)%` command in such a format, which writes out a secret or a file
+- a `formatters` entry in such a format other than the metadata or query-less request header formatter, which name what they read
 - with a source pair, a local reply mapper after the generated ones, or a local reply `body_format`
 - a `listener.bind`, `checkListener` or `senderListener` still written as an environment expression.
   The check compares cluster endpoints with those addresses.
   `--standalone-out` and checked route export refuse one too, and fragment generation accepts one.
 - with a source pair, a request header added or removed above the routes that the sender reads, such as `if-match`, `idempotency-key`, `content-type` or `traceparent`
 - with a source pair, a connection manager `stream_idle_timeout`, `request_timeout` or `max_stream_duration` shorter than the sender routes' timeout, or written in a form the verifier cannot read
+
+The verifier inspects log formats in every connection manager.
+It inspects reply formats, header values and host filter configurations in the managers that serve the public authority.
+A manager that serves only internal domains is checked for which clusters it reaches and how it picks them, not for its formats.
 
 A standalone file written by an earlier `registry-session` lacks the step 6 settings: regenerate it.
 

@@ -676,15 +676,17 @@ it does not try to model the rest of Envoy.
   in a separate Envoy process. No HTTP tap filter or tap transport socket may
   appear either, wrapped or not: a tap writes whole requests and answers,
   cookies and bearers included, to a sink.
-- **Formats that read unnamed headers.** In every assembly, a `%CEL(...)%`,
-  `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` or
-  `%FILE_CONTENT(...)%` command (in any letter case)
-  counts as copying a credential wherever the checks read a format: access
-  and upstream log formats (text or JSON), the local reply body format and a
-  mapper's override, header values and host filter configurations. CEL and
+- **Formats that read unnamed headers.** A `%CEL(...)%`, `%TYPED_CEL(...)%`,
+  `%COALESCE(...)%`, `%SECRET(...)%` or `%FILE_CONTENT(...)%` command (in
+  any letter case) counts as copying a credential wherever the checks read a
+  format: access and upstream log formats (text or JSON) in every assembly,
+  and the local reply body format and a mapper's override, header values and
+  host filter configurations in a manager serving the public authority. An
+  internal manager is checked for cluster reach and route selection, not its
+  formats. CEL and
   typed CEL read by an expression, and `COALESCE` names its headers inside
-  JSON, which can escape them. `SECRET` and `FILE_CONTENT` write out a secret
-  or a file, refused as defence in depth. A `formatters` entry is refused there too,
+  JSON, which can escape them. `SECRET` and `FILE_CONTENT` read no header:
+  they write out a secret or a file, and are refused as defence in depth. A `formatters` entry is refused there too,
   unless it is the metadata formatter (`envoy.extensions.formatter.metadata.`)
   or the query-less request header formatter
   (`envoy.extensions.formatter.req_without_query.`), which name what they
