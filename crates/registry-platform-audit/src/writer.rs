@@ -74,7 +74,9 @@ const SEQUENCE_TEMPORARY_SUFFIX: &str = ".seq.tmp";
 /// The suffix of the owner-only side file a torn final line is moved to when
 /// the writer opens, so the active file ends in a complete entry again.
 const TORN_LINE_SUFFIX: &str = ".torn";
-const TORN_STAGING_PREFIX: &str = ".audit-torn-";
+const LEGACY_TORN_STAGING_PREFIX: &str = ".audit-torn-";
+const TORN_STAGING_SUFFIX: &str = ".torn-stage-";
+const UUID_NAME_BYTES: usize = 36;
 /// Every companion suffix the writer names after its active file, with the
 /// companion each one names, for refusals that name a collision.
 const COMPANION_SUFFIXES: [(&str, &str); 4] = [
@@ -86,15 +88,9 @@ const COMPANION_SUFFIXES: [(&str, &str); 4] = [
 /// The longest file name common filesystems accept.
 const MAX_FILE_NAME_BYTES: usize = 255;
 /// The longest active file name that leaves room for every sibling the
-/// writer names after it: a sealed segment adds `.` and the sequence digits,
-/// the longest suffix, and the lock, sequence, and torn-line companions add
-/// [`LOCK_SUFFIX`], [`SEQUENCE_SUFFIX`], [`SEQUENCE_TEMPORARY_SUFFIX`], and
-/// [`TORN_LINE_SUFFIX`].
-const MAX_AUDIT_FILE_NAME_BYTES: usize = MAX_FILE_NAME_BYTES - 1 - SEGMENT_SEQUENCE_DIGITS;
-const _: () = assert!(LOCK_SUFFIX.len() <= 1 + SEGMENT_SEQUENCE_DIGITS);
-const _: () = assert!(SEQUENCE_SUFFIX.len() <= 1 + SEGMENT_SEQUENCE_DIGITS);
-const _: () = assert!(SEQUENCE_TEMPORARY_SUFFIX.len() <= 1 + SEGMENT_SEQUENCE_DIGITS);
-const _: () = assert!(TORN_LINE_SUFFIX.len() <= 1 + SEGMENT_SEQUENCE_DIGITS);
+/// writer names after it. The torn-line stage has the longest suffix.
+const MAX_AUDIT_FILE_NAME_BYTES: usize =
+    MAX_FILE_NAME_BYTES - TORN_STAGING_SUFFIX.len() - UUID_NAME_BYTES;
 const DETACHED_LOCK_ATTEMPTS: usize = 1024;
 /// How long a stream destination may hold one line. Past it the destination
 /// is stalled: the caller waiting on a line is refused, and so is every later
@@ -306,7 +302,7 @@ pub enum AuditDestinationError {
     NoFileName,
     #[error(
         "audit.path must end in a file name of at most {maximum} bytes, so the \
-         writer's rotated and lock files fit the {MAX_FILE_NAME_BYTES}-byte file-name limit"
+         writer's companion files fit the {MAX_FILE_NAME_BYTES}-byte file-name limit"
     )]
     FileNameTooLong { maximum: usize },
     #[error("audit.{field} applies only when audit.destination is file")]
@@ -322,6 +318,11 @@ pub enum AuditDestinationError {
          a sealed segment, the lock, the sequence companion, or the torn-line side file"
     )]
     ProcessRoleOverlapsStream,
+    #[error(
+        "audit.path uses a reserved audit staging name. Choose a different file name and keep \
+         the existing file for inspection"
+    )]
+    PathNamesReservedStaging,
     #[error(
         "audit.path names the {companion} of an audit stream at `{stream}`: a file name \
          ending in `{suffix}` is reserved for it, and a writer there would rename or \
@@ -387,8 +388,10 @@ impl FileDestination {
         let Some(name) = name.filter(|name| !matches!(*name, b"" | b".")) else {
             return Err(AuditDestinationError::NoFileName);
         };
-        // A name the writer could open but not rotate would stop it at the
-        // first rotation.
+        if is_legacy_torn_stage(name) || torn_stage_owner(name).is_some() {
+            return Err(AuditDestinationError::PathNamesReservedStaging);
+        }
+        // Leave room for rotation and for a torn-line copy.
         if name.len() > MAX_AUDIT_FILE_NAME_BYTES {
             return Err(AuditDestinationError::FileNameTooLong {
                 maximum: MAX_AUDIT_FILE_NAME_BYTES,
@@ -1833,13 +1836,14 @@ impl SegmentedFile {
         // recovery never touches a file this writer did not produce.
         let torn = torn_tail(&active)?;
         require_current_entry_format(&active, torn.as_ref())?;
+        let segments = AuditSegments::new(&path);
+        // The stream lock protects all stages whose names derive from this
+        // active file, including on opens after the active log was archived.
+        reclaim_torn_staging(&segments, &parent, |path| fs::remove_file(path))?;
         if let Some(torn) = torn {
-            recover_torn_tail(
-                &AuditSegments::new(&path),
-                &active,
-                torn,
-                |mut file, bytes| file.write_all(bytes),
-            )?;
+            recover_torn_tail(&segments, &active, torn, |mut file, bytes| {
+                file.write_all(bytes)
+            })?;
         }
         active.sync_all().map_err(AuditError::Io)?;
         // An earlier open may have crashed after creating the lock or active
@@ -1850,7 +1854,7 @@ impl SegmentedFile {
         // sealed name appears, so a restart after retention or a shipper
         // removed every sealed segment cannot reuse a name already sealed.
         let recorded = read_next_sequence(&path)?;
-        let next_sequence = AuditSegments::new(&path).next_sequence()?;
+        let next_sequence = segments.next_sequence()?;
         if next_sequence > recorded.unwrap_or(1) {
             write_next_sequence(&path, next_sequence)?;
         }
@@ -2475,6 +2479,38 @@ fn companion_path(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(value)
 }
 
+fn is_staging_uuid(name: &[u8]) -> bool {
+    Uuid::try_parse_ascii(name).is_ok_and(|uuid| {
+        uuid.get_version_num() == 4
+            && uuid.get_variant() == uuid::Variant::RFC4122
+            && name.eq_ignore_ascii_case(
+                uuid.hyphenated()
+                    .encode_lower(&mut Uuid::encode_buffer())
+                    .as_bytes(),
+            )
+    })
+}
+
+fn is_legacy_torn_stage(name: &[u8]) -> bool {
+    name.split_at_checked(LEGACY_TORN_STAGING_PREFIX.len())
+        .is_some_and(|(prefix, id)| {
+            prefix.eq_ignore_ascii_case(LEGACY_TORN_STAGING_PREFIX.as_bytes())
+                && is_staging_uuid(id)
+        })
+}
+
+fn torn_stage_owner(name: &[u8]) -> Option<&[u8]> {
+    let (stream, suffix) = name.split_at_checked(
+        name.len()
+            .checked_sub(TORN_STAGING_SUFFIX.len() + UUID_NAME_BYTES)?,
+    )?;
+    let (marker, id) = suffix.split_at(TORN_STAGING_SUFFIX.len());
+    (!matches!(stream, b"" | b"." | b"..")
+        && marker.eq_ignore_ascii_case(TORN_STAGING_SUFFIX.as_bytes())
+        && is_staging_uuid(id))
+    .then_some(stream)
+}
+
 /// The refusal for an active file name that a writer at a shorter name would
 /// give one of its own files: a companion, or a sealed segment.
 fn reserved_companion_collision(name: &[u8]) -> Option<AuditDestinationError> {
@@ -2501,7 +2537,7 @@ fn reserved_companion_collision(name: &[u8]) -> Option<AuditDestinationError> {
 }
 
 /// Whether `candidate` is `path` or a file the writer at `path` names after
-/// it: a sealed segment or a lock, sequence, or torn-line companion.
+/// it: a sealed segment, companion, or torn-line staging copy.
 fn reserved_by(path: &Path, candidate: &Path) -> bool {
     if candidate == path {
         return true;
@@ -2515,7 +2551,8 @@ fn reserved_by(path: &Path, candidate: &Path) -> bool {
     let Some(suffix) = name.as_bytes().strip_prefix(active.as_bytes()) else {
         return false;
     };
-    segment_sequence(path, candidate).is_some()
+    torn_stage_owner(name.as_bytes()) == Some(active.as_bytes())
+        || segment_sequence(path, candidate).is_some()
         || COMPANION_SUFFIXES
             .iter()
             .any(|(reserved, _)| suffix == reserved.as_bytes())
@@ -2671,15 +2708,12 @@ fn recover_torn_tail(
 ) -> Result<(), AuditError> {
     let side = segments.torn_line();
     let directory = parent(segments.active())?;
-    // The caller holds this stream's writer lock. Different streams can
-    // share the directory and its staging namespace, so serialize just
-    // their recoveries, from the sweep through publication.
-    let recovery_lock = File::open(directory).map_err(AuditError::Io)?;
-    recovery_lock.lock().map_err(AuditError::Io)?;
-    reclaim_torn_staging(segments.active(), directory, &side).map_err(AuditError::Io)?;
     if !side_file_holds(segments, &torn, false)? {
         reject_symlink(&side)?;
-        let staged = directory.join(format!("{TORN_STAGING_PREFIX}{}", Uuid::new_v4()));
+        let staged = companion_path(
+            segments.active(),
+            &format!("{TORN_STAGING_SUFFIX}{}", Uuid::new_v4()),
+        );
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -2722,36 +2756,17 @@ fn recover_torn_tail(
     Ok(())
 }
 
-fn torn_staging_metadata(entry: &fs::DirEntry, active: &Path) -> io::Result<Option<fs::Metadata>> {
-    let name = entry.file_name();
-    let Some(id) = name
-        .to_str()
-        .and_then(|name| name.strip_prefix(TORN_STAGING_PREFIX))
-    else {
-        return Ok(None);
-    };
-    if !Uuid::try_parse(id).is_ok_and(|uuid| {
-        uuid.get_version_num() == 4
-            && uuid.get_variant() == uuid::Variant::RFC4122
-            && uuid.hyphenated().to_string() == id
-    }) {
-        return Ok(None);
-    }
-    let path = entry.path();
-    if path == active {
-        return Ok(None);
-    }
-    // Before this recovery protocol, a journal could use a staging-shaped
-    // basename. Its lock companion distinguishes it from a stale copy.
-    match fs::symlink_metadata(lock_path(&path)) {
-        Ok(_) => return Ok(None),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
+fn torn_staging_metadata(entry: &fs::DirEntry) -> Result<Option<fs::Metadata>, AuditError> {
     match entry.metadata() {
-        Ok(metadata) => Ok(owner_only_regular_file(&metadata).then_some(metadata)),
+        Ok(metadata) => Ok((owner_only_regular_file(&metadata)
+            && metadata.mode() & 0o7777 & !0o600 == 0)
+            .then_some(metadata)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+        Err(error) => Err(torn_reclaim_error(
+            "read metadata for",
+            &entry.path(),
+            error,
+        )),
     }
 }
 
@@ -2760,11 +2775,15 @@ fn same_inode(left: &fs::Metadata, right: &fs::Metadata) -> bool {
 }
 
 fn has_torn_staging_link(active: &Path, side: &fs::Metadata) -> Result<bool, AuditError> {
+    let active_name = active.file_name().map(OsStrExt::as_bytes);
     for entry in fs::read_dir(parent(active)?).map_err(AuditError::Io)? {
         let entry = entry.map_err(AuditError::Io)?;
-        if torn_staging_metadata(&entry, active)
-            .map_err(AuditError::Io)?
-            .is_some_and(|staged| same_inode(&staged, side))
+        let name = entry.file_name();
+        let Some(owner) = torn_stage_owner(name.as_bytes()) else {
+            continue;
+        };
+        if active_name == Some(owner)
+            && torn_staging_metadata(&entry)?.is_some_and(|staged| same_inode(&staged, side))
         {
             return Ok(true);
         }
@@ -2772,15 +2791,38 @@ fn has_torn_staging_link(active: &Path, side: &fs::Metadata) -> Result<bool, Aud
     Ok(false)
 }
 
-fn reclaim_torn_staging(active: &Path, directory: &Path, side: &Path) -> io::Result<()> {
-    let archive = match fs::symlink_metadata(side) {
+fn reclaim_torn_staging(
+    segments: &AuditSegments,
+    directory: &Path,
+    mut unlink: impl FnMut(&Path) -> io::Result<()>,
+) -> Result<(), AuditError> {
+    let side = segments.torn_line();
+    let archive = match fs::symlink_metadata(&side) {
         Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
+        Err(error) => return Err(torn_reclaim_error("read metadata for", &side, error)),
     };
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        let Some(staged) = torn_staging_metadata(&entry, active)? else {
+    let entries = fs::read_dir(directory)
+        .map_err(|error| torn_reclaim_error("list audit directory", directory, error))?;
+    let active_name = segments.active().file_name().map(OsStrExt::as_bytes);
+    for entry in entries {
+        let entry = entry
+            .map_err(|error| torn_reclaim_error("read directory entry in", directory, error))?;
+        let name = entry.file_name();
+        if is_legacy_torn_stage(name.as_bytes()) {
+            tracing::warn!(
+                staging_file = %entry.path().display(),
+                "preserved legacy audit tail staging file; inspect it before moving it"
+            );
+            continue;
+        }
+        let Some(owner) = torn_stage_owner(name.as_bytes()) else {
+            continue;
+        };
+        if active_name != Some(owner) {
+            continue;
+        }
+        let Some(staged) = torn_staging_metadata(&entry)? else {
             continue;
         };
         // The portable publisher can die after creating the archive link.
@@ -2793,15 +2835,33 @@ fn reclaim_torn_staging(active: &Path, directory: &Path, side: &Path) -> io::Res
             continue;
         }
         let path = entry.path();
-        match fs::remove_file(&path) {
+        match unlink(&path) {
             Ok(()) => {
                 tracing::info!(staging_file = %path.display(), "reclaimed stale audit tail staging file")
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(torn_reclaim_error("unlink", &path, error)),
         }
     }
     Ok(())
+}
+
+fn torn_reclaim_error(operation: &'static str, path: &Path, source: io::Error) -> AuditError {
+    tracing::error!(
+        staging_file = %path.display(),
+        operation,
+        reason = %source,
+        "could not reclaim audit tail staging files"
+    );
+    AuditError::StagingReclaim {
+        operation,
+        file: path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned(),
+        source,
+    }
 }
 
 #[cfg(any(
@@ -3663,8 +3723,181 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("owner-only fixture");
     }
 
-    fn torn_staging_fixture(folder: &Path) -> PathBuf {
-        folder.join(format!(".audit-torn-{}", Uuid::new_v4()))
+    fn torn_staging_fixture(active: &Path) -> PathBuf {
+        companion_path(active, &format!(".torn-stage-{}", Uuid::new_v4()))
+    }
+
+    fn legacy_torn_staging_fixture(directory: &Path) -> PathBuf {
+        directory.join(format!(".audit-torn-{}", Uuid::new_v4()))
+    }
+
+    #[derive(Clone, Default)]
+    struct ReclaimLogs(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+
+    #[derive(Default)]
+    struct ReclaimFields(String);
+
+    impl tracing::field::Visit for ReclaimFields {
+        fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write as _;
+
+            writeln!(&mut self.0, "{value:?}").expect("record field");
+        }
+    }
+
+    impl tracing::Subscriber for ReclaimLogs {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = ReclaimFields::default();
+            event.record(&mut fields);
+            self.0
+                .lock()
+                .expect("reclaim logs")
+                .push((*event.metadata().level(), fields.0));
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    impl ReclaimLogs {
+        fn contains(&self, level: tracing::Level, path: &Path, message: &str) -> bool {
+            self.0.lock().expect("reclaim logs").iter().any(|event| {
+                event.0 == level
+                    && event.1.contains(path.to_str().expect("fixture path"))
+                    && event.1.contains(message)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_torn_staging_reserved_names_refuse_a_restored_journal() {
+        let directory = directory();
+        let source = file_destination(&directory);
+        let writer = AuditWriter::open_without_posture(AuditDestination::File(source.clone()))
+            .await
+            .expect("create a valid journal");
+        writer.append(request("accepted")).await.expect("append");
+        drop(writer);
+        let bytes = fs::read(source.path()).expect("read accepted entry");
+        for restored in [
+            legacy_torn_staging_fixture(directory.path()),
+            torn_staging_fixture(&directory.path().join("sibling.jsonl")),
+            directory.path().join(format!(
+                "UPPER.TORN-STAGE-{}",
+                Uuid::new_v4().to_string().to_ascii_uppercase()
+            )),
+        ] {
+            owner_only_fixture(&restored, &bytes);
+            let refused = FileDestination::new(&restored);
+            assert_eq!(
+                fs::read(&restored).expect("restored journal remains"),
+                bytes
+            );
+            let refusal = refused.expect_err("a stage name cannot open as the active journal");
+            assert!(refusal.to_string().contains("staging name"));
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_torn_staging_fits_the_longest_active_name() {
+        let directory = directory();
+        let longest = "a".repeat(207);
+        let active = directory.path().join(&longest);
+        assert_eq!(
+            FileDestination::new(directory.path().join(format!("{longest}a"))),
+            Err(AuditDestinationError::FileNameTooLong { maximum: 207 }),
+        );
+        let destination = FileDestination::new(&active).expect("longest supported audit name");
+        let torn = b"{\"schema\":";
+        seed_torn_tail(&destination, torn).await;
+        let _writer = SegmentedFile::open(destination).expect("recover at the maximum length");
+        assert_eq!(
+            fs::read(AuditSegments::new(active).torn_line()).unwrap(),
+            torn
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_torn_staging_preserves_legacy_entries_with_a_warning() {
+        let directory = directory();
+        let destination = file_destination(&directory);
+        let torn = b"{\"schema\":";
+        seed_torn_tail(&destination, torn).await;
+        let folder = destination.path().parent().expect("audit directory");
+        let legacy = legacy_torn_staging_fixture(folder);
+        owner_only_fixture(&legacy, torn);
+        let logs = ReclaimLogs::default();
+        let _writer = tracing::subscriber::with_default(logs.clone(), || {
+            SegmentedFile::open(destination).expect("recover the stream")
+        });
+        assert_eq!(fs::read(&legacy).expect("preserved legacy name"), torn);
+        assert!(logs.contains(
+            tracing::Level::WARN,
+            &legacy,
+            "legacy audit tail staging file"
+        ));
+    }
+
+    #[tokio::test]
+    async fn stale_torn_staging_reclaims_on_a_clean_open() {
+        let directory = directory();
+        let destination = file_destination(&directory);
+        let initial =
+            AuditWriter::open_without_posture(AuditDestination::File(destination.clone()))
+                .await
+                .expect("open the clean journal");
+        drop(initial);
+        let stage = torn_staging_fixture(destination.path());
+        owner_only_fixture(&stage, b"interrupted copy");
+        let _writer = SegmentedFile::open(destination).expect("open the clean journal again");
+        assert!(
+            !stage.exists(),
+            "clean open must reclaim earlier staging copies"
+        );
+    }
+
+    #[test]
+    fn stale_torn_staging_unlink_failure_names_the_operation_and_file() {
+        let folder = directory();
+        let active = folder.path().join("audit.jsonl");
+        let segments = AuditSegments::new(&active);
+        let stage = torn_staging_fixture(&active);
+        owner_only_fixture(&stage, b"interrupted copy");
+        let logs = ReclaimLogs::default();
+        let error = tracing::subscriber::with_default(logs.clone(), || {
+            reclaim_torn_staging(&segments, folder.path(), |path| {
+                assert_eq!(path, stage);
+                Err(io::Error::from(ErrorKind::PermissionDenied))
+            })
+            .expect_err("failed unlink must stop reclaim")
+        });
+        let stage_name = stage.file_name().unwrap().to_str().unwrap();
+        assert!(matches!(
+            &error,
+            AuditError::StagingReclaim { operation: "unlink", file, source }
+                if file == stage_name && source.kind() == ErrorKind::PermissionDenied
+        ));
+        let description = error.operator_description();
+        assert!(description.contains("reclaim") && description.contains("unlink"));
+        assert!(description.contains(stage_name));
+        assert!(logs.contains(tracing::Level::ERROR, &stage, "reclaim"));
+        assert_eq!(
+            fs::read(&stage).expect("failed unlink leaves stage"),
+            b"interrupted copy"
+        );
     }
 
     #[tokio::test]
@@ -3675,9 +3908,9 @@ mod tests {
         let torn = b"{\"schema\":";
         let accepted = seed_torn_tail(&destination, torn).await;
         let folder = path.parent().expect("audit directory");
-        let partial = torn_staging_fixture(folder);
+        let partial = torn_staging_fixture(path);
         owner_only_fixture(&partial, &torn[..4]);
-        let synced = torn_staging_fixture(folder);
+        let synced = torn_staging_fixture(path);
         owner_only_fixture(&synced, torn);
         File::open(&synced)
             .expect("complete staging file")
@@ -3688,25 +3921,30 @@ mod tests {
         owner_only_fixture(&side, torn);
         let segment = companion_path(path, ".00000001");
         owner_only_fixture(&segment, &accepted);
-        let segment_link = torn_staging_fixture(folder);
+        let segment_link = torn_staging_fixture(path);
         fs::hard_link(&segment, &segment_link).expect("unrelated extra link");
-        let invalid = folder.join(".audit-torn-00000000-0000-0000-8000-000000000000");
+        let invalid = companion_path(path, ".torn-stage-00000000-0000-0000-8000-000000000000");
         owner_only_fixture(&invalid, b"not a version 4 stage");
-        let exposed = torn_staging_fixture(folder);
+        let exposed = torn_staging_fixture(path);
         owner_only_fixture(&exposed, b"not owner-only");
         fs::set_permissions(&exposed, fs::Permissions::from_mode(0o640)).expect("group-readable");
-        let linked = torn_staging_fixture(folder);
+        let executable = torn_staging_fixture(path);
+        owner_only_fixture(&executable, b"staging copies are never executable");
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).expect("executable");
+        let linked = torn_staging_fixture(path);
         std::os::unix::fs::symlink(&side, &linked).expect("symbolic link");
-        let subdirectory = torn_staging_fixture(folder);
+        let subdirectory = torn_staging_fixture(path);
         fs::DirBuilder::new()
             .mode(0o700)
             .create(&subdirectory)
             .expect("directory");
-        let other_stream = torn_staging_fixture(folder);
+        let other_stream = companion_path(path, "-other");
         let other = FileDestination::new(&other_stream).expect("existing stream path");
+        let other_stage = torn_staging_fixture(&other_stream);
         let other_writer = AuditWriter::open_without_posture(AuditDestination::File(other))
             .await
             .expect("other writer");
+        owner_only_fixture(&other_stage, b"other writer's live staging copy");
         other_writer
             .append(request("another stream"))
             .await
@@ -3724,10 +3962,15 @@ mod tests {
         assert_eq!(fs::read(&segment_link).expect("other hard link"), accepted);
         assert!(invalid.exists());
         assert!(exposed.exists());
+        assert!(executable.exists());
         assert!(fs::symlink_metadata(linked)
             .expect("symlink unchanged")
             .is_symlink());
         assert!(subdirectory.is_dir());
+        assert_eq!(
+            fs::read(&other_stage).expect("other stream's stage remains"),
+            b"other writer's live staging copy"
+        );
         assert_eq!(lines(&other_stream)[0]["correlation"], "another stream");
     }
 
@@ -3740,7 +3983,7 @@ mod tests {
         let accepted = seed_torn_tail(&destination, torn).await;
         let side = AuditSegments::new(path).torn_line();
         owner_only_fixture(&side, torn);
-        let staged = torn_staging_fixture(path.parent().expect("audit directory"));
+        let staged = torn_staging_fixture(path);
         fs::hard_link(&side, &staged).expect("interrupted hard-link publication");
         let before = fs::read(path).expect("journal before check");
         destination

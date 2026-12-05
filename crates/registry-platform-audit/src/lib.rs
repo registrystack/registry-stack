@@ -99,6 +99,14 @@ pub enum AuditError {
     Json(#[source] serde_json::Error),
     #[error("audit sink I/O failure: {0}")]
     Io(#[source] std::io::Error),
+    /// An open failed while inspecting or removing a torn-line stage.
+    #[error("could not reclaim audit tail staging files: {operation} `{file}`: {source}")]
+    StagingReclaim {
+        operation: &'static str,
+        file: String,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("audit hash secret environment variable name is empty")]
     EmptyEnvVarName,
     #[error("audit hash secret environment variable {name} is unavailable")]
@@ -129,7 +137,8 @@ impl AuditError {
     /// Describe why an audit destination could not be opened, for a startup
     /// refusal an operator reads. It carries the writer's own rule and
     /// recovery sentence, or the operating system's error, and never the
-    /// configured path, a record, or a secret.
+    /// configured path, a record, or a secret. A staging reclaim refusal
+    /// includes the affected basename and the operation that failed.
     #[must_use]
     pub fn operator_description(&self) -> String {
         match self {
@@ -146,6 +155,9 @@ impl AuditError {
                  lock beside the audit file; stop it before starting this one"
                 .to_owned(),
             Self::Io(io) => format!("the audit file could not be opened: {io}"),
+            Self::StagingReclaim { .. } => format!(
+                "{self}; inspect the named file and audit directory permissions before restarting"
+            ),
             _ => "the audit file could not be opened".to_owned(),
         }
     }

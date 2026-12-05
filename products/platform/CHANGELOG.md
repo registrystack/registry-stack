@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- BREAKING: Audit journal basenames are limited to 207 bytes to leave room
+  for per-stream torn-line staging files. Names matching
+  `<active>.torn-stage-<uuid>` or the legacy `.audit-torn-<uuid>` form are
+  reserved. Reopening a stream reclaims its own stale stages. The writer
+  warns about legacy names and leaves them for operator inspection.
+
 - BREAKING: Configure deployed Casework in session mode for live source reads.
   Set `sourceReads` on the Session module. Casework receives the reviewer's
   Casework bearer and presents it to the private review door. Session
