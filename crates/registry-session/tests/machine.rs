@@ -63,22 +63,50 @@ async fn call_method(
 }
 
 #[tokio::test]
-async fn the_machine_door_hides_functions_without_machine_callers() {
+async fn the_machine_door_answers_identically_before_authentication() {
     let harness = machine(None).await;
     let base = harness.machine.as_ref().expect("machine listener");
+    let get = |function| {
+        harness
+            .http
+            .get(format!("{base}/machine/api/machine/functions/{function}"))
+    };
+    let mut known = page(get("renew").send().await.expect("machine check")).await;
+    assert_refused(&known);
+    known.headers.remove("date");
+
+    let mut invalid_claims = claims(&harness, "scheduler-client", "renew");
+    invalid_claims["aud"] = json!("urn:other");
+    let invalid = harness.issuer.machine_jwt("at+jwt", invalid_claims);
+    for function in ["renew", "page-only", "absent"] {
+        for request in [get(function), get(function).bearer_auth(&invalid)] {
+            let mut answer = page(request.send().await.expect("machine check")).await;
+            assert_refused(&answer);
+            answer.headers.remove("date");
+            assert!(answer.headers == known.headers, "{function}");
+            assert_eq!(answer.body, known.body, "{function}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_verified_machine_caller_gets_not_found_for_an_unserved_function() {
+    let harness = machine(None).await;
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    assert_eq!(
+        call_method(&harness, "GET", "renew", &token, &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
     for function in ["page-only", "absent"] {
-        let answer = page(
-            harness
-                .http
-                .get(format!("{base}/machine/api/machine/functions/{function}"))
-                .send()
-                .await
-                .expect("machine check"),
-        )
-        .await;
+        let answer = call_method(&harness, "GET", function, &token, &[]).await;
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{function}");
         assert_eq!(answer.header("www-authenticate"), None, "{function}");
-        assert!(answer.body.contains("session.not-found"), "{function}");
+        assert_eq!(answer.header("registry-call-pass"), None, "{function}");
+        assert_eq!(answer.json()["code"], "session.not-found", "{function}");
     }
 }
 

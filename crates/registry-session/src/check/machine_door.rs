@@ -66,12 +66,7 @@ impl MachineVerifier {
         })
     }
 
-    async fn caller<'a>(
-        &self,
-        config: &RuntimeConfig,
-        function: &'a FunctionConfig,
-        token: &str,
-    ) -> Option<Caller<'a>> {
+    async fn authenticate(&self, config: &RuntimeConfig, token: &str) -> Option<VerifiedMachine> {
         // The shared access-token profile also accepts the registered media
         // type spelling. The machine door requires K6's explicit typ.
         if jsonwebtoken::decode_header(token).ok()?.typ.as_deref()? != "at+jwt" {
@@ -109,10 +104,6 @@ impl MachineVerifier {
                 .sign_ins
                 .iter()
                 .any(|kind| kind.client_id.as_str() == client)
-            || !verified
-                .scopes
-                .iter()
-                .any(|scope| scope == &format!("function:{}", function.id.as_str()))
             || claims
                 .extra
                 .keys()
@@ -120,6 +111,29 @@ impl MachineVerifier {
         {
             return None;
         }
+        Some(VerifiedMachine {
+            client: client.to_owned(),
+            scopes: verified.scopes,
+        })
+    }
+}
+
+struct VerifiedMachine {
+    client: String,
+    scopes: Vec<String>,
+}
+
+impl VerifiedMachine {
+    fn caller<'a>(
+        &self,
+        config: &RuntimeConfig,
+        function: &'a FunctionConfig,
+    ) -> Option<Caller<'a>> {
+        let required_scope = format!("function:{}", function.id.as_str());
+        if !self.scopes.contains(&required_scope) {
+            return None;
+        }
+        let client = self.client.as_str();
         if let Some(entry) = function
             .callers
             .machine
@@ -403,15 +417,8 @@ impl<G: Grants> Door<G> {
         else {
             return Decision::MachineRefused;
         };
-        let Some(function) = path.strip_prefix(MACHINE_FUNCTIONS_PREFIX) else {
+        let Some(function_path) = path.strip_prefix(MACHINE_FUNCTIONS_PREFIX) else {
             return Decision::MachineRefused;
-        };
-        let id = function.split('/').next().unwrap_or("");
-        let Some(function) = config
-            .function(id)
-            .filter(|function| function.has_machine_caller())
-        else {
-            return Decision::NotFound;
         };
         let token = single_header(headers, header::AUTHORIZATION.as_str())
             .ok()
@@ -431,12 +438,21 @@ impl<G: Grants> Door<G> {
         if headers.contains_key(header::COOKIE) {
             return Decision::MachineRefused;
         }
-        let Ok(Some(caller)) = timeout_at(
-            verify_deadline,
-            self.verifier.caller(config, function, token),
-        )
-        .await
+        let Ok(Some(verified)) =
+            timeout_at(verify_deadline, self.verifier.authenticate(config, token)).await
         else {
+            return Decision::MachineRefused;
+        };
+        // A lookup is visible only after the bearer has authenticated a
+        // machine identity. Function scope and membership still gate admission.
+        let id = function_path.split('/').next().unwrap_or("");
+        let Some(function) = config
+            .function(id)
+            .filter(|function| function.has_machine_caller())
+        else {
+            return Decision::NotFound;
+        };
+        let Some(caller) = verified.caller(config, function) else {
             return Decision::MachineRefused;
         };
         if !matches!(*method, Method::GET | Method::HEAD)

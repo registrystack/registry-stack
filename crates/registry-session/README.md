@@ -206,6 +206,10 @@ client list and records the admission before forwarding the call.
 The service caller header includes that client's verified `clientId`.
 Machine callers must supply `idempotency-key` for methods other than GET and
 HEAD. The default machine client can reach entries with no named machine role.
+Requests without a valid machine bearer receive 401 `session.refused` for
+any function name. After authenticating the bearer, Session returns 404
+`session.not-found` for an unknown function or one without a declared machine
+or Coordinator caller.
 
 An entry can declare an `asService` role and the products it reaches with that
 role. Each role names a `functions.serviceIdentities` entry whose
