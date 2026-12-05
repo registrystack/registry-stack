@@ -108,10 +108,12 @@
   extensions, stat sinks, cluster specifiers), wrapped or not, nor an HTTP
   tap filter or tap transport socket. The generated filters and a per-route
   `disabled: true` are exempt.
-- Tightened: in every assembly, `--verify-assembled` reads a CEL format
-  (`%CEL(...)%` or the CEL formatter) in a log or reply format, header value
-  or host filter configuration as copying a credential, and refuses it. The
-  CEL access-log filter stays allowed.
+- Tightened: in every assembly, `--verify-assembled` reads `%CEL(...)%`,
+  `%TYPED_CEL(...)%` and `%COALESCE(...)%` (in any letter case) in a log or
+  reply format, header value or host filter configuration as copying a
+  credential, and refuses them. It refuses every `formatters` entry there
+  except the metadata and query-less request header formatters. The CEL
+  access-log filter stays allowed.
   A host that set a refused member on that virtual host must move it to a
   separate virtual host. A refused route configuration, manager or router
   member, a host local reply mapper or a `body_format` must move to
