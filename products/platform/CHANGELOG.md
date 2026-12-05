@@ -27,10 +27,13 @@
   cookies, and gets `nosniff`. Until `service.yaml` declares them, a function
   declares the BReg product alone and has no secrets.
 - Under `rstack dev`, `context.person` names the person the run signs in as
-  the actor (subject, sign-in kind and, when known, issuer). The gateway
-  sends these facts in one `Registry-Call-Person` header from the run's own
-  records and never reads them from a credential. Without them, a page call
-  names no person.
+  the actor (subject, issuer and sign-in kind). The gateway sends these facts
+  in one `Registry-Call-Person` header from the run's own records, as base64url
+  JSON `{"iss", "sub", "signIn"}`, and never reads them from a credential.
+  Without them, a page call names no person.
+- Under `rstack dev`, a call pass has the session service's form, `rcp_` and
+  43 base64url characters, and the function host releases it with
+  `DELETE /registry-call-pass` on the internal listener.
 - Under `rstack dev`, each function's call deadline and host timeout follow
   the function's declared timeout, from 1 to 60 seconds, or 10 seconds when
   it declares none. A page function the plan restricts to some actors

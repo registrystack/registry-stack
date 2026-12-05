@@ -154,9 +154,9 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
 }
 
-// The person behind each actor, as the run names them: a subject and, when
-// known, an issuer. The run knows these from its own sign-in setup, so a
-// function's context names that person and never reads one from a credential.
+// The person behind each actor, as the run names them: a subject and the
+// issuer. The run knows these from its own sign-in setup, so a function's
+// context names that person and never reads one from a credential.
 function checkPeople(artifact, people) {
   if (people === undefined) return
   const actors = artifact.preview.actors === undefined
@@ -164,8 +164,8 @@ function checkPeople(artifact, people) {
     : Object.keys(artifact.preview.actors)
   if (!plainObject(people) || Object.entries(people).some(([actor, person]) => !actors.includes(actor)
     || !plainObject(person) || Object.keys(person).some(key => key !== 'subject' && key !== 'issuer')
-    || typeof person.subject !== 'string' || (person.issuer !== undefined && typeof person.issuer !== 'string'))) {
-    throw new Error('Expected preview people as a subject and an optional issuer for actors the plan names.')
+    || typeof person.subject !== 'string' || typeof person.issuer !== 'string')) {
+    throw new Error('Expected preview people as a subject and an issuer for actors the plan names.')
   }
 }
 
@@ -175,7 +175,7 @@ function checkPeople(artifact, people) {
 export function functionPerson(preview, actor) {
   if (actor === null || !Object.hasOwn(preview.people ?? {}, actor)) return null
   const { subject, issuer } = preview.people[actor]
-  return issuer === undefined ? { subject, signInKind: actor } : { subject, issuer, signInKind: actor }
+  return { subject, issuer, signInKind: actor }
 }
 
 // Each function's own secrets, as secret names and the absolute files that

@@ -142,8 +142,9 @@ preview:
 ### Call a function from the page
 
 When the page calls `/api/functions/NAME`, the gateway gives the call a pass and sends it to the
-function host with no credential. The pass is a random value bound to one call. It names the
-function, the products the function declares, the actor's gateway and the call's deadline.
+function host with no credential. The pass is bound to one call, and has the session service's
+form: `rcp_` and 43 random base64url characters, so a secret scanner can recognise one. It names
+the function, the products the function declares, the actor's gateway and the call's deadline.
 The function's typed clients send the pass to a private loopback listener of the run. For a
 declared product, the listener swaps the pass for the actor's own credential and pinned profile,
 then relays the call.
@@ -153,7 +154,9 @@ has an empty, `.` or `..` segment, a backslash, or an encoded `/`, `\`, `.` or `
 
 The call's deadline is the function's timeout, 10 seconds by default, from the call's arrival at
 the gateway. The pass ends at the deadline, or earlier when the binding releases it: once the
-handler has answered and the work passed to `context.waitUntil` has settled. Each actor's gateway
+handler has answered and the work passed to `context.waitUntil` has settled. The binding sends
+`DELETE /registry-call-pass` with the pass as its bearer to the listener, which answers 204, or
+401 when the pass is not live. Each actor's gateway
 holds at most 16 live passes. Above that, a page call gets 503 with the session service's
 `session.busy` problem and `Retry-After: 1`.
 On a Casework project bound as a context provider, a pass covers the ordinary Casework calls
@@ -167,10 +170,9 @@ The handler receives `(request, clients, context)`:
   Coordinator call. Using a client for a product the function does not declare throws.
 - `context.caller`: `page` or `coordinator`.
 - `context.person`: for a page call, the person the run signs in as that actor. It holds their
-  `subject`, their `signInKind`, which is the actor's name, and their `issuer` when the run knows
-  it.
-  The gateway takes these from the run, never from a credential. `person` is `undefined` when the
-  run names no person for the actor.
+  `subject`, their `issuer` and their `signInKind`, which is the actor's name.
+  The gateway takes these from the run, never from a credential, and sends them as the session
+  service does. `person` is `undefined` when the run names no person for the actor.
 - `context.secrets`: the function's own secrets by name, and no other function's.
 - `context.deadline` and `context.signal`: the deadline in Unix milliseconds, and a signal that
   aborts then. Every client call stops at the deadline too.

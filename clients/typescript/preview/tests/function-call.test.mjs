@@ -21,8 +21,11 @@ const hostKey = 'synthetic-function-host-key-0123456789abcdefghij'
 const officerToken = 'Bearer ' + [{ alg: 'none' }, { sub: 'credential-subject', iss: 'https://credential.example' }, 'signature']
   .map(part => typeof part === 'string' ? part : Buffer.from(JSON.stringify(part)).toString('base64url')).join('.')
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
-// The person the run names for the officer gateway.
+// The person the run names for the officer gateway, and the facts the gateway sends about them, as
+// the session service does.
 const officer = { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' }
+const officerFacts = { iss: 'https://issuer.example', sub: 'officer-subject', signIn: 'officer' }
+const passShape = /^rcp_[A-Za-z0-9_-]{43}$/u
 const personFacts = value => value === undefined ? undefined : JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
 const permitsPath = '/registry/permits/v1/records/permit-applications'
 
@@ -76,7 +79,7 @@ async function functionRun(t, {
   const internalCall = (pass, path, init = {}) => fetch(internal.origin + path, {
     ...init, headers: { ...(pass === undefined ? {} : { authorization: 'Bearer ' + pass }), ...init.headers },
   })
-  const release = pass => internalCall(pass, '/pass', { method: 'DELETE' })
+  const release = pass => internalCall(pass, '/registry-call-pass', { method: 'DELETE' })
   return { gateway, internal, host, page, internalCall, release, logs }
 }
 
@@ -121,13 +124,13 @@ test('a function declaring two products calls both through its pass', async t =>
   ])
   // The function host got the pass, the call's own headers and the person, and no credential.
   const [headers] = received
-  assert.match(headers[functionCallHeaders.pass], /^[A-Za-z0-9_-]{43}$/u)
+  assert.match(headers[functionCallHeaders.pass], passShape)
   assert.match(headers[functionCallHeaders.id], uuid)
   assert.equal(headers[functionCallHeaders.caller], 'page')
   const deadline = Number(headers[functionCallHeaders.deadline])
   assert.ok(Number.isSafeInteger(deadline) && deadline >= sentAt + 9_000 && deadline <= Date.now() + 10_000, String(deadline))
   // The person is the one the run names, never the subject of the actor's credential.
-  assert.deepEqual(personFacts(headers[functionCallHeaders.person]), officer)
+  assert.deepEqual(personFacts(headers[functionCallHeaders.person]), officerFacts)
   assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('registry-call-')).sort(),
     Object.values(functionCallHeaders).sort())
   for (const name of ['authorization', 'cookie', 'x-registry-preview-function']) assert.equal(headers[name], undefined, name)
@@ -136,10 +139,7 @@ test('a function declaring two products calls both through its pass', async t =>
 
 test('a page call names only the person the run names, whatever the credential says', async t => {
   const breg = await product(t)
-  for (const [person, expected] of [
-    [null, undefined],
-    [{ subject: 'officer-subject', signInKind: 'officer' }, { subject: 'officer-subject', signInKind: 'officer' }],
-  ]) {
+  for (const [person, expected] of [[null, undefined], [officer, officerFacts]]) {
     const received = []
     const { page } = await functionRun(t, {
       handlers: { who: request => { received.push(request.headers.get(functionCallHeaders.person) ?? undefined); return new Response(null, { status: 204 }) } },
@@ -159,15 +159,14 @@ test('the gateway refuses to start with person facts it could not send', async t
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
   for (const person of [
-    {}, { subject: 'officer-subject' }, { signInKind: 'officer' }, { subject: '', signInKind: 'officer' },
-    { subject: 'officer subject', signInKind: 'officer' }, { subject: 'officer-subject', signInKind: 'officer', issuer: 7 },
-    { subject: 'officer-subject', signInKind: 'officer', roles: ['officer'] }, 'officer-subject',
+    {}, { subject: 'officer-subject', signInKind: 'officer' }, { ...officer, signInKind: undefined }, { ...officer, subject: '' },
+    { ...officer, subject: 'officer\nsubject' }, { ...officer, issuer: 7 }, { ...officer, roles: ['officer'] }, 'officer-subject',
   ]) {
     await assert.rejects(startPreviewGateway({
       origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
       preview: { page: '/', functions: ['who'], actors: { officer: {} } }, actor: 'officer',
       products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), person,
-    }), /The preview person needs a subject, a sign-in kind and an optional issuer\./u, JSON.stringify(person))
+    }), /The preview person needs a subject, an issuer and a sign-in kind\./u, JSON.stringify(person))
   }
 })
 
@@ -218,6 +217,9 @@ test('a pass is refused once released, past its deadline, for an undeclared prod
   // The pass outlives the answer, for work the function keeps doing, until the
   // function host releases it.
   assert.equal((await run.internalCall(passes[0], permitsPath)).status, 200)
+  // Only the session service's release path gives a pass back.
+  assert.equal((await run.internalCall(passes[0], '/pass', { method: 'DELETE' })).status, 403)
+  assert.equal((await run.internalCall(passes[0], '/registry-call-pass')).status, 403)
   const released = await run.release(passes[0])
   assert.deepEqual([released.status, await released.text()], [204, ''])
   const ended = await run.internalCall(passes[0], permitsPath)
@@ -571,7 +573,7 @@ test('the pass store forgets a pass at its end or its deadline, and bounds the l
     passes.mint({ owner, functionName: 'probe', callId, products: ['permits'], deadline, forward })
   const live = mint('officer', 'call-1')
   const expired = mint('officer', 'call-2', performance.now() - 1)
-  assert.match(live, /^[A-Za-z0-9_-]{43}$/u)
+  assert.match(live, passShape)
   assert.notEqual(live, expired)
   assert.equal(passes.find(live).callId, 'call-1')
   assert.ok(passes.find(live).products.has('permits'))

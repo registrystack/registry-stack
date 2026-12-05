@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { createCallPasses, startCallListener } from './call-pass.mjs'
+import { createCallPasses, releasePath, startCallListener } from './call-pass.mjs'
 import {
   artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionTimeouts, productKinds,
   readArtifact, readAuthorization, readFunctionSecrets, readHostKey,
@@ -41,7 +41,7 @@ async function run() {
           name,
           products: Object.freeze(declared[name].map(id =>
             Object.freeze({ id, kind: kinds.get(id), baseUrl: internal.origin + '/registry/' + id }))),
-          release: internal.origin + '/pass',
+          release: internal.origin + releasePath,
           secrets: await readFunctionSecrets(config.preview, name),
         })
         try {

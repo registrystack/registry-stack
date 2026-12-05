@@ -14,20 +14,22 @@ export const functionCallHeaders = Object.freeze({
   person: 'registry-call-person',
 })
 
-const personFact = value => typeof value === 'string' && /^[\x21-\x7e]{1,512}$/u.test(value)
+// One fact about a person: text of 1 to 1024 characters with no control
+// character, as a function's binding reads it back.
+const personFact = value => typeof value === 'string' && value.length >= 1 && value.length <= 1024
+  && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
 
-// The person header's value: base64url JSON of the facts the gateway holds
-// about the person behind it, a subject, a sign-in kind and, when known, an
-// issuer. It refuses facts a function could not read back.
+// The person header's value, as the session service sends it: base64url,
+// without padding, of the JSON object `{"iss", "sub", "signIn"}` naming the
+// issuer, the subject and the sign-in kind of the person behind the gateway.
+// It refuses facts a function could not read back.
 export function callPersonHeader(person) {
   const keys = typeof person === 'object' && person !== null && !Array.isArray(person) ? Object.keys(person) : undefined
   if (keys === undefined || keys.some(key => !['subject', 'issuer', 'signInKind'].includes(key))
-    || !personFact(person.subject) || !personFact(person.signInKind)
-    || (person.issuer !== undefined && !personFact(person.issuer))) {
-    throw new Error('The preview person needs a subject, a sign-in kind and an optional issuer.')
+    || !personFact(person.subject) || !personFact(person.issuer) || !personFact(person.signInKind)) {
+    throw new Error('The preview person needs a subject, an issuer and a sign-in kind.')
   }
-  const { subject, issuer, signInKind } = person
-  return Buffer.from(JSON.stringify(issuer === undefined ? { subject, signInKind } : { subject, issuer, signInKind }))
+  return Buffer.from(JSON.stringify({ iss: person.issuer, sub: person.subject, signIn: person.signInKind }))
     .toString('base64url')
 }
 
@@ -46,7 +48,13 @@ export function functionTimeoutFor(functionTimeouts = {}) {
   return name => Object.hasOwn(functionTimeouts, name) ? functionTimeouts[name] : functionTimeoutMs
 }
 
-const passPattern = /^Bearer ([A-Za-z0-9_-]{43})$/u
+// A pass, as the session service mints one: `rcp_` and 32 random bytes in
+// base64url, so a scanner recognises one that leaked.
+const passPrefix = 'rcp_'
+const passPattern = /^Bearer (rcp_[A-Za-z0-9_-]{43})$/u
+
+// Where a function host gives a pass back, as on the session service.
+export const releasePath = '/registry-call-pass'
 
 // The store keeps a digest of each pass, never the pass itself.
 const digest = pass => createHash('sha256').update(pass).digest('base64url')
@@ -76,7 +84,7 @@ export function createCallPasses({ limit = livePassLimit } = {}) {
       let held = 0
       for (const entry of live.values()) if (entry.owner === owner) held += 1
       if (held >= limit) return undefined
-      const pass = randomBytes(32).toString('base64url')
+      const pass = passPrefix + randomBytes(32).toString('base64url')
       live.set(digest(pass), Object.freeze({ owner, functionName, callId, products: new Set(products), deadline, forward }))
       return pass
     },
@@ -124,8 +132,8 @@ function refuse(response, status) {
 // `/registry/<product>/<product path>` with `Authorization: Bearer <pass>`.
 // It accepts a live pass, before its deadline, for one of the products its
 // function declares, and the gateway that admitted the call forwards it with
-// the actor's own credential for that product. `DELETE /pass` with the pass
-// releases it before its deadline. It refuses anything else with a plain 401
+// the actor's own credential for that product. `DELETE /registry-call-pass`
+// with the pass releases it before its deadline. It refuses anything else with a plain 401
 // (no live pass) or 403, and no detail.
 export async function startCallListener({ passes, port = 0, log = message => console.error(message) }) {
   let host
@@ -139,7 +147,7 @@ export async function startCallListener({ passes, port = 0, log = message => con
       return
     }
     const [rawPath, ...search] = rawTarget.split('?')
-    if (rawTarget === '/pass' && request.method === 'DELETE' && headers.host === host) {
+    if (rawTarget === releasePath && request.method === 'DELETE' && headers.host === host) {
       passes.end(pass)
       response.writeHead(204, { 'cache-control': 'no-store', connection: 'close' }).end()
       return

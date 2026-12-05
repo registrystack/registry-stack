@@ -12,9 +12,11 @@ export const registryClientHeader = { name: 'Registry-Client', value: 'page' } a
 /**
  * The headers the gateway sets on a call it admits to a service function: the call pass, the call
  * ID, the caller kind, the call's deadline in Unix milliseconds, and the person who called, if the
- * gateway knows them. The person header is base64url JSON of the facts the gateway itself holds
- * about the person: `subject`, `signInKind` and, when known, `issuer`. It is never read from a
- * credential. The pass is the only credential a function holds.
+ * gateway knows them. The person header is base64url, without padding, of the JSON object
+ * `{"iss", "sub", "signIn"}`: the issuer, subject and sign-in kind the gateway itself holds about
+ * the person, never read from a credential. A pass is `rcp_` and 43 base64url characters, and the
+ * function host gives it back with `DELETE /registry-call-pass`. The pass is the only credential
+ * a function holds.
  * Its generated clients send it as their bearer credential to the gateway's internal listener, which
  * swaps it for the caller's own credential for each product the function declares. The function's
  * binding reads these headers and removes them from the request its handler gets. The names live

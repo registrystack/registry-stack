@@ -214,7 +214,7 @@ test('gateway permits exact paths and sends a function a call pass, never the ac
       assert.equal(request.headers.get('authorization'), null)
       assert.equal(request.headers.get('cookie'), null)
       assert.equal(request.headers.get('x-registry-preview-function'), null)
-      assert.match(request.headers.get('registry-call-pass'), /^[A-Za-z0-9_-]{43}$/u)
+      assert.match(request.headers.get('registry-call-pass'), /^rcp_[A-Za-z0-9_-]{43}$/u)
       assert.equal(request.headers.get('registry-call-caller'), 'page')
       return new Response('renewed')
     }],
@@ -521,13 +521,14 @@ test('a run gives each function only its own secrets and the products it declare
       await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), message, JSON.stringify(functionSecrets))
     }
     for (const people of [
-      [], { applicant: { subject: 'applicant' } }, { officer: 'officer-subject' }, { officer: {} },
-      { officer: { subject: 7 } }, { officer: { subject: 'officer-subject', issuer: null } },
+      [], { applicant: { subject: 'applicant', issuer: 'https://issuer.example' } }, { officer: 'officer-subject' },
+      { officer: {} }, { officer: { subject: 'officer-subject' } }, { officer: { subject: 7, issuer: 'https://issuer.example' } },
+      { officer: { subject: 'officer-subject', issuer: null } },
       { officer: { subject: 'officer-subject', roles: ['officer'] } },
     ]) {
       await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, people } }))
       await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }),
-        /Expected preview people as a subject and an optional issuer for actors the plan names\./u, JSON.stringify(people))
+        /Expected preview people as a subject and an issuer for actors the plan names\./u, JSON.stringify(people))
     }
     await writeFile(runFile, JSON.stringify(run))
     await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
@@ -565,7 +566,7 @@ test('a run gives each function only its own secrets and the products it declare
     const [publish, publishDeadline, publishSent] = await prepared('publish')
     assert.ok(within(draftDeadline, draftSent, 20), String(draftDeadline - draftSent))
     assert.ok(within(publishDeadline, publishSent, 10), String(publishDeadline - publishSent))
-    const listener = { release: '/pass', sameListener: true, module: 'file:', person: null }
+    const listener = { release: '/registry-call-pass', sameListener: true, module: 'file:', person: null }
     // A page call through the gateway names the person the run names for its actor.
     const pageSent = Date.now()
     const page = await fetch(origin + '/api/functions/draft', { method: 'POST', headers: { origin, 'registry-client': 'page' } })
@@ -573,7 +574,7 @@ test('a run gives each function only its own secrets and the products it declare
     const { person, deadline: pageDeadline } = await page.json()
     assert.ok(within(pageDeadline, pageSent, 20), String(pageDeadline - pageSent))
     assert.deepEqual(JSON.parse(Buffer.from(person, 'base64url').toString('utf8')),
-      { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' })
+      { iss: 'https://issuer.example', sub: 'officer-subject', signIn: 'officer' })
     assert.deepEqual(draft, {
       name: 'draft', secrets: { 'sms-api-key': 'draft-secret' }, products: [['permits', 'breg', '/registry/permits']], ...listener,
     })

@@ -132,7 +132,7 @@ assert.equal(calls[0][1].get('registry-client'), 'page')
 // The run prepares each function with its declared products on the internal listener, and where
 // the host releases a call's pass.
 const prepared = port => ({
-  name: 'renew', secrets: {}, release: 'http://127.0.0.1:' + port + '/pass',
+  name: 'renew', secrets: {}, release: 'http://127.0.0.1:' + port + '/registry-call-pass',
   products: [{ id: 'licence-registry', kind: 'breg', baseUrl: 'http://127.0.0.1:' + port + '/registry/licence-registry' }],
 })
 const product = port => 'http://127.0.0.1:' + port + '/registry/licence-registry/v1/records/licences'
@@ -200,8 +200,8 @@ assert.deepEqual(sent(1), [
   [product(54321), 'licence-officer', 'Bearer pass-officer'],
 ])
 assert.deepEqual(released(1), [
-  ['http://127.0.0.1:54321/pass', 'Bearer pass-holder'],
-  ['http://127.0.0.1:54321/pass', 'Bearer pass-officer'],
+  ['http://127.0.0.1:54321/registry-call-pass', 'Bearer pass-holder'],
+  ['http://127.0.0.1:54321/registry-call-pass', 'Bearer pass-officer'],
 ])
 
 // The same binding behind the real private function host, as a preview runs it.
@@ -272,7 +272,7 @@ try {
   })
   const coordinator = await post({
     authorization: 'Bearer ' + hostKey, [callHeaders.caller]: 'page', [callHeaders.pass]: 'forged-pass', [callHeaders.id]: 'forged',
-    [callHeaders.person]: Buffer.from(JSON.stringify({ subject: 'forged', signInKind: 'forged' })).toString('base64url'),
+    [callHeaders.person]: Buffer.from(JSON.stringify({ iss: 'https://forged.example', sub: 'forged', signIn: 'forged' })).toString('base64url'),
   })
   assert.equal(coordinator.status, 204)
   await settle()
@@ -360,10 +360,11 @@ const queue = defineFunction(async (request, clients, context) => {
   context.waitUntil(Promise.reject(new Error('synthetic background failure')))
   context.log('first line\\nsecond line')
   return Response.json({ ok: true })
-})({ name: 'review-queue', products, release: listener + '/pass', secrets: { apiKey: 'queue-secret' } })
+})({ name: 'review-queue', products, release: listener + '/registry-call-pass', secrets: { apiKey: 'queue-secret' } })
 const deadline = Date.now() + 10_000
 const facts = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url')
-const officer = { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' }
+// The person facts as the session service sends them.
+const officer = { iss: 'https://issuer.example', sub: 'officer-subject', signIn: 'officer' }
 const call = (handler, pass, extra = {}) => handler(new Request('http://127.0.0.1:6789/functions/x', {
   method: 'POST', body: '{}',
   headers: {
@@ -380,7 +381,7 @@ await new Promise(resolve => setTimeout(resolve, 20))
 assert.deepEqual(calls, [
   ['GET', '/registry/review/v1/review-results?accessProfile=permit-officer', 'Bearer queue-pass'],
   ['GET', '/registry/licence-registry/v1/records/licences?accessProfile=licence-officer', 'Bearer queue-pass'],
-  ['DELETE', '/pass', 'Bearer queue-pass'],
+  ['DELETE', '/registry-call-pass', 'Bearer queue-pass'],
 ])
 const [[headers, context]] = seen
 assert.deepEqual(headers, [])
@@ -412,13 +413,15 @@ const whoCall = person => who(new Request('http://127.0.0.1:6789/functions/who',
   },
 }))
 assert.equal((await whoCall(undefined)).status, 204)
-assert.equal((await whoCall(facts({ subject: 'officer-subject', signInKind: 'officer' }))).status, 204)
-assert.deepEqual(people, [undefined, { subject: 'officer-subject', signInKind: 'officer' }])
+assert.equal((await whoCall(facts({ ...officer, sub: 'caf\u00e9-subject' }))).status, 204)
+assert.deepEqual(people, [undefined, { subject: 'caf\u00e9-subject', issuer: 'https://issuer.example', signInKind: 'officer' }])
 assert.ok(Object.isFrozen(people[1]))
+const { iss: _iss, ...withoutIssuer } = officer
 for (const person of [
-  'not base64url!', facts('not json'), facts([officer]), facts({ subject: 'officer-subject' }), facts({ signInKind: 'officer' }),
-  facts({ ...officer, subject: '' }), facts({ ...officer, subject: 'officer subject' }), facts({ ...officer, issuer: 7 }),
-  facts({ ...officer, roles: ['officer'] }), facts({ ...officer, subject: 'caf\u00e9' }), 'a'.repeat(4097),
+  'not base64url!', facts('not json'), facts([officer]), facts(withoutIssuer), facts({ ...officer, signIn: undefined }),
+  facts({ ...officer, sub: '' }), facts({ ...officer, sub: 'officer\\nsubject' }), facts({ ...officer, iss: 7 }),
+  facts({ ...officer, roles: ['officer'] }), facts({ subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' }),
+  facts({ ...officer, sub: 'x'.repeat(1025) }), Buffer.from([0x7b, 0xff, 0x7d]).toString('base64url'), 'a'.repeat(4097),
 ]) {
   const answer = await whoCall(person)
   assert.equal(answer.status, 401, person)
