@@ -1017,6 +1017,7 @@ class CiChangesTest(unittest.TestCase):
                 "adapter-live-postgres",
                 "adapter-openbao",
                 "coordinator-postgres",
+                "session-gateway",
                 "config-conformance",
             ),
             "release-tool-required": ("changes", "release-tool"),
@@ -1133,7 +1134,7 @@ class CiChangesTest(unittest.TestCase):
             final_needs,
             previous_final_needs.difference({"rust-result"}).union(
                 rust_needs,
-                {"typescript-live", "reference-host-smoke", "chart-cluster", "session-gateway"},
+                {"typescript-live", "reference-host-smoke", "chart-cluster"},
             ),
         )
         # Platform line coverage publishes from main and the nightly sweep;
