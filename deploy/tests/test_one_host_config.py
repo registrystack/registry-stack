@@ -302,6 +302,9 @@ class GeneratorTest(unittest.TestCase):
             "redirect alias": ("--identity-deployment", identity.replace(
                 "    redirectUris: [https://127.0.0.1:8443/session/callback]\n",
                 "    redirectUris:\n      - *callback\n"), "sessionApps.redirectUris"),
+            "spaced flow mapping app": ("--identity-deployment", identity.replace(
+                "sessionApps:\n", "sessionApps:\n  -  {id: other-app, origin: \"https://other.example.org\", "
+                "redirectUris: [https://other.example.org/session/callback]}\n"), "sessionApps"),
             "redirect flow mapping": ("--identity-deployment", identity.replace(
                 "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n",
                 "    postLogoutRedirectUris: [{uri: https://127.0.0.2:8443/session/signed-out}]\n"),

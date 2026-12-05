@@ -145,12 +145,15 @@ def walk(lines):
         if body.startswith("- "):
             while stack and stack[-1][0] > indent:
                 stack.pop()
-            body, indent = body[2:], indent + 2
+            # The item starts after all the spaces that follow its dash.
+            dash = indent
+            item = body[1:].lstrip(" ")
+            body, indent = item, indent + len(body) - len(item)
             key = KEY.match(body)
             if not key:
                 path = tuple(name for _, name in stack)
                 yield index, path, body if plain(body) and not body.startswith("-") else None
-                scalar = (indent - 2, path)
+                scalar = (dash, path)
                 continue
         else:
             key = KEY.match(body)
