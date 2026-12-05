@@ -652,6 +652,35 @@ class CatalogGeneratorTest(unittest.TestCase):
 class RepositoryCatalogSourceTest(unittest.TestCase):
     """The repository's own catalog source, read as it is committed."""
 
+    def test_function_caller_and_identity_receipt_schemas_are_catalogued(self) -> None:
+        repo_root = SCRIPT.parents[3]
+        source = generate.load_source_config(
+            repo_root / "products/identifiers/contracts/catalog-source.json"
+        )
+        entries = {
+            entry["uri"]: entry
+            for entry in generate.schema_entries(
+                repo_root,
+                source["schemaSources"],
+                generate.repository_files(repo_root),
+                source["referenceExclusions"],
+            )
+        }
+        for path, version in (
+            ("products/platform/generated/function-caller.v1alpha1.schema.json", "v1alpha1"),
+            ("products/platform/schemas/identity-receipt.schema.json", "v1"),
+        ):
+            with self.subTest(path=path):
+                identifier = generate.read_schema_header(repo_root / path)["$id"]
+                self.assertIn(identifier, entries)
+                self.assertEqual(entries[identifier]["artifact"]["path"], path)
+                self.assertEqual(
+                    entries[identifier]["source"]["path"],
+                    "crates/registry-thunderid-tooling/src/schema.rs",
+                )
+                self.assertEqual(entries[identifier]["owner"], "platform")
+                self.assertEqual(entries[identifier]["compatibilityLine"], version)
+
     def test_adapter_schemas_have_an_active_catalog_owner(self) -> None:
         repo_root = SCRIPT.parents[3]
         source = generate.load_source_config(
