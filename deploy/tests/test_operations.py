@@ -790,6 +790,22 @@ class StopTest(unittest.TestCase):
         ):
             installation.stop()
 
+    def test_a_poll_that_cannot_start_or_decode_reports_the_wait_state(self):
+        self.recorded = release_values(self.target, serve=False)
+        for failure in (PermissionError(13, "Permission denied"),
+                        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")):
+            with self.subTest(failure=type(failure).__name__):
+                installation = self.installation()
+                installation.kubectl = Mock(side_effect=failure)
+                with (
+                    patch("stack_operator.time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda seconds: None)),
+                    self.assertRaisesRegex(
+                        OperationError,
+                        r"^Serving Pods did not terminate\. The release is held in maintenance\. pods could not be read: ",
+                    ),
+                ):
+                    installation.stop()
+
     def test_a_pod_poll_sleeps_no_longer_than_the_budget_left(self):
         self.args.timeout = 3
         self.recorded = release_values(self.target, serve=False)
@@ -1064,6 +1080,23 @@ class FrontStopStartTest(StopTest):
         ):
             self.installation().stop()
         self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])
+
+    def test_a_front_poll_that_cannot_start_or_decode_says_the_products_still_serve(self):
+        for failure in (PermissionError(13, "Permission denied"),
+                        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")):
+            with self.subTest(failure=type(failure).__name__):
+                self.recorded = release_values(self.target, serve=True)
+                self.applied = []
+                self.front_pods = Mock(side_effect=failure)
+                with (
+                    patch("stack_operator.time", fake_clock()),
+                    self.assertRaisesRegex(
+                        OperationError, r"^Session and application host Pods did not terminate\. The products still serve\. "
+                        r"pods could not be read: ",
+                    ),
+                ):
+                    self.installation().stop()
+                self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])
 
     def test_a_front_pod_with_an_unusable_phase_says_the_products_still_serve(self):
         self.front_pods = lambda: [{"status": {"phase": []}}]

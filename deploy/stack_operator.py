@@ -572,6 +572,8 @@ class Installation:
                 raise OperationError(f"{resource} did not produce usable items.")
         except OperationError as error:
             raise OperationError(f"{message} {error}") from error
+        except (OSError, UnicodeDecodeError) as error:
+            raise OperationError(f"{message} {resource} could not be read: {error}") from error
         return listed["items"]
 
     def wait_for_pods(self, selector, message, resources=("pods",), deadline=None):
