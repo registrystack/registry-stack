@@ -272,7 +272,7 @@ mod tests {
 
     /// The reference host pins the same digest for the same fixture in
     /// deploy/examples/business-registration/tests/host.test.mjs.
-    const FIXTURE_DIGEST: &str = "4156a7e44cde4dbb78af14ee722dffcdfd9388f7b70400bdd124ad935f44e2a4";
+    const FIXTURE_DIGEST: &str = "1a3c16d6fdb0a5e0a6be792168d651fd1fa2239785974e7ea7aea93fa7895f22";
 
     fn fixture() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -293,16 +293,12 @@ mod tests {
         })
     }
 
-    /// A built preview directory: the fixture bundle, its manifest listing
+    /// A built preview directory: the fixture bundle, whose manifest lists
     /// each function as an item, plus the run-only files and staged sources
     /// the build also leaves there.
     fn built_preview(root: &Path) -> PathBuf {
         let built = root.join("application-preview");
         copy_tree(&fixture(), &built);
-        manifest(&built, |manifest| {
-            manifest["serviceId"] = serde_json::json!("register-business");
-            manifest["functions"] = serde_json::json!([item("register-business")]);
-        });
         fs::write(built.join("run.mjs"), "run").unwrap();
         fs::write(built.join("configure.mjs"), "configure").unwrap();
         fs::write(built.join("service.yaml"), "kind: RStackService\n").unwrap();
@@ -391,7 +387,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "the deploy fixture bundle still lists function names; it is re-exported with function items, and this pin moves with it"]
     fn exports_exactly_the_manifest_functions_and_static_output_with_the_pinned_digest() {
         let scratch = tempfile::tempdir().unwrap();
         let built = built_preview(scratch.path());

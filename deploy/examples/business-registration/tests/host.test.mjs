@@ -632,7 +632,7 @@ test('refuses changed bundles before importing function code', async t => {
 test('pins the digest rstack dev export-preview prints for the same bundle', async () => {
   // crates/registry-rstack-dev/src/preview_export.rs pins the same value for this fixture.
   const fixture = fileURLToPath(new URL('./bundle', import.meta.url))
-  assert.equal(await bundleDigest(fixture), '4156a7e44cde4dbb78af14ee722dffcdfd9388f7b70400bdd124ad935f44e2a4')
+  assert.equal(await bundleDigest(fixture), '1a3c16d6fdb0a5e0a6be792168d651fd1fa2239785974e7ea7aea93fa7895f22')
 })
 
 test('covers every file in the bundle, not only the files the host serves', async t => {

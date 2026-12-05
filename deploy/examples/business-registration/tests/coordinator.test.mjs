@@ -128,7 +128,7 @@ test('the workflow calls the bundle function through the host relay with the pre
   assert.deepEqual(Object.values(operations).filter(operation => operation.uses === 'service.invoke-function/v1')
     .map(({ connection, serviceFunction }) => [connection, serviceFunction]), [['function-host', 'register-business']])
   const manifest = JSON.parse(readFileSync(new URL('bundle/manifest.json', import.meta.url), 'utf8'))
-  assert.ok(manifest.functions.includes('register-business'))
+  assert.ok(manifest.functions.some(({ id }) => id === 'register-business'))
   assert.deepEqual(Object.keys(steps.outcomes['issuer-checked'].properties).sort(),
     Object.keys(output).sort())
 })
