@@ -1,7 +1,7 @@
 // Augment the cluster's business-registration fixture with the maintained
 // reviewed-source record, action and Casework policy.
 import assert from 'node:assert/strict'
-import { generateKeyPairSync } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -10,6 +10,7 @@ const [yaml, recipe, source, project, config] = process.argv.slice(2)
 const { parse, stringify } = await import(pathToFileURL(yaml))
 const read = async path => parse(await readFile(path, 'utf8'))
 const write = (path, value) => writeFile(path, stringify(value, { aliasDuplicateObjects: false }), { mode: 0o600 })
+const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex')
 const stage = relative => join(config, relative)
 const registryPath = join(project, 'registry.yaml')
 const registry = await read(registryPath)
@@ -53,7 +54,10 @@ policy.trustedProducers.registry.trustedInitiatorIssuer = issuer
 await write(policyPath, policy)
 
 const identity = await read(stage('identity-deployment.yaml'))
-const service = await read(stage('service.yaml'))
+const servicePath = join(project, '..', 'service.yaml')
+const serviceSource = await readFile(servicePath, 'utf8')
+const service = parse(serviceSource)
+service.roles = (await read(stage('service.yaml'))).roles
 const caseworkAudience = 'urn:example:standalone-decision'
 const keys = [
   ['registry-producer', 'casework-requester', 'breg/admin/secrets', 'producer-jwk'],
@@ -80,7 +84,20 @@ for (const user of identity.users.filter(user => user.roles.includes('registrar'
   user.roles = [...new Set([...user.roles, 'operator', 'reviewer', 'casework-staff'])]
 }
 await write(stage('identity-deployment.yaml'), identity)
-await write(stage('service.yaml'), service)
+await write(servicePath, service)
+
+// The preview client generates Proposal methods for the operator's start route.
+const devPath = join(project, '..', 'dev.yaml')
+const dev = await read(devPath)
+const { actor, breg: registrarRoutes, ...preview } = dev.preview
+dev.people.operator = {
+  subject: '00000000-0000-4000-8000-000000000203', client: registrar.id, roles: ['operator'],
+}
+dev.preview = { ...preview, actors: {
+  [actor]: { breg: registrarRoutes },
+  operator: { breg: { post: ['/v1/actions/correct-status/proposals'] } },
+} }
+await write(devPath, dev)
 
 for (const target of ['breg/admin/runtime.yaml', 'breg/identity-runtime.yaml', 'breg/rehearsal/runtime.yaml']) {
   const runtime = await read(stage(target))
@@ -104,6 +121,9 @@ for (const target of ['casework/admin/runtime.yaml', 'casework/identity-runtime.
 }
 
 const session = await read(stage('session.yaml'))
+// Bind the chart fixture to its enriched service while checking the authored source digest.
+assert.equal(session.functions.declarationDigest, digest(serviceSource), 'The Compose functions declaration digest is stale.')
+session.functions.declarationDigest = digest(await readFile(servicePath))
 session.reviewCheckListener = '127.0.0.1:8125'
 session.gateway.service.reviewCheckPort = 8125
 session.gateway.internalDoors.review = 'unix:/run/registry/doors/review/review.sock'

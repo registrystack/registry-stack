@@ -5,6 +5,7 @@
 // entry point, as for the other recipe tests.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -39,6 +40,7 @@ async function stage(t, profile, { chartReview = false } = {}) {
   if (chartReview) {
     cpSync(previewProject, project, { recursive: true })
     cpSync(join(preview, 'service.yaml'), join(project, '..', 'service.yaml'))
+    cpSync(join(preview, 'dev.yaml'), join(project, '..', 'dev.yaml'))
   }
   const staged = spawnSync('node', [join(recipe, 'tests/prepare-inputs.mjs'), profile, root, yamlModule,
     project], { encoding: 'utf8' })
@@ -70,6 +72,31 @@ test('the BReg and Coordinator receipts hash the exact service declaration expor
     const read = await stage(t, profile)
     assert.equal(read('service.yaml', text => text), readFileSync(join(preview, 'service.yaml'), 'utf8'), profile)
   }
+})
+
+test('the chart checks the enriched declaration before rendering the Session gateway', {
+  skip: !yamlModule,
+}, async t => {
+  const { parse } = await import(pathToFileURL(yamlModule))
+  const read = await stage(t, 'casework', { chartReview: true })
+  const serviceFile = 'chart-preview/service.yaml'
+  const service = read(serviceFile)
+  const digest = createHash('sha256').update(read(serviceFile, text => text)).digest('hex')
+  assert.deepEqual(Object.keys(service.functions), ['register-business'])
+  assert.ok(service.roles.operator && service.roles['casework-staff'])
+  assert.equal(read('session.yaml').functions.declarationDigest, 'sha256:' + digest)
+  assert.ok(read('chart-preview/project/registry.yaml').actions['correct-status'])
+  const dev = read('chart-preview/dev.yaml')
+  assert.deepEqual(dev.people.operator.roles, ['operator'])
+  assert.deepEqual(dev.preview.actors.operator.breg.post, ['/v1/actions/correct-status/proposals'])
+  assert.deepEqual(dev.preview.actors.registrar.breg, parse(readFileSync(join(preview, 'dev.yaml'), 'utf8')).preview.breg)
+
+  const runner = readFileSync(join(cluster, 'run-one-host.sh'), 'utf8')
+  const identity = runner.indexOf('identity generate thunderid --deployment "$preview/identity-deployment.yaml"')
+  const check = runner.indexOf('service session-functions --service "$preview/service.yaml" --session "$REFERENCE_CONFIG/session.yaml"')
+  const render = runner.indexOf('python3 -I "$repo/deploy/one_host_config.py"')
+  assert.ok(identity >= 0 && check > identity && render > check)
+  assert.ok(runner.slice(check, render).includes('--identity "$generated/identity-receipt.json" --check'))
 })
 
 test('the Casework profile relays pages through the function host and seeding apart from it', {

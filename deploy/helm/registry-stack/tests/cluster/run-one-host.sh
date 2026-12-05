@@ -130,7 +130,7 @@ curl --fail --silent --show-error --location --proto '=https' --output "$k3d" \
 printf '%s  %s\n' "$k3d_sha256" "$k3d" | sha256sum --check --strict --quiet
 chmod 0755 "$k3d"
 
-phase 'export the preview bundle'
+phase 'stage the preview client'
 preview="$scratch/preview"
 cp -R "$repo/products/platform/examples/service-previews/business-registration" "$preview"
 archive=$(npm pack "$client" --ignore-scripts --silent --pack-destination "$scratch")
@@ -143,8 +143,6 @@ const { previewClientArchive, stagePreviewClient } = await import(pathToFileURL(
 await stagePreviewClient(preview, await previewClientArchive(path), { pin: true })
 JS
 npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
-"$artifacts/rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDLE" --format json >"$scratch/export.json"
-REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
 
 phase 'prepare synthetic inputs as the Compose recipe does'
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords,relay}
@@ -172,19 +170,6 @@ node "$recipe/tests/prepare-inputs.mjs" casework "$REFERENCE_CONFIG" "$yaml" "$p
 node "$here/prepare-review.mjs" "$yaml" "$recipe" "$repo/products/breg/acceptance/reviewed-evidence-journey" \
   "$preview/project" "$REFERENCE_CONFIG"
 
-phase 'generate the Session runtime file and gateway from the Compose source'
-one_host="$scratch/one-host"
-# Session's functions door and BReg's runtime paths take the chart addresses.
-python3 -I "$repo/deploy/one_host_config.py" --session-bin "$artifacts/registry-session" \
-  --source "$REFERENCE_CONFIG/session.yaml" --chart-functions-door --chart-review-door --listen 127.0.0.1:8443 \
-  --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 \
-  --upstream reviewer-tasks=127.0.0.1:8500 --upstream admin-pages=127.0.0.1:8501 --upstream review-admin=127.0.0.1:8503 \
-  --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key \
-  --breg-runtime "$REFERENCE_CONFIG/breg/admin/runtime.yaml" \
-  --identity-deployment "$REFERENCE_CONFIG/identity-deployment.yaml" --output "$one_host"
-cmp "$one_host/identity-deployment.yaml" "$REFERENCE_CONFIG/identity-deployment.yaml" ||
-  refuse 'The chart identity deployment differs from the Compose source.'
-
 phase 'start PostgreSQL and package BReg'
 for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
   "${run[@]}" --no-deps --entrypoint cat thunderid-setup "dbscripts/${schema#*:}/postgres.sql" \
@@ -206,17 +191,36 @@ rehearse package /run/project --posture production --test-receipt /run/rehearsal
 package_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/package.json")
 cp -R "$scratch/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/package"
 
-phase 'generate and start the issuer'
+phase 'generate the issuer inputs and check the Session functions'
 generated="$scratch/identity"
 # As the identity guide directs: the generated deployment beside the project's service.yaml.
-identity_input="$scratch/identity-input"
-install -d -m 0700 "$identity_input"
-install -m 0600 "$one_host/identity-deployment.yaml" "$REFERENCE_CONFIG/service.yaml" "$identity_input/"
-cp -R "$REFERENCE_CONFIG/review-keys" "$identity_input/"
-"$artifacts/rstack" identity generate thunderid --deployment "$identity_input/identity-deployment.yaml" \
+install -m 0600 "$REFERENCE_CONFIG/identity-deployment.yaml" "$preview/"
+cp -R "$REFERENCE_CONFIG/review-keys" "$preview/"
+"$artifacts/rstack" identity generate thunderid --deployment "$preview/identity-deployment.yaml" \
   --breg-project "$preview/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" \
   --casework-project "$REFERENCE_CONFIG/casework/project" --casework-runtime-config "$REFERENCE_CONFIG/casework/identity-runtime.yaml" \
   --breg-production --expected-issuer https://identity.reference.test:9443 --output "$generated"
+"$artifacts/rstack" service session-functions --service "$preview/service.yaml" --session "$REFERENCE_CONFIG/session.yaml" \
+  --identity "$generated/identity-receipt.json" --check
+
+phase 'generate the Session runtime file and gateway from the Compose source'
+one_host="$scratch/one-host"
+# Session's functions door and BReg's runtime paths take the chart addresses.
+python3 -I "$repo/deploy/one_host_config.py" --session-bin "$artifacts/registry-session" \
+  --source "$REFERENCE_CONFIG/session.yaml" --chart-functions-door --chart-review-door --listen 127.0.0.1:8443 \
+  --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 \
+  --upstream reviewer-tasks=127.0.0.1:8500 --upstream admin-pages=127.0.0.1:8501 --upstream review-admin=127.0.0.1:8503 \
+  --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key \
+  --breg-runtime "$REFERENCE_CONFIG/breg/admin/runtime.yaml" \
+  --identity-deployment "$REFERENCE_CONFIG/identity-deployment.yaml" --output "$one_host"
+cmp "$one_host/identity-deployment.yaml" "$REFERENCE_CONFIG/identity-deployment.yaml" ||
+  refuse 'The chart identity deployment differs from the Compose source.'
+
+phase 'export the preview bundle'
+"$artifacts/rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDLE" --format json >"$scratch/export.json"
+REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
+
+phase 'start the issuer'
 install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
 install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
 install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
