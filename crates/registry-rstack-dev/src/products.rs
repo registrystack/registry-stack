@@ -17,6 +17,7 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom},
     net::{Ipv4Addr, TcpListener},
+    os::fd::OwnedFd,
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
         process::CommandExt,
@@ -134,6 +135,7 @@ pub(super) struct ApplicationLaunch {
     pub(super) workdir: PathBuf,
     pub(super) environment: BTreeMap<String, String>,
     pub(super) reservation: TcpListener,
+    review_listener: Option<TcpListener>,
     /// Further loopback ports the application binds, such as the preview's
     /// private function host and each further actor's gateway, held until
     /// it starts.
@@ -414,7 +416,7 @@ pub(super) fn field_key_file(root: &Path) -> Option<PathBuf> {
 }
 
 struct PreviewReviewDoor {
-    reservation: RefCell<Option<TcpListener>>,
+    listener: TcpListener,
     origin: String,
     actors: BTreeMap<String, bool>,
     profile: String,
@@ -467,7 +469,7 @@ impl PreviewReviewDoor {
             .map_err(operational)?;
         Ok(Some(Self {
             origin: format!("http://{}", reservation.local_addr()?),
-            reservation: RefCell::new(Some(reservation)),
+            listener: reservation,
             actors,
             profile: profiles.pop_first().expect("one review profile"),
         }))
@@ -986,6 +988,9 @@ impl<'a> ProductRunner<'a> {
         command.args(&launch.arguments);
         let log = open_log(self.root, "application-runtime")?;
         command.stdout(log.try_clone()?).stderr(log);
+        if let Some(listener) = launch.review_listener {
+            command.stdout(Stdio::from(OwnedFd::from(listener)));
+        }
         drop(launch.reservation);
         drop(launch.held);
         let child = command
@@ -1078,6 +1083,7 @@ impl<'a> ProductRunner<'a> {
             .map_err(operational)?;
         let address = reservation.local_addr()?;
         let origin = format!("http://{address}");
+        let mut review_listener = None;
         let mut held = Vec::new();
         let mut actor_origins = Vec::new();
         let (run, client) = if let Some((_, authorization)) = preview_artifact {
@@ -1094,17 +1100,12 @@ impl<'a> ProductRunner<'a> {
             });
             self.add_preview_function_host(&mut run_preview)?;
             if let Some(door) = &self.review_door {
-                let listener = door
-                    .reservation
-                    .borrow_mut()
-                    .take()
-                    .context("missing preview review listener")?;
                 run_preview["reviewDoor"] = json!({
-                    "port": listener.local_addr()?.port(),
+                    "port": door.listener.local_addr()?.port(),
                     "actors": door.actors,
                     "profile": door.profile,
                 });
-                held.push(listener);
+                review_listener = Some(door.listener.try_clone()?);
             }
             if build.serves_functions() {
                 run_preview["bundleDigest"] = json!(super::preview_export::bundle_digest(root)?);
@@ -1252,6 +1253,9 @@ impl<'a> ProductRunner<'a> {
             plan.config_environment.clone(),
             config_file.to_string_lossy().into_owned(),
         );
+        if review_listener.is_some() {
+            environment.insert(guard::REVIEW_LISTENER_ENV.to_owned(), "0".to_owned());
+        }
         Ok(PreparedApplication {
             launch: ApplicationLaunch {
                 program: node.clone(),
@@ -1259,6 +1263,7 @@ impl<'a> ProductRunner<'a> {
                 workdir: root.to_owned(),
                 environment,
                 reservation,
+                review_listener,
                 held: preview_artifact
                     .and_then(|_| {
                         self.function_host
@@ -7991,6 +7996,7 @@ exit 1
                 workdir: root.to_path_buf(),
                 environment,
                 reservation,
+                review_listener: None,
                 held: Vec::new(),
                 health_path: "/health".to_owned(),
             },

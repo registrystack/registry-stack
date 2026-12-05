@@ -38,6 +38,9 @@ async function run() {
     const casework = artifact.routeProducts?.find(product => product.kind === 'casework')
     const reviewCredentials = new Map()
     if (reviewDoor) {
+      if (process.env.RSTACK_PREVIEW_REVIEW_FD !== '0') {
+        throw new Error('The preview run did not supply a bound review listener.')
+      }
       const reviewActors = actors.filter(actor => Object.hasOwn(reviewDoor.actors, actor.name)).map(actor => {
         const credential = reviewAuthorization(() => readAuthorization(actor.products[casework.id].authorizationFile))
         reviewCredentials.set(actor.name, credential)
@@ -50,6 +53,7 @@ async function run() {
       })
       listeners.push(await startReviewDoor({
         port: reviewDoor.port,
+        fd: 0,
         source: config.breg.baseUrl,
         profile: reviewDoor.profile,
         actors: reviewActors,

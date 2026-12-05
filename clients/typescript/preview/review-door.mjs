@@ -123,7 +123,7 @@ export function reviewAuthorization(load, now = Date.now) {
   }
 }
 
-export async function startReviewDoor({ port, source, profile, actors, log = console.error }) {
+export async function startReviewDoor({ port, fd, source, profile, actors, log = console.error }) {
   async function review(request, response) {
     const [authorization, duplicate] = request.headersDistinct.authorization ?? []
     if (!authorization || duplicate !== undefined || !/^Bearer [\x21-\x2b\x2d-\x7e]+$/u.test(authorization)) {
@@ -168,10 +168,15 @@ export async function startReviewDoor({ port, source, profile, actors, log = con
   })
   await new Promise((resolve, reject) => {
     server.once('error', reject)
-    server.listen(port, '127.0.0.1', resolve)
+    server.listen(fd === undefined ? { host: '127.0.0.1', port } : { fd }, resolve)
   })
+  const bound = server.address()
+  if (bound.address !== '127.0.0.1' || (fd !== undefined && bound.port !== port)) {
+    await new Promise(resolve => server.close(resolve))
+    throw new Error('The bound review listener does not match the preview run.')
+  }
   return {
-    origin: 'http://127.0.0.1:' + server.address().port,
+    origin: 'http://127.0.0.1:' + bound.port,
     close: () => new Promise((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve())
       server.closeAllConnections()

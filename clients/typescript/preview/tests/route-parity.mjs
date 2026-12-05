@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -348,6 +348,42 @@ test('all 25 Casework review calls use ordinary module routing and one credentia
   } finally {
     await rm(scratch, { recursive: true })
   }
+})
+
+test('the review door adopts an already-bound loopback socket', async t => {
+  const reservation = createServer()
+  reservation.listen(0, '127.0.0.1')
+  await once(reservation, 'listening')
+  t.after(() => { if (reservation.listening) reservation.close() })
+  const { port } = reservation.address()
+  // The child receives the reserved handle on stdin, as in a guarded run.
+  const script = `
+    import { startReviewDoor } from ${JSON.stringify(new URL('../review-door.mjs', import.meta.url).href)}
+    const door = await startReviewDoor({ fd: 0, port: ${port}, actors: [] })
+    process.stdout.write(door.origin + '\\n')
+  `
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    stdio: [reservation._handle.fd, 'pipe', 'pipe'],
+  })
+  const closed = once(child, 'close')
+  t.after(async () => { child.kill(); await closed })
+  const chunks = []
+  child.stderr.on('data', chunk => chunks.push(chunk))
+  const ready = await Promise.race([
+    once(child.stdout, 'data', { signal: AbortSignal.timeout(5_000) }).then(([chunk]) => String(chunk).trim()),
+    closed.then(() => Buffer.concat(chunks).toString('utf8')),
+  ])
+  assert.equal(ready, 'http://127.0.0.1:' + port)
+  const contender = createServer()
+  contender.listen(port, '127.0.0.1')
+  await assert.rejects(once(contender, 'listening'), { code: 'EADDRINUSE' })
+  await new Promise(resolve => reservation.close(resolve))
+  const answer = await fetch(ready + '/source/v1/registry', {
+    headers: { authorization: 'Bearer synthetic' },
+  })
+  assert.equal(answer.headers.get('registry-session-answer'), '1')
+  assert.equal(answer.status, 401)
+  await answer.body.cancel()
 })
 
 test('preview review authorization keeps a replaced Casework bearer only until its expiry', async () => {
