@@ -99,6 +99,7 @@ test('an admission refusal or an unclassified 4xx cannot settle an earlier write
     ['not started', notStarted, 503, 2],
     ['request refused before dispatch', () => functionAnswer('body-too-large', 413, false), 413, 1],
     ['upload timed out', () => functionAnswer('timeout', 504, false), 504, 1],
+    ['Session admission timed out', () => sessionAnswer('coordinator-timeout', 504), 504, 1],
     ['unclassified 4xx', () => new Response(null, { status: 403 }), 403, 1],
   ] as const) {
     await t.test(label, async t => {
@@ -281,6 +282,16 @@ test('only the session service can say a sign-in expired or a call was not sent'
   const busy = await failure(forgedBusy.functions.invoke('renew', { body: {} }))
   assert.deepEqual([busy.kind, busy.reason, busy.outcomeUnknown], ['unreachable', 'status', true])
   assert.equal(forgedBusy.seen.length, 1)
+})
+
+test('only a marked Session admission timeout confirms that a function did not start', async t => {
+  for (const marked of [true, false]) {
+    const { functions, seen } = invoker(t, [() => sessionAnswer('coordinator-timeout', 504, { marked, retryAfter: '1' })])
+    const error = await failure(functions.invoke('renew', { body: {} }))
+    assert.deepEqual([error.status, error.code, error.reason, error.outcomeUnknown],
+      [504, 'session.coordinator-timeout', marked ? 'timeout' : 'status', !marked])
+    assert.equal(seen.length, 1)
+  }
 })
 
 test("a function's own refusal or failure keeps its problem, and says whether a write may have landed", async t => {

@@ -628,13 +628,15 @@ const longestBusyWaitMs = 2_000
 
 /**
  * How a page reads the session service's own answer to one of its calls: an expired sign-in, a
- * session check that cannot complete, or a function admission refused for capacity.
+ * session check that cannot complete, or a function admission refused for time or capacity.
  * Undefined for any other answer, which is the product's or the function's own.
  */
 function sessionFailure(raw: Uint8Array, media: string, headers: Headers, status: number): SessionFailure | undefined {
   if (status === 401 && sessionProblem(raw, media, headers, 'expired', status)) {
     return { kind: 'refused', reason: 'sign-in-expired', notForwarded: true }
   }
+  const timedOut = status === 504 ? sessionProblem(raw, media, headers, 'coordinator-timeout', status) : undefined
+  if (timedOut) return { kind: 'unreachable', reason: 'timeout', notForwarded: true, problem: timedOut }
   const unavailable = status === 503 ? sessionProblem(raw, media, headers, 'unavailable', status) : undefined
   if (unavailable) return { kind: 'unreachable', reason: 'status', notForwarded: true, problem: unavailable }
   const busy = status === 503 ? sessionProblem(raw, media, headers, 'busy', status) : undefined
@@ -1143,11 +1145,11 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
       }
       const kind = status >= 500 || status === 0 ? 'unreachable' : status >= 400 && problem ? 'refused' : 'unexpected'
       const callId = answerCallId(response.headers)
-      const correlated = callId !== undefined && problem?.traceId === callId && problem.status === status
-      const functionOutcome = correlated && (problem.outcomeUnknown === true || (
-        problem.outcomeUnknown === false
-        && typeof problem.code === 'string' && /^[a-z0-9][a-z0-9_.-]{0,127}$/u.test(problem.code)
-        && problem.type === functionProblemBase + problem.code.replace(/^function[.]/u, '')))
+      const functionOutcome = callId !== undefined && problem?.traceId === callId && problem.status === status
+        && (problem.outcomeUnknown === true || (
+          problem.outcomeUnknown === false
+          && typeof problem.code === 'string' && /^[a-z0-9][a-z0-9_.-]{0,127}$/u.test(problem.code)
+          && problem.type === functionProblemBase + problem.code.replace(/^function[.]/u, '')))
         ? problem.outcomeUnknown : undefined
       throw failure(kind, status === 412 ? 'stale' : 'status', false, problem, functionOutcome)
     }
