@@ -7,9 +7,10 @@ import { pathToFileURL } from 'node:url'
 const workflow = 'reference-coordinator'
 const outcome = 'issuer-checked'
 const issuer = 'https://identity.reference.test:9443'
-// register-business answers the Coordinator before any registry call: its
-// command key is not the UUID attempt key a person's page sends.
-const expectedOutput = { issuer, functionStatus: 400, functionMessage: 'Send the registration attempt key.' }
+// register-business answers the Coordinator before any registry call: a caller
+// that is not a person gets 403 with no body, which the workflow records with an
+// empty message.
+const expectedOutput = { issuer, functionStatus: 403, functionMessage: '' }
 const service = 'http://127.0.0.1:8108'
 
 const exactOutput = output => output !== null && typeof output === 'object'

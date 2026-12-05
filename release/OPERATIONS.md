@@ -1275,10 +1275,11 @@ authenticated GET projection in `coordinator_runtime`, which records
 `workflow`, `workflowRevision`, `runId`, `state`, `outcome`, `output`,
 `uncertain`, and `restoreReviewRequired`. The expected completion is `finished`
 with outcome `issuer-checked` and both flags false. Its output has exactly three
-fields: `issuer`, the fixture issuer; `functionStatus`, the integer 400; and
-`functionMessage`, `Send the registration attempt key.`. These are the status and
-message that `register-business` returns to a Coordinator call, before any
-registry call, so the receipt shows the workflow reached the function host. The top-level `package_digest` continues to identify the
+fields: `issuer`, the fixture issuer; `functionStatus`, the integer 403; and
+`functionMessage`, the empty string. `register-business` refuses a caller that
+is not a person with 403 and no body, before any registry call, and the
+workflow records that answer with an empty message, so the receipt shows the
+workflow reached the function host and the function ran. The top-level `package_digest` continues to identify the
 BReg browser package. The receipt records the protected job's checks against
 the attested candidate inputs.
 

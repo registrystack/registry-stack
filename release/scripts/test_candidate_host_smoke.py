@@ -260,8 +260,8 @@ class CandidateHostSmokeTest(TestCase):
                     "outcome": "issuer-checked",
                     "output": {
                         "issuer": "https://identity.reference.test:9443",
-                        "functionStatus": 400,
-                        "functionMessage": "Send the registration attempt key.",
+                        "functionStatus": 403,
+                        "functionMessage": "",
                     },
                     "uncertain": False,
                     "restoreReviewRequired": False,
@@ -302,8 +302,9 @@ class CandidateHostSmokeTest(TestCase):
                 (("coordinator_runtime", "output"), {"issuer": "https://identity.reference.test:9443"}),
                 (("coordinator_runtime", "output", "issuer"), "https://different.example"),
                 (("coordinator_runtime", "output", "functionStatus"), 200),
-                (("coordinator_runtime", "output", "functionStatus"), 400.0),
-                (("coordinator_runtime", "output", "functionStatus"), "400"),
+                (("coordinator_runtime", "output", "functionStatus"), 400),
+                (("coordinator_runtime", "output", "functionStatus"), 403.0),
+                (("coordinator_runtime", "output", "functionStatus"), "403"),
                 (("coordinator_runtime", "output", "functionMessage"), "A different answer."),
                 (("coordinator_runtime", "output", "token"), "extra"),
                 (("coordinator_runtime", "uncertain"), 0),
@@ -355,11 +356,12 @@ class CandidateHostSmokeTest(TestCase):
 
     def test_coordinator_receipt_expects_the_output_the_proof_requires(self):
         # The verifier and the recipe's proof name one completion: the issuer, and the
-        # status and message register-business answers the Coordinator.
+        # status and message the workflow records for register-business's answer to the
+        # Coordinator. The message may be empty.
         proof = (RECIPE / "coordinator/prove.mjs").read_text()
         issuer = re.search(r"^const issuer = '([^']+)'$", proof, re.M)
         output = re.search(
-            r"^const expectedOutput = \{ issuer, functionStatus: (\d+), functionMessage: '([^']+)' \}$", proof, re.M,
+            r"^const expectedOutput = \{ issuer, functionStatus: (\d+), functionMessage: '([^']*)' \}$", proof, re.M,
         )
         self.assertIsNotNone(issuer)
         self.assertIsNotNone(output)

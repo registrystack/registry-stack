@@ -439,16 +439,17 @@ test('the runner and the guide probe the Coordinator listener before the proof',
   const program = /^\s*coordinator_sequence='([^']+)'$/mu.exec(runner)?.[1]
   assert.ok(program, 'The runner names the Coordinator call sequence it requires.')
   assert.ok(runner.includes('coordinator_calls | jq -e "$coordinator_sequence" >/dev/null ||'), 'The runner checks the sequence.')
+  // register-business refuses the run's call, which names no person, with 403.
   const call = status => ({ function: 'register-business', caller: 'coordinator', status })
   const accepts = calls => spawnSync('jq', ['-e', program], { input: JSON.stringify(calls), encoding: 'utf8' }).status === 0
-  for (const calls of [[call(401), call(400)], [call(401), call(401), call(401), call(400)]]) {
+  for (const calls of [[call(401), call(403)], [call(401), call(401), call(401), call(403)]]) {
     assert.ok(accepts(calls), JSON.stringify(calls))
   }
   for (const calls of [
-    [], [call(400)], [call(401)], [call(401), call(400), call(400)], [call(400), call(401)],
-    [call(401), call(401), call(400), call(401)], [call(401), { ...call(400), function: null }],
-    [{ ...call(401), function: null }, call(400)], [call(401), { ...call(400), input: 'synthetic' }],
-    [call(401), call(404), call(400)],
+    [], [call(403)], [call(401)], [call(401), call(403), call(403)], [call(403), call(401)],
+    [call(401), call(401), call(403), call(401)], [call(401), { ...call(403), function: null }],
+    [{ ...call(401), function: null }, call(403)], [call(401), { ...call(403), input: 'synthetic' }],
+    [call(401), call(404), call(403)], [call(401), call(400)], [call(401), call(200)],
   ]) {
     assert.ok(!accepts(calls), JSON.stringify(calls))
   }

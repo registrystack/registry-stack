@@ -35,12 +35,12 @@ LOCK_HELPER = "products/platform/scripts/prepare-service-preview-locks.mjs"
 PROFILES = ("breg", "casework", "coordinator", "workflow", "source")
 MAX_COORDINATOR_RECEIPT_BYTES = 256 * 1024
 # The completion the recipe's Coordinator proof requires (coordinator/prove.mjs): the
-# fixture issuer, and the status and message register-business answers a Coordinator
-# call before any registry call.
+# fixture issuer, and the status register-business answers a Coordinator call before
+# any registry call, with the empty message the workflow records for its empty body.
 COORDINATOR_OUTPUT = {
     "issuer": "https://identity.reference.test:9443",
-    "functionStatus": 400,
-    "functionMessage": "Send the registration attempt key.",
+    "functionStatus": 403,
+    "functionMessage": "",
 }
 RECEIPT_SHA256_FIELDS = {"schema_test_receipt_sha256", "gateway_sha256", "preview_bundle_sha256"}
 SOURCE_PATHS = (

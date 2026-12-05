@@ -512,7 +512,7 @@ if [[ "$profile" == coordinator ]]; then
   # The probe's calls, each refused without the host key, then the run's one
   # function call reached the host's Coordinator listener. The probe retries
   # after its own timeout, so it may log more than one refused call.
-  coordinator_sequence='length >= 2 and .[-1] == {"function":"register-business","caller":"coordinator","status":400} and (.[:-1] | all(. == {"function":"register-business","caller":"coordinator","status":401}))'
+  coordinator_sequence='length >= 2 and .[-1] == {"function":"register-business","caller":"coordinator","status":403} and (.[:-1] | all(. == {"function":"register-business","caller":"coordinator","status":401}))'
   coordinator_calls | jq -e "$coordinator_sequence" >/dev/null ||
     refuse 'The Coordinator run did not call register-business once on the reference host.'
 fi

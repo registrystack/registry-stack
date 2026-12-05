@@ -669,10 +669,15 @@ The [Coordinator overlay](coordinator/compose.yaml) adds an independent,
 synthetic workflow. It reads ThunderID's public discovery document over
 verified HTTPS, then calls the bundle's `register-business` function on the
 host's Coordinator listener, and returns the issuer identifier and the
-function's answer. The function answers 400 with
-`Send the registration attempt key.` before any registry call, because the
-Coordinator's command key is not the UUID attempt key a person's page sends.
-The call registers nothing. A separate, short-lived fixture bearer can start
+function's answer. The host names the call's caller a service via the
+Coordinator, not a person, so the function answers 403 with no body before any
+registry call, and the workflow records an empty message. The call registers
+nothing. The proof shows that the listener admits only the host key, that the
+host names a caller that is not a person, and that the binding and the
+function run. The host's Coordinator listener does not enforce which callers a
+function declares: `register-business` declares only a page caller. Session's
+machine door will enforce that, and the proof will then call a function
+declared for the Coordinator. A separate, short-lived fixture bearer can start
 and read this one workflow. The proof discovers the active revision, starts a
 run once, checks that a read without a bearer returns 401, and reads back the
 same run and revision until the expected output is finished. Business
@@ -769,7 +774,7 @@ application's outcome log to hold these Coordinator calls, in order: one or
 more of the probe's
 `{"function":"register-business","caller":"coordinator","status":401}`, then
 exactly one of the run's
-`{"function":"register-business","caller":"coordinator","status":400}`.
+`{"function":"register-business","caller":"coordinator","status":403}`.
 
 ## Back up and restore the instance
 

@@ -14,8 +14,11 @@ types:
         type: integer
         minimum: 200
         maximum: 499
+      # register-business answers a caller that is not a person with no body.
       body:
-        type: object
+        oneOf:
+          - type: object
+          - type: 'null'
   function-answer:
     type: object
     additionalProperties: false

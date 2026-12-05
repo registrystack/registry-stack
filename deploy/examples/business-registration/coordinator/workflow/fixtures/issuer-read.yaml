@@ -13,13 +13,13 @@ replies:
   call:
     - type: response
       value:
-        status: 400
-        body: {message: Send the registration attempt key.}
+        status: 403
+        body: null
 expect:
   path: [read, call, checked]
   state: completed
   outcome: {type: named, value: issuer-checked}
   output:
     issuer: 'https://identity.reference.test:9443'
-    functionStatus: 400
-    functionMessage: Send the registration attempt key.
+    functionStatus: 403
+    functionMessage: ''

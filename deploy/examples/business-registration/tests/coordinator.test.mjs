@@ -17,9 +17,9 @@ const workflowRevision = 'sha256:' + '1'.repeat(64)
 const runId = '74289567-e3f1-4746-abc9-56655cd1dc04'
 const issuer = 'https://identity.reference.test:9443'
 const identity = { workflow, workflowRevision, runId }
-// register-business's own answer to the Coordinator, whose command key is not
-// the UUID attempt key a person's page sends.
-const functionAnswer = { functionStatus: 400, functionMessage: 'Send the registration attempt key.' }
+// register-business's own answer to the Coordinator: a caller that is not a person gets 403
+// with no body, which the workflow records with an empty message.
+const functionAnswer = { functionStatus: 403, functionMessage: '' }
 const output = { issuer, ...functionAnswer }
 const finished = {
   ...identity, state: 'finished', outcome: 'issuer-checked', output,
