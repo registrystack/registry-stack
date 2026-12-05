@@ -1491,7 +1491,18 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
             &granted,
             &mut attributes,
         );
-        if is_default {
+        if function_bindings.clients.contains_key(&client.id) {
+            if assignment
+                .as_ref()
+                .is_some_and(|role| role.actor_kind != ActorKind::Service)
+            {
+                findings.error(
+                    &format!("{pointer}/roles"),
+                    "identity.deployment.function-client-role",
+                    "a functions caller must have actorKind service in its assigned roles",
+                    "Assign only service roles, or use a different client for Coordinator function calls.",
+                );
+            }
             attributes.insert(ACTOR_KIND.to_owned(), json!(ActorKind::Service.as_str()));
         }
         if settled {

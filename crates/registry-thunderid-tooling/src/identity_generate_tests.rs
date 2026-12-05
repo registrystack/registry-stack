@@ -298,6 +298,58 @@ fn coordinator_function_deployment_checks_for_a_client_per_project() {
 }
 
 #[test]
+fn coordinator_only_function_deployment_projects_service_actor_kind() {
+    let mut facts = facts_file::IdentityFacts::new(
+        "coordinator",
+        "https://issuer.example.test",
+        "urn:example:coordinator",
+        facts_file::Admission::Clients(vec!["run-producer".to_owned()]),
+    );
+    facts.access_profiles.push(AccessProfile {
+        id: "start".to_owned(),
+        requester_clients: None,
+        scopes: vec!["coordinator:start".to_owned()],
+        purposes: Vec::new(),
+        exchange: None,
+        selected_by: BTreeMap::new(),
+        actor_kind: None,
+        required_claims: Vec::new(),
+        admitted_actor_kinds: Vec::new(),
+        refused_claims: Vec::new(),
+    });
+    let facts = facts.to_yaml().unwrap();
+    let deployment = br#"{
+      "apiVersion":"id.registrystack.org/formats/platform/identity-deployment/v1",
+      "kind":"PlatformIdentityDeployment",
+      "organizationUnit":{"handle":"default","name":"Registry"},
+      "publicOrigin":"https://portal.example.test",
+      "clients":[{"id":"coordinator-functions","coordinatorProject":"notices",
+                  "publicJwksFile":"coordinator.jwks.json"}]
+    }"#;
+    let service = br#"{
+      "apiVersion":"id.registrystack.org/formats/rstack/service/v1alpha1",
+      "kind":"RStackService",
+      "service":{"publicService":"permits","manifest":"manifest.yaml"},
+      "products":{"coordinator":{"projects":{"notices":{"path":"notices"}}}},
+      "roles":{"producer":{"actorKind":"service","accessProfiles":{"coordinator":["start"]}}},
+      "functions":{"draft-notice":{"callers":{"coordinator":{}}}}
+    }"#;
+    let jwks = BTreeMap::from([("coordinator.jwks.json".to_owned(), fixture("keys/case-portal.jwks.json").into_bytes())]);
+    let generated = generate(&Inputs {
+        deployment: Source { label: "identity-deployment.yaml", bytes: deployment },
+        service: Source { label: "service.yaml", bytes: service },
+        facts: &[Source { label: "coordinator-facts.yaml", bytes: facts.as_bytes() }],
+        public_jwks: &jwks,
+    }).unwrap();
+    let agent = agent_for(&generated, "coordinator-functions");
+    assert_eq!(agent["attributes"][ACTOR_KIND], "service");
+    assert_eq!(
+        agent["inboundAuthConfig"][0]["config"]["token"]["accessToken"]["clientConfig"]["attributes"],
+        json!([ACTOR_KIND])
+    );
+}
+
+#[test]
 fn a_deployment_renders_every_output_file() {
     let generated = case().run().expect("generates");
     let mut paths: Vec<_> = generated.files.keys().map(String::as_str).collect();

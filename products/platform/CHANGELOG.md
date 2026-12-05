@@ -16,6 +16,9 @@
   functions audience and scoped machine clients, creates a signing key for
   each function service role, and writes the default caller's
   `function-caller.yaml` beside its private key.
+- The issuer projects `registry_actor_kind: service` on every client with a
+  functions grant, including Coordinator clients in a deployment whose
+  product facts omit the claim.
 
 - BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
   their declarations. The list form is refused with
