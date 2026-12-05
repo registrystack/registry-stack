@@ -4,7 +4,7 @@
   "engines": { "node": ">=24 <25" },
   "dependencies": { "srvx": "1.0.8" },
   "scripts": {
-    "test": "node --test tests/host.test.mjs",
+    "test": "node --test tests/host.test.mjs tests/host-pass.test.mjs",
     "test:functions": "node --test tests/functions.test.mjs tests/function-parity.test.mjs"
   }
 }

@@ -1,0 +1,241 @@
+// The reference host on the call pass. Session's gateway checks a page call, gives it a pass
+// and the call's platform headers, and sends it to the host with its public path. The host
+// hands each function's module the request exactly as it came, with the host values the
+// module needs, and passes the module's answer on. It holds no token and reads no platform
+// header: the module's binding does that.
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { bundleDigest, startHost } from '../host.mjs'
+
+const publicOrigin = 'https://apply.example.test'
+// The gateway's internal door for functions, as an address: <host>:<port> or unix:<path>.
+const productsUrl = '127.0.0.1:8130'
+const declarationDigest = 'd'.repeat(64)
+const hostKey = 'synthetic-function-host-key-0123456789abcdef'
+const callId = '0af7651916cd43dd8448eb211c80319c'
+const caller = { kind: 'person', via: 'page', person: {
+  subject: 'synthetic-registrar', issuer: 'https://identity.example.test', signInKind: 'registrar', claims: {},
+} }
+// What Session's check sets on a page call, the pass included.
+const platform = {
+  'registry-call-pass': 'rsp1_abcdefgh_' + 'A'.repeat(43),
+  'registry-call-id': callId,
+  'registry-call-timeout': '9500',
+  'registry-call-caller': Buffer.from(JSON.stringify(caller)).toString('base64url'),
+  traceparent: `00-${callId}-b7ad6b7169203331-01`,
+}
+const limit = 4 * 1024 * 1024
+
+// A stand-in for the FunctionModule that defineFunction(name, handler) builds. It records what
+// the host hands it, and answers as the x-test-answer header asks.
+const functionModule = name => `
+  const route = '/api/functions/${name}'
+  const answers = {
+    echo: () => Response.json({ served: true }, { status: 201 }),
+    own: () => new Response('kept', { headers: [
+      ['set-cookie', 'function-pref=compact; Path=' + route + '; HttpOnly; Secure; SameSite=Strict'],
+      ['cache-control', 'private, max-age=60'],
+      ['content-type', 'text/plain'],
+      ['x-function-note', 'kept'],
+    ] }),
+    redirect: () => new Response(null, { status: 303, headers: { location: route + '/done' } }),
+    exact: () => new Response(new Uint8Array(${limit})),
+    past: () => new Response(new Uint8Array(${limit} + 1)),
+    log: host => {
+      host.log({ callId: '${callId}', function: '${name}', note: 'checked' })
+      host.log({ callId: '${callId}', function: '${name}', note: 'rsp1_abcdefgh_leaked' })
+      return new Response(null, { status: 204 })
+    },
+  }
+  export default {
+    name: '${name}',
+    async handle(request, host) {
+      globalThis.referenceHandled?.push({
+        function: '${name}', method: request.method, url: request.url, headers: [...request.headers],
+        body: await request.text(), keys: Object.keys(host).sort(), host: { ...host, log: typeof host.log },
+      })
+      return answers[request.headers.get('x-test-answer') ?? 'echo'](host)
+    },
+    notStarted: () => Response.json({ code: 'function.not-started' }, { status: 503 }),
+  }
+`
+
+// The manifest rstack dev export-preview writes: function items with their entry, secrets and
+// limits, and the declaration digest and service id.
+const manifestFor = functions => ({
+  declarationDigest,
+  serviceId: 'business-registration',
+  product: { id: 'businesses', profile: 'business-registrar' },
+  preview: { page: '/' },
+  functions: functions.map(item => ({
+    entry: `functions/${item.id}.mjs`, secrets: [], timeoutSeconds: 10, bodyBytes: 65_536,
+    concurrency: { perCaller: 4, total: 8 }, ...item,
+  })),
+  staticOutput: 'project/web/dist',
+})
+
+async function fixture(t, { functions = [{ id: 'register-business' }], module = functionModule } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'reference-host-pass-'))
+  t.after(() => rm(root, { recursive: true }))
+  await mkdir(join(root, 'functions'))
+  await mkdir(join(root, 'project/web/dist'), { recursive: true })
+  await writeFile(join(root, 'project/web/dist/index.html'), 'index.html')
+  await writeFile(join(root, 'manifest.json'), JSON.stringify(manifestFor(functions)))
+  for (const { id } of functions) await writeFile(join(root, 'functions', id + '.mjs'), module(id))
+  return root
+}
+
+async function start(t, root, options = {}) {
+  globalThis.referenceHandled = []
+  const host = await startHost(root, await bundleDigest(root), {
+    functionsPort: 0, pagesPort: 0, coordinatorPort: 0, publicOrigin, productsUrl, report: () => {}, ...options,
+  })
+  t.after(host.close)
+  return host
+}
+
+const call = (host, path, { method = 'POST', headers = {}, body } = {}) =>
+  fetch(host.functionsOrigin + path, { method, headers: { ...platform, ...headers }, body, redirect: 'manual' })
+
+test('a function gets the request as the gateway sent it, with any method, its public path and query', async t => {
+  const root = await fixture(t)
+  const host = await start(t, root)
+  const path = '/api/functions/register-business/records/7?view=full&page=2'
+  const sent = { 'idempotency-key': 'synthetic-key-1', 'x-page-header': 'kept', accept: 'application/json' }
+  for (const method of ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+    const body = ['GET', 'HEAD'].includes(method) ? undefined : 'payload for ' + method
+    globalThis.referenceHandled = []
+    const response = await call(host, path, { method, headers: sent, body })
+    assert.equal(response.status, 201, method)
+    const [handled] = globalThis.referenceHandled
+    assert.equal(handled.method, method)
+    assert.equal(handled.url, publicOrigin + path)
+    assert.equal(handled.body, body ?? '')
+    const seen = new Map(handled.headers)
+    for (const [name, value] of Object.entries({ ...platform, ...sent })) assert.equal(seen.get(name), value, `${method} ${name}`)
+  }
+})
+
+test('the host holds no token: it serves a call that carries none and adds none', async t => {
+  const root = await fixture(t)
+  const host = await start(t, root)
+  assert.equal((await call(host, '/api/functions/register-business', { body: '{}' })).status, 201)
+  const [handled] = globalThis.referenceHandled
+  assert.equal(new Map(handled.headers).get('authorization'), undefined)
+  // What a host hands a module, and nothing else: no client, no credential.
+  assert.deepEqual(handled.keys, ['bundleDigest', 'declarationDigest', 'limits', 'log', 'productsUrl', 'secrets', 'serviceId'])
+  assert.deepEqual(handled.host, {
+    productsUrl, secrets: {}, bundleDigest: await bundleDigest(root), declarationDigest,
+    serviceId: 'business-registration', limits: { timeoutSeconds: 10, bodyBytes: 65_536 }, log: 'function',
+  })
+  assert.doesNotMatch(JSON.stringify(handled.host), /bearer|rsp1_/iu)
+})
+
+test("a function's answer reaches the caller as the function gave it, its own cookie and redirect included", async t => {
+  const host = await start(t, await fixture(t))
+  const own = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'own' } })
+  assert.equal(own.status, 200)
+  assert.deepEqual(own.headers.getSetCookie(),
+    ['function-pref=compact; Path=/api/functions/register-business; HttpOnly; Secure; SameSite=Strict'])
+  assert.equal(own.headers.get('cache-control'), 'private, max-age=60')
+  assert.equal(own.headers.get('x-function-note'), 'kept')
+  assert.equal(await own.text(), 'kept')
+  const redirect = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'redirect' } })
+  assert.equal(redirect.status, 303)
+  assert.equal(redirect.headers.get('location'), '/api/functions/register-business/done')
+})
+
+test('an answer past 4 MiB is 500 function.answer-too-large, with the call id', async t => {
+  const host = await start(t, await fixture(t))
+  const exact = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'exact' } })
+  assert.equal(exact.status, 200)
+  assert.equal((await exact.arrayBuffer()).byteLength, limit)
+  const past = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'past' } })
+  assert.equal(past.status, 500)
+  assert.equal(past.headers.get('content-type'), 'application/problem+json')
+  assert.equal(past.headers.get('registry-call-id'), callId)
+  const problem = await past.json()
+  assert.deepEqual([problem.status, problem.code, problem.traceId], [500, 'function.answer-too-large', callId])
+  assert.equal(problem.type, 'https://id.registrystack.org/problems/registry-platform/function/answer-too-large')
+})
+
+test('the host serves only the public path of a function and what lies below it', async t => {
+  const host = await start(t, await fixture(t))
+  for (const path of [
+    '/functions/register-business', '/api/functions/register-businesses', '/api/functions/unknown', '/api/functions/',
+  ]) {
+    assert.equal((await call(host, path, { body: '{}' })).status, 404, path)
+  }
+  assert.deepEqual(globalThis.referenceHandled, [])
+})
+
+test('the host needs the public origin before it starts', async t => {
+  const root = await fixture(t)
+  await assert.rejects(startHost(root, await bundleDigest(root), {
+    functionsPort: 0, pagesPort: 0, coordinatorPort: 0, productsUrl, report: () => {},
+  }), /public origin/iu)
+})
+
+test('the host refuses a function module that is not a defineFunction module', async t => {
+  const root = await fixture(t, { module: () => 'export default () => async () => new Response(null)\n' })
+  await assert.rejects(start(t, root), /defineFunction/u)
+})
+
+test('a function gets the secrets it declared, read from their files, and no other', async t => {
+  const secrets = await mkdtemp(join(tmpdir(), 'reference-host-secrets-'))
+  t.after(() => rm(secrets, { recursive: true }))
+  await writeFile(join(secrets, 'notice-key'), 'synthetic-notice-key', { mode: 0o600 })
+  await writeFile(join(secrets, 'other-key'), 'synthetic-other-key', { mode: 0o600 })
+  const functions = [{ id: 'register-business', secrets: ['notice-key'] }, { id: 'check-business' }]
+  const root = await fixture(t, { functions })
+  const host = await start(t, root, { secretsDir: secrets })
+  await call(host, '/api/functions/register-business', { body: '{}' })
+  await call(host, '/api/functions/check-business', { body: '{}' })
+  assert.deepEqual(globalThis.referenceHandled.map(handled => [handled.function, handled.host.secrets]), [
+    ['register-business', { 'notice-key': 'synthetic-notice-key' }],
+    ['check-business', {}],
+  ])
+  const missing = await fixture(t, { functions: [{ id: 'register-business', secrets: ['absent-key'] }] })
+  await assert.rejects(start(t, missing, { secretsDir: secrets }), error =>
+    error.message.includes('register-business') && error.message.includes('absent-key'))
+})
+
+test('a function logs one JSON line per entry, and never a line that holds a pass', async t => {
+  const host = await start(t, await fixture(t))
+  const logged = t.mock.method(console, 'log', () => {})
+  const errors = t.mock.method(console, 'error', () => {})
+  assert.equal((await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'log' } })).status, 204)
+  const lines = [...logged.mock.calls, ...errors.mock.calls].map(entry => entry.arguments.join(' '))
+  assert.ok(lines.some(line => {
+    const entry = JSON.parse(line)
+    return entry.callId === callId && entry.function === 'register-business' && entry.note === 'checked'
+  }), lines.join('\n'))
+  assert.ok(lines.every(line => !line.includes('rsp1_')), lines.join('\n'))
+})
+
+// Until Coordinator calls through Session's machine door, the host's Coordinator listener plays
+// that door's check: it sets the platform headers itself, from nothing the Coordinator sent.
+test('a Coordinator call gets platform headers the host set, and no pass', async t => {
+  const keys = await mkdtemp(join(tmpdir(), 'reference-host-key-'))
+  t.after(() => rm(keys, { recursive: true }))
+  await writeFile(join(keys, 'function-host-key'), hostKey + '\n', { mode: 0o600 })
+  const host = await start(t, await fixture(t), { hostKeyFile: join(keys, 'function-host-key') })
+  const response = await fetch(host.coordinatorOrigin + '/api/functions/register-business', {
+    method: 'POST', body: '{}', headers: { ...platform, authorization: 'Bearer ' + hostKey },
+  })
+  assert.equal(response.status, 201)
+  const seen = new Map(globalThis.referenceHandled[0].headers)
+  assert.equal(seen.get('registry-call-pass'), undefined)
+  assert.equal(seen.get('authorization'), undefined)
+  assert.deepEqual(JSON.parse(Buffer.from(seen.get('registry-call-caller'), 'base64url')),
+    { kind: 'service', via: 'coordinator', role: null })
+  const id = seen.get('registry-call-id')
+  assert.match(id, /^[0-9a-f]{32}$/u)
+  assert.notEqual(id, callId)
+  assert.match(seen.get('traceparent'), new RegExp(`^00-${id}-[0-9a-f]{16}-01$`, 'u'))
+  const timeout = Number(seen.get('registry-call-timeout'))
+  assert.ok(Number.isInteger(timeout) && timeout > 0 && timeout <= 10_000, String(timeout))
+})
