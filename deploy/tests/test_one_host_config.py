@@ -406,6 +406,15 @@ class GeneratorTest(unittest.TestCase):
             "spaced alias in an issuer": ("--breg-runtime", breg.replace(
                 "        allowedClients: [business-registrar]\n", "        allowedClients:  *clients\n"),
                 "authentication.oidc.issuers.thunderid.allowedClients"),
+            "tab after a colon": ("--breg-runtime", breg.replace(
+                "        allowedClients: [business-registrar]\n", "        allowedClients: \t{client: business-registrar}\n"),
+                "authentication.oidc.issuers.thunderid.allowedClients"),
+            "tab after a dash": ("--identity-deployment", identity.replace(
+                "sessionApps:\n", "sessionApps:\n  - \t{id: other-app, origin: https://other.example.org}\n"),
+                "sessionApps"),
+            "tab as the dash separator": ("--identity-deployment", identity.replace(
+                "sessionApps:\n", "sessionApps:\n  -\t{id: other-app, origin: https://other.example.org}\n"),
+                "sessionApps"),
             "redirect flow mapping": ("--identity-deployment", identity.replace(
                 "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n",
                 "    postLogoutRedirectUris: [{uri: https://127.0.0.2:8443/session/signed-out}]\n"),

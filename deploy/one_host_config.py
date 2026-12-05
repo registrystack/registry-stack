@@ -35,7 +35,7 @@ IDENTITY_OUTPUT = "identity-deployment.yaml"
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 ORIGIN = re.compile(rf"https://(?P<host>{LABEL}(?:\.{LABEL})*)(?::(?P<port>[0-9]{{1,5}}))?")
 TOP_LEVEL = re.compile(r"[A-Za-z]")
-KEY = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?:[ ]+(.*))?$")
+KEY = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?:[ \t]+(.*))?$")
 # The container paths the chart's BReg input contract fixes.
 BREG_CHART_PATHS = {
     ("listener", "bind"): "0.0.0.0:8080",
@@ -148,12 +148,12 @@ def walk(lines):
             yield index, scalar[1], None, False
             continue
         scalar = None
-        if body.startswith("- "):
+        if body.startswith(("- ", "-\t")):
             while stack and stack[-1][0] > indent:
                 stack.pop()
-            # The item starts after all the spaces that follow its dash.
+            # The item starts after all the spaces and tabs that follow its dash.
             dash = indent
-            item = body[1:].lstrip(" ")
+            item = body[1:].lstrip(" \t")
             body, indent = item, indent + len(body) - len(item)
             key = KEY.match(body)
             if not key:
