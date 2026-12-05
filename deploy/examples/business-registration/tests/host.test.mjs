@@ -275,7 +275,9 @@ test('the outcome log carries no submitted value and no credential', async t => 
 
 test('the Coordinator listener admits the host key and hands the function no credential', async t => {
   const { host, outcomes } = await start(t, await fixture(t), { hostKeyFile: await keyFile(t) })
-  for (const authorization of [null, 'Bearer synthetic.caller.token', 'Bearer ' + hostKey.slice(1), 'bearer ' + hostKey]) {
+  for (const authorization of [
+    null, 'Bearer synthetic.caller.token', 'Bearer ' + hostKey.slice(1), 'bearer ' + hostKey, 'Bearer ' + hostKey + 'x',
+  ]) {
     const response = await post(host.coordinatorOrigin, { authorization })
     assert.equal(response.status, 401, String(authorization))
     assert.equal(await response.text(), 'Caller required')
@@ -349,8 +351,14 @@ test('the manifest names distinct, well-formed functions that match its preview 
     ['not compiled', manifest => { manifest.preview.functions.push('other') }],
     ['page and Coordinator', manifest => { manifest.preview.coordinatorFunctions.push('register-business') }],
     ['coordinator list', manifest => { manifest.preview.coordinatorFunctions = 'check-business' }],
+    ['null Coordinator list', manifest => {
+      manifest.preview.coordinatorFunctions = null
+      manifest.functions = ['register-business']
+    }],
     ['absolute output', manifest => { manifest.staticOutput = '/project/web/dist' }],
     ['empty output', manifest => { manifest.staticOutput = '' }],
+    ['parent segment', manifest => { manifest.staticOutput = 'project/../project/web/dist' }],
+    ['current segment', manifest => { manifest.staticOutput = 'project/./web/dist' }],
   ]) {
     const manifest = structuredClone(valid)
     change(manifest)
@@ -504,10 +512,16 @@ test('refuses a bundle without a file the host serves', async t => {
   }
 })
 
-test('refuses files that resolve outside the bundle', async t => {
-  const root = await fixture(t)
-  const file = join(root, 'project/web/dist/app.js')
-  await rm(file)
-  await symlink('/etc/hosts', file)
-  await assert.rejects(bundleDigest(root), /leaves the bundle/)
+test('refuses a symbolic link anywhere in the bundle, whatever it names', async t => {
+  for (const [path, target] of [
+    ['project/web/dist/app.js', '/etc/hosts'],
+    ['project/web/dist/app.js', 'index.html'],
+    ['project/web/dist/extra.txt', 'index.html'],
+    ['project/web/dist/linked', '.'],
+  ]) {
+    const root = await fixture(t)
+    await rm(join(root, path), { force: true })
+    await symlink(target, join(root, path))
+    await assert.rejects(bundleDigest(root), /A preview bundle holds only regular files\./, path + ' -> ' + target)
+  }
 })
