@@ -501,6 +501,11 @@ test('the preview page is a local HTML file the bundle holds', async t => {
   }
   const root = await fixture(t, { manifest: manifestFor(['renew'], undefined, '/missing.html'), pages: ['check.html'] })
   await assert.rejects(bundleDigest(root), { code: 'ENOENT' })
+  // A page the bundle holds under a path segment longer than the host serves, which would
+  // answer 404 at /. The rstack dev gateway refuses to start without its page too.
+  const long = 'a'.repeat(129) + '.html'
+  const unserved = await fixture(t, { manifest: manifestFor(['renew'], undefined, '/' + long), pages: [long] })
+  await assert.rejects(bundleDigest(unserved), /The preview page is a file the host does not serve\./)
 })
 
 test('refuses changed bundles before importing function code', async t => {
