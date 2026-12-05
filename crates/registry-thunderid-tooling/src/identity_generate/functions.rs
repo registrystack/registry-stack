@@ -196,6 +196,20 @@ pub(super) fn bind(
     let id: LocalId = service
         .decode_at("/service/publicService")
         .map_err(service_refusal)?;
+    let default_caller = format!("{id}-functions-caller");
+    if let Some(index) = deployment
+        .clients
+        .iter()
+        .position(|client| client.id == default_caller)
+    {
+        findings.error(
+            &format!("/clients/{index}/id"),
+            "identity.deployment.function-client-id-collision",
+            &format!("function client id {default_caller} is reserved for the generated default caller"),
+            "Give the authored client a different id. The identity generator owns the default caller client.",
+        );
+        return Err(refused(document, findings.found));
+    }
     let mut errors = Vec::new();
     let mut service_error = |pointer: &str, code: &str, message: &str, remedy: &str| {
         errors.push(service.diagnostic_at_value(Severity::Error, code, pointer, message, remedy));
@@ -247,7 +261,7 @@ pub(super) fn bind(
                 } else {
                     let default = bindings
                         .caller
-                        .get_or_insert_with(|| format!("{id}-functions-caller"));
+                        .get_or_insert_with(|| default_caller.clone());
                     bindings
                         .clients
                         .entry(default.clone())

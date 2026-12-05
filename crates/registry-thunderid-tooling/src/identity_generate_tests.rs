@@ -263,14 +263,17 @@ fn machine_service_deployment(
     )?;
     let receipt: Value =
         serde_json::from_slice(&fs::read(output.join(RECEIPT_FILE)).unwrap()).unwrap();
-    let Some(client) = receipt["clients"].get("permits-functions-caller") else {
+    let expects_default = service["functions"].as_object().unwrap().values().any(|function| {
+        function["callers"]["machine"]
+            .as_object()
+            .is_some_and(|machine| !machine.contains_key("roles"))
+    });
+    if !expects_default {
         inspect(&output, &receipt);
         return Ok(summary);
-    };
-    assert_eq!(
-        receipt["clients"]["permits-functions-caller"]["kind"],
-        "machine"
-    );
+    }
+    let client = &receipt["clients"]["permits-functions-caller"];
+    assert_eq!(client["kind"], "machine");
     let caller_path = output.join("secrets/caller/function-caller.yaml");
     let caller =
         crate::function_caller::read("function-caller.yaml", &fs::read(caller_path).unwrap())
@@ -649,6 +652,40 @@ fn coordinator_function_deployment_checks_for_a_client_per_project() {
     assert!(report.diagnostics().iter().any(|diagnostic| diagnostic.code
         == "identity.deployment.coordinator-client-required"
         && diagnostic.message.contains("notices")));
+}
+
+#[test]
+fn identity_deployment_reserves_the_default_caller_id_for_named_only_functions() {
+    let refusal = machine_service_deployment(
+        |deployment, service, fixture| {
+            service["functions"]
+                .as_object_mut()
+                .unwrap()
+                .remove("daily-check");
+            deployment["clients"][0]["id"] = json!("permits-functions-caller");
+            fixture.facts[0].1 = fixture.facts[0]
+                .1
+                .replace("  - case-portal\n", "  - permits-functions-caller\n");
+        },
+        |_, _| {},
+    )
+    .expect_err("an authored client cannot claim the default caller id");
+    let diagnostic = refusal
+        .report()
+        .expect("positioned deployment refusal")
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "identity.deployment.function-client-id-collision")
+        .expect("client id collision");
+    assert_eq!(diagnostic.path, "/clients/0/id");
+    assert!(
+        diagnostic.message.contains("permits-functions-caller"),
+        "{diagnostic:?}"
+    );
+    assert_eq!(
+        diagnostic.suggested_action,
+        "Give the authored client a different id. The identity generator owns the default caller client."
+    );
 }
 
 #[test]
