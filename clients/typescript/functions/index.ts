@@ -24,9 +24,19 @@ export type FunctionName = [keyof FunctionContexts] extends [never] ? string : E
 export type FunctionContext<N extends FunctionName = FunctionName> =
   N extends keyof FunctionContexts ? FunctionContexts[N] : GenericFunctionContext
 
+export interface TcpConnection {
+  readonly host: string
+  readonly port: number
+}
+
+export type HostConnection =
+  | { readonly kind: 'postgres'; readonly url: string }
+  | ({ readonly kind: 'tcp' } & TcpConnection)
+
 export interface HostCall {
   readonly productsUrl: string
   readonly secrets: Readonly<Record<string, string>>
+  readonly connections: Readonly<Record<string, HostConnection>>
   readonly bundleDigest: string
   readonly declarationDigest: string
   readonly serviceId: string
@@ -66,6 +76,7 @@ export interface GenericFunctionContext {
   readonly asCaller: TestClients
   readonly asService: TestClients
   readonly secrets: Readonly<Record<string, string>>
+  readonly connections: Readonly<Record<string, string | TcpConnection>>
   readonly signal: AbortSignal
   readonly deadline: Date
   timeLeft(): number

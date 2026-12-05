@@ -38,7 +38,8 @@ export function fakeContext<N extends FunctionName>(name: N, overrides?: Overrid
   const deadline = given.deadline ?? new Date(Date.now() + 10_000)
   const ignoredLog = () => {}
   return Object.freeze({
-    caller, secrets: {}, signal: new AbortController().signal, deadline, timeLeft: () => Math.max(0, deadline.getTime() - Date.now()),
+    caller, secrets: {}, connections: {}, signal: new AbortController().signal, deadline,
+    timeLeft: () => Math.max(0, deadline.getTime() - Date.now()),
     idempotencyKey: (label: string, ...parts: Array<string | number>) => deriveFunctionKey(serviceId, name, callerKey, callKey, label, ...parts),
     afterResponse: (work: Promise<unknown>) => { void work.catch(error => given.log?.error(String(error))) },
     callId: testCallId, log: { debug: ignoredLog, info: ignoredLog, warn: ignoredLog, error: ignoredLog },

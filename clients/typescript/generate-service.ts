@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import type { HostConnection } from './functions/index.ts'
 import { checkOutput } from './generate.ts'
 import { generatedVersionComment, packageName, packageVersion } from './generator-package.ts'
 
@@ -393,6 +394,8 @@ export interface PreviewFunction {
   /** Products the function reaches under its declared service identity. */
   serviceProducts?: Readonly<Record<string, string>>
   secrets?: readonly string[]
+  /** The function's connections, as named and typed in the functions manifest. */
+  connections?: readonly { readonly name: string; readonly kind: HostConnection['kind'] }[]
 }
 
 export interface PreviewBindingSettings {
@@ -405,6 +408,7 @@ export interface PreviewBindingSettings {
 }
 
 const functionIdPattern = /^[a-z][a-z0-9_-]{0,63}$/u
+const connectionNamePattern = /^[a-z][a-z0-9-]{0,29}$/u
 
 // The part of the function binding that is the same for every service. The generator puts the
 // service's own tables and product clients in front of it.
@@ -429,6 +433,8 @@ type CallContext = {
   readonly caller: Caller
   /** This function's own secrets, and no other function's. */
   readonly secrets: Readonly<Record<string, string>>
+  /** Connection values supplied by the host for the names this function declares. */
+  readonly connections: Readonly<Record<string, string | TcpConnection>>
   /** Aborts shortly before the deadline. Every product call the clients make stops then too. */
   readonly signal: AbortSignal
   /** When the call ends. */
@@ -454,10 +460,13 @@ type CallContext = {
  * What a handler gets beside the request. A function a person's page calls also gets
  * asCaller: one client per product it declares, acting as the person who called.
  */
-export type FunctionContext<N extends FunctionName> = Omit<CallContext, "secrets">
+export type FunctionContext<N extends FunctionName> = Omit<CallContext, "secrets" | "connections">
   & (Declared<N>["page"] extends true ? { readonly asCaller: CallerClients<N> } : Record<never, never>)
   & (keyof Declared<N>["serviceProducts"] extends never ? Record<never, never> : { readonly asService: ServiceClients<N> })
   & { readonly secrets: Readonly<Record<Declared<N>["secrets"][number], string>> }
+  & { readonly connections: {
+    readonly [C in Declared<N>["connections"][number] as C["name"]]: C["kind"] extends "postgres" ? string : TcpConnection
+  } }
 
 type ServiceFunctionContexts = { [N in FunctionName]: FunctionContext<N> }
 declare module "@registrystack/client/functions" {
@@ -496,7 +505,9 @@ function developmentException(host: HostCall, error: unknown, field: "message" |
   try {
     let text = error instanceof Error ? error[field] : field === "message" ? String(error) : undefined
     if (typeof text !== "string") return undefined
-    const secrets = Object.values(host.secrets).filter(Boolean).sort((a, b) => b.length - a.length)
+    const connectionUrls = Object.values(host.connections ?? {}).flatMap(connection =>
+      connection.kind === "postgres" ? [connection.url] : [])
+    const secrets = [...Object.values(host.secrets), ...connectionUrls].filter(Boolean).sort((a, b) => b.length - a.length)
     for (const secret of secrets) {
       text = text.replaceAll(secret, "[redacted]").replaceAll(encodeURIComponent(secret), "[redacted]")
     }
@@ -515,6 +526,23 @@ function developmentException(host: HostCall, error: unknown, field: "message" |
 function exceptionMessage(host: HostCall, summary: string, error: unknown): string {
   const detail = developmentException(host, error, "message")
   return detail ? summary + ": " + detail : summary + "."
+}
+
+function configuredConnections(declared: DeclaredFunction["connections"], host: HostCall): CallContext["connections"] {
+  const available = host.connections ?? {}
+  return Object.freeze(Object.fromEntries(declared.map(({ name, kind }): readonly [string, string | TcpConnection] => {
+    const connection = Object.hasOwn(available, name) ? available[name] : undefined
+    if (connection?.kind === kind) {
+      if (connection.kind === "postgres" && typeof connection.url === "string" && connection.url !== "") {
+        return [name, connection.url]
+      }
+      if (connection.kind === "tcp" && typeof connection.host === "string" && connection.host !== ""
+        && Number.isInteger(connection.port) && connection.port > 0 && connection.port <= 65_535) {
+        return [name, Object.freeze({ host: connection.host, port: connection.port })]
+      }
+    }
+    throw new Error("The host must supply the " + kind + " connection " + name + ".")
+  })))
 }
 
 // The caller as the platform sends it: base64url, without padding, of the caller's JSON.
@@ -1085,13 +1113,14 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     && runAttempt !== null && /^[1-9][0-9]{0,9}$/u.test(runAttempt) && Number(runAttempt) <= 0xffffffff
     ? Object.freeze({ id: runId, step: runStep, attempt: Number(runAttempt) }) : undefined
   const digest = /^(?:sha256:)?([0-9a-f]{64})$/u.exec(host.bundleDigest)?.[1]
-  const ctx = Object.freeze({
+  const makeContext = () => Object.freeze({
     ...(declared.page ? { asCaller } : {}),
     ...(Object.keys(asService).length ? { asService } : {}),
     ...(run ? { run } : {}),
     caller,
     secrets: Object.freeze(Object.fromEntries(declared.secrets.flatMap(secret =>
       Object.hasOwn(host.secrets, secret) ? [[secret, host.secrets[secret]]] : []))),
+    connections: configuredConnections(declared.connections, host),
     signal,
     deadline,
     timeLeft: () => Math.floor(remaining()),
@@ -1118,6 +1147,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         method: request.method, headers: handlerHeaders(request.headers, caller.kind === "person"), body: body?.stream(),
         duplex: "half", signal,
       } as RequestInit)
+      const ctx = makeContext()
       if (performance.now() >= expiresAt) return "ended" as const
       started = true
       return runHandler(dispatch, () => handler(copy, ctx))
@@ -1263,8 +1293,20 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
   }
   const functions = Object.entries(settings.functions ?? {})
   const fixedReferences = new Map<string, string>()
-  const table = functions.map(([name, { page, products: declared, serviceProducts = {}, secrets = [] }]) => {
+  const table = functions.map(([name, { page, products: declared, serviceProducts = {}, secrets = [], connections = [] }]) => {
     if (!functionIdPattern.test(name)) throw new Error('Invalid preview function ID.')
+    const connectionNames = new Set<string>()
+    const declaredConnections = connections.map(({ name: connection, kind }) => {
+      if (typeof connection !== 'string' || !connectionNamePattern.test(connection)) {
+        throw new Error('Function ' + name + ' has an invalid connection name.')
+      }
+      if (kind !== 'postgres' && kind !== 'tcp') {
+        throw new Error('Function ' + name + ' connection ' + connection + ' must be postgres or tcp.')
+      }
+      if (connectionNames.has(connection)) throw new Error('Function ' + name + ' lists connection ' + connection + ' twice.')
+      connectionNames.add(connection)
+      return { name: connection, kind }
+    })
     const entries = Object.entries(declared)
     if (!page && entries.length > 0) {
       throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
@@ -1303,20 +1345,22 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     }
     return '  ' + JSON.stringify(name) + ': ' + JSON.stringify({
       page, products: clientsFor(entries), serviceProducts: clientsFor(Object.entries(serviceProducts)), secrets,
+      connections: declaredConnections,
     }) + ','
   })
   return [
     'import { RegistryError, functionCallHeaders, functionDoorHeaders } from ' + JSON.stringify(packageName + '/core'),
-    'import { deriveFunctionKey, functionCallerKey, FunctionProblem, registerFunctionBinding, type FunctionModule, type HostCall } from ' + JSON.stringify(packageName + '/functions'),
+    'import { deriveFunctionKey, functionCallerKey, FunctionProblem, registerFunctionBinding, type FunctionModule, type HostCall, type HostConnection, type TcpConnection } from ' + JSON.stringify(packageName + '/functions'),
     'export { FunctionProblem }',
-    'export type { FunctionModule, HostCall }',
+    'export type { FunctionModule, HostCall, HostConnection }',
     '',
     '// The functions service.yaml declares and the clients they get, keyed by authored product reference.',
     'const declaredFunctions = {',
     ...table,
     '} as const',
     'type Product = { readonly kind: string; readonly member: string; readonly client: keyof RegistryServerClient }',
-    'type DeclaredFunction = { readonly page: boolean; readonly products: Readonly<Record<string, Product>>; readonly serviceProducts: Readonly<Record<string, Product>>; readonly secrets: readonly string[] }',
+    'type DeclaredFunction = { readonly page: boolean; readonly products: Readonly<Record<string, Product>>; readonly serviceProducts: Readonly<Record<string, Product>>; readonly secrets: readonly string[];',
+    '  readonly connections: readonly { readonly name: string; readonly kind: HostConnection["kind"] }[] }',
     'export type FunctionName = keyof typeof declaredFunctions',
     'type Declared<N extends FunctionName> = (typeof declaredFunctions)[N]',
     'type ClientOf<P> = P extends Product ? RegistryServerClient[P["client"]] : never',

@@ -196,6 +196,7 @@ The handler receives `(request, ctx)`:
   `{ kind: 'service', via, role, clientId }` for a machine or Coordinator call. `clientId` names
   the verified machine caller. Treat the `via` values as an open set.
 - `ctx.secrets`: the function's own secrets by name, and no other function's.
+- `ctx.connections`: the function's declared private connections, keyed by name.
 - `ctx.deadline` and `ctx.timeLeft()`: the deadline as a `Date`, and the milliseconds left.
 - `ctx.idempotencyKey(label, ...parts)`: a stable key for a write, derived from the incoming
   `Idempotency-Key`, function name, label, parts and the verified caller's identity. For a person
@@ -256,6 +257,32 @@ Every answer to a page's function call carries the call's `Registry-Call-Id`, th
 the function's log lines for that call. Refusals, the busy answer and the gateway's own timeout and failure answers carry it too.
 An answer the gateway gives before it routes the call to a function carries none. Examples are a
 refused entry check or an unknown function.
+
+### Use a private connection
+
+In `service.yaml`, declare the connection's kind under `connections` and list its name on
+each function that uses it. Names start with a lowercase letter and can contain up to 30
+lowercase letters, digits and hyphens in total.
+
+```yaml
+connections:
+  ledger: { kind: postgres }
+  mainframe: { kind: tcp }
+functions:
+  assess-permit:
+    connections: [ledger, mainframe]
+```
+
+The deployment supplies the destinations and database credentials. In this example,
+`ctx.connections.ledger` is the PostgreSQL URL and `ctx.connections.mainframe` gives the
+TCP relay's `host` and `port`. Use your own database driver or TCP client.
+
+The binding gives each handler only the connections its function lists. Functions in one service
+share a process and a network. Treat PostgreSQL URLs as secrets.
+
+{/* Evidence: clients/typescript/generate-service.ts generatePreviewFunctionBinding, configuredConnections;
+    clients/typescript/functions/index.ts HostCall, HostConnection;
+    clients/typescript/tests/generate-preview.test.ts. */}
 
 ### Test a function
 

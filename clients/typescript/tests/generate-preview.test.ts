@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { generatePreviewFunctionBinding, generateService, type PreviewFunction } from '../generate-service.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const fixture = fileURLToPath(new URL('./fixtures/breg-list.openapi.json', import.meta.url))
@@ -85,6 +86,106 @@ const peerDispatch = method => {
   channel('undici:request:trailers').publish({ request })
 }
 `
+
+test('the generated binding hands each function its own typed manifest connections', t => {
+  const { generated, generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder').status, 0)
+  const manifest = {
+    functions: [
+      { id: 'assess', connections: [{ name: 'ledger', kind: 'postgres' }, { name: 'mainframe', kind: 'tcp' }] },
+      { id: 'check', connections: [{ name: 'mainframe', kind: 'tcp' }] },
+      { id: 'plain', connections: [] },
+    ],
+  } as const
+  const registers = { licences: { member: 'licences', kind: 'breg' } } as const
+  const register = join(generated, 'service.licences.ts')
+  const server = generateService({
+    registers: { licences: { register: 'breg-project-0' } }, products: [],
+  }, { entry: 'preview-server', registers: { licences: { source: register, import: './service.licences.js' } } })
+  const functions = Object.fromEntries(manifest.functions.map(({ id, connections }) => [id, {
+    page: true, products: {}, connections,
+  }]))
+  writeFileSync(join(generated, 'server.ts'), server + '\n' + generatePreviewFunctionBinding({ registers, functions }))
+  const entry = join(generated, 'connection-types.ts')
+  writeFileSync(entry, [
+    "import { defineFunction, type HostCall, type HostConnection } from './server.js'",
+    "import { fakeContext } from '@registrystack/client/functions/testing'",
+    "export function hostValues(host: HostCall): HostConnection | undefined { return host.connections.ledger }",
+    "export const assess = defineFunction('assess', (_request, ctx) => {",
+    "  const url: string = ctx.connections.ledger",
+    "  const endpoint: { readonly host: string; readonly port: number } = ctx.connections.mainframe",
+    "  // @ts-expect-error The database URL has no endpoint fields.",
+    "  void ctx.connections.ledger.port",
+    "  // @ts-expect-error An endpoint cannot be changed.",
+    "  ctx.connections.mainframe.port = 3",
+    "  return Response.json({ url, endpoint })",
+    "})",
+    "export const check = defineFunction('check', (_request, ctx) => {",
+    "  // @ts-expect-error The manifest gives this function only the TCP connection.",
+    "  void ctx.connections.ledger",
+    "  return Response.json(ctx.connections.mainframe)",
+    "})",
+    "export const plain = defineFunction('plain', (_request, ctx) => {",
+    "  // @ts-expect-error This function has no declared connections.",
+    "  void ctx.connections.mainframe",
+    "  return new Response(null, { status: 204 })",
+    "})",
+    "export const stub = fakeContext('check', { connections: { mainframe: { host: 'fixture.example', port: 3270 } } })",
+    "",
+  ].join('\n'))
+  const compiled = compile(entry)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+globalThis.fetch = async () => new Response(null, { status: 204 })
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const url = 'postgresql://' + ['test-user', 'test-password'].join(':') + '@ledger.example/db'
+const mainframe = { kind: 'tcp', host: 'mainframe.example', port: 3270 }
+const available = { ledger: { kind: 'postgres', url }, mainframe, ignored: { kind: 'tcp', host: 'other.example', port: 77 } }
+let calls = 0
+const report = (_request, ctx) => {
+  calls++
+  assert.ok(Object.isFrozen(ctx.connections))
+  if (ctx.connections.mainframe) assert.ok(Object.isFrozen(ctx.connections.mainframe))
+  return Response.json(ctx.connections)
+}
+const request = () => new Request('https://app.example/api/functions/assess', { headers: platformHeaders() })
+const host = hostCall({ connections: available })
+const assess = defineFunction('assess', report)
+const check = defineFunction('check', report)
+const plain = defineFunction('plain', report)
+const endpoint = { host: mainframe.host, port: mainframe.port }
+assert.deepEqual(await (await assess.handle(request(), host)).json(), { ledger: url, mainframe: endpoint })
+assert.deepEqual(await (await check.handle(request(), host)).json(), { mainframe: endpoint })
+assert.deepEqual(await (await plain.handle(request(), host)).json(), {})
+assert.deepEqual(await (await plain.handle(request(), hostCall())).json(), {})
+for (const connections of [{ mainframe }, { ...available, ledger: mainframe }]) {
+  const failed = await assess.handle(request(), hostCall({ connections }))
+  assert.equal(failed.status, 500)
+  assert.equal((await failed.json()).code, 'function.failed')
+}
+assert.equal(calls, 4)
+const failure = defineFunction('assess', (_request, ctx) => {
+  throw new Error('Cannot open ' + ctx.connections.ledger + ' (' + encodeURIComponent(ctx.connections.ledger) + ')')
+})
+const problem = await (await failure.handle(request(), hostCall({ connections: available, dev: { showErrors: true } }))).json()
+assert.equal(problem.detail, 'Cannot open [redacted] ([redacted])')
+assert.equal(JSON.stringify({ logs, problem }).includes('ledger.example'), false)
+`, compiled)
+})
+
+test('invalid or duplicate names and unsupported kinds are refused in function connection declarations', () => {
+  for (const connections of [
+    [{ name: 'Invalid', kind: 'tcp' }],
+    [{ name: 'a'.repeat(31), kind: 'tcp' }],
+    [{ name: 'ledger', kind: 'udp' }],
+    [{ name: 'ledger', kind: 'postgres' }, { name: 'ledger', kind: 'postgres' }],
+  ]) {
+    assert.throws(() => generatePreviewFunctionBinding({
+      registers: {}, functions: { renew: { page: true, products: {}, connections: connections as PreviewFunction['connections'] } },
+    }), /connection/iu)
+  }
+})
 
 test('preview generation splits page and function bindings and keeps request credentials out of handlers', t => {
   const { generated, generateFrom, generate, compile } = previewProject(t)
@@ -205,7 +306,7 @@ assert.deepEqual(body, { licenceId: 'l-1' })
 assert.deepEqual([...request.headers.keys()].sort(), ['content-type', 'idempotency-key', 'traceparent', 'user-agent'])
 assert.equal(request.headers.get('user-agent'), 'synthetic-agent')
 assert.equal(request.headers.get('idempotency-key'), 'page-key')
-assert.deepEqual(Object.keys(ctx).sort(), ['afterResponse', 'asCaller', 'basePath', 'callId', 'caller', 'deadline', 'idempotencyKey', 'log',
+assert.deepEqual(Object.keys(ctx).sort(), ['afterResponse', 'asCaller', 'basePath', 'callId', 'caller', 'connections', 'deadline', 'idempotencyKey', 'log',
   'secrets', 'signal', 'timeLeft', 'version'])
 assert.deepEqual(ctx.caller, person)
 assert.ok(Object.isFrozen(ctx) && Object.isFrozen(ctx.caller) && Object.isFrozen(ctx.caller.person.claims))

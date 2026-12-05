@@ -15,6 +15,12 @@ test('function test contexts expose deterministic defaults and refuse unstubbed 
   assert.throws(() => ctx.asService.notifications!.send!(), /asService.notifications.send is not stubbed/u)
 })
 
+test('function test contexts default to no connections and accept test endpoints', () => {
+  assert.deepEqual(fakeContext('renew').connections, {})
+  const mainframe = { host: 'fixture.example', port: 3270 }
+  assert.deepEqual(fakeContext('renew', { connections: { mainframe } }).connections, { mainframe })
+})
+
 test('retry safety runs twice with one call key, independent request streams and the same derived keys', async () => {
   const keys: string[] = []
   const seen: string[] = []
