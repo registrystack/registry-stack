@@ -1091,6 +1091,8 @@ appears here or in the list after the table.
 | `humanIdentity` | `actorKind` | Casework, v0.49.0 |
 | `bregctl dev` | `rstack dev` | Platform, v0.49.0 |
 | `messagingctl dev` | `rstack dev` | Platform, v0.49.0 |
+| `preview.functions` | a function's `callers` in `service.yaml` | Platform, v0.53.0 |
+| `preview.coordinatorFunctions` | a `machine` entry in a function's `callers` in `service.yaml` | Platform, v0.53.0 |
 
 **Not refused.** These spellings look retired but are not, so neither check
 refuses them. Do not add them to the table.

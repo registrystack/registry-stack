@@ -271,7 +271,7 @@ In `dev.yaml`, `preview.secrets` maps each secret name a served function declare
 `secret:file/<file>` reference to an owner-only file in `fixture/` beside `dev.yaml`. The run
 copies each value into an owner-only run file that only the functions declaring that secret read.
 
-The `dev.yaml` keys `preview.functions` and `preview.coordinatorFunctions` were removed. Declare
+`rstack dev` removed the `dev.yaml` keys `preview.functions` and `preview.coordinatorFunctions`. Declare
 the function's `callers` in `service.yaml` instead: a page function gets a `page` caller, and a
 function only Coordinator called gets a `machine` caller alone.
 

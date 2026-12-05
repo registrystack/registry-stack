@@ -209,10 +209,28 @@ async function deployedRoutes(scratch, deployment) {
   return { routes, senderRoutes }
 }
 
+// The functions a preview serves, as rstack dev reads them from service.yaml:
+// a function with a page caller, or with no callers, is the page's, and one
+// with a machine caller and no page caller is Coordinator's alone. rstack dev
+// refuses a function with a principal or with only a webhook caller.
+function servedFunctions(service) {
+  const declared = service.functions ?? {}
+  assert.ok(typeof declared === 'object' && !Array.isArray(declared), 'Expected service.yaml functions as a mapping.')
+  const functions = []
+  const coordinatorFunctions = []
+  for (const [id, { callers, principal } = {}] of Object.entries(declared)) {
+    assert.equal(principal, undefined, 'rstack dev does not serve a function with a principal: ' + id)
+    if (callers === undefined || callers.page !== undefined) functions.push(id)
+    else if (callers.machine !== undefined) coordinatorFunctions.push(id)
+    else assert.fail('rstack dev does not serve a function with only a webhook caller: ' + id)
+  }
+  return { functions, coordinatorFunctions }
+}
+
 async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) {
   const project = join(examples, name)
-  const { preview } = parse(await readFile(join(project, 'dev.yaml'), 'utf8'))
   const service = parse(await readFile(join(project, 'service.yaml'), 'utf8'))
+  const preview = { ...parse(await readFile(join(project, 'dev.yaml'), 'utf8')).preview, ...servedFunctions(service) }
   const ids = Object.fromEntries(Object.entries(service.products).map(([kind, product]) => {
     const members = product.projects ? Object.keys(product.projects) : [kind]
     assert.equal(members.length, 1, 'Expected one preview member for ' + kind)

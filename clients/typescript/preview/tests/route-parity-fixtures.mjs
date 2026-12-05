@@ -3,6 +3,8 @@
 // The business modules come from deploy/examples/business-registration/session.yaml.
 // The medical-renewal and permit-review modules are test layouts that mirror the
 // development /registry/<projectId>/ and /api/functions/ mount convention.
+// Only Coordinator calls the permit-review functions, so that layout mounts no
+// /api/functions/ module.
 export const deployments = {
   'business-registration': {
     selected: 'businesses',
@@ -32,7 +34,6 @@ export const deployments = {
       { id: 'permits', product: 'breg', prefix: '/registry/permits/', rewrite: '/' },
       { id: 'casework', product: 'casework', prefix: '/registry/casework/', rewrite: '/' },
       { id: 'permit-flow', product: 'coordinator', prefix: '/registry/permit-flow/', rewrite: '/' },
-      { id: 'functions', product: 'breg', prefix: '/api/functions/', rewrite: '/functions/' },
     ],
     upstreams: {
       permits: {
@@ -47,7 +48,6 @@ export const deployments = {
         GET: ['/v1/workflows/permit-flow', '/v1/runs/{runId}'],
         POST: ['/v1/runs'],
       },
-      functions: { POST: ['/functions/assess-permit', '/functions/digest-application'] },
     },
   },
 }
