@@ -508,6 +508,36 @@ async fn service_swaps_renew_before_expiry_and_refuse_the_wrong_audience() {
 }
 
 #[tokio::test]
+async fn a_service_swap_recovers_after_the_issuer_corrects_an_unusable_token() {
+    for fault in [
+        support::Fault::WrongAccessAudience,
+        support::Fault::ServiceTokenWithoutExpiry,
+    ] {
+        let harness = service_started(&AuditSink::default()).await;
+        harness.issuer.set_service_lifetime(600);
+        let citizen = harness.sign_in("/apply/", "citizen-a").await;
+        let call = harness.function_call(&citizen.cookie).await;
+        let pass = call.header("registry-call-pass").expect("pass");
+
+        harness.issuer.set_fault(Some(fault));
+        let unavailable = harness.service_swap(pass, "permits/records").await;
+        assert_eq!(unavailable.header("registry-session-status"), Some("503"));
+        assert_eq!(unavailable.header("authorization"), None);
+        assert_eq!(harness.issuer.service_calls(), 1);
+
+        harness.issuer.set_fault(None);
+        let (recovered, cached) = tokio::join!(
+            harness.service_swap(pass, "permits/records"),
+            harness.service_swap(pass, "permits/records"),
+        );
+        assert_eq!(recovered.status, StatusCode::OK, "{fault:?}");
+        assert_eq!(cached.status, StatusCode::OK, "{fault:?}");
+        assert!(bearer(&recovered) == bearer(&cached));
+        assert_eq!(harness.issuer.service_calls(), 2);
+    }
+}
+
+#[tokio::test]
 async fn a_service_token_audit_failure_identifies_the_role_and_audience() {
     let journal = AuditSink::default();
     let logs = AuditSink::default();

@@ -117,6 +117,7 @@ pub enum Fault {
     /// The access token is opaque: it has no readable audience.
     OpaqueAccessToken,
     ServiceEndpointUnavailable,
+    ServiceTokenWithoutExpiry,
 }
 
 /// A point the fake can hold a request at until a test opens it.
@@ -476,6 +477,9 @@ fn access_token(shared: &Shared, client: &str, subject: &str, resource: &str) ->
     }
     if fault == Some(Fault::DevelopmentAccessToken) {
         claims[POSTURE_CLAIM] = json!(Posture::Development.as_str());
+    }
+    if fault == Some(Fault::ServiceTokenWithoutExpiry) {
+        claims.as_object_mut().expect("claims").remove("exp");
     }
     registry_platform_testing::sign_ed25519_compact_jwt_with_key(
         &shared.key,

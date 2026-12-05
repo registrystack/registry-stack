@@ -2,21 +2,20 @@
 
 //! Service credentials stay separate from the person-session store.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use registry_platform_config::SecretResolver;
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::{
-    client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider},
+    client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenError, TokenProvider},
     BearerToken, PeerPolicy,
 };
 use registry_platform_oidc::IssuerNetworkPolicy;
 use sha2::{Digest, Sha256};
-use tokio::time::{timeout_at, Instant};
+use tokio::{
+    sync::Mutex,
+    time::{timeout_at, Instant},
+};
 
 use crate::{
     config::{describe_secret_failure, RuntimeConfig},
@@ -31,8 +30,15 @@ pub(crate) struct ServiceTokens {
 }
 
 struct Credential {
-    provider: PrivateKeyJwt,
-    last_seen: Mutex<Option<[u8; 32]>>,
+    open: Box<dyn Fn() -> Result<PrivateKeyJwt, TokenError> + Send + Sync>,
+    // Acquisition and acceptance share a lock so no waiter can reuse a
+    // provider with a rejected credential in its cache.
+    state: Mutex<CredentialState>,
+}
+
+struct CredentialState {
+    provider: Option<PrivateKeyJwt>,
+    last_seen: Option<[u8; 32]>,
 }
 
 impl ServiceTokens {
@@ -88,27 +94,40 @@ impl ServiceTokens {
                             "a service authority has no module audience".to_owned(),
                         )
                     })?;
-                if !credentials.contains_key(audience) {
-                    let provider = PrivateKeyJwt::new(
-                        PrivateKeyJwtConfig::new(endpoint.clone(), client, key.clone())
-                            .with_audience(issuer)
-                            .with_resource(audience)
-                            .with_attempt_timeout(Duration::from_millis(
-                                config.issuer.timeout_milliseconds.get(),
-                            ))
-                            .with_fetch_url_policy(policy.clone()),
-                    )
-                    .map_err(|_| {
-                        RuntimeError::Secret(format!("{field} cannot configure private_key_jwt"))
-                    })?;
-                    credentials.insert(
-                        audience.to_owned(),
-                        Credential {
-                            provider,
-                            last_seen: Mutex::new(None),
-                        },
-                    );
+                if credentials.contains_key(audience) {
+                    continue;
                 }
+                let open = {
+                    let endpoint = endpoint.clone();
+                    let client = client.to_owned();
+                    let key = key.clone();
+                    let issuer = issuer.to_owned();
+                    let audience = audience.to_owned();
+                    let timeout = Duration::from_millis(config.issuer.timeout_milliseconds.get());
+                    let policy = policy.clone();
+                    move || {
+                        PrivateKeyJwt::new(
+                            PrivateKeyJwtConfig::new(endpoint.clone(), &client, key.clone())
+                                .with_audience(&issuer)
+                                .with_resource(&audience)
+                                .with_attempt_timeout(timeout)
+                                .with_fetch_url_policy(policy.clone()),
+                        )
+                    }
+                };
+                let provider = open().map_err(|_| {
+                    RuntimeError::Secret(format!("{field} cannot configure private_key_jwt"))
+                })?;
+                credentials.insert(
+                    audience.to_owned(),
+                    Credential {
+                        open: Box::new(open),
+                        state: Mutex::new(CredentialState {
+                            provider: Some(provider),
+                            last_seen: None,
+                        }),
+                    },
+                );
             }
             roles.insert(identity.role.as_str().to_owned(), credentials);
         }
@@ -126,8 +145,40 @@ impl ServiceTokens {
             tracing::warn!(service_role = %role, %audience, "no service credential is configured");
             return None;
         };
-        let token = match timeout_at(deadline, credential.provider.bearer_token()).await {
-            Ok(Ok(token)) => token,
+        let acquire = async {
+            let mut state = credential.state.lock().await;
+            let provider = match state.provider.as_ref() {
+                Some(provider) => provider,
+                None => state.provider.insert((credential.open)()?),
+            };
+            let token = provider.bearer_token().await?;
+            if !access_token_accepted(&token, audience, self.peer, true) {
+                tracing::warn!(service_role = %role, %audience, "the service identity received an unusable token");
+                state.provider = None;
+                return Ok(None);
+            }
+            let authorization = token.authorization_header_value();
+            let expires_at = authorization
+                .to_str()
+                .ok()
+                .and_then(|header| header.strip_prefix("Bearer "))
+                .and_then(jwt_claims)
+                .and_then(|claims| claims.get("exp").and_then(serde_json::Value::as_i64))
+                .filter(|expiry| *expiry > 0)
+                .and_then(|expiry| time::OffsetDateTime::from_unix_timestamp(expiry).ok());
+            let Some(expires_at) = expires_at else {
+                tracing::warn!(service_role = %role, %audience, "the service identity received a token without a usable expiry");
+                state.provider = None;
+                return Ok(None);
+            };
+            // Compare only in memory. A cache hit and a byte-identical
+            // reissue need no new journal entry.
+            let digest = Sha256::digest(authorization.as_bytes()).into();
+            let first = state.last_seen.replace(digest) != Some(digest);
+            Ok::<_, TokenError>(Some((token, first, expires_at)))
+        };
+        let (token, first, expires_at) = match timeout_at(deadline, acquire).await {
+            Ok(Ok(accepted)) => accepted?,
             Ok(Err(error)) => {
                 // TokenError displays only bounded, provider-defined diagnostics.
                 tracing::warn!(service_role = %role, %audience, %error, "the service identity could not acquire its token");
@@ -138,32 +189,6 @@ impl ServiceTokens {
                 return None;
             }
         };
-        if !access_token_accepted(&token, audience, self.peer, true) {
-            tracing::warn!(service_role = %role, %audience, "the service identity received an unusable token");
-            return None;
-        }
-        let authorization = token.authorization_header_value();
-        let expires_at = authorization
-            .to_str()
-            .ok()
-            .and_then(|header| header.strip_prefix("Bearer "))
-            .and_then(jwt_claims)
-            .and_then(|claims| claims.get("exp").and_then(serde_json::Value::as_i64))
-            .filter(|expiry| *expiry > 0)
-            .and_then(|expiry| time::OffsetDateTime::from_unix_timestamp(expiry).ok());
-        let Some(expires_at) = expires_at else {
-            tracing::warn!(service_role = %role, %audience, "the service identity received a token without a usable expiry");
-            return None;
-        };
-        // Compare only in memory. A cache hit and a byte-identical reissue
-        // represent the same credential and need no new journal entry.
-        let digest = Sha256::digest(authorization.as_bytes()).into();
-        let first = credential
-            .last_seen
-            .lock()
-            .expect("service token digest")
-            .replace(digest)
-            != Some(digest);
         if first {
             let journal = journal.clone();
             let role = role.to_owned();
