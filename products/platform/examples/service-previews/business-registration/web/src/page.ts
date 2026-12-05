@@ -1,5 +1,6 @@
+import { RegistryError } from '@registrystack/client/core'
 import { createRegistryClient } from '../../generated/service.js'
-import { functionPaths } from '../../generated/routes.js'
+import { functions } from '../../generated/routes.js'
 
 const { businesses } = createRegistryClient()
 const profile = { accessProfile: 'business-registrar' } as const
@@ -20,6 +21,8 @@ const form = element<HTMLFormElement>('registration')
 const submit = element<HTMLButtonElement>('submit')
 const status = element('status')
 const alert = element('error')
+// The key of a registration whose outcome is unknown, so submitting it again cannot register twice.
+let unsettledKey: string | undefined
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault()
@@ -35,19 +38,17 @@ form.addEventListener('submit', async (event) => {
   submit.disabled = true
   status.textContent = 'Registering the business.'
   try {
-    const response = await fetch(functionPaths['register-business'], {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        'Idempotency-Key': crypto.randomUUID(),
-        'Registry-Client': 'page',
-      },
-      body: JSON.stringify({ legalName, registrationNumber }),
-    })
-    if (!response.ok) throw new Error('The registration was refused.')
-    const result: unknown = await response.json()
+    let result: unknown
+    try {
+      const answer = await functions.invoke('register-business', {
+        body: { legalName, registrationNumber }, idempotencyKey: unsettledKey, headers: { Accept: 'application/json' },
+      })
+      result = answer.data
+      unsettledKey = undefined
+    } catch (error) {
+      unsettledKey = error instanceof RegistryError && error.outcomeUnknown ? error.idempotencyKey : undefined
+      throw error
+    }
     const recordId = typeof result === 'object' && result !== null
       ? (result as { recordId?: unknown }).recordId
       : undefined

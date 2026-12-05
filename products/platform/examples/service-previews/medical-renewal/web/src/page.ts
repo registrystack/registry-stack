@@ -1,5 +1,6 @@
+import { RegistryError } from '@registrystack/client/core'
 import { createRegistryClient } from '../../generated/service.js'
-import { functionPaths } from '../../generated/routes.js'
+import { functions } from '../../generated/routes.js'
 
 const { licences } = createRegistryClient()
 const profile = { accessProfile: 'licence-holder' } as const
@@ -55,34 +56,22 @@ async function loadRenewal() {
 }
 
 async function renewLicence(attempt: RenewalAttempt): Promise<string | undefined> {
-  let response: Response
+  let result: unknown
   try {
-    response = await fetch(functionPaths.renew, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        'Idempotency-Key': attempt.idempotencyKey,
-        'Registry-Client': 'page',
-      },
-      body: JSON.stringify(attempt.body),
+    // The same key for every try of this renewal, so trying again cannot renew twice.
+    const answer = await functions.invoke('renew', {
+      body: attempt.body, idempotencyKey: attempt.idempotencyKey, headers: { Accept: 'application/json' },
     })
-  } catch {
-    throw new RenewalFunctionError(true)
-  }
-
-  if (response.status >= 500) throw new RenewalFunctionError(true)
-  if (!response.ok) throw new RenewalFunctionError(false)
-
-  try {
-    const result: unknown = await response.json()
-    if (typeof result === 'object' && result !== null &&
-        typeof (result as { recordId?: unknown }).recordId === 'string') {
-      return (result as { recordId: string }).recordId
-    }
-  } catch {
+    result = answer.data
+  } catch (error) {
+    const status = error instanceof RegistryError ? error.status : undefined
     // A successful response confirms the write even when its receipt cannot be read.
+    if (status !== undefined && status >= 200 && status < 300) return undefined
+    throw new RenewalFunctionError(!(error instanceof RegistryError) || error.outcomeUnknown)
+  }
+  if (typeof result === 'object' && result !== null &&
+      typeof (result as { recordId?: unknown }).recordId === 'string') {
+    return (result as { recordId: string }).recordId
   }
   return undefined
 }

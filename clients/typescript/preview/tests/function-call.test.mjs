@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { functionCallHeaders as clientCallHeaders } from '../../core.ts'
+import { functionCallHeaders as clientCallHeaders, createFunctionInvoker } from '../../core.ts'
 import { createCallPasses, functionCallHeaders, startCallListener } from '../call-pass.mjs'
 import { compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from '../host.mjs'
@@ -432,6 +432,49 @@ test('a gateway holds at most 16 live passes, and answers busy above that until 
   assert.equal(passes.length, 16)
   assert.equal((await run.release(passes[0])).status, 204)
   assert.equal((await run.page('/api/functions/keep')).status, 204)
+})
+
+test('the page invoker calls a function through the gateway, and tries a busy call once more under its key', async t => {
+  const passes = []
+  const keys = []
+  const run = await functionRun(t, {
+    handlers: {
+      keep: request => {
+        passes.push(request.headers.get(functionCallHeaders.pass))
+        keys.push(request.headers.get('idempotency-key'))
+        return Response.json({ caller: request.headers.get(functionCallHeaders.caller) })
+      },
+    },
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
+    functionProducts: { keep: ['permits'] },
+  })
+  const { origin } = run.gateway
+  globalThis.location = { origin }
+  t.after(() => { delete globalThis.location })
+  // The browser adds the page's origin to a write, as the gateway requires.
+  const sent = []
+  const functions = createFunctionInvoker({ keep: '/api/functions/keep' }, {
+    fetch: async (url, init) => {
+      const answer = await fetch(url, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers)), origin } })
+      sent.push([answer.status, new Headers(init.headers).get('idempotency-key')])
+      return answer
+    },
+  })
+  for (let index = 0; index < 16; index += 1) {
+    assert.deepEqual((await functions.invoke('keep', { body: { index } })).data, { caller: 'page' })
+  }
+  assert.equal(new Set(keys).size, 16)
+  // The gateway holds 16 live passes, so it answers the next call busy. One pass is released
+  // during the wait, and the call lands on its one retry under the key it was first sent with.
+  sent.length = 0
+  const released = delay(200).then(() => run.release(passes[0]))
+  const answer = await functions.invoke('keep', { body: {} })
+  assert.equal((await released).status, 204)
+  assert.deepEqual(answer.data, { caller: 'page' })
+  assert.deepEqual(sent.map(([status]) => status), [503, 200])
+  assert.equal(sent[1][1], sent[0][1])
+  assert.equal(keys.at(-1), sent[0][1])
+  assert.equal(answer.idempotencyKey, sent[0][1])
 })
 
 test('a Coordinator call to the function host carries no pass and names its own caller and deadline', async t => {

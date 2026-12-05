@@ -34,6 +34,13 @@
 - Under `rstack dev`, a call pass has the session service's form, `rcp_` and
   43 base64url characters, and the function host releases it with
   `DELETE /registry-call-pass` on the internal listener.
+- A preview's `generated/routes.ts` exports `functions`, whose
+  `invoke(name, options)` calls a function from the page with the page header
+  and same-origin cookies. It reads the session service's answers as the page
+  client does, gives each call that may write a new idempotency key, and tries
+  a busy call once more under that key after `Retry-After`. The medical
+  renewal and business registration example pages use it, and the business
+  registration page keeps its key while an outcome is unknown.
 - Under `rstack dev`, each function's call deadline and host timeout follow
   the function's declared timeout, from 1 to 60 seconds, or 10 seconds when
   it declares none. A page function the plan restricts to some actors

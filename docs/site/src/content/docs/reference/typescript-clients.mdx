@@ -165,8 +165,11 @@ Use `--workspace-root` to resolve declarations that refer to sibling projects in
 
 [Starting a browser service preview](../../configure/run-a-project-with-rstack-dev/#preview-a-browser-service)
 generates three entry points in the owned build directory. Import `createRegistryClient`
-from `generated/service.ts` and `functionPaths` from `generated/routes.ts` in your
-page. Function paths are relative to the preview origin. A function entry imports
+from `generated/service.ts` and `functions` from `generated/routes.ts` in your page.
+`functions.invoke(name, options)` calls a function on the page's own origin, as the page client
+calls its products. It gives each call that may write a new idempotency key and keeps that key
+on its one retry of a busy answer. `functionPaths` holds the same paths, relative to the
+preview origin. A function entry imports
 `defineFunction` from `generated/server.ts`. Its default export is `defineFunction(handler)`.
 Keep the server entry in the function's import graph. The handler receives three arguments.
 
@@ -179,11 +182,13 @@ Keep the server entry in the function's import graph. The handler receives three
   secrets, the call's deadline and abort signal, `waitUntil` and `log`.
 
 [Preview a browser service](../../configure/run-a-project-with-rstack-dev/#call-a-function-from-the-page)
-describes the pass and each `context` field.
+describes the invoker's options and errors, the pass and each `context` field.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     clients/typescript/generate-project.ts;
-    clients/typescript/generate-service.ts, generatePreviewFunctionBinding;
+    clients/typescript/generate-service.ts, generatePreviewFunctionBinding, generatePreviewRoutes;
+    clients/typescript/core.ts, createFunctionInvoker;
+    clients/typescript/tests/function-invoker.test.ts;
     clients/typescript/preview/host.mjs;
     clients/typescript/tests/generate-preview.test.ts. */}
 

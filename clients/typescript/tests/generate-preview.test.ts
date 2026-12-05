@@ -87,6 +87,7 @@ test('preview generation splits page and function bindings and keeps request cre
   const paths = readFileSync(join(generated, 'routes.ts'), 'utf8')
   assert.match(paths, /"renew": "\/api\/functions\/renew"/u)
   assert.match(paths, /"register-business": "\/api\/functions\/register-business"/u)
+  assert.match(paths, /export const functions = createFunctionInvoker\(functionPaths\)/u)
 
   // The handler's clients are there only for a person's page call, so the handler checks for them.
   const typed = join(generated, 'typed-handler.ts')
@@ -307,6 +308,17 @@ await settle()
 assert.equal(direct.status, 204)
 assert.equal(calls.length, beforeDirect, 'an unexpected bearer or pass must never reach a product for Coordinator')
 assert.deepEqual(observed.at(-1), ['coordinator', true, undefined, [], null])
+
+// The page calls a function through the generated invoker, on its own origin, with the page header
+// and a key for the call.
+const { functions } = await import(new URL('routes.js', generated))
+const beforeInvoke = calls.length
+assert.equal((await functions.invoke('renew', { body: { licenceId: 'licence-1' } })).status, 200)
+const [[invokedUrl, invokedHeaders, invokedMethod]] = calls.slice(beforeInvoke)
+assert.deepEqual([invokedUrl, invokedMethod, invokedHeaders.get('registry-client'), invokedHeaders.get('authorization')],
+  ['http://127.0.0.1:12345/api/functions/renew', 'POST', 'page', null])
+assert.match(invokedHeaders.get('idempotency-key'), /^[0-9a-f-]{36}$/u)
+await assert.rejects(functions.invoke('missing'), /Unknown function/u)
 `, compiled, join(root, 'preview', 'host.mjs'))
 })
 

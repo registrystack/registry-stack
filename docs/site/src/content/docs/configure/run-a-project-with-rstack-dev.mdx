@@ -141,9 +141,43 @@ preview:
 
 ### Call a function from the page
 
+The page calls a function with `functions.invoke` from `generated/routes.ts`:
+
+```ts
+import { functions } from '../../generated/routes.js'
+
+const { data } = await functions.invoke('renew', { body: { licenceId } })
+```
+
+The invoker calls the page's own origin with the `Registry-Client: page` header and the page's
+same-origin cookies, as the generated page client does. It never sends a token. A call that may
+write, with any method but `GET` and `HEAD`, gets a new `Idempotency-Key` for each `invoke`.
+The options are:
+
+- `method`: `POST` when absent.
+- `path`: a path and query below the function, such as `/items/7?view=summary`.
+- `body`: a `FormData`, `URLSearchParams`, `Blob` or `Uint8Array` is sent as given, and any other
+  value as JSON.
+- `headers`: other request headers. The invoker refuses `Authorization`, `Cookie`,
+  `Idempotency-Key`, `Registry-Client` and the `Registry-Call-*` headers.
+- `idempotencyKey`: the key of an earlier call to try again.
+- `signal`: aborts the call.
+
+The answer holds the `status`, the `headers`, the `data` and the `idempotencyKey`. The `data` is
+the parsed JSON, the text of a `text/*` answer, the bytes of any other answer, or `undefined` for
+an empty one.
+
+A failed call throws a `RegistryError` with the page client's reasons. When the session service
+answers busy with `Retry-After`, the invoker waits at most 2 seconds and tries once more under
+the same key. The session service sent nothing on, so that retry is safe for a write.
+An expired sign-in fails with `sign-in-expired`. A busy service fails with `busy` after its one
+retry. The function's own refusal fails with `status` and keeps its problem. When
+`outcomeUnknown` is true, a write may have landed. To try that call again, pass the error's
+`idempotencyKey` as `idempotencyKey`, so the write cannot happen twice.
+
 When the page calls `/api/functions/NAME`, the gateway gives the call a pass and sends it to the
-function host with no credential. The pass is bound to one call, and has the session service's
-form: `rcp_` and 43 random base64url characters, so a secret scanner can recognise one. It names
+function host with no credential. The pass is bound to one call. It has the session service's
+form, `rcp_` and 43 random base64url characters, so a secret scanner can recognise one. It names
 the function, the products the function declares, the actor's gateway and the call's deadline.
 The function's typed clients send the pass to a private loopback listener of the run. For a
 declared product, the listener swaps the pass for the actor's own credential and pinned profile,
@@ -245,7 +279,9 @@ README lists the few answers that differ on purpose.
     clients/typescript/preview/config.mjs, functionPerson, functionTimeouts;
     clients/typescript/preview/tests/function-call.test.mjs;
     clients/typescript/preview/run.mjs;
-    clients/typescript/generate-service.ts, generatePreviewFunctionBinding;
+    clients/typescript/generate-service.ts, generatePreviewFunctionBinding, generatePreviewRoutes;
+    clients/typescript/core.ts, createFunctionInvoker, sessionFailure, onceMoreWhenBusy;
+    clients/typescript/tests/function-invoker.test.ts;
     clients/typescript/tests/generate-preview.test.ts;
     products/platform/examples/service-previews/README.md;
     products/platform/scripts/test-service-previews.mjs. */}
