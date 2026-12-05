@@ -2318,7 +2318,7 @@ assert_casework_task_grant_binding_refusal() {
 
 documents_hook() {
 	local receipt=$WORK/document-hook.json fixture=$WORK/rejected.pdf
-	local origin=http://127.0.0.1:$PORT upload document version digest receiver_out=''
+	local origin=http://127.0.0.1:$PORT upload document version digest receiver_out='' receiver_err
 	printf '%%PDF-1.7\n%%%%EOF\n' >"$fixture"
 	digest=$(perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile($ARGV[0], "b")->hexdigest' "$fixture")
 	jq -cn --arg subject "$DOCUMENTS_SUBJECT" --arg digest "sha256:$digest" \
@@ -2327,8 +2327,16 @@ documents_hook() {
 		 expectedDigest:$digest, length:$length, mediaType:"application/pdf"}' >"$WORK/reserve.json" ||
 		journey_harness_failure "cannot prepare the document reservation"
 	journey_start hook receiver -- python3 "$PROJECTS_DIR/documents-receiver.py" "$DOCUMENTS_RECEIVER_PORT" "$fixture" \
-		"$SECRETS/documents-content-verifier-authorization" "$SECRETS/documents-owning-system-events-hmac" "$receipt" ||
+		"$SECRETS/documents-content-verifier-authorization" "$SECRETS/documents-owning-system-events-hmac" "$receipt" || {
+		# journey_start redacts the process log before returning its exit status.
+		if receiver_err=$(tail -c 4096 -- "$JOURNEY_STEP_STDERR"); then
+			printf 'journey: Documents verifier and hook receiver stderr tail (exit %s):\n%s\n' \
+				"$JOURNEY_PROCESS_STATUS" "$receiver_err" >&2
+		else
+			printf 'journey: cannot read the Documents verifier and hook receiver stderr\n' >&2
+		fi
 		journey_harness_failure "the Documents verifier and hook receiver exited"
+	}
 	receiver_out=$JOURNEY_STEP_STDOUT
 	journey_http hook --expect-status 201 --bearer ACCESS_TOKEN --header 'Content-Type: application/json' \
 		--header 'Idempotency-Key: journey-document-reservation' --data-file "$WORK/reserve.json" \
