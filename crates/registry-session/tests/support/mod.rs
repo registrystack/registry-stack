@@ -795,6 +795,8 @@ pub struct Options {
     /// A `renew` function the citizen and staff may call, reaching BReg and
     /// Casework, and the pass listener it needs.
     pub functions: bool,
+    /// A Casework module with a private source read check, without a sender.
+    pub source_reads: bool,
 }
 
 impl Default for Options {
@@ -807,6 +809,7 @@ impl Default for Options {
             posture: Posture::Development,
             sender_peer: None,
             functions: false,
+            source_reads: false,
         }
     }
 }
@@ -909,6 +912,8 @@ pub struct Harness {
     pub sender: Option<String>,
     /// The pass listener's base URL, when the options declare functions.
     pub pass: Option<String>,
+    /// The review listener's base URL, when source reads are configured.
+    pub review: Option<String>,
     pub http: reqwest::Client,
     pub directory: TempDir,
     pub audit_path: PathBuf,
@@ -987,6 +992,25 @@ fn with_function(text: &str, check: std::net::SocketAddr, pass: std::net::Socket
          callers:\n        page:\n          \
          signIns: [citizen, staff]\npages:\n",
     )
+}
+
+fn with_source_reads(
+    text: &str,
+    public: std::net::SocketAddr,
+    check: std::net::SocketAddr,
+    review: std::net::SocketAddr,
+) -> String {
+    text.replace("publicOrigin:", &format!("reviewCheckListener: \"{review}\"\npublicOrigin:"))
+        .replace("modules:\n", &format!(
+            "gateway:\n  service: {{host: 127.0.0.1, publicPort: {}, checkPort: {}, reviewCheckPort: {}}}\n  internalDoors: {{review: unix:/run/registry/doors/review.sock}}\nmodules:\n",
+            public.port(), check.port(), review.port(),
+        ))
+        .replace("    prefix: /api/registry/\n", "    prefix: /api/registry/\n    upstream: {cluster: registry, prefixRewrite: /}\n")
+        .replace("    prefix: /api/documents/\n", "    prefix: /api/documents/\n    upstream: {cluster: documents}\n")
+        .replace("    prefix: /api/casework/\n", "    prefix: /api/casework/\n    upstream: {cluster: casework}\n")
+        .replace("    signIn: citizen\n", "    signIn: citizen\n    upstream: {cluster: pages}\n")
+        .replace("    signIn: staff\n", "    signIn: staff\n    upstream: {cluster: pages}\n")
+        .replace("    signIns: [staff]\n", "    signIns: [staff]\n    sourceReads:\n      sourceAudience: person\n      sourceProfiles: {staff: reviewer}\n      upstream: registry\n")
 }
 
 impl Harness {
@@ -1073,6 +1097,16 @@ impl Harness {
         } else {
             None
         };
+        let review_check_listener = if options.source_reads {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let address = listener.local_addr().expect("address");
+            text = with_source_reads(&text, public_address, check_address, address);
+            Some((listener, address))
+        } else {
+            None
+        };
         let mut text = format!("{}{}", (options.edit)(text), options.extra_document);
         let loopback_issuer = (posture.posture == Posture::Production).then(|| {
             // Validate the production file with HTTPS URLs. The in-process
@@ -1141,6 +1175,18 @@ impl Harness {
             (None, None) => None,
             _ => panic!("the pass listener and the pass router go together"),
         };
+        let review = match (review_check_listener, service.review) {
+            (Some((listener, address)), Some(router)) => {
+                tokio::spawn(registry_session::runtime::serve_until(
+                    listener,
+                    router,
+                    std::future::pending(),
+                ));
+                Some(format!("http://{address}"))
+            }
+            (None, None) => None,
+            _ => panic!("the review listener and the review router go together"),
+        };
         Self {
             issuer,
             store,
@@ -1149,6 +1195,7 @@ impl Harness {
             check: format!("http://{check_address}"),
             sender,
             pass,
+            review,
             http: browser(),
             directory,
             audit_path,

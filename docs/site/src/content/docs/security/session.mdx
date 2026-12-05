@@ -127,6 +127,29 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
     crates/registry-session/src/config/source_pair.rs the_source_audience_enters_every_admitted_kind_without_a_breg_route;
     crates/registry-casework/src/http/source_credentials.rs. */}
 
+### Casework source reads
+
+With `sourceReads`, Casework receives the person's Casework bearer through its ordinary checked route.
+Session applies the same-origin page entry rule to browser reads.
+For a source read, Casework presents that bearer on a private gateway listener, which checks the call with Session over loopback.
+Keep the gateway listener reachable only from Casework and the loopback check reachable only from the gateway.
+
+Session looks up the bearer's digest in its index of live person sessions and refuses a digest shared by two sessions.
+A renewal keeps the previous Casework bearer usable until its expiry.
+Ending the session removes all of its indexed bearers, and a source read leaves the session's idle deadline unchanged.
+
+An allowed check attaches the person's Base Registry Engine (BReg) bearer. It requires GET or HEAD on an allow-listed review path with the configured access profile for that person's sign-in kind.
+The private gateway route sends the call to the fixed BReg cluster and removes cookies and source credential headers.
+Session records the decision for each indexed bearer before answering the check.
+The Casework module selects one of `sourceReads` and `sourcePair`.
+
+{/* Evidence: crates/registry-session/src/check/review_door.rs decide_review, review_router;
+    crates/registry-session/src/check.rs decide_route;
+    crates/registry-session/src/store.rs ReviewIndex, review_session, apply_renewed;
+    crates/registry-session/src/config/source_reads.rs SourceReadsConfig;
+    crates/registry-session/src/gateway.rs review_listener;
+    crates/registry-session/src/check/review_door_tests.rs the_review_door_swaps_only_the_three_profile_bound_reads. */}
+
 ### Service function calls
 
 A runtime file with `functions` changes the boundary for calls under `/api/functions/<id>`.
@@ -167,7 +190,7 @@ A runtime file with `functions` changes the boundary for calls under `/api/funct
     crates/registry-session/src/check.rs readiness;
     crates/registry-session/src/call_ends.rs CallEnds;
     crates/registry-session/src/gateway.rs internal_listener, call_strip_source, lua_source;
-    crates/registry-session/src/gateway/verify.rs internal_listener_rules;
+    crates/registry-session/src/gateway/verify.rs private_door_rules;
     crates/registry-session/src/check.rs the_entry_rule_holds_for_every_method, a_function_call_the_journal_cannot_record_gets_no_pass;
     crates/registry-session/src/check/pass_door.rs a_pass_of_a_signed_out_session_is_refused, a_swap_the_journal_cannot_record_carries_no_token, readiness_names_the_journal_and_health_is_unaffected, each_refused_swap_on_a_live_pass_is_journaled_once, a_released_pass_ends_once_with_its_swaps_and_status;
     crates/registry-session/src/journal.rs the_first_entry_after_a_recovery_records_when_the_fault_began;

@@ -55,9 +55,40 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                 "required": ["product", "signIns"],
                 "properties": {"product": {"const": "casework"}}
             }
+        },
+        {
+            "if": {"required": ["sourceReads"]},
+            "then": {
+                "required": ["product", "signIns"],
+                "not": {"required": ["sourcePair"]},
+                "properties": {"product": {"const": "casework"}}
+            }
         }
     ]);
     runtime["allOf"] = json!([
+        {
+            "if": {
+                "required": ["modules"],
+                "properties": {"modules": {"contains": {"required": ["sourceReads"]}}}
+            },
+            "then": {
+                "required": ["reviewCheckListener"],
+                "properties": {"gateway": {
+                    "required": ["internalDoors"],
+                    "properties": {
+                        "internalDoors": {"required": ["review"]},
+                        "service": {"required": ["reviewCheckPort"]}
+                    }
+                }}
+            },
+            "else": {
+                "not": {"required": ["reviewCheckListener"]},
+                "properties": {"gateway": {"properties": {
+                    "internalDoors": {"not": {"required": ["review"]}},
+                    "service": {"not": {"required": ["reviewCheckPort"]}}
+                }}}
+            }
+        },
         // A module with a source pair needs the sender listener; without one
         // the listener is refused.
         {

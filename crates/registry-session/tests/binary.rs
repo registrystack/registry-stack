@@ -964,13 +964,21 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     let pass_id = "0".repeat(31) + "c";
     let pass_traceparent = format!("00-{pass_id}-00f067aa0ba902b7-01");
     let root = tempfile::tempdir().expect("directory");
-    let (config, mut document) = functions_standalone(root.path());
+    let runtime = functions_standalone_runtime()
+        .replace("passCheckListener: 127.0.0.1:8124\n",
+            "passCheckListener: 127.0.0.1:8124\nreviewCheckListener: 127.0.0.1:8125\n")
+        .replace("passCheckPort: 8124}", "passCheckPort: 8124, reviewCheckPort: 8125}")
+        .replace("functions: 127.0.0.1:8130}", "functions: 127.0.0.1:8130, review: 127.0.0.1:8131}")
+        .replace("functions:\n",
+            "  - id: casework\n    product: casework\n    prefix: /api/casework/\n    audience: https://casework.example/api\n    signIns: [citizen]\n    upstream: {cluster: pages, prefixRewrite: /}\n    sourceReads:\n      sourceAudience: person\n      sourceProfiles: {citizen: reviewer}\n      upstream: registry\nfunctions:\n");
+    let (config, mut document) = functions_standalone_from(root.path(), &runtime);
     let listeners = document
         .pointer_mut("/static_resources/listeners")
         .and_then(serde_json::Value::as_array_mut)
         .expect("listeners");
     listeners[0]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8080}});
     listeners[1]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8130}});
+    listeners[2]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8131}});
     let problem = [
         ("content-type", "application/problem+json"),
         ("cache-control", "no-store"),
@@ -1046,6 +1054,9 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         ("x-seen-caller", "%REQ(registry-call-caller)%"),
         ("x-seen-timeout", "%REQ(registry-call-timeout)%"),
         ("x-seen-path", "%REQ(:PATH)%"),
+        ("x-seen-cookie", "%REQ(cookie)%"),
+        ("x-seen-source-profile", "%REQ(registry-source-profile)%"),
+        ("x-seen-access-reason", "%REQ(registry-access-reason)%"),
     ];
     // The pass door allows every swap but two, so only the internal
     // listener's own routes decide where a call goes: a pass from before a
@@ -1083,6 +1094,22 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         "stub-registry",
         8100,
         json!([stub_route("/", 200, &upstream)]),
+    ));
+    let mut accepted_review = stub_route(
+        "/review/source/v1/",
+        200,
+        &[
+            ("authorization", "Bearer review-source"),
+            ("x-envoy-auth-headers-to-remove", "cookie"),
+        ],
+    );
+    accepted_review["match"]["headers"] = json!([{
+        "name": "authorization", "string_match": {"exact": "Bearer casework-stub"}
+    }]);
+    listeners.push(stub_listener(
+        "stub-review",
+        8125,
+        json!([accepted_review, stub_route("/", 401, &problem),]),
     ));
     // Function hosts that are down: copies of the generated function route,
     // each to its own host. One has nothing listening, one closes every
@@ -1170,6 +1197,8 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             "127.0.0.1::8080",
             "--publish",
             "127.0.0.1::8130",
+            "--publish",
+            "127.0.0.1::8131",
             "--mount",
             &mount,
             "--entrypoint",
@@ -1202,6 +1231,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     };
     let address = published("8080/tcp");
     let internal = published("8130/tcp");
+    let review = published("8131/tcp");
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -1436,6 +1466,53 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             "{path}"
         );
     }
+
+    let source_path = "/source/v1/registry?accessProfile=reviewer";
+    let through_review = http
+        .get(format!("http://{review}{source_path}"))
+        .header("authorization", "Bearer casework-stub")
+        .header("registry-access-reason", "review")
+        .header("cookie", "review-test=1")
+        .header("registry-source-profile", "reviewer")
+        .send()
+        .await
+        .expect("the review route answers");
+    assert_eq!(through_review.status(), 200);
+    assert_eq!(
+        header(&through_review, "x-seen-path"),
+        ["/v1/registry?accessProfile=reviewer"]
+    );
+    assert_eq!(
+        header(&through_review, "x-seen-authorization"),
+        ["Bearer review-source"]
+    );
+    assert_eq!(header(&through_review, "x-seen-access-reason"), ["review"]);
+    for name in [
+        "x-seen-cookie",
+        "x-seen-source-profile",
+        "registry-session-answer",
+    ] {
+        assert!(
+            header(&through_review, name).iter().all(String::is_empty),
+            "{name}"
+        );
+    }
+    let denied = http
+        .get(format!("http://{review}{source_path}"))
+        .header("authorization", "Bearer unrelated-stub")
+        .send()
+        .await
+        .expect("marked refusal");
+    assert_eq!(denied.status(), 401);
+    assert_eq!(header(&denied, "registry-session-answer"), ["1"]);
+    assert!(header(&denied, "x-seen-path").is_empty());
+    assert_eq!(
+        get(source_path)
+            .await
+            .expect("public gateway answers")
+            .status(),
+        404
+    );
 
     // The access log: one JSON line per request on the function routes and
     // the internal door, with the route value and never the query, a

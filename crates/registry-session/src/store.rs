@@ -8,7 +8,7 @@
 //! holds the person's tokens per audience and the verified, allow-listed
 //! who-am-I claims, never a raw ID token.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -53,8 +53,8 @@ pub fn tokens_match(presented: &str, expected: &str) -> bool {
     registry_platform_crypto::constant_time_eq(presented.as_bytes(), expected.as_bytes())
 }
 
-fn digest(cookie: &str) -> [u8; 32] {
-    Sha256::digest(cookie.as_bytes()).into()
+fn digest(value: &str) -> [u8; 32] {
+    Sha256::digest(value.as_bytes()).into()
 }
 
 /// The key a session is held under: the digest of its cookie, so the store
@@ -372,6 +372,70 @@ impl Replaced {
 
 type Key = SessionKey;
 
+/// A live credential can name several sessions. The review door refuses the
+/// ambiguity without choosing a session or parsing the credential.
+pub(crate) enum ReviewMatch {
+    Missing,
+    Ambiguous,
+    One(SessionKey),
+}
+
+type BearerDigest = [u8; 32];
+
+struct ReviewIndex {
+    audience: String,
+    by_bearer: HashMap<BearerDigest, HashMap<Key, Instant>>,
+    by_session: HashMap<Key, HashSet<BearerDigest>>,
+}
+
+impl ReviewIndex {
+    fn remember(&mut self, key: Key, token: &BearerToken, expires_at: Instant) {
+        let header = token.authorization_header_value();
+        let bearer = header
+            .to_str()
+            .ok()
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .expect("BearerToken always builds a valid Bearer header");
+        let digest = digest(bearer);
+        self.by_bearer
+            .entry(digest)
+            .or_default()
+            .insert(key, expires_at);
+        self.by_session.entry(key).or_default().insert(digest);
+    }
+
+    fn remove(&mut self, key: &Key) {
+        if let Some(digests) = self.by_session.remove(key) {
+            for digest in digests {
+                if let Some(entries) = self.by_bearer.get_mut(&digest) {
+                    entries.remove(key);
+                    if entries.is_empty() {
+                        self.by_bearer.remove(&digest);
+                    }
+                }
+            }
+        }
+    }
+
+    fn reap(&mut self, now: Instant) {
+        self.by_bearer.retain(|digest, entries| {
+            entries.retain(|key, expires_at| {
+                if *expires_at > now {
+                    return true;
+                }
+                if let Some(digests) = self.by_session.get_mut(key) {
+                    digests.remove(digest);
+                    if digests.is_empty() {
+                        self.by_session.remove(key);
+                    }
+                }
+                false
+            });
+            !entries.is_empty()
+        });
+    }
+}
+
 /// The sessions, and for each person the keys of their sessions, so a
 /// sign-in finds a person's share without walking the store.
 #[derive(Default)]
@@ -383,6 +447,7 @@ struct Sessions {
     last_sweep: Option<Instant>,
     /// The call passes minted for these sessions, which end with them.
     passes: Option<Arc<PassTable>>,
+    review: Option<ReviewIndex>,
 }
 
 impl Sessions {
@@ -391,6 +456,15 @@ impl Sessions {
     }
 
     fn add(&mut self, key: Key, session: Session) {
+        if let Some(review) = &mut self.review {
+            if let Some(grant) = session
+                .audiences
+                .iter()
+                .find(|grant| grant.audience == review.audience)
+            {
+                review.remember(key, &grant.access_token, grant.expires_at);
+            }
+        }
         self.by_person
             .entry(Self::person(&session))
             .or_default()
@@ -401,6 +475,9 @@ impl Sessions {
     /// Every way a session ends comes here, and takes its call passes.
     fn take(&mut self, key: &Key) -> Option<Session> {
         let session = self.entries.remove(key)?;
+        if let Some(review) = &mut self.review {
+            review.remove(key);
+        }
         if let Some(passes) = &self.passes {
             passes.revoke_session(key);
         }
@@ -451,6 +528,20 @@ impl Store {
     /// sessions already gone with the sessions that are over.
     pub fn attach_passes(&self, passes: Arc<PassTable>) {
         lock(&self.sessions).passes = Some(passes);
+    }
+
+    /// Enable the review index before the store starts admitting sessions.
+    #[must_use]
+    pub(crate) fn with_review_audience(mut self, audience: Option<&str>) -> Self {
+        self.sessions
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .review = audience.map(|audience| ReviewIndex {
+            audience: audience.to_owned(),
+            by_bearer: HashMap::new(),
+            by_session: HashMap::new(),
+        });
+        self
     }
 
     /// End a session that no request has presented for `lifetime`.
@@ -607,6 +698,9 @@ impl Store {
                 .iter()
                 .filter_map(|key| sessions.take(key))
                 .collect::<Vec<_>>();
+            if let Some(review) = &mut sessions.review {
+                review.reap(now);
+            }
             // A pass minted while its session ended outlives it until here.
             if let Some(passes) = &sessions.passes {
                 passes.retain_sessions(|key| sessions.entries.contains_key(key));
@@ -708,6 +802,40 @@ impl Store {
     /// from going idle.
     pub fn still_live(&self, key: &SessionKey) -> Option<Live> {
         self.live_touching(key, false)
+    }
+
+    /// Find a still-valid Casework credential without touching last-seen.
+    /// A session past its idle or absolute deadline ends here as on a cookie read.
+    pub(crate) fn review_session(&self, bearer: &str) -> ReviewMatch {
+        let now = self.now();
+        let mut sessions = lock(&self.sessions);
+        let Some(candidates) = sessions
+            .review
+            .as_ref()
+            .and_then(|review| review.by_bearer.get(&digest(bearer)))
+        else {
+            return ReviewMatch::Missing;
+        };
+        let mut found = ReviewMatch::Missing;
+        let mut over = Vec::new();
+        for (key, expires_at) in candidates {
+            if let Some(session) = sessions.entries.get(key) {
+                if self.over(session, now) {
+                    over.push(*key);
+                } else if *expires_at > now {
+                    found = match found {
+                        ReviewMatch::Missing => ReviewMatch::One(*key),
+                        _ => ReviewMatch::Ambiguous,
+                    };
+                }
+            }
+        }
+        let ended: Vec<_> = over.iter().filter_map(|key| sessions.take(key)).collect();
+        drop(sessions);
+        for session in &ended {
+            self.release(session);
+        }
+        found
     }
 
     fn live_touching(&self, key: &SessionKey, touch: bool) -> Option<Live> {
@@ -822,7 +950,10 @@ impl Store {
         let key = *key;
         let mut sessions = lock(&self.sessions);
         let now = self.now();
-        let Some(session) = sessions.entries.get_mut(&key) else {
+        let Sessions {
+            entries, review, ..
+        } = &mut *sessions;
+        let Some(session) = entries.get_mut(&key) else {
             return Err(renewed);
         };
         if self.over(session, now) {
@@ -843,6 +974,9 @@ impl Store {
         grant.access_token = renewed.access_token;
         grant.expires_at = renewed.expires_at;
         grant.issued_at = now;
+        if let Some(review) = review.as_mut().filter(|review| review.audience == audience) {
+            review.remember(key, &grant.access_token, grant.expires_at);
+        }
         if renewed.refresh_token.is_some() {
             grant.refresh_token = renewed.refresh_token;
         }

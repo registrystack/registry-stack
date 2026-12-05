@@ -445,6 +445,9 @@ impl<G: Grants> Checker<G> {
         }
         let allowed = match route {
             Route::Page(_) => read,
+            Route::Module(module) if read && module.source_reads.is_some() => {
+                function_entry(headers, &config.origin())
+            }
             Route::Module(_) => read || same_origin_page_call(headers, &config.origin()),
             // A function may act for the person on any method, so every
             // method must come from the service's own page.
@@ -682,6 +685,17 @@ impl<G: Grants> Checker<G> {
         let Some(audience) = inner.config.module_audience(module) else {
             return Decision::Refused;
         };
+        self.audience_call(key, live, audience, deadline).await
+    }
+
+    async fn audience_call(
+        &self,
+        key: &SessionKey,
+        live: &Live,
+        audience: &str,
+        deadline: Instant,
+    ) -> Decision {
+        let inner = &self.inner;
         let (now, access) = match inner.store.checked_access(key, [audience]) {
             CheckedAccess::Present {
                 now,
@@ -1034,6 +1048,11 @@ pub(crate) fn percent_encode(value: &str) -> String {
 
 pub mod pass_door;
 pub use pass_door::{pass_router, PASS_CHECK_PREFIX, PRODUCTS_PREFIX};
+mod review_door;
+pub use review_door::{review_router, REVIEW_CHECK_PREFIX, SOURCE_PREFIX};
+#[cfg(test)]
+#[path = "check/review_door_tests.rs"]
+mod review_door_tests;
 
 /// The router for the check listener: the check itself, `/healthz`, `/readyz`.
 pub fn check_router<G: Grants>(checker: Checker<G>) -> Router {
@@ -1204,6 +1223,7 @@ pub(crate) mod tests {
             tokio::spawn(revoker.run(issuer.clone()));
             let store = Arc::new(
                 Store::new(clock.clone(), 100, 100)
+                    .with_review_audience(config.review_audience())
                     .with_idle_lifetime(Duration::from_secs(config.session.idle_lifetime_seconds()))
                     .with_ended_sessions(ended),
             );

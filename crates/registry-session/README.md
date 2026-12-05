@@ -69,7 +69,8 @@ derived audience set against the identity generator's receipt.
 `registry-session --runtime-config /absolute/path/session-runtime.yaml gateway envoy --out /absolute/path/fragments`
 writes the four Envoy fragments, `runtime-layer.yaml` when a module has a
 `sourcePair`, and `internal-listener.yaml` and `access-log.yaml` when the
-file declares `functions`. `--check /absolute/path/fragments` compares
+file declares `functions`. A Casework module with `sourceReads` adds
+`review-listener.yaml`. `--check /absolute/path/fragments` compares
 them byte for byte. `--verify-assembled /absolute/path/envoy.yaml` checks the
 assembled static gateway configuration against the runtime file.
 Regenerate, splice and verify after every runtime change.
@@ -302,6 +303,37 @@ sends, refusals, busy answers, request timeouts, peer failures, peer timeouts
 and token echoes in process only. It has no metrics endpoint. Casework
 audits the action with the reviewer as actor. The service writes no audit
 record per send.
+
+## Casework source reads
+
+Choose `sourceReads` on the Casework module for a private BReg read route.
+The module lists its `signIns` and configures one source profile per kind.
+Use a BReg module's cluster as `upstream` and its audience as
+`sourceAudience`. A Casework module chooses one of `sourcePair` and
+`sourceReads`.
+
+```yaml
+sourceReads:
+  sourceAudience: person
+  sourceProfiles:
+    staff: reviewer
+  upstream: registry
+```
+
+Bind `reviewCheckListener` on loopback in the shared Session and gateway
+network namespace. Set `gateway.service.reviewCheckPort` to that port, and
+give `gateway.internalDoors.review` a private socket address or Unix socket
+reachable only by Casework. The generated review listener checks
+`/source/` reads and strips the prefix using the BReg module's rewrite.
+
+Casework sends its verified Casework bearer. Session uses the digest to find
+the person's live session and checks the exact `accessProfile` against the
+sign-in kind. It allows GET and HEAD on `/v1/registry`, one proposal's
+`/v1/proposals/{id}/review-context`, and the batch
+`/v1/proposals/review-context`. The individual context accepts
+`include=answers` and `include=messages`. The batch accepts up to 100 IDs.
+Indexed bearers expire with their own tokens or when their session ends.
+Session audits the allow or refusal on an index hit before it answers.
 
 ## Service functions
 

@@ -175,6 +175,13 @@ pub struct RuntimeConfig {
         schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
     )]
     pub pass_check_listener: Option<ListenerBind>,
+    /// The gateway's loopback check for Casework source reads.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
+    )]
+    pub review_check_listener: Option<ListenerBind>,
     /// The browser-facing origin of the gateway, such as
     /// `https://app.example`: an https URL with no path, query, or fragment;
     /// plain http is accepted only on a loopback host under
@@ -379,6 +386,13 @@ pub struct ModuleConfig {
         schemars(with = "SourcePairConfig", skip_serializing_if = "Option::is_none")
     )]
     pub source_pair: Option<SourcePairConfig>,
+    /// On a Casework module: server-held credentials for BReg review reads.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "SourceReadsConfig", skip_serializing_if = "Option::is_none")
+    )]
+    pub source_reads: Option<SourceReadsConfig>,
 }
 
 impl Identified for ModuleConfig {
@@ -397,10 +411,15 @@ impl ModuleConfig {
     }
 
     /// The audiences a kind admitted to the module needs: the module's own,
-    /// then the source audience of its `sourcePair`.
+    /// then the source audience of its review configuration.
     pub fn audiences(&self) -> impl Iterator<Item = &ModuleAudience> {
         std::iter::once(&self.audience)
             .chain(self.source_pair.as_ref().map(|pair| &pair.source_audience))
+            .chain(
+                self.source_reads
+                    .as_ref()
+                    .map(|reads| &reads.source_audience),
+            )
     }
 }
 
@@ -500,6 +519,13 @@ pub struct GatewayServiceConfig {
         schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
     )]
     pub pass_check_port: Option<BoundedU32<1, 65535>>,
+    /// The port of the service's review check listener.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
+    )]
+    pub review_check_port: Option<BoundedU32<1, 65535>>,
 }
 
 /// Where the gateway forwards the calls of one module or page route.
@@ -974,6 +1000,7 @@ checked_text!(
 mod address;
 mod functions;
 mod source_pair;
+mod source_reads;
 pub use address::{AddressForm, GatewayAddress};
 #[cfg(test)]
 pub(crate) use functions::tests as functions_tests;
@@ -985,6 +1012,7 @@ pub use functions::{
 #[cfg(test)]
 pub(crate) use source_pair::tests as source_pair_tests;
 pub use source_pair::{PeerTransport, SourcePairConfig, SourceProfile};
+pub use source_reads::SourceReadsConfig;
 
 fn name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':')
@@ -1464,6 +1492,7 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
     route_findings(config, defers, &mut findings);
     module_findings(config, defers, &mut findings);
     source_pair::source_pair_findings(config, defers, &mut findings);
+    source_reads::findings(config, defers, &mut findings);
     functions::function_findings(config, defers, &mut findings);
     kind_findings(config, &mut findings);
     let check_timeout = config

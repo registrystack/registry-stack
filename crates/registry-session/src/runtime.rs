@@ -18,7 +18,7 @@ use thiserror::Error;
 use zeroize::Zeroizing;
 
 use crate::call_ends::LiveCalls;
-use crate::check::{carry_server_error, check_router, pass_router, Checker};
+use crate::check::{carry_server_error, check_router, pass_router, review_router, Checker};
 use crate::clock::{Clock, SystemClock};
 use crate::config::{describe_secret_failure, RateLimitConfig, RuntimeConfig};
 use crate::issuer::HttpIssuer;
@@ -54,6 +54,7 @@ pub struct Service {
     pub check: Router,
     pub sender: Option<Router>,
     pub pass: Option<Router>,
+    pub review: Option<Router>,
     /// The session store both routers share.
     pub store: Arc<Store>,
     /// The function calls' passes, ended when the service stops.
@@ -166,6 +167,7 @@ impl Service {
                 config.session.sessions(),
                 config.session.pending_sign_ins(),
             )
+            .with_review_audience(config.review_audience())
             .with_idle_lifetime(Duration::from_secs(config.session.idle_lifetime_seconds()))
             .with_ended_sessions(ended),
         );
@@ -188,6 +190,11 @@ impl Service {
                 .layer(map_response(carry_server_error))
                 .layer(posture_mark(posture))
         });
+        let review = config.review_check_listener.map(|_| {
+            review_router(checker.clone())
+                .layer(map_response(carry_server_error))
+                .layer(posture_mark(posture))
+        });
         let calls = checker.live_calls();
         let app = Arc::new(App {
             global_sign_in: limiter(config.rate_limits.global_sign_in)?,
@@ -204,6 +211,7 @@ impl Service {
                 .layer(posture_mark(posture)),
             sender,
             pass,
+            review,
             store,
             calls,
         })
@@ -260,12 +268,14 @@ pub async fn serve_until(
 /// then end the function calls still held, waiting a bounded time for their
 /// ends to be journaled.
 /// `sender` is the sender listener, required when the service has a sender
-/// router and refused otherwise; `pass` likewise for the pass router.
+/// router and refused otherwise. The pass and review routers likewise
+/// require their respective listeners.
 pub async fn serve(
     public: tokio::net::TcpListener,
     check: tokio::net::TcpListener,
     sender: Option<tokio::net::TcpListener>,
     pass: Option<tokio::net::TcpListener>,
+    review: Option<tokio::net::TcpListener>,
     service: Service,
 ) -> std::io::Result<()> {
     let sender = match (sender, service.sender) {
@@ -284,6 +294,15 @@ pub async fn serve(
             return Err(std::io::Error::other(
                 "the pass listener and the functions must be configured together",
             ));
+        }
+    };
+    let review = match (review, service.review) {
+        (Some(listener), Some(router)) => Some((listener, router)),
+        (None, None) => None,
+        _ => {
+            return Err(std::io::Error::other(
+                "the review check listener and sourceReads must be configured together",
+            ))
         }
     };
     #[cfg(unix)]
@@ -319,17 +338,19 @@ pub async fn serve(
             }
         }
     };
-    let (public_result, check_result, sender_result, pass_result) = tokio::join!(
+    let (public_result, check_result, sender_result, pass_result, review_result) = tokio::join!(
         serve_until(public, service.public, until(stopped.clone())),
         serve_until(check, service.check, until(stopped.clone())),
         optional(sender),
         optional(pass),
+        optional(review),
     );
     service.calls.end_all(CALL_ENDS_GRACE).await;
     public_result?;
     check_result?;
     sender_result?;
     pass_result?;
+    review_result?;
     match fault.try_recv() {
         Ok(error) => Err(error),
         Err(_) => Ok(()),

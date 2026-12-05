@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Session can use `sourceReads` on a Casework module. A private gateway
+  listener checks the person's Casework bearer against live sessions, then
+  forwards an allow-listed review read to the configured BReg cluster.
+  Each indexed-bearer decision is audited before the door answers.
+- Session audits refusals on live function passes even when the request
+  reaches the wrong path or carries a cookie or source-profile header.
+
 - BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
   their declarations. The list form is refused with
   `rstack.service.function-list-form`, which shows the mapping. A declaration

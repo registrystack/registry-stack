@@ -229,6 +229,13 @@ pub struct InternalDoorsConfig {
         schemars(with = "GatewayAddress", skip_serializing_if = "Option::is_none")
     )]
     pub functions: Option<GatewayAddress>,
+    /// The private address only Casework may reach for source reads.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "GatewayAddress", skip_serializing_if = "Option::is_none")
+    )]
+    pub review: Option<GatewayAddress>,
 }
 
 /// Where the gateway reaches the function host, which serves every function

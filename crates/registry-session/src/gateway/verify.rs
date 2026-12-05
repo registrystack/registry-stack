@@ -172,6 +172,8 @@ struct Expected {
     /// With a function, the generated internal listener, which the assembled
     /// file holds exactly, and the address it binds.
     internal_listener: Option<(Value, GatewayAddress)>,
+    /// The generated Casework-only review listener and its bind address.
+    review_listener: Option<(Value, GatewayAddress)>,
     /// With a function, the generated cluster of the function host, which no
     /// private manager may reach.
     function_clusters: Vec<String>,
@@ -275,6 +277,12 @@ impl Expected {
             .map(parse_fragment)
             .transpose()?
             .zip(config.internal_door().cloned());
+        let review_listener = files
+            .iter()
+            .find(|file| file.name == "review-listener.yaml")
+            .map(parse_fragment)
+            .transpose()?
+            .zip(config.review_door().cloned());
         Ok(Self {
             authority: config
                 .gateway_authority()
@@ -302,13 +310,13 @@ impl Expected {
                 .map(|_| FUNCTIONS_CLUSTER.to_owned())
                 .collect(),
             internal_filters: internal_listener
-                .as_ref()
-                .and_then(|(listener, _)| {
+                .iter()
+                .chain(review_listener.iter())
+                .filter_map(|(listener, _)| {
                     listener.pointer("/filter_chains/0/filters/0/typed_config/http_filters")
                 })
-                .cloned()
-                .map(items)
-                .unwrap_or_default(),
+                .flat_map(|filters| filters.as_array().into_iter().flatten().cloned())
+                .collect(),
             access_log: files
                 .iter()
                 .find(|file| file.name == "access-log.yaml")
@@ -317,6 +325,7 @@ impl Expected {
                 .map(items)
                 .unwrap_or_default(),
             internal_listener,
+            review_listener,
         })
     }
 
@@ -349,6 +358,7 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
             Some(service.check_port.get()),
             service.sender_port.map(|port| port.get()),
             service.pass_check_port.map(|port| port.get()),
+            service.review_check_port.map(|port| port.get()),
         ]
         .into_iter()
         .flatten()
@@ -361,6 +371,7 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
         Some(config.check_listener.0),
         config.sender_listener.map(|bind| bind.0),
         config.pass_check_listener.map(|bind| bind.0),
+        config.review_check_listener.map(|bind| bind.0),
     ]
     .into_iter()
     .flatten()
@@ -405,6 +416,10 @@ fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
             .pass_check_port
             .map(|port| port.get())
             .zip(config.pass_check_listener.map(|bind| bind.0)),
+        service
+            .review_check_port
+            .map(|port| port.get())
+            .zip(config.review_check_listener.map(|bind| bind.0)),
     ]
     .into_iter()
     .flatten()
@@ -420,14 +435,16 @@ fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
     // The internal listener lends a function host's pass to whoever reaches
     // it: no cluster may lead a host route there. Its socket file, in the
     // Unix form, is checked apart.
-    if !config.functions().is_empty() {
-        if let Some(bind) = config.internal_door().and_then(GatewayAddress::socket_addr) {
-            listeners.push(PrivateListener {
-                ports: vec![u64::from(bind.port())],
-                addresses: vec![bind.ip().to_canonical()],
-                wildcard: bind.ip().to_canonical().is_unspecified(),
-            });
-        }
+    for bind in [config.internal_door(), config.review_door()]
+        .into_iter()
+        .flatten()
+        .filter_map(GatewayAddress::socket_addr)
+    {
+        listeners.push(PrivateListener {
+            ports: vec![u64::from(bind.port())],
+            addresses: vec![bind.ip().to_canonical()],
+            wildcard: bind.ip().to_canonical().is_unspecified(),
+        });
     }
     listeners
 }
@@ -531,11 +548,13 @@ fn standalone_internal_listener(
         .into_iter()
         .chain(config.sender_listener.map(|bind| bind.0))
         .chain(config.pass_check_listener.map(|bind| bind.0))
+        .chain(config.review_check_listener.map(|bind| bind.0))
         .chain([listen])
         .chain(upstreams.values().copied())
         .collect();
     for (address, member) in [
         (config.internal_door(), "gateway.internalDoors.functions"),
+        (config.review_door(), "gateway.internalDoors.review"),
         (config.function_host(), "gateway.functionHost.address"),
     ] {
         let Some(address) = address.filter(|address| address.unix_path().is_none()) else {
@@ -645,7 +664,11 @@ fn standalone_document(
             "clusters": &expected.clusters,
         },
     });
-    if let Some((listener, _)) = &expected.internal_listener {
+    for (listener, _) in expected
+        .internal_listener
+        .iter()
+        .chain(expected.review_listener.iter())
+    {
         document["static_resources"]["listeners"]
             .as_array_mut()
             .expect("the listener list")
@@ -757,13 +780,18 @@ fn validate_checked_transport(
         .service
         .pass_check_port
         .map(|port| SocketAddr::from((host, port.get() as u16)));
+    let review = config.review_check_listener.map(|bind| bind.0);
     // A Unix socket cannot collide with a TCP socket; a socket address is
     // numeric loopback and distinct, as every other one here.
     let mut function_sockets = Vec::new();
-    for address in [config.internal_door(), config.function_host()]
-        .into_iter()
-        .flatten()
-        .filter(|address| address.unix_path().is_none())
+    for address in [
+        config.internal_door(),
+        config.review_door(),
+        config.function_host(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|address| address.unix_path().is_none())
     {
         function_sockets.push(address.socket_addr().ok_or_else(|| {
             standalone_refusal(
@@ -786,6 +814,7 @@ fn validate_checked_transport(
         .into_iter()
         .chain(sender)
         .chain(pass)
+        .chain(review)
         .chain(function_sockets)
         .chain(upstreams)
     {
@@ -803,6 +832,7 @@ fn validate_checked_transport(
         CHECK_CLUSTER,
         SENDER_CLUSTER,
         PASS_CLUSTER,
+        REVIEW_CLUSTER,
         FUNCTIONS_CLUSTER,
     ]);
     if !gateway.host_filters.is_empty()
@@ -1224,17 +1254,35 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
         regex_program_size(document, &mut findings);
     }
     credential_logs(document, &mut findings);
-    if expected.sender_timeout_seconds.is_some() || expected.internal_listener.is_some() {
+    if expected.sender_timeout_seconds.is_some()
+        || expected.internal_listener.is_some()
+        || expected.review_listener.is_some()
+    {
         refused_extensions(expected, document, "", &mut findings);
     }
     let managers = listener_managers(document, &mut findings);
     stray_managers(document, &managers, &mut findings);
-    let internal = internal_listener_rules(expected, document, &mut findings);
+    let internal = private_door_rules(
+        INTERNAL_LISTENER,
+        "listener registry-session.internal",
+        &expected.internal_listener,
+        document,
+        &mut findings,
+    );
+    let review = private_door_rules(
+        REVIEW_LISTENER,
+        "listener registry-session.review",
+        &expected.review_listener,
+        document,
+        &mut findings,
+    );
     let mut served = false;
     for (place, manager) in &managers {
         // The generated internal listener is held whole, above: its route to
         // the pass cluster and its catch-all virtual host are its own.
-        if internal.is_some_and(|internal| *place == internal) {
+        if internal.is_some_and(|internal| *place == internal)
+            || review.is_some_and(|review| *place == review)
+        {
             continue;
         }
         if let Some(configuration) = manager.get("route_config") {
@@ -1288,30 +1336,35 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
 /// listener binds its address; without one, no listener takes its name. The
 /// listener's own place name is returned when it is held as generated, so
 /// the manager rules skip it.
-fn internal_listener_rules(
-    expected: &Expected,
+fn private_door_rules(
+    listener_name: &str,
+    place: &'static str,
+    expected: &Option<(Value, GatewayAddress)>,
     document: &Value,
     findings: &mut Vec<String>,
 ) -> Option<&'static str> {
-    const PLACE: &str = "listener registry-session.internal";
     let listeners = document
         .get("static_resources")
         .map_or(&[][..], |resources| array(resources, "listeners"));
     let named: Vec<&Value> = listeners
         .iter()
-        .filter(|listener| text(listener, "name") == Some(INTERNAL_LISTENER))
+        .filter(|listener| text(listener, "name") == Some(listener_name))
         .collect();
-    let Some((want, door)) = &expected.internal_listener else {
+    let Some((want, door)) = expected else {
         if !named.is_empty() {
+            let feature = if listener_name == INTERNAL_LISTENER {
+                "function"
+            } else {
+                "sourceReads"
+            };
             findings.push(format!(
-                "a listener is named {INTERNAL_LISTENER}, but the runtime file declares no \
-                 function: remove it"
+                "a listener is named {listener_name}, but the runtime file declares no {feature}: remove it"
             ));
         }
         return None;
     };
     for listener in listeners {
-        if text(listener, "name") == Some(INTERNAL_LISTENER) {
+        if text(listener, "name") == Some(listener_name) {
             continue;
         }
         let mut addresses = Vec::new();
@@ -1367,22 +1420,21 @@ fn internal_listener_rules(
     match named.as_slice() {
         [] => {
             findings.push(format!(
-                "the runtime file declares functions, but the generated listener \
-                 {INTERNAL_LISTENER} is missing from static_resources.listeners"
+                "the generated listener {listener_name} is missing from static_resources.listeners"
             ));
             None
         }
-        [one] if *one == want => Some(PLACE),
+        [one] if *one == want => Some(place),
         [_] => {
             findings.push(format!(
-                "the listener {INTERNAL_LISTENER} differs from the generated one: it is held \
+                "the listener {listener_name} differs from the generated one: it is held \
                  exactly as generated, its routes, filters and address included"
             ));
             None
         }
         _ => {
             findings.push(format!(
-                "the listener {INTERNAL_LISTENER} is defined more than once"
+                "the listener {listener_name} is defined more than once"
             ));
             None
         }
@@ -1470,9 +1522,10 @@ fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<Str
         );
         if expected
             .internal_listener
-            .as_ref()
-            .and_then(|(_, door)| door.unix_path())
-            .is_some_and(|path| pipes.iter().any(|pipe| pipe == path))
+            .iter()
+            .chain(expected.review_listener.iter())
+            .filter_map(|(_, door)| door.unix_path())
+            .any(|path| pipes.iter().any(|pipe| pipe == path))
         {
             findings.push(format!(
                 "cluster {name} has an endpoint that reaches the internal listener's socket \
@@ -2523,7 +2576,7 @@ fn closed_members(value: &Value, place: &str, allowed: &[&str], findings: &mut V
 /// The clusters of the check and sender listeners, which answer a session
 /// cookie with credentials and trust the gateway to hold the generated
 /// routes in front of them.
-const PRIVATE_CLUSTERS: [&str; 3] = [CHECK_CLUSTER, SENDER_CLUSTER, PASS_CLUSTER];
+const PRIVATE_CLUSTERS: [&str; 4] = [CHECK_CLUSTER, SENDER_CLUSTER, PASS_CLUSTER, REVIEW_CLUSTER];
 
 /// The packages of the Envoy extensions that run code this check cannot
 /// read, inline or loaded from elsewhere: Lua, Wasm, Go and dynamic modules,
@@ -3655,6 +3708,12 @@ mod tests {
         {
             listeners(&mut document).push(fragment_of(&generated, "internal-listener.yaml"));
         }
+        if generated
+            .iter()
+            .any(|file| file.name == "review-listener.yaml")
+        {
+            listeners(&mut document).push(fragment_of(&generated, "review-listener.yaml"));
+        }
         if generated.iter().any(|file| file.name == "access-log.yaml") {
             manager(&mut document)["access_log"] = fragment_of(&generated, "access-log.yaml");
         }
@@ -3689,6 +3748,31 @@ mod tests {
     fn an_assembly_with_the_generated_internal_listener_passes() {
         let document = assembled_from(&functions_fixture_text());
         verified_against(&functions_fixture_text(), &document).expect("the assembly passes");
+    }
+
+    #[test]
+    fn the_assembled_review_listener_must_keep_its_fixed_route_and_header_strip() {
+        let runtime = include_str!("../../tests/gateway/runtime-review.yaml");
+        let mut document = assembled_from(runtime);
+        verified_against(runtime, &document).expect("the assembled review listener passes");
+        let review = listeners(&mut document)
+            .iter_mut()
+            .find(|listener| text(listener, "name") == Some(REVIEW_LISTENER))
+            .expect("review listener");
+        let route = review
+            .pointer_mut(
+                "/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes/0",
+            )
+            .expect("source route");
+        route["request_headers_to_remove"] = json!(["cookie"]);
+        match verified_against(runtime, &document) {
+            Err(GatewayError::Assembled(findings)) => assert!(
+                findings.iter().any(|finding| finding
+                    .contains("registry-session.review differs from the generated one")),
+                "{findings:?}"
+            ),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 
     #[test]

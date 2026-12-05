@@ -17,7 +17,7 @@ use registry_platform_yaml::{Diagnostic, Reader, Report};
 use serde_json::Value;
 
 use crate::{
-    check::{CHECK_PREFIX, PASS_CHECK_PREFIX, PRODUCTS_PREFIX},
+    check::{CHECK_PREFIX, PASS_CHECK_PREFIX, PRODUCTS_PREFIX, REVIEW_CHECK_PREFIX, SOURCE_PREFIX},
     config::{
         clean_prefix, gateway_route_name, read_runtime_file, AddressForm, GatewayAddress,
         ModuleConfig, Route, RuntimeConfig, RuntimeConfigError, UpstreamConfig, FLOW_COOKIE,
@@ -136,6 +136,8 @@ pub(crate) const FUNCTIONS_CLUSTER: &str = "registry-session-functions";
 /// The name of the generated internal listener, its route configuration and
 /// its virtual host, and the prefix of its routes' names.
 pub(crate) const INTERNAL_LISTENER: &str = "registry-session.internal";
+pub(crate) const REVIEW_LISTENER: &str = "registry-session.review";
+pub(crate) const REVIEW_CLUSTER: &str = "registry-session-review";
 
 /// The name of the generated route that sends a path under the functions'
 /// prefix that no function holds to the check.
@@ -214,10 +216,15 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
     let guarded = guarded_routes(config)?;
     let sender = sender(config, &guarded)?;
     let internal = internal(config)?;
+    let review = Review::from_config(config)?;
     let mut files = vec![
         GeneratedFile {
             name: "http-filters.yaml",
-            content: http_filters(gateway.check_timeout_milliseconds.get(), internal.is_some()),
+            content: http_filters(
+                gateway.check_timeout_milliseconds.get(),
+                internal.is_some(),
+                review.is_some(),
+            ),
         },
         GeneratedFile {
             name: "routes.yaml",
@@ -225,7 +232,7 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
         },
         GeneratedFile {
             name: "clusters.yaml",
-            content: clusters(config, sender.as_ref(), internal.as_ref()),
+            content: clusters(config, sender.as_ref(), internal.as_ref(), review.as_ref()),
         },
         GeneratedFile {
             name: "local-reply.yaml",
@@ -246,6 +253,12 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
         files.push(GeneratedFile {
             name: "internal-listener.yaml",
             content: internal_listener(internal, gateway.check_timeout_milliseconds.get()),
+        });
+    }
+    if let Some(review) = &review {
+        files.push(GeneratedFile {
+            name: "review-listener.yaml",
+            content: review_listener(review, gateway.check_timeout_milliseconds.get()),
         });
     }
     Ok(files)
@@ -758,12 +771,15 @@ fn lua_lines(out: &mut String, source: &str) {
     }
 }
 
-fn http_filters(check_timeout_milliseconds: u64, functions: bool) -> String {
+fn http_filters(check_timeout_milliseconds: u64, functions: bool, review: bool) -> String {
     let mut out = header(
         "HTTP filters, to splice at the head of the host's chain, in this order, ahead of the \
          host's own filters and its router",
     );
-    head_filter(&mut out, functions.then_some(PUBLIC_DOOR_PATTERN));
+    head_filter(
+        &mut out,
+        (functions || review).then_some(PUBLIC_DOOR_PATTERN),
+    );
     out.push_str(&format!(
         "- name: {csrf}\n\
          \x20 disabled: true\n\
@@ -1390,6 +1406,7 @@ fn clusters(
     config: &RuntimeConfig,
     sender: Option<&Sender>,
     internal: Option<&Internal<'_>>,
+    review: Option<&Review<'_>>,
 ) -> String {
     let mut out = header("clusters, to splice into the host's cluster list");
     if let Some(gateway) = &config.gateway {
@@ -1442,8 +1459,53 @@ fn clusters(
             ));
             address_cluster(&mut out, FUNCTIONS_CLUSTER, internal.function_host);
         }
+        if let Some(review) = review {
+            cluster(
+                &mut out,
+                REVIEW_CLUSTER,
+                &review.check_ip.to_string(),
+                review.check_port,
+            );
+        }
     }
     out
+}
+
+struct Review<'a> {
+    bind: &'a GatewayAddress,
+    check_ip: std::net::IpAddr,
+    check_port: u32,
+    source: &'a ModuleConfig,
+    upstream: &'a UpstreamConfig,
+}
+
+impl<'a> Review<'a> {
+    fn from_config(config: &'a RuntimeConfig) -> Result<Option<Self>, GatewayError> {
+        let Some((_, reads)) = config.source_reads() else {
+            return Ok(None);
+        };
+        let invalid = || {
+            GatewayError::Refused(vec![
+            "sourceReads needs its review check listener, private gateway address and fixed BReg module".to_owned()
+        ])
+        };
+        let source = config.review_source(reads).ok_or_else(invalid)?;
+        let upstream = source.upstream.as_ref().ok_or_else(invalid)?;
+        let bind = config.review_door().ok_or_else(invalid)?;
+        let check = config.review_check_listener.ok_or_else(invalid)?;
+        let gateway = config
+            .gateway
+            .as_ref()
+            .ok_or(GatewayError::NoGatewayBlock)?;
+        let check_port = gateway.service.review_check_port.ok_or_else(invalid)?.get();
+        Ok(Some(Self {
+            bind,
+            check_ip: check.ip(),
+            check_port,
+            source,
+            upstream,
+        }))
+    }
 }
 
 /// The gateway's part of the service functions: the internal listener a
@@ -1662,49 +1724,13 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
         "internal listener, to add as a whole to the host's listeners: only the function hosts \
          may reach its address",
     );
-    out.push_str(&format!("name: {}\naddress:\n", quoted(INTERNAL_LISTENER)));
-    match internal.bind.form() {
-        AddressForm::Unix(path) => {
-            out.push_str(&format!("  pipe:\n    path: {}\n", quoted(path)));
-        }
-        AddressForm::Socket(host, port) => out.push_str(&format!(
-            "  socket_address:\n    address: {}\n    port_value: {port}\n",
-            quoted(host)
-        )),
-    }
-    out.push_str(
-        "filter_chains:\n\
-         \x20 - filters:\n\
-         \x20     - name: \"envoy.filters.network.http_connection_manager\"\n\
-         \x20       typed_config:\n\
-         \x20         \"@type\": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager\n\
-         \x20         stat_prefix: \"registry_session_internal\"\n\
-         \x20         normalize_path: false\n\
-         \x20         merge_slashes: false\n\
-         \x20         path_with_escaped_slashes_action: REJECT_REQUEST\n",
+    door_manager(
+        &mut out,
+        INTERNAL_LISTENER,
+        internal.bind,
+        INTERNAL_DOOR,
+        "registry_session_internal",
     );
-    // The door's own 503 reaches the host as the door gave it. A pass door
-    // the gateway cannot reach is the service's marked
-    // `session.unavailable`, which a host tells apart from a product's 503.
-    let mut reply = "local_reply_config:\n  mappers:\n".to_owned();
-    check_mappers(&mut reply);
-    for line in reply.lines() {
-        out.push_str(&format!("          {line}\n"));
-    }
-    out.push_str("          access_log:\n");
-    for line in access_log(INTERNAL_DOOR, None, true).lines() {
-        out.push_str(&format!("            {line}\n"));
-    }
-    out.push_str(&format!(
-        "\x20         route_config:\n\
-         \x20           name: {name}\n\
-         \x20           virtual_hosts:\n\
-         \x20             - name: {name}\n\
-         \x20               domains:\n\
-         \x20                 - \"*\"\n\
-         \x20               routes:\n",
-        name = quoted(INTERNAL_LISTENER),
-    ));
     let mut routes = String::new();
     // The pass door answers a release itself; the route is only reached if
     // it ever allowed one.
@@ -1817,6 +1843,160 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
         }
     }
     out
+}
+
+fn review_listener(review: &Review<'_>, check_timeout_milliseconds: u64) -> String {
+    let mut out = header("private review listener, reachable only from Casework");
+    door_manager(
+        &mut out,
+        REVIEW_LISTENER,
+        review.bind,
+        "review",
+        "registry_session_review",
+    );
+    let rewrite = review
+        .upstream
+        .prefix_rewrite
+        .as_ref()
+        .map_or("", |prefix| prefix.as_str());
+    let rewrite = format!("{}/", rewrite.trim_end_matches('/'));
+    let mut routes = format!(
+        "- name: {name}\n  match:\n    prefix: {prefix}\n  route:\n    cluster: {cluster}\n    prefix_rewrite: {rewrite}\n    timeout: {timeout}s\n  request_headers_to_remove:\n",
+        name = quoted(&format!("{REVIEW_LISTENER}.source")),
+        prefix = quoted(SOURCE_PREFIX),
+        cluster = quoted(review.upstream.cluster.as_str()),
+        rewrite = quoted(&rewrite),
+        timeout = review.upstream.timeout_seconds.get(),
+    );
+    for name in [
+        COOKIE_HEADER,
+        SOURCE_AUTHORIZATION_HEADER,
+        crate::wire::SOURCE_PROFILE_HEADER,
+        crate::wire::FUNCTION_AUTHORITY_HEADER,
+        crate::wire::DECLARATION_DIGEST_HEADER,
+        crate::wire::BUNDLE_DIGEST_HEADER,
+        crate::wire::FUNCTION_STATUS_HEADER,
+        "registry-run-id",
+        "registry-run-step",
+        "registry-run-attempt",
+        "registry-run-timeout",
+    ] {
+        routes.push_str(&format!("    - {}\n", quoted(name)));
+    }
+    marker_removal_lines(&mut routes);
+    routes.push_str(&format!(
+        "  metadata:\n    filter_metadata:\n      {}:\n        module: {}\n- name: {}\n  match:\n    prefix: \"/\"\n  direct_response:\n    status: 404\n",
+        quoted(LOG_NAMESPACE), quoted(review.source.id.as_str()), quoted(&format!("{REVIEW_LISTENER}.reserved")),
+    ));
+    for line in routes.lines() {
+        out.push_str(&format!("                {line}\n"));
+    }
+    out.push_str("          http_filters:\n");
+    let mut filters = String::new();
+    head_filter(&mut filters, Some("^/source(/.*)$"));
+    filters.push_str(&format!(
+        "- name: {name}\n\
+         \x20 typed_config:\n\
+         \x20   \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz\n\
+         \x20   failure_mode_allow: false\n\
+         \x20   status_on_error:\n\
+         \x20     code: ServiceUnavailable\n\
+         \x20   http_service:\n\
+         \x20     server_uri:\n\
+         \x20       uri: {uri}\n\
+         \x20       cluster: {cluster}\n\
+         \x20       timeout: {timeout}\n\
+         \x20     path_prefix: {prefix}\n\
+         \x20     authorization_response:\n\
+         \x20       allowed_upstream_headers:\n\
+         \x20         patterns:\n\
+         \x20           - exact: {authorization}\n\
+         \x20       allowed_client_headers:\n\
+         \x20         patterns:\n",
+        name = quoted(REVIEW_LISTENER),
+        uri = quoted(&format!("http://{REVIEW_CLUSTER}")),
+        cluster = quoted(REVIEW_CLUSTER),
+        timeout = quoted(&duration_milliseconds(check_timeout_milliseconds)),
+        prefix = quoted(REVIEW_CHECK_PREFIX),
+        authorization = quoted(AUTHORIZATION_HEADER),
+    ));
+    for name in [
+        "content-type",
+        "cache-control",
+        ANSWER_MARKER_HEADER,
+        SESSION_STATUS_HEADER,
+    ] {
+        filters.push_str(&format!("            - exact: {}\n", quoted(name)));
+    }
+    filters.push_str(&format!(
+        "    allowed_headers:\n      patterns:\n        - exact: {}\n",
+        quoted(AUTHORIZATION_HEADER)
+    ));
+    filters.push_str(
+        "- name: \"envoy.filters.http.router\"\n\
+         \x20 typed_config:\n\
+         \x20   \"@type\": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router\n",
+    );
+    for line in filters.lines() {
+        if line.is_empty() {
+            out.push('\n');
+        } else {
+            out.push_str(&format!("            {line}\n"));
+        }
+    }
+    out
+}
+
+fn door_manager(
+    out: &mut String,
+    name: &str,
+    bind: &GatewayAddress,
+    door: &str,
+    stat_prefix: &str,
+) {
+    out.push_str(&format!("name: {}\naddress:\n", quoted(name)));
+    match bind.form() {
+        AddressForm::Unix(path) => {
+            out.push_str(&format!("  pipe:\n    path: {}\n", quoted(path)));
+        }
+        AddressForm::Socket(host, port) => out.push_str(&format!(
+            "  socket_address:\n    address: {}\n    port_value: {port}\n",
+            quoted(host)
+        )),
+    }
+    out.push_str(&format!(
+        "filter_chains:\n\
+         \x20 - filters:\n\
+         \x20     - name: \"envoy.filters.network.http_connection_manager\"\n\
+         \x20       typed_config:\n\
+         \x20         \"@type\": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager\n\
+         \x20         stat_prefix: {stat_prefix}\n\
+         \x20         normalize_path: false\n\
+         \x20         merge_slashes: false\n\
+         \x20         path_with_escaped_slashes_action: REJECT_REQUEST\n",
+        stat_prefix = quoted(stat_prefix),
+    ));
+    // Restore the check's carried 503. An unreachable check produces the
+    // service's marked `session.unavailable` for callers.
+    let mut reply = "local_reply_config:\n  mappers:\n".to_owned();
+    check_mappers(&mut reply);
+    for line in reply.lines() {
+        out.push_str(&format!("          {line}\n"));
+    }
+    out.push_str("          access_log:\n");
+    for line in access_log(door, None, true).lines() {
+        out.push_str(&format!("            {line}\n"));
+    }
+    out.push_str(&format!(
+        "\x20         route_config:\n\
+         \x20           name: {name}\n\
+         \x20           virtual_hosts:\n\
+         \x20             - name: {name}\n\
+         \x20               domains:\n\
+         \x20                 - \"*\"\n\
+         \x20               routes:\n",
+        name = quoted(name),
+    ));
 }
 
 /// The response flags Envoy sets on a 503 when it cannot reach an upstream:
@@ -3353,6 +3533,49 @@ end
         assert_golden(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gateway/golden-functions"),
             &functions_fixture(),
+        );
+    }
+
+    #[test]
+    fn review_listener_only_routes_source_reads_to_the_fixed_breg_cluster() {
+        let config =
+            crate::config::tests::load(include_str!("../tests/gateway/runtime-review.yaml"))
+                .expect("the review fixture loads");
+        let generated = files(&config);
+        let review = fragment_of(&generated, "review-listener.yaml");
+        let manager = &review["filter_chains"][0]["filters"][0]["typed_config"];
+        let routes = manager["route_config"]["virtual_hosts"][0]["routes"]
+            .as_array()
+            .expect("routes");
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes[0]["match"], json!({"prefix": "/source/"}));
+        assert_eq!(
+            routes[0]["route"],
+            json!({
+                "cluster": "registry", "prefix_rewrite": "/", "timeout": "30s",
+            })
+        );
+        assert_eq!(routes[1]["direct_response"]["status"], 404);
+        let filter = &manager["http_filters"][1]["typed_config"];
+        let check = &filter["http_service"];
+        assert_eq!(check["path_prefix"], "/review");
+        assert_eq!(
+            filter["allowed_headers"]["patterns"],
+            json!([{"exact": "authorization"}])
+        );
+        assert_eq!(
+            check["authorization_response"]["allowed_upstream_headers"]["patterns"],
+            json!([{"exact": "authorization"}])
+        );
+        assert!(!file(&generated, "routes.yaml").contains("prefix: \"/source/\""));
+    }
+
+    #[test]
+    fn the_review_fixture_produces_the_committed_files_byte_for_byte() {
+        assert_golden(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gateway/golden-review"),
+            &crate::config::tests::load(include_str!("../tests/gateway/runtime-review.yaml"))
+                .expect("the review fixture loads"),
         );
     }
 

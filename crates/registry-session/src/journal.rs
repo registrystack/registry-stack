@@ -70,6 +70,8 @@ pub enum Action {
     /// A function's host presented its live pass for the person's token to
     /// one module.
     FunctionSwap,
+    /// Casework presented a bearer indexed for a person's session.
+    SourceSwap,
     /// A function call's pass ended.
     FunctionEnd,
 }
@@ -82,6 +84,7 @@ impl Action {
             Self::SessionEnded => "session-ended",
             Self::FunctionAdmit => "function-admit",
             Self::FunctionSwap => "function-swap",
+            Self::SourceSwap => "source-swap",
             Self::FunctionEnd => "function-end",
         }
     }
@@ -176,8 +179,7 @@ struct Reopen {
 pub struct Operation {
     request: AuditRequest,
     action: Action,
-    kind: String,
-    client: String,
+    sign_in: Option<(String, String)>,
     person: Option<String>,
     call: Map<String, Value>,
     fault: Fault,
@@ -200,6 +202,14 @@ impl CallFacts {
     #[must_use]
     pub fn swap(function: &str, call_id: &str) -> Self {
         Self::call(function, call_id, "pass")
+    }
+
+    /// A BReg source read at the review door, which has no function call id.
+    #[must_use]
+    pub fn source_swap() -> Self {
+        Self(Map::new())
+            .with("door", "review")
+            .with("callerKind", "person")
     }
 
     /// The end of a person's call admitted at the cookie door.
@@ -320,21 +330,23 @@ impl Journal {
         kind: &str,
         person: Option<&str>,
     ) -> Result<Operation, JournalError> {
-        self.begin_with(action, kind, person, Map::new()).await
+        self.begin_with(action, Some(kind), person, Map::new())
+            .await
     }
 
     async fn begin_with(
         &self,
         action: Action,
-        kind: &str,
+        kind: Option<&str>,
         person: Option<&str>,
         call: Map<String, Value>,
     ) -> Result<Operation, JournalError> {
-        let client = self
-            .clients
-            .get(kind)
-            .cloned()
-            .ok_or(JournalError::UnknownKind)?;
+        let sign_in = kind
+            .map(|kind| {
+                let client = self.clients.get(kind).ok_or(JournalError::UnknownKind)?;
+                Ok::<_, JournalError>((kind.to_owned(), client.clone()))
+            })
+            .transpose()?;
         let person = person.map(str::to_owned);
         let writer = self.writer().await.ok_or(JournalError::NotReady)?;
         let correlation = crate::store::random_token().map_err(|_| JournalError::Random)?;
@@ -342,12 +354,11 @@ impl Journal {
             .begin(
                 AUDIT_SCHEMA,
                 correlation,
-                record(action, None, kind, &client, person.as_deref(), &call),
+                record(action, None, sign_in.as_ref(), person.as_deref(), &call),
                 record(
                     action,
                     Some("unfinished"),
-                    kind,
-                    &client,
+                    sign_in.as_ref(),
                     person.as_deref(),
                     &call,
                 ),
@@ -364,8 +375,7 @@ impl Journal {
             request,
             fault: self.fault.clone(),
             action,
-            kind: kind.to_owned(),
-            client,
+            sign_in,
             person,
             call,
         })
@@ -398,9 +408,21 @@ impl Journal {
         outcome: Outcome,
         reason: Option<&str>,
     ) -> Result<(), JournalError> {
-        self.begin_with(action, kind, person, call.0)
+        self.begin_with(action, Some(kind), person, call.0)
             .await?
             .respond(outcome, reason, None)
+            .await
+    }
+
+    /// A Casework bearer matched multiple sessions, so its refusal has no
+    /// single sign-in kind or person to name.
+    pub(crate) async fn record_ambiguous_source_swap(
+        &self,
+        call: CallFacts,
+    ) -> Result<(), JournalError> {
+        self.begin_with(Action::SourceSwap, None, None, call.0)
+            .await?
+            .respond(Outcome::Refused, Some("refused"), None)
             .await
     }
 
@@ -591,8 +613,7 @@ impl Operation {
         let mut response = record(
             self.action,
             Some(outcome.as_str()),
-            &self.kind,
-            &self.client,
+            self.sign_in.as_ref(),
             person,
             &self.call,
         );
@@ -610,17 +631,18 @@ impl Operation {
 fn record(
     action: Action,
     outcome: Option<&str>,
-    kind: &str,
-    client: &str,
+    sign_in: Option<&(String, String)>,
     person: Option<&str>,
     call: &Map<String, Value>,
 ) -> Value {
     let mut record = json!({
         "event": "session",
         "action": action.as_str(),
-        "signIn": kind,
-        "clientPseudonym": client,
     });
+    if let Some((kind, client)) = sign_in {
+        record["signIn"] = Value::from(kind.as_str());
+        record["clientPseudonym"] = Value::from(client.as_str());
+    }
     if let Some(outcome) = outcome {
         record["outcome"] = Value::from(outcome);
     }
