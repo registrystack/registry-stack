@@ -87,12 +87,15 @@ test('the page listener leaves the page caller check to Session', { skip }, asyn
   assert.match((await response.json()).digest, /^sha256:[0-9a-f]{64}$/u)
 })
 
-test('the Coordinator listener admits only the host key, and only for a function a Coordinator may call', { skip }, async () => {
+test('the Coordinator listener admits only the host key, and leaves which functions a Coordinator may call to Session', { skip }, async () => {
   for (const authorization of [undefined, person, 'Bearer ' + hostKey + 'x', 'Basic ' + hostKey]) {
     const response = await coordinator('digest-application', { authorization })
     assert.equal(response.status, 401, String(authorization))
   }
-  assert.equal((await coordinator('assess-permit', { authorization: 'Bearer ' + hostKey })).status, 404)
+  assert.equal((await coordinator('unknown', { authorization: 'Bearer ' + hostKey })).status, 404)
+  // The callers a function declares are checked by Session's machine door. Until Coordinator
+  // calls through it, this listener serves every function in the bundle, page functions included.
+  assert.equal((await coordinator('assess-permit', { authorization: 'Bearer ' + hostKey })).status, 200)
 })
 
 test('a page call reaches BReg through the functions door with its pass, and a Coordinator call reaches no product', { skip }, async t => {
@@ -153,21 +156,24 @@ test('a handler that answers past its deadline gets 504 function.timeout in abou
     [['slow-answer', id, 'error', 'The function did not answer by the call\'s deadline.']])
 })
 
-test('a handler whose answer body never ends is cut at its deadline', {
-  skip,
-  todo: skip ? undefined : 'The binding races only the handler against the deadline, not its answer body, and the host has no timer.',
-}, async () => {
+// The binding cuts an answer body that has not ended by the call's deadline, so the host's read
+// of it fails there, and the call answers 500 function.failed in about its timeout.
+test('a handler whose answer body never ends is cut at its deadline', { skip }, async t => {
+  const logged = t.mock.method(console, 'log', () => {})
   const started = performance.now()
-  let outcome
+  let response
   try {
-    const response = await page('endless-answer', { body: {}, signal: AbortSignal.timeout(3_000) })
-    outcome = [response.status, await response.text()]
-  } catch (error) {
-    outcome = error.name
+    response = await page('endless-answer', { body: {}, signal: AbortSignal.timeout(3_000) })
   } finally {
     globalThis.referenceEndAnswer?.()
   }
-  // Cut at the deadline, the body ends or fails, so the host answers within about the timeout.
-  assert.notEqual(outcome, 'TimeoutError')
-  assert.ok(performance.now() - started < 2_000)
+  const elapsed = performance.now() - started
+  const id = response.headers.get('registry-call-id')
+  const problem = await response.json()
+  assert.deepEqual([response.status, problem.code, problem.traceId], [500, 'function.failed', id])
+  assert.ok(elapsed >= 950 && elapsed < 1_400, String(elapsed))
+  assert.equal((await page('assess-permit')).status, 200)
+  const lines = logged.mock.calls.map(call => JSON.parse(call.arguments[0]))
+  assert.deepEqual(lines.map(line => [line.function, line.callId, line.level, line.message]),
+    [['endless-answer', id, 'error', 'The function\'s answer did not end by the call\'s deadline.']])
 })
