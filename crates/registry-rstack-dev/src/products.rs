@@ -2,7 +2,11 @@
 //! Activate ordinary packages and serve them on the run's private bindings.
 
 use anyhow::{bail, ensure, Context, Result};
-use registry_platform_config::DatabaseTransport;
+use registry_platform_config::{
+    identity_facts::{ActorKind, ACTOR_KIND_CLAIM},
+    DatabaseTransport,
+};
+use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Node, Report, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -2731,6 +2735,10 @@ fn casework_config(
 }
 
 fn authored_document(path: &Path) -> Result<Value> {
+    Ok(authored_tree(path)?.to_json_value())
+}
+
+fn authored_tree(path: &Path) -> Result<Node> {
     use registry_platform_yaml::{Reader, MAXIMUM_DOCUMENT_BYTES};
     let mut bytes = Vec::new();
     fs::File::open(path)?
@@ -2742,7 +2750,6 @@ fn authored_document(path: &Path) -> Result<Value> {
     );
     Reader::new(path.display().to_string())
         .scan(&bytes)?
-        .map(|node| node.to_json_value())
         .context("project document is empty")
 }
 
@@ -2939,9 +2946,9 @@ pub(super) fn inspect_with(
     })
 }
 
-fn product_root(
+fn product_root<Person>(
     root: &Path,
-    plan: &Plan,
+    plan: &Plan<Person>,
     product: Product,
 ) -> plan::SemanticResult<Option<SelectedProduct>> {
     let Some((index, entry)) = plan
@@ -3179,7 +3186,96 @@ fn validate_automatic_review_status(plan: &Plan, facts: &BregFacts) -> plan::Sem
         &field,
         "The BReg status grant lacks required scopes for the selected Action.",
         "Supply the scopes the selected BReg status profile requires in the binding identity's grant.",
+    )?;
+    // The local machine issuer signs the resolved grant, including any
+    // omissions applied by tokenFixtures. BReg requires a service caller for
+    // the compiled named review-authority status permission.
+    plan::require(
+        grant.claims.get(ACTOR_KIND_CLAIM).and_then(Value::as_str)
+            == Some(ActorKind::Service.as_str()),
+        &field,
+        "The BReg status grant must carry the service actor kind.",
+        "Assign a service role to the status identity and retain registry_actor_kind in its BReg token fixture.",
     )
+}
+
+/// Check the completion declarations before Casework generates identity facts.
+/// The facts runtime can load authored destinations, but the development
+/// runtime only renders the hook owned by its bound Coordinator producer.
+pub(super) fn check_automatic_review_completions<Person>(
+    root: &Path,
+    plan: &Plan<Person>,
+) -> Result<()> {
+    if !plan.automatic_review {
+        return Ok(());
+    }
+    let Some(project) = product_root(root, plan, Product::Casework)? else {
+        return Ok(());
+    };
+    let source = project.root.join("casework.yaml");
+    let tree = authored_tree(&source)?;
+    let policy = tree.to_json_value();
+    let mut findings = Vec::new();
+    for (producer, entry) in policy["trustedProducers"].as_object().into_iter().flatten() {
+        let Some(destination) = entry["completion"]["destinationId"].as_str() else {
+            continue;
+        };
+        let receiver = plan
+            .bindings
+            .coordinator_review_producer
+            .as_ref()
+            .filter(|binding| binding.completion_destination == destination);
+        let (message, remedy) = match receiver {
+            Some(binding) if &binding.producer == producer => continue,
+            Some(_) => (
+                "The local completion destination belongs to the bound Coordinator producer.",
+                "Remove completion from this producer. Keep the local hook on the bound Coordinator producer.",
+            ),
+            None => (
+                "This producer declares a completion destination the development run does not configure.",
+                "Remove completion from this producer or use the destination of its bound Coordinator connection.",
+            ),
+        };
+        findings.push(casework_completion_diagnostic(
+            &source,
+            &tree,
+            producer,
+            "destinationId",
+            message,
+            remedy,
+        ));
+    }
+    if findings.is_empty() {
+        return Ok(());
+    }
+    Err(Report::new(findings).into())
+}
+
+fn casework_completion_diagnostic(
+    source: &Path,
+    tree: &Node,
+    producer: &str,
+    member: &str,
+    message: &str,
+    remedy: &str,
+) -> Diagnostic {
+    let pointer = format!(
+        "/trustedProducers/{}/completion/{member}",
+        escape_pointer_segment(producer)
+    );
+    let position = tree.pointer(&pointer).map(|node| node.span.start);
+    let mut diagnostic = Diagnostic::error(
+        "rstack.dev.invalid-review-completion",
+        pointer,
+        message,
+        remedy,
+    );
+    diagnostic.source = Some(Source {
+        file: source.display().to_string(),
+        line: position.map(|pos| pos.line),
+        column: position.map(|pos| pos.column),
+    });
+    diagnostic
 }
 
 fn casework_principals(
@@ -3734,13 +3830,6 @@ struct CaseworkProducerAuthority {
     subject: String,
     trusted_initiator_issuer: Option<String>,
     trusted_initiator_principal_claim: Option<String>,
-    completion: Option<CaseworkProducerCompletion>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CaseworkProducerCompletion {
-    destination_id: String,
 }
 
 fn validate_automatic_review_producer(
@@ -3794,16 +3883,6 @@ fn validate_automatic_review_producer(
         "Use a test identity whose subject matches the Casework trusted producer.",
     )?;
     check_casework_producer_scopes(&binding.identity, grant, policy)?;
-    if let Some(completion) = producer.completion {
-        let mut runtime = json!({});
-        super::bindings::render_for_check(plan, Product::Casework, &mut runtime);
-        plan::require(
-            runtime["destinations"]["hooks"].get(&completion.destination_id).is_some(),
-            PRODUCER,
-            "The selected Casework producer declares a completion destination the development run does not configure.",
-            "Remove completion from the selected producer or use a producer whose completion hook is configured for this run.",
-        )?;
-    }
     // Casework drops untrusted initiator identities when the policy permits it.
     if producer.trusted_initiator_issuer.is_none()
         && producer.trusted_initiator_principal_claim.is_none()
@@ -4464,7 +4543,7 @@ fn checked_casework_run_issuer(plan: &Plan, project: &Path) -> Result<Value> {
     Ok(document)
 }
 
-/// Refuses, at the dev.yaml pointer, a Coordinator review producer the run
+/// Refuses, at the authored field, a Coordinator review producer the run
 /// cannot bind exactly: a `casework-review-producer` connection without the
 /// binding, a binding whose connection, producer, profile or completion does
 /// not match the Coordinator runtime and `casework.yaml`, or a producer whose
@@ -4562,6 +4641,19 @@ fn checked_coordinator_review_runtime(plan: &Plan, casework: &Path, runtime: &Va
         ));
     }
     if completion["recipientBinding"].as_str() != Some(recipient) {
+        if plan.automatic_review {
+            let source = casework.join("casework.yaml");
+            let tree = authored_tree(&source)?;
+            return Err(Report::new(vec![casework_completion_diagnostic(
+                &source,
+                &tree,
+                &binding.producer,
+                "recipientBinding",
+                "The completion recipientBinding must match the bound Coordinator connection.",
+                "Use the same recipientBinding in the producer's completion and the Coordinator connection.",
+            )])
+            .into());
+        }
         return Err(refuse(
             format!("{BINDING}/connection"),
             "The Coordinator connection's completion recipientBinding is not the one casework.yaml names for this producer.",
@@ -5302,21 +5394,6 @@ mod tests {
             .scopes
             .push("casework:staff".to_owned());
 
-        report["trustedProducers"][0]["completion"] = json!({
-            "destinationId": "unconfigured-canary", "recipientBinding": "test-recipient"
-        });
-        let missing_destination = validate(&plan, &report).unwrap_err().to_string();
-        assert!(missing_destination.contains("/bindings/bregReviewAuthority/producer"));
-        assert!(missing_destination.contains("completion destination"));
-        assert!(!missing_destination.contains("unconfigured-canary"));
-        plan.automatic_review = false;
-        validate(&plan, &report).unwrap();
-        plan.automatic_review = true;
-        report["trustedProducers"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("completion");
-
         // A held secondary profile is never the profile BReg writes into the request.
         plan.people
             .get_mut("operator")
@@ -5456,6 +5533,125 @@ mod tests {
         )
         .unwrap();
         (casework, project)
+    }
+
+    #[test]
+    fn automatic_review_accepts_the_rendered_coordinator_hook_and_breg_polling() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let (plan, mut policy, mut runtime) = coordinator_producer_fixture();
+        let mut plan: Plan = serde_json::from_value(plan).unwrap();
+        plan.automatic_review = true;
+        plan.products[0].project = PathBuf::from("project");
+        policy["trustedProducers"]["breg-producer"] = json!({});
+        let (casework, coordinator) = coordinator_producer_projects(&root, &policy, &runtime);
+
+        check_automatic_review_completions(&root, &plan).unwrap();
+        checked_coordinator_review_producer(&plan, &casework, &coordinator).unwrap();
+        let mut sender = json!({});
+        super::super::bindings::render_for_check(&plan, Product::Casework, &mut sender);
+        super::super::bindings::render_for_check(&plan, Product::Coordinator, &mut runtime);
+        let completion = &policy["trustedProducers"]["coordinator"]["completion"];
+        let destination = completion["destinationId"].as_str().unwrap();
+        let hook = &sender["destinations"]["hooks"][destination];
+        let receiver = &runtime["connections"]["review"]["completion"];
+        assert_eq!(
+            sender["destinations"]["hooks"].as_object().unwrap().len(),
+            1
+        );
+        assert_eq!(
+            hook["url"],
+            format!(
+                "{}{}",
+                super::super::bindings::CHECK_ORIGIN,
+                super::super::bindings::REVIEW_COMPLETIONS_PATH
+            )
+        );
+        assert!(hook["hmacSha256KeyRef"].is_string());
+        assert_eq!(hook["hmacSha256KeyRef"], receiver["hmacSha256KeyRef"]);
+        assert_eq!(completion["recipientBinding"], receiver["recipientBinding"]);
+    }
+
+    #[test]
+    fn automatic_review_without_coordinator_has_no_completion_destination() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        let mut plan = plan::paired_test_plan();
+        plan.automatic_review = true;
+        plan.products[1].project = PathBuf::from("project");
+        let policy = json!({"trustedProducers": {"registry": {}}});
+        let project = write_casework_project(&root, &policy);
+        check_automatic_review_completions(&root, &plan).unwrap();
+        let mut config = json!({});
+        super::super::bindings::render_for_check(&plan, Product::Casework, &mut config);
+        assert!(config.get("destinations").is_none());
+
+        let source = project.join("casework.yaml");
+        let mut policy = policy;
+        policy["trustedProducers"]["registry"]["completion"] = json!({
+            "destinationId": "unserved-canary", "recipientBinding": "recipient-canary"
+        });
+        fs::write(&source, serde_norway::to_string(&policy).unwrap()).unwrap();
+        let error = check_automatic_review_completions(&root, &plan).unwrap_err();
+        let report = error.downcast_ref::<Report>().unwrap();
+        assert_eq!(
+            report.diagnostics()[0].path,
+            "/trustedProducers/registry/completion/destinationId"
+        );
+        assert!(!error.to_string().contains("-canary"));
+        plan.automatic_review = false;
+        check_automatic_review_completions(&root, &plan).unwrap();
+    }
+
+    #[test]
+    fn automatic_review_refuses_all_unserved_completion_declarations_at_the_policy() {
+        for (producer, destination, recipient, member) in [
+            (
+                "other-producer",
+                "unserved-canary",
+                "coordinator-v1",
+                "destinationId",
+            ),
+            (
+                "breg-producer",
+                "coordinator-wake",
+                "coordinator-v1",
+                "destinationId",
+            ),
+            (
+                "coordinator",
+                "coordinator-wake",
+                "recipient-canary",
+                "recipientBinding",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let (plan, mut policy, runtime) = coordinator_producer_fixture();
+            let mut plan: Plan = serde_json::from_value(plan).unwrap();
+            plan.automatic_review = true;
+            plan.products[0].project = PathBuf::from("project");
+            policy["trustedProducers"][producer]["completion"] = json!({
+                "destinationId": destination, "recipientBinding": recipient
+            });
+            let (casework, coordinator) = coordinator_producer_projects(&root, &policy, &runtime);
+
+            let error = check_automatic_review_completions(&root, &plan)
+                .and_then(|()| checked_coordinator_review_producer(&plan, &casework, &coordinator))
+                .unwrap_err();
+            let report = error
+                .downcast_ref::<registry_platform_yaml::Report>()
+                .unwrap();
+            let finding = &report.diagnostics()[0];
+            assert_eq!(
+                finding.path,
+                format!("/trustedProducers/{producer}/completion/{member}")
+            );
+            let source = finding.source.as_ref().unwrap();
+            assert!(source.file.ends_with("casework.yaml"));
+            assert!(source.line.is_some() && source.column.is_some());
+            assert!(!error.to_string().contains("-canary"));
+        }
     }
 
     #[test]
@@ -5861,6 +6057,23 @@ mod tests {
         facts
             .review_status_scopes
             .insert(key, BTreeSet::from(["registry:review-status".to_owned()]));
+        validate_automatic_review_status(&plan, &facts).unwrap();
+
+        let grant = plan
+            .people
+            .get_mut("context-status")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Breg)
+            .unwrap();
+        // A BReg synthetic token fixture can omit this claim from the final grant.
+        grant.claims.remove(ACTOR_KIND_CLAIM).unwrap();
+        let error = validate_automatic_review_status(&plan, &facts)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("/people/context-status/roles"), "{error}");
+        assert!(error.contains("service actor kind"), "{error}");
+        plan.automatic_review = false;
         validate_automatic_review_status(&plan, &facts).unwrap();
     }
 
