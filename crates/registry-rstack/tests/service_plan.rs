@@ -719,6 +719,58 @@ fn refuses_local_review_wiring_for_a_description_native_pairing_rejects() {
 }
 
 #[test]
+fn refuses_review_descriptions_that_cannot_be_packaged() {
+    let paths = [
+        "context-providers/unportable\\export.json".to_owned(),
+        "context-providers/unportable\texport.json".to_owned(),
+        "context-providers//unportable-export.json".to_owned(),
+        format!("context-providers/{}deep-export.json", "nested/".repeat(15)),
+        format!(
+            "context-providers/{}/{}/long-export.json",
+            "a".repeat(240),
+            "b".repeat(240),
+        ),
+    ];
+    for selected in [true, false] {
+        let fixture = strict_review_fixture();
+        let mut report = fixture.read_json("casework/explanation.json");
+        let index: usize = if selected {
+            0
+        } else {
+            let mut retained = report["contextProviders"][0].clone();
+            retained["id"] = json!("retained-summary");
+            retained["deploymentRef"] = json!("retained-slot");
+            report["contextProviders"]
+                .as_array_mut()
+                .unwrap()
+                .push(retained);
+            1
+        };
+        for path in &paths {
+            fixture.write_provider_description(path, "workshop", "accept-repair", "tool-desk");
+            report["contextProviders"][index]["description"] = json!(path);
+            fixture.write_casework(report.clone());
+
+            for settings in [&[][..], &["--dev-config", "dev.yaml"][..]] {
+                let refusal = assert_refusal(
+                    fixture.run(settings),
+                    "rstack.service.review-provider-description",
+                    "/products/casework/path",
+                );
+                assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+                assert!(refusal.get("devPlan").is_none(), "{refusal}");
+                assert!(refusal["diagnostics"][0]["suggestedAction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("project-relative"));
+                let encoded_path = json!(path).to_string();
+                assert!(!refusal.to_string().contains(encoded_path.trim_matches('"')));
+            }
+        }
+    }
+}
+
+#[test]
 fn refuses_an_implicit_description_over_a_casework_display_schema() {
     let fixture = strict_review_fixture();
     let relative = "context-providers/job-summary.json";

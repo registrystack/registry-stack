@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Resolve a native review pair from the products' offline compiler reports.
 
+use crate::package::{check_path, PackageLimits};
 use crate::service_compiler::{Product, ReviewContextContract, ReviewWiring};
 use crate::sha256_uri;
 use registry_platform_canonical_json::{
@@ -377,7 +378,7 @@ pub fn inspect_review(
         ));
     }
     let cases = casework_facts.expect("the Casework project was inspected");
-    let mut retained = cases
+    let retained = cases
         .context_providers
         .iter()
         .filter(|provider| provider.id != pair.context_provider);
@@ -413,11 +414,29 @@ pub fn inspect_review(
     }
     // Pairing supplies only the selected description. Casework's production
     // package check requires one for every provider in the project.
-    if retained.any(|provider| provider.description.is_none()) {
+    if retained
+        .clone()
+        .any(|provider| provider.description.is_none())
+    {
         return Err(problem(
             service, "rstack.service.review-retained-provider-unpaired", casework.source_pointer(),
             "A retained Casework context provider has no paired description required by the production package check.",
             "Run caseworkctl provider pair for the remaining providers before planning this local pair.",
+        ));
+    }
+    // Casework narrows the per-file size but uses the default package path limits.
+    let limits = PackageLimits::default();
+    if std::iter::once(description)
+        .chain(retained.filter_map(|provider| provider.description.as_deref()))
+        .any(|path| check_path(path, &limits).is_err())
+    {
+        return Err(problem(
+            service, "rstack.service.review-provider-description", casework.source_pointer(),
+            "A Casework provider description path cannot be included in the package.",
+            &format!(
+                "Use a project-relative description path of at most {} bytes and {} components. Use single slash separators and remove dot components, backslashes, and control characters.",
+                limits.max_path_bytes, limits.max_depth,
+            ),
         ));
     }
     Ok(Some(pair))

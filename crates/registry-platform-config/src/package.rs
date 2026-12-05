@@ -710,7 +710,7 @@ fn visit(
 
 /// A relative path the sum file can carry unescaped and every supported
 /// platform can store.
-fn check_path(path: &str, limits: &PackageLimits) -> Result<(), PackageErrorKind> {
+pub(crate) fn check_path(path: &str, limits: &PackageLimits) -> Result<(), PackageErrorKind> {
     if path.len() > limits.max_path_bytes {
         return Err(PackageErrorKind::Bound {
             path: Some(path.to_owned()),
