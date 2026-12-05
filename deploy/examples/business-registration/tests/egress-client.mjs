@@ -44,6 +44,17 @@ if (process.argv[2] === 'serve') {
     sending.once('error', reject)
     sending.end()
   })
+  const literalStatus = target => new Promise((resolve, reject) => {
+    const sending = httpRequest(proxy, {
+      agent: new HttpAgent(), path: `http://${target}/`,
+      headers: { host: target }, signal: AbortSignal.timeout(3_000),
+    }, response => {
+      response.resume()
+      resolve(response.statusCode)
+    })
+    sending.once('error', reject)
+    sending.end()
+  })
   const door = createServer((_, response) => response.end('door')).listen(8130, '127.0.0.1')
   await once(door, 'listening')
   try {
@@ -75,6 +86,13 @@ if (process.argv[2] === 'serve') {
       return [url, response.status]
     }))
     assert.deepEqual(statuses, denied.map(url => [url, 403]))
+    for (const target of [
+      '172.16.0.1', '192.168.0.1', '100.64.0.1',
+      '[fd00::1]', '[fe80::1]', '[::ffff:172.16.0.1]', '[::ffff:169.254.169.254]',
+      '2130706433', '0x7f000001',
+    ]) {
+      assert.equal(await literalStatus(target), 403, target)
+    }
     const allowed = await request('http://allowed.private.test/')
     assert.equal(allowed.status, process.argv[2] === 'allow-private' ? 200 : 403, 'private exception')
     await allowed.body.cancel()
