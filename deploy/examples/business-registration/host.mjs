@@ -123,8 +123,7 @@ function functionItems(functions, declarations) {
     const valid = connections && typeof id === 'string' && localId.test(id) && entry === `functions/${id}.mjs`
       && Array.isArray(secrets) && secrets.every(name => typeof name === 'string' && secretName.test(name))
       && new Set(secrets).size === secrets.length
-      && !secrets.some(name => name.startsWith(connectionSecretPrefix)
-        && connectionName.test(name.slice(connectionSecretPrefix.length)))
+      && !secrets.some(name => name.startsWith(connectionSecretPrefix))
       && counted(timeoutSeconds, 900) && counted(bodyBytes, maxFunctionBodySize)
       && counted(concurrency?.perCaller, 64) && counted(concurrency?.total, 256)
       && concurrency.perCaller <= concurrency.total

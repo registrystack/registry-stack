@@ -262,9 +262,14 @@ test('the host checks the exact manifest and every mounted declaration before li
     assert.doesNotMatch(error.message, /private-canary/)
     return true
   })
-  for (const manifest of [connectionManifest(), manifestFor(['register-business'])]) {
-    manifest.functions[0].secrets.push('connection-ledger')
-    await assert.rejects(bundleDigest(await fixture(t, { manifest })), /Use a preview bundle/)
+})
+
+test('the host reserves every secret name beginning with connection-', async t => {
+  for (const name of ['connection-ledger', 'connection-', 'connection-1foo', 'connection-' + 'a'.repeat(31)]) {
+    for (const manifest of [connectionManifest(), manifestFor(['register-business'])]) {
+      manifest.functions[0].secrets.push(name)
+      await assert.rejects(bundleDigest(await fixture(t, { manifest })), /Use a preview bundle/, name)
+    }
   }
 })
 
