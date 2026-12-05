@@ -109,6 +109,10 @@ def release_values(target, *, serve):
     values = copy.deepcopy(target)
     for module in ("breg", "casework", "evidence"):
         values.setdefault(module, {}).setdefault("operation", {})["enabled"] = False
+    # Their operation Jobs render whenever enabled. Leave values without them unchanged.
+    for module in ("coordinator", "messaging"):
+        if module in values:
+            values[module].setdefault("operation", {})["enabled"] = False
     if not serve:
         for module in MODULES:
             values.setdefault(module, {})["serve"] = False

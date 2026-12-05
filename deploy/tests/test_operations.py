@@ -811,6 +811,23 @@ class FrontStopStartTest(StopTest):
         self.installation().apply_release(serve=False)
         self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
 
+    def test_release_values_keep_coordinator_and_messaging_jobs_off(self):
+        # Their Jobs render whenever operation.enabled is set, serving or not.
+        target = {
+            "breg": {"enabled": True, "serve": True},
+            "coordinator": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
+            "messaging": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
+        }
+        for serve in (True, False):
+            values = release_values(target, serve=serve)
+            self.assertIs(values["coordinator"]["operation"]["enabled"], False)
+            self.assertIs(values["messaging"]["operation"]["enabled"], False)
+            self.assertEqual(values["coordinator"]["operation"]["kind"], "apply")
+        # Values without them, such as a recorded release, gain no keys.
+        values = release_values({"breg": {"enabled": True, "serve": True}}, serve=True)
+        self.assertNotIn("coordinator", values)
+        self.assertNotIn("messaging", values)
+
     def test_a_release_without_the_front_is_unchanged(self):
         target = {"breg": {"enabled": True, "serve": True}, "session": {"enabled": False, "serve": True}}
         self.assertEqual(release_values(target, serve=False)["session"], {"enabled": False, "serve": True})
