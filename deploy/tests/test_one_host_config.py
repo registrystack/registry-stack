@@ -26,7 +26,6 @@ CHART_PATHS = [
 UPSTREAMS = [
     "--upstream", "registry=127.0.0.1:8100",
     "--upstream", "pages=127.0.0.1:8200",
-    "--upstream", "functions=127.0.0.1:8300",
 ]
 
 # A stand-in for the registry-session executable. It records each call and
