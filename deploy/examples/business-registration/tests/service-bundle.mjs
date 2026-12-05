@@ -64,6 +64,16 @@ export default defineFunction(async () => {
 })
 `
 
+// A test-only page function that answers with as many bytes as the page asks for, so a call
+// can reach the rstack dev gateway's answer limit.
+const sizedAnswer = `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction(async request => {
+  const { size } = await request.json()
+  return new Response('x'.repeat(size), { headers: { 'content-type': 'text/plain' } })
+})
+`
+
 const bregctl = `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == --version ]]; then printf 'bregctl %s\\n' "$REFERENCE_FIXTURE_VERSION"; exit; fi
@@ -73,8 +83,8 @@ cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 `
 
 // permit-review's assess-permit for pages and digest-application for the
-// Coordinator only, plus list-records, echo-request, module-file and fail-always for pages,
-// as one exported bundle.
+// Coordinator only, plus list-records, echo-request, module-file, fail-always and sized-answer
+// for pages, as one exported bundle.
 export async function permitReviewBundle(scratch) {
   if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
   // The permit-review example beside the client package in the same checkout.
@@ -86,6 +96,7 @@ export async function permitReviewBundle(scratch) {
   }
   for (const [name, source] of [
     ['list-records', listRecords], ['echo-request', echoRequest], ['module-file', moduleFile], ['fail-always', failAlways],
+    ['sized-answer', sizedAnswer],
   ]) {
     await mkdir(join(project, 'functions', name), { recursive: true })
     await writeFile(join(project, 'functions', name, 'index.ts'), source)
@@ -109,7 +120,7 @@ export async function permitReviewBundle(scratch) {
 
   const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
   const built = join(root, 'built')
-  const functions = ['assess-permit', 'digest-application', 'list-records', 'echo-request', 'module-file', 'fail-always']
+  const functions = ['assess-permit', 'digest-application', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer']
   await buildPreview({
     file: join(project, 'service.yaml'),
     workspaceRoot: root,
@@ -118,7 +129,7 @@ export async function permitReviewBundle(scratch) {
     ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
     functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
     preview: {
-      page: '/', breg: {}, functions: ['assess-permit', 'list-records', 'echo-request', 'module-file', 'fail-always'],
+      page: '/', breg: {}, functions: ['assess-permit', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer'],
       coordinatorFunctions: ['digest-application'],
     },
   }, built)
