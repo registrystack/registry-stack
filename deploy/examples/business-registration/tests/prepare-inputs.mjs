@@ -193,10 +193,6 @@ if (profile === 'casework') {
     addRelay(edge, name, loopback(front), { pipe: { path } })
     addRelay(config, name, { pipe: { path, mode: 0o600 } }, loopback(target))
   }
-  // The function host reaches Casework's private address through its own relay.
-  const functionPath = '/run/relay/function-casework.sock'
-  addRelay(functionRelay, 'to_casework', loopback(8500), { pipe: { path: functionPath } })
-  addRelay(upstreams, 'from_function_casework', { pipe: { path: functionPath, mode: 0o600 } }, loopback(8500))
   // The seeding client runs in the machine clients' namespace, apart from the
   // function host, and files review work at Casework's private address
   // through that namespace's own relay.

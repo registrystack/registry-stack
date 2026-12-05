@@ -454,7 +454,8 @@ app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mappin
 issuer_mapping=$("${compose[@]}" port edge 9443) || refuse 'Missing issuer edge mapping.'
 
 # TLS requests through the published gateway reach both Session listeners.
-# The application reaches BReg, and Casework with that overlay, through its own relays.
+# The application reaches BReg through its own relay. With the Casework
+# overlay, the issuer check's image asks Casework on the products' loopback.
 serving_ready() {
   local status
   local -a https=(curl --disable --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem"
@@ -462,13 +463,12 @@ serving_ready() {
     --max-time 2 --output /dev/null --write-out '%{http_code}')
   status=$("${https[@]}" https://127.0.0.1:8443/session/me) && [[ "$status" == 401 ]] || return 1
   status=$("${https[@]}" https://127.0.0.1:8443/apply/) && [[ "$status" == 302 ]] || return 1
-  timeout --kill-after=1s 4s "${compose[@]}" exec -T application node --input-type=module - "$profile" <<'JS'
+  timeout --kill-after=1s 4s "${compose[@]}" exec -T application node --input-type=module - <<'JS' || return 1
 const endpoints = [
   ['http://127.0.0.1:8100/ready', 200],
   ['http://127.0.0.1:8200/', 200],
   ['http://127.0.0.1:8300/functions/register-business', 405],
 ]
-if (process.argv[2] === 'casework') endpoints.push(['http://127.0.0.1:8500/ready', 200])
 const ready = await Promise.all(endpoints.map(async ([url, expected]) => {
   try {
     const response = await fetch(url, {
@@ -480,6 +480,13 @@ const ready = await Promise.all(endpoints.map(async ([url, expected]) => {
   }
 }))
 if (!ready.every(Boolean)) process.exitCode = 1
+JS
+  [[ "$profile" == casework ]] || return 0
+  timeout --kill-after=1s 10s "${run[@]}" --no-deps issuer-ready node --input-type=module - <<'JS'
+const response = await fetch('http://127.0.0.1:8500/ready', {
+  method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(1500),
+}).catch(() => undefined)
+if (response?.status !== 200) process.exitCode = 1
 JS
 }
 wait_for_serving() {

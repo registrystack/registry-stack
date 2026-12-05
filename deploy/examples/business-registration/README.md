@@ -101,8 +101,8 @@ function ports to Session's Envoy over owner-only Unix sockets, and forwards
 `127.0.0.1:8100` in the host's namespace to BReg, the address each function's
 product client uses. A third owner-only socket carries the products'
 namespace's `127.0.0.1:8301` to the host's Coordinator listener, which admits
-only the function host key. With the Casework overlay, a second relay reaches
-Casework at `127.0.0.1:8500`, and the namespace still joins no network.
+only the function host key. With the Casework overlay, the namespace still
+joins no network and gains no route to Casework.
 
 The overlay's machine clients stand in for an institution's backends:
 `casework-seed`, and `intake` with the reviewed-notice overlay. They fetch
