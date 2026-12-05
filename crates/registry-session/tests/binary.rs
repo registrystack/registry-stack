@@ -1033,6 +1033,75 @@ fn review_standalone_runtime(address: &str) -> String {
 }
 
 #[test]
+fn standalone_tls_accepts_both_chart_doors_on_the_pod_address() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let assembly = root.path().join("envoy.json");
+    let routes = root.path().join("routes.json");
+    let text = review_standalone_runtime("0.0.0.0:8131")
+        .replace("functions: 10.0.0.9:8130", "functions: 0.0.0.0:8130")
+        .replace(
+            "  tlsTermination:",
+            "  networkExposure: container-private\n  tlsTermination:",
+        )
+        .replace("https://app.example", "https://127.0.0.1:8080")
+        .replace(
+            "upstream: {cluster: pages, prefixRewrite: /}",
+            "upstream: {cluster: casework, prefixRewrite: /}",
+        );
+    std::fs::write(&runtime, text).expect("runtime");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "production",
+                "--standalone-out",
+            ])
+            .arg(&assembly)
+            .args([
+                "--listen",
+                "127.0.0.1:8080",
+                "--upstream",
+                "registry=127.0.0.1:8100",
+                "--upstream",
+                "pages=127.0.0.1:8200",
+                "--upstream",
+                "casework=127.0.0.1:8500",
+                "--tls-certificate",
+                "/run/tls/app.crt",
+                "--tls-key",
+                "/run/tls/app.key",
+            ]),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&assembly).expect("assembly")).expect("JSON");
+    for (index, port) in [(1, 8130), (2, 8131)] {
+        assert_eq!(
+            document["static_resources"]["listeners"][index]["address"],
+            json!({"socket_address": {"address": "0.0.0.0", "port_value": port}})
+        );
+    }
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "production",
+                "--verify-assembled",
+            ])
+            .arg(&assembly)
+            .arg("--route-inventory-out")
+            .arg(&routes)
+            .args(["--checked-route", "breg"]),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+}
+
+#[test]
 fn a_standalone_review_door_uses_the_runtime_bind_policy() {
     let root = tempfile::tempdir().expect("directory");
     let runtime = root.path().join("runtime.yaml");

@@ -18,7 +18,7 @@ use std::{
     path::Path,
 };
 
-use registry_platform_config::{sha256_uri, ListenerNetworkExposure, TlsTermination};
+use registry_platform_config::{sha256_uri, TlsTermination};
 use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyle};
 use serde_json::{json, Value};
 
@@ -781,7 +781,6 @@ fn validate_checked_transport(
         .port()
         .map_or_else(|| ingress.ip().to_string(), |_| ingress.to_string());
     if config.gateway_authority().as_deref() != Some(origin_authority.as_str())
-        || config.listener.network_exposure != ListenerNetworkExposure::PrivateAddress
         || !matches!(
             config.listener.tls_termination,
             TlsTermination::LoopbackPlaintext | TlsTermination::OperatorControlledUpstream
