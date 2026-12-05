@@ -247,6 +247,11 @@ if "$candidate"; then
   node "$dependencies/node_modules/playwright-core/cli.js" install "${chromium_options[@]}" chromium
   playwright="$dependencies/node_modules/playwright-core/index.mjs"
   yaml="$dependencies/node_modules/yaml/dist/index.js"
+  # The staged workflow check needs the yaml package staged above, so it runs here and
+  # fails, rather than skips, without it.
+  if [[ "$profile" == coordinator ]]; then
+    REFERENCE_YAML_MODULE="$yaml" REFERENCE_YAML_REQUIRED=1 node --test "$recipe/tests/coordinator.test.mjs"
+  fi
   archive="$REFERENCE_ARTIFACTS/client.tgz"
 else
   archive=$(npm pack "$client" --ignore-scripts --silent --pack-destination "$scratch")
