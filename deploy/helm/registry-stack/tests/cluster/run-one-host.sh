@@ -128,7 +128,7 @@ curl --fail --silent --show-error --location --proto '=https' --output "$k3d" \
 printf '%s  %s\n' "$k3d_sha256" "$k3d" | sha256sum --check --strict --quiet
 chmod 0755 "$k3d"
 
-phase 'export the preview and its host client'
+phase 'export the preview bundle'
 preview="$scratch/preview"
 cp -R "$repo/products/platform/examples/service-previews/business-registration" "$preview"
 archive=$(npm pack "$client" --ignore-scripts --silent --pack-destination "$scratch")
