@@ -14,6 +14,14 @@ UBUNTU = "ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247
 # An input given as DIRECTORY is a directory; one given as LINK:target links to
 # target inside the secrets folder.
 DIRECTORY = object()
+# The bootstrap stand-in needs both passwords the upstream setup reads, and
+# prints every input value it was given before it fails, so a launcher that
+# passed on its output would show them.
+SETUP_STAND_IN = """#!/usr/bin/env bash
+printf 'admin=%s database=%s\\n' "${ADMIN_PASSWORD:-}" "${DB_CONFIG_PASSWORD:-}"
+printf 'admin=%s database=%s\\n' "${ADMIN_PASSWORD:-}" "${DB_CONFIG_PASSWORD:-}" >&2
+[[ -n "${ADMIN_PASSWORD:-}" && -n "${DB_CONFIG_PASSWORD:-}" ]] || exit 3
+"""
 STAND_IN = """#!/usr/bin/env bash
 printf '%s %s\\n' "$0" "$(env | sed -n 's/^\\([A-Z][A-Z0-9_]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')"
 """
@@ -32,8 +40,8 @@ class ThunderIdLauncher(unittest.TestCase):
             else:
                 (root / "secrets" / name).write_text(value)
         (root / "work").mkdir()
-        for script in ("start.sh", "setup.sh"):
-            (root / "work" / script).write_text(STAND_IN)
+        for script, body in (("start.sh", STAND_IN), ("setup.sh", SETUP_STAND_IN)):
+            (root / "work" / script).write_text(body)
             (root / "work" / script).chmod(0o755)
         return subprocess.run(
             [DOCKER, "run", "--rm", "--network", "none", "--workdir", "/work",
@@ -63,6 +71,14 @@ class ThunderIdLauncher(unittest.TestCase):
                 result = self.launch(EXAMPLE / "thunderid.sh", mode, inputs)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, "ThunderID bootstrap completed.\n")
+
+    def test_a_failed_bootstrap_fails_the_launcher_without_printing_an_input(self):
+        result = self.launch(EXAMPLE / "thunderid.sh", "setup", {"DB_CONFIG_PASSWORD": "database-value"})
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr,
+                         "ThunderID bootstrap failed with status 3. Check the reviewed bootstrap inputs.\n")
+        self.assertNotIn("database-value", result.stdout + result.stderr)
 
     def test_the_base_launcher_refuses_an_empty_input_a_bad_name_and_no_database_password(self):
         for secrets, message in (
