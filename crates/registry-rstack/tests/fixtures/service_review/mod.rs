@@ -292,12 +292,18 @@ impl ReviewFixture {
         contract
     }
 
-    pub(super) fn write_provider_description(&self, action: &str, namespace: &str) -> String {
-        let (bytes, contract) = Self::context_schema(namespace, action, namespace);
-        fs::create_dir_all(self.root().join("casework/context-providers")).unwrap();
-        let description = format!("context-providers/{action}.json");
+    pub(super) fn write_provider_description(
+        &self,
+        description: &str,
+        name: &str,
+        action: &str,
+        namespace: &str,
+    ) {
+        let (bytes, contract) = Self::context_schema(name, action, namespace);
+        let file = format!("casework/{description}");
+        fs::create_dir_all(self.root().join(&file).parent().unwrap()).unwrap();
         self.write_json(
-            &format!("casework/{description}"),
+            &file,
             &json!({
                 "apiVersion": "id.registrystack.org/formats/casework/breg-context-export/v1",
                 "kind": "CaseworkBregContextExport", "sourceNamespace": namespace,
@@ -306,7 +312,6 @@ impl ReviewFixture {
                 "schemaBytes": std::str::from_utf8(&bytes).unwrap(),
             }),
         );
-        description
     }
 
     pub(super) fn context_schema_bytes(&self, action: &str) -> Vec<u8> {

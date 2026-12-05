@@ -272,11 +272,11 @@ pub fn inspect_review(
             }
             // Mirror the native provider pair destination rule. The owner
             // already checked the authored file, if present, within its project.
-            if provider
+            let description = provider
                 .description
-                .as_deref()
-                .is_some_and(|path| !path.starts_with("context-providers/") || path.contains(".."))
-            {
+                .clone()
+                .unwrap_or_else(|| format!("context-providers/{}.json", provider.id));
+            if !description.starts_with("context-providers/") || description.contains("..") {
                 return Err(problem(
                     service, "rstack.service.review-provider-description", casework.source_pointer(),
                     "The selected Casework provider description is outside the paths allowed by native pairing.",
@@ -348,7 +348,7 @@ pub fn inspect_review(
                     "Select a policy without initiator exclusion or configure the intended human Submit permission for the BReg Action.",
                 ));
             }
-            wiring = Some(ReviewWiring {
+            let pair = ReviewWiring {
                 breg_project: breg.id.clone(),
                 casework_project: casework.id.clone(),
                 authority: authority.clone(),
@@ -371,27 +371,43 @@ pub fn inspect_review(
                     .iter()
                     .map(|producer| producer.id.clone())
                     .collect(),
-            });
+            };
+            wiring = Some((pair, description));
         }
+    }
+    let Some((pair, description)) = wiring else {
+        return Ok(None);
+    };
+    let cases = casework_facts.expect("the Casework project was inspected");
+    let mut retained = cases
+        .context_providers
+        .iter()
+        .filter(|provider| provider.id != pair.context_provider);
+    // The owner reads descriptions by path components, which absorb interior
+    // dots and repeated separators. The runner copies only files and directories.
+    let destination = Path::new(&description);
+    if retained.clone().any(|provider| {
+        provider
+            .description
+            .as_deref()
+            .is_some_and(|path| Path::new(path) == destination)
+    }) {
+        return Err(problem(
+            service, "rstack.service.review-provider-description-shared", casework.source_pointer(),
+            "Native pairing would write to a description file already used by another Casework context provider.",
+            "Copy the description to a separate file and update the retained providers that use it in the Casework project.",
+        ));
     }
     // Pairing supplies only the selected description. Casework's production
     // package check requires one for every provider in the project.
-    if casework_facts
-        .as_ref()
-        .zip(wiring.as_ref())
-        .is_some_and(|(cases, pair)| {
-            cases.context_providers.iter().any(|provider| {
-                provider.id != pair.context_provider && provider.description.is_none()
-            })
-        })
-    {
+    if retained.any(|provider| provider.description.is_none()) {
         return Err(problem(
             service, "rstack.service.review-retained-provider-unpaired", casework.source_pointer(),
             "A retained Casework context provider has no paired description required by the production package check.",
             "Run caseworkctl provider pair for the remaining providers before planning this local pair.",
         ));
     }
-    Ok(wiring)
+    Ok(Some(pair))
 }
 
 fn has_review_authority(service: &Document, product: &Product) -> Result<bool, Report> {

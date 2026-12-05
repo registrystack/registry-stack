@@ -529,7 +529,8 @@ fn plans_with_retained_paired_providers_with_distinct_local_bindings() {
     assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
     assert!(!refusal.to_string().contains("withdrawal-details"));
 
-    let description = fixture.write_provider_description("withdraw-entry", "withdrawals");
+    let description = "context-providers/withdraw-entry.json";
+    fixture.write_provider_description(description, "withdrawals", "withdraw-entry", "withdrawals");
     for index in [1, 2] {
         report["contextProviders"][index]["description"] = json!(description);
     }
@@ -557,6 +558,83 @@ fn plans_with_retained_paired_providers_with_distinct_local_bindings() {
         refusal["diagnostics"][0]["suggestedAction"],
         "Give providers that share this runtime binding distinct deploymentRef values in the Casework project.",
     );
+}
+
+#[test]
+fn refuses_a_retained_provider_at_the_default_pairing_destination() {
+    let fixture = strict_review_fixture();
+    let mut report = fixture.read_json("casework/explanation.json");
+    let description = "context-providers/job-summary.json";
+    fixture.write_provider_description(description, "withdrawals", "withdraw-entry", "withdrawals");
+    let mut retained = report["contextProviders"][0].clone();
+    retained["id"] = json!("withdrawal-details");
+    retained["sourceNamespace"] = json!("withdrawals");
+    retained["deploymentRef"] = json!("withdrawals-slot");
+    retained["description"] = json!(description);
+    report["contextProviders"]
+        .as_array_mut()
+        .unwrap()
+        .push(retained);
+    fixture.write_casework(report.clone());
+
+    for settings in [&[][..], &["--dev-config", "dev.yaml"][..]] {
+        let refusal = assert_refusal(
+            fixture.run(settings),
+            "rstack.service.review-provider-description-shared",
+            "/products/casework/path",
+        );
+        assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+        assert!(refusal.get("devPlan").is_none(), "{refusal}");
+        assert_eq!(
+            refusal["diagnostics"][0]["suggestedAction"],
+            "Copy the description to a separate file and update the retained providers that use it in the Casework project.",
+        );
+        assert!(!refusal.to_string().contains(description));
+        assert!(!refusal.to_string().contains("withdrawal-details"));
+    }
+
+    let independent = "context-providers/retained/job-summary.json";
+    fixture.write_provider_description(independent, "withdrawals", "withdraw-entry", "withdrawals");
+    report["contextProviders"][1]["description"] = json!(independent);
+    fixture.write_casework(report);
+    let output = fixture.run(&["--dev-config", "dev.yaml"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["reviewWiring"]["contextProvider"], "job-summary");
+}
+
+#[test]
+fn refuses_a_retained_provider_at_the_explicit_pairing_destination() {
+    let fixture = strict_review_fixture();
+    let mut report = fixture.read_json("casework/explanation.json");
+    let description = "context-providers/native/repair-export.json";
+    fixture.write_provider_description(description, "workshop", "accept-repair", "tool-desk");
+    report["contextProviders"][0]["description"] = json!(description);
+    // Both providers can refer to this export in the owner's offline check
+    // because they describe the same source namespace.
+    let mut retained = report["contextProviders"][0].clone();
+    retained["id"] = json!("retained-summary");
+    retained["deploymentRef"] = json!("retained-slot");
+    report["contextProviders"]
+        .as_array_mut()
+        .unwrap()
+        .push(retained);
+
+    // The owner resolves interior dot components and repeated separators when
+    // checking an existing description, before production package checks.
+    let alias = "context-providers//native/./repair-export.json";
+    for path in [description, alias] {
+        report["contextProviders"][1]["description"] = json!(path);
+        fixture.write_casework(report.clone());
+        let refusal = assert_refusal(
+            fixture.run(&[]),
+            "rstack.service.review-provider-description-shared",
+            "/products/casework/path",
+        );
+        assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+        assert!(!refusal.to_string().contains("repair-export.json"));
+    }
 }
 
 #[test]
@@ -1276,6 +1354,17 @@ fn review_wiring_refuses_a_stale_contract_and_two_independent_pairs() {
         .pop()
         .unwrap();
     fixture.add_second_pair(report);
+    assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-ambiguous",
+        "/products",
+    );
+
+    let mut report = fixture.read_json("casework/explanation.json");
+    let description = "context-providers/frozen-note.json";
+    fixture.write_provider_description(description, "withdrawals", "withdraw-entry", "withdrawals");
+    report["contextProviders"][1]["description"] = json!(description);
+    fixture.write_casework(report);
     assert_refusal(
         fixture.run(&[]),
         "rstack.service.review-ambiguous",
