@@ -491,8 +491,30 @@ function deepFreeze<T>(value: T): T {
   return value
 }
 
-function failureText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+function developmentException(host: HostCall, error: unknown, field: "message" | "stack"): string | undefined {
+  if (host.dev?.showErrors !== true) return undefined
+  try {
+    let text = error instanceof Error ? error[field] : field === "message" ? String(error) : undefined
+    if (typeof text !== "string") return undefined
+    const secrets = Object.values(host.secrets).filter(Boolean).sort((a, b) => b.length - a.length)
+    for (const secret of secrets) {
+      text = text.replaceAll(secret, "[redacted]").replaceAll(encodeURIComponent(secret), "[redacted]")
+    }
+    return text
+      .replace(/rsp1_[A-Za-z0-9_-]+/gu, "[redacted]")
+      .replace(/\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]")
+      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu, "[redacted]")
+      .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/giu, "$1[redacted]@")
+      .replace(/(\b(?:api[-_]?key|password|secret|token)\b[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&#;,]+)/giu, "$1[redacted]")
+  } catch {
+    // An exception can have getters or a conversion that throws.
+    return undefined
+  }
+}
+
+function exceptionMessage(host: HostCall, summary: string, error: unknown): string {
+  const detail = developmentException(host, error, "message")
+  return detail ? summary + ": " + detail : summary + "."
 }
 
 // The caller as the platform sends it: base64url, without padding, of the caller's JSON.
@@ -830,13 +852,14 @@ async function releasePass(name: string, callId: string, pass: string, host: Hos
     await ending.body?.cancel()
     if (ending.status !== 204) log.warn("The platform did not confirm the end of the call (" + ending.status + ").")
   } catch (error) {
-    log.warn("The platform did not confirm the end of the call: " + failureText(error))
+    log.warn(exceptionMessage(host, "The platform did not confirm the end of the call", error))
   }
 }
 
 // The function's answer body as its caller reads it: the same bytes, until the call's hard
 // deadline. A body that has not ended by then errors there, so the call ends on time.
-function cutAtDeadline(body: ReadableStream<Uint8Array>, ended: Promise<unknown>, log: CallContext["log"]): ReadableStream<Uint8Array> {
+function cutAtDeadline(body: ReadableStream<Uint8Array>, ended: Promise<unknown>, log: CallContext["log"],
+    host: HostCall): ReadableStream<Uint8Array> {
   const reader = body.getReader()
   let open = true
   return new ReadableStream<Uint8Array>({
@@ -846,7 +869,7 @@ function cutAtDeadline(body: ReadableStream<Uint8Array>, ended: Promise<unknown>
         open = false
         log.error("The function's answer did not end by the call's deadline.")
         controller.error(new DOMException("The answer did not end by the call's deadline.", "TimeoutError"))
-        reader.cancel().catch(error => log.warn("The answer's body did not stop: " + failureText(error)))
+        reader.cancel().catch(error => log.warn(exceptionMessage(host, "The answer's body did not stop", error)))
       })
     },
     async pull(controller) {
@@ -925,7 +948,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   try {
     door = doorAt(host.productsUrl)
   } catch (error) {
-    log.error(failureText(error))
+    log.error(exceptionMessage(host, "The host's productsUrl is invalid", error))
     return problem(500, "failed", "Function failed", "The function could not run this call.", callId, false)
   }
   // A person's call always comes with the credential its clients act with. A service's call may not.
@@ -1077,7 +1100,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     timeLeft: () => Math.floor(remaining()),
     idempotencyKey,
     afterResponse: (pending: Promise<unknown>) => {
-      work.push(Promise.resolve(pending).catch(error => log.error("Work passed to afterResponse failed: " + failureText(error))))
+      work.push(Promise.resolve(pending).catch(error => log.error(exceptionMessage(host, "Work passed to afterResponse failed", error))))
     },
     callId,
     log,
@@ -1125,7 +1148,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         answer = problem(503, "busy", "Function busy", "The function may have made a change.", callId, true,
           { "retry-after": result.headers.get("retry-after") ?? "1" })
       } else {
-        answer = new Response(result.body === null ? null : cutAtDeadline(result.body, ended, log),
+        answer = new Response(result.body === null ? null : cutAtDeadline(result.body, ended, log, host),
           { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
       }
     }
@@ -1171,10 +1194,11 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       if (mapped !== undefined) {
         answer = mapped
       } else {
-        log.error(host.dev?.showErrors ? "The function failed: " + failureText(error) : "The function failed.")
-        const shown = host.dev?.showErrors && error instanceof Error ? { stack: error.stack ?? "" } : {}
-        answer = failureAnswer(500, "failed", "Function failed", host.dev?.showErrors ? failureText(error) : "The function failed.",
-          undefined, shown)
+        const detail = developmentException(host, error, "message")
+        const stack = developmentException(host, error, "stack")
+        log.error(detail ? "The function failed: " + detail : "The function failed.")
+        answer = failureAnswer(500, "failed", "Function failed", detail ?? "The function failed.",
+          undefined, stack === undefined ? {} : { stack })
       }
     }
   } finally {

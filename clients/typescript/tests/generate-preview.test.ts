@@ -301,7 +301,7 @@ logs.length = 0
 const badDoor = await renew.handle(new Request('http://127.0.0.1:8080/api/functions/renew', { headers: platformHeaders() }),
   hostCall({ productsUrl: 'http://127.0.0.1:54321' }))
 assert.equal(badDoor.status, 500)
-assert.match(logs[0].message, /productsUrl must be/u)
+assert.equal(logs[0].message, "The host's productsUrl is invalid.")
 logs.length = 0
 
 // A service's call has no person, so asCaller has nobody to act as, and nothing is released.
@@ -1455,6 +1455,55 @@ try {
 `, compile())
 })
 
+test('automatic exception reporting hides credentials in production and scrubs development details', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew',
+    '--preview-function-secret', 'renew=fixture-secret').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+globalThis.fetch = async () => new Response(null, { status: 204 })
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const secret = ['private', 'fixture', 'value'].join(' ')
+const bearer = ['synthetic', 'bearer', 'credential'].join('.')
+const userInfo = ['fixture-user', 'fixture-password'].join(':')
+const exposed = [secret, encodeURIComponent(secret), pass, bearer, userInfo]
+const diagnostic = value => 'fixture exception: ' + value + ' escaped=' + encodeURIComponent(value)
+  + ' Bearer ' + bearer + ' ' + pass + ' postgres://' + userInfo + '@db.example/test'
+const call = (handler, dev, timeout = '10000') => defineFunction('renew', handler).handle(
+  new Request('http://app.example/api/functions/renew', { headers: platformHeaders({ 'registry-call-timeout': timeout }) }),
+  hostCall({ secrets: { 'fixture-secret': secret }, ...(dev && { dev: { showErrors: true } }) }),
+)
+const checks = []
+for (const dev of [false, true]) {
+  logs.length = 0
+  const failed = await call((_request, ctx) => { throw new Error(diagnostic(ctx.secrets['fixture-secret'])) }, dev)
+  assert.equal(failed.status, 500)
+  const problem = await failed.json()
+  assert.equal((await call((_request, ctx) => {
+    ctx.afterResponse(Promise.reject(new Error(diagnostic(ctx.secrets['fixture-secret']))))
+    return new Response(null, { status: 204 })
+  }, dev)).status, 204)
+  const streamed = await call((_request, ctx) => new Response(new ReadableStream({
+    cancel() { throw new Error(diagnostic(ctx.secrets['fixture-secret'])) },
+  })), dev, '50')
+  await assert.rejects(streamed.arrayBuffer(), { name: 'TimeoutError' })
+  await settle()
+  const background = logs.find(line => line.message.startsWith('Work passed to afterResponse failed'))
+  const cancellation = logs.find(line => line.message.startsWith("The answer's body did not stop"))
+  assert.ok(background && cancellation)
+  const serialized = JSON.stringify({ problem, logs })
+  checks.push([dev, exposed.some(value => serialized.includes(value)), problem.detail.includes('fixture exception'),
+    problem.stack?.includes('fixture exception') ?? false,
+    background.message.includes('fixture exception'), cancellation.message.includes('fixture exception')])
+}
+assert.deepEqual(checks, [
+  [false, false, false, false, false, false],
+  [true, false, true, true, true, true],
+])
+`, compile())
+})
+
 test('unserializable author problems return a typed failure and release the call', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
@@ -1763,7 +1812,7 @@ assert.deepEqual(calls, [
   ['DELETE', '/registry-call-pass', 'Bearer ' + pass],
 ])
 assert.deepEqual(logs, [{ level: 'error', function: 'review-queue', callId,
-  message: 'Work passed to afterResponse failed: synthetic background failure' }])
+  message: 'Work passed to afterResponse failed.' }])
 logs.length = 0
 
 // Each function has only the clients of its own products and only its own secrets.

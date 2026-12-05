@@ -223,8 +223,9 @@ remove Session-owned cookies, including names with mixed case. Machine calls do 
 
 Throw `FunctionProblem` with the HTTP status, code and detail you want the caller to see.
 The binding adds the call ID as `traceId`. It maps a refused, busy or unavailable product
-call to a function problem. An unexpected handler error becomes `function.failed`, with the
-error and stack shown in `rstack dev`.
+call to a function problem. An unexpected handler error becomes `function.failed`.
+In production, automatic exception reports omit exception details. In `rstack dev`, the binding
+shows the error and stack after removing known secret values and credential patterns.
 
 A call that runs out of time receives `function.timeout`. Machine and Coordinator callers
 receive 503 with `Retry-After` for timeout, upstream failure and busy problems. For binding
