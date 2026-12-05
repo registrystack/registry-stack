@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as pause } from 'node:timers/promises'
+import { registerBusiness } from '../../../../examples/business-registration/tests/browser-registration.mjs'
 import { callPage } from './browser-request.mjs'
 
 const [playwright, config, bundle] = process.argv.slice(2)
@@ -71,15 +72,7 @@ try {
 
   const legalName = 'Synthetic cluster business'
   const registrationNumber = 'CLUSTER-' + randomUUID().slice(0, 8)
-  await page.locator('#legal-name').fill(legalName)
-  await page.locator('#registration-number').fill(registrationNumber)
-  const submitted = page.waitForResponse(response =>
-    response.url() === origin + '/api/functions/register-business' && response.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Register business', exact: true }).click()
-  const answer = await submitted
-  assert.equal(answer.status(), 200)
-  const { recordId } = await answer.json()
-  assert.match(recordId, /^[0-9a-f-]{36}$/i)
+  const { status: registrationStatus, recordId } = await registerBusiness(page, origin, { legalName, registrationNumber })
 
   const read = await page.evaluate(async ({ path, profile }) => {
     const response = await fetch(path, {
@@ -136,7 +129,7 @@ try {
   console.log(JSON.stringify({
     signedIn: 'registrar',
     assets,
-    registered: { status: answer.status(), recordId },
+    registered: { status: registrationStatus, recordId },
     readBack: { status: read.status },
     review: { proposalId: proposal, status: review.status, currentStatus, proposedStatus },
     noBrowserAuthorizationHeader: true,
