@@ -458,9 +458,10 @@ The specific checks below still apply. The verifier also refuses each of these:
 - with a source pair, a request header added or removed above the routes that the sender reads, such as `if-match`, `idempotency-key`, `content-type` or `traceparent`
 - with a source pair, a connection manager `stream_idle_timeout`, `request_timeout` or `max_stream_duration` shorter than the sender routes' timeout, or written in a form the verifier cannot read
 
-The verifier inspects log formats in every connection manager.
-It inspects reply formats, header values and host filter configurations in the managers that serve the public authority.
-A manager that serves only internal domains is checked for which clusters it reaches and how it picks them, not for its formats.
+The verifier inspects `access_log` and `upstream_log` formats anywhere in the file.
+In a connection manager that serves the public authority, it also inspects local reply mappers and the body format, and host HTTP filter configurations.
+It also inspects per-route filter configurations, and request and response headers added above the generated routes.
+It inspects no other format in a listener or manager that does not serve the public authority.
 
 A standalone file written by an earlier `registry-session` lacks the step 6 settings: regenerate it.
 
@@ -801,6 +802,7 @@ Use an unfiltered `envoy.access_loggers.file` logger with `log_format.json_forma
 Keep the format to literals and stream statistics, as in the example below. The assembly verifier refuses credential headers, external text format sources, `%CEL(...)%`, `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` and `%FILE_CONTENT(...)%`.
 It refuses any formatter extension except the metadata and query-less request header formatters.
 A CEL access-log filter is allowed.
+`%ENVIRONMENT(NAME)%` stays allowed: it prints the named variable of the Envoy process, so keeping secrets out of Envoy's environment is your duty.
 `%DYNAMIC_METADATA%`, `%FILTER_STATE%`, `%UPSTREAM_FILTER_STATE%` and `%METADATA%` print metadata or filter state.
 That can come from static configuration, such as route metadata, or from filters at runtime.
 The generated configuration and filters put no credential there.
