@@ -9,9 +9,12 @@
 //! authority the host acts under, that the product is one the pass may reach,
 //! that the product's module admits the holder's sign-in kind, and that the
 //! holder's session still lives, then answers with the person's token for
-//! that module, renewed when due. Each swap is recorded before the token
-//! leaves; one the journal cannot record is refused. A `DELETE` of
-//! [`RELEASE_PATH`] gives a pass back early.
+//! that module, renewed when due. Each swap presented with a live pass is
+//! recorded before the door answers, a refused one included; one the journal
+//! cannot record is unavailable. Every swap presented with a pass the table
+//! still knows is counted into the pass's end. A `DELETE` of [`RELEASE_PATH`]
+//! gives a pass back early, with the function's status and bundle digest for
+//! the pass's end.
 //!
 //! The router here is served on the pass listener only, which only the
 //! gateway reaches. It never reads a cookie: a request that carries one is
@@ -29,10 +32,12 @@ use tokio::time::Instant;
 use super::{clean_path, healthy, single_header, Checker, Decision};
 use crate::config::{ModuleConfig, RELEASE_PATH};
 use crate::grants::Grants;
-use crate::journal::{Action, CallFacts};
-use crate::pass::{Lookup, PassGrant, PassHolder};
-use crate::wire::{ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, TRACEPARENT_HEADER};
-use crate::wire::{FUNCTION_AUTHORITY_HEADER, SOURCE_PROFILE_HEADER};
+use crate::journal::{Action, CallFacts, Outcome};
+use crate::pass::{Lookup, PassGrant, PassHolder, Release};
+use crate::wire::{ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, TRACEPARENT_HEADER};
+use crate::wire::{
+    BUNDLE_DIGEST_HEADER, FUNCTION_AUTHORITY_HEADER, FUNCTION_STATUS_HEADER, SOURCE_PROFILE_HEADER,
+};
 
 /// The path prefix the internal listener adds to the original path.
 pub const PASS_CHECK_PREFIX: &str = "/pass";
@@ -44,6 +49,10 @@ pub const PRODUCTS_PREFIX: &str = "/products/";
 /// The one authority a swap may act under: the person who called the
 /// function. Acting as the service is not built.
 const CALLER_AUTHORITY: &str = "caller";
+
+/// The authority a binding may name that is not built. A swap that names it
+/// is refused, and its record says so.
+const SERVICE_AUTHORITY: &str = "service";
 
 /// The headers the gateway removes from a swapped call before it goes on.
 const SWAP_REMOVES: &str = "cookie,registry-source-authorization,registry-function-authority,\
@@ -160,6 +169,39 @@ fn swapped(allowed: Decision, call_id: &str) -> Answer {
     }
 }
 
+/// The bundle digest the binding sent, when it sent one, once, of the shape
+/// the binding writes: 64 lower-case hex.
+fn bundle_digest(headers: &HeaderMap) -> Option<&str> {
+    let digest = single_header(headers, BUNDLE_DIGEST_HEADER).ok()??;
+    (digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some(digest)
+}
+
+/// The status the function answered, sent once on release as three digits
+/// of an HTTP status.
+fn function_status(headers: &HeaderMap) -> Option<u16> {
+    let status = single_header(headers, FUNCTION_STATUS_HEADER).ok()??;
+    if status.len() != 3 || !status.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    status
+        .parse()
+        .ok()
+        .filter(|status| (100..=599).contains(status))
+}
+
+/// How a swap presented with a pass counts into the pass's end.
+enum Counted {
+    /// The table counted it while finding the pass no longer works.
+    Already,
+    /// It got the token.
+    Ok,
+    Refused,
+}
+
 /// The one call pass a request presents as its bearer, when it presents
 /// exactly one `Authorization` value of the form `Bearer rsp1_...`.
 fn presented_pass(headers: &HeaderMap) -> Option<&str> {
@@ -200,46 +242,97 @@ impl<G: Grants> Checker<G> {
             // Release is best effort, and a pass that ended at its
             // deadline is the ordinary case: every pass of the right shape
             // is answered alike.
-            self.inner.passes.release(pass);
+            self.inner.passes.release_with(
+                pass,
+                Release {
+                    status: function_status(headers),
+                    bundle_digest: bundle_digest(headers).map(str::to_owned),
+                },
+            );
             return Answer::Released;
         }
         // The host names a product, never a module's own path.
         let Some((product, rest)) = product_path(path) else {
             return refused;
         };
-        let grant = match self.inner.passes.lookup(pass) {
+        let grant = match self.inner.passes.lookup_swap(pass, product) {
             Lookup::Live(grant) => grant,
             Lookup::Ended => return Answer::Decided(Decision::CallEnded),
             Lookup::SessionEnded => return Answer::Decided(Decision::Expired),
             Lookup::OtherBoot => return Answer::Decided(Decision::Restarted),
             Lookup::NotAPass => return refused,
         };
-        // Read after the lookup, so an ended pass says so whatever the host
-        // sent.
-        if single_header(headers, FUNCTION_AUTHORITY_HEADER) != Ok(Some(CALLER_AUTHORITY)) {
-            return refused;
+        let (answer, counted) = self
+            .swap_live(&grant, pass, method, (product, rest), headers, deadline)
+            .await;
+        match counted {
+            Counted::Already => {}
+            Counted::Ok => self.inner.passes.count_swap(pass, product, true),
+            Counted::Refused => self.inner.passes.count_swap(pass, product, false),
         }
+        answer
+    }
+
+    /// Decide a swap presented with the live pass of `grant` to `product`,
+    /// at `rest` below it. Every answer but one for a pass that stopped
+    /// working meanwhile is recorded before it leaves.
+    async fn swap_live(
+        &self,
+        grant: &PassGrant,
+        pass: &str,
+        method: &Method,
+        (product, rest): (&str, &str),
+        headers: &HeaderMap,
+        deadline: Instant,
+    ) -> (Answer, Counted) {
         let config = &self.inner.config;
-        let Some(module) = grant.module_of(product).and_then(|id| {
+        let module = grant.module_of(product).and_then(|id| {
             config
                 .modules
                 .iter()
                 .find(|module| module.id.as_str() == id)
-        }) else {
-            return refused;
+        });
+        // The route value of the path below the product, as the gateway's
+        // access log reads it.
+        let route = if rest.is_empty() { "/" } else { rest };
+        let mut facts = CallFacts::swap(&grant.function, &grant.call_id)
+            .route(route)
+            .method_class(*method == Method::GET || *method == Method::HEAD)
+            .bundle_digest(bundle_digest(headers));
+        let authority = single_header(headers, FUNCTION_AUTHORITY_HEADER);
+        if let Ok(Some(named @ (CALLER_AUTHORITY | SERVICE_AUTHORITY))) = authority {
+            facts = facts.authority(named);
+        }
+        if let Some(module) = module {
+            facts = facts.module(module.id.as_str(), module.product.map(|kind| kind.as_str()));
+        }
+        let refused = SwapRefusal {
+            outcome: Outcome::Refused,
+            problem: ProblemKind::Refused,
+            answer: Decision::Refused,
+        };
+        // Read after the lookup, so an ended pass says so whatever the host
+        // sent.
+        if authority != Ok(Some(CALLER_AUTHORITY)) {
+            return self.refuse_swap(grant, facts, refused).await;
+        }
+        let Some(module) = module else {
+            return self.refuse_swap(grant, facts, refused).await;
         };
         // The module sees the path its public route would give it, and a
         // pass never reaches a call the sender sends.
         let public = public_path(module, rest);
         if crate::sender::reaches_a_sender_operation(config, method.as_str(), &public) {
-            return refused;
+            return self.refuse_swap(grant, facts, refused).await;
         }
-        let PassHolder::Person { session, kind } = &grant.holder;
+        let PassHolder::Person { session, kind, .. } = &grant.holder;
         if !module.admits(kind) {
-            return refused;
+            return self.refuse_swap(grant, facts, refused).await;
         }
+        // A session that is over ends its passes: the swap is answered as
+        // for a pass that stopped working.
         let Some(live) = self.inner.store.still_live(session) else {
-            return Answer::Decided(Decision::Expired);
+            return (Answer::Decided(Decision::Expired), Counted::Refused);
         };
         // A swap the journal cannot record is refused before the issuer is
         // asked to renew the token.
@@ -247,62 +340,119 @@ impl<G: Grants> Checker<G> {
             Some(journal) if journal.ready().await => {}
             Some(_) => {
                 tracing::error!("a pass swap was refused: the audit journal is not ready");
-                return Answer::Decided(Decision::Unavailable);
+                return (Answer::Decided(Decision::Unavailable), Counted::Refused);
             }
             None => {
                 tracing::error!("a pass swap was refused: the service has no audit journal");
-                return Answer::Decided(Decision::Unavailable);
+                return (Answer::Decided(Decision::Unavailable), Counted::Refused);
             }
         }
         let decision = self.module_call(module, session, &live, deadline).await;
-        if !matches!(decision, Decision::Allow { .. }) {
-            return Answer::Decided(decision);
+        match decision {
+            Decision::Allow { .. } => {}
+            Decision::Refused => return self.refuse_swap(grant, facts, refused).await,
+            Decision::Unavailable => {
+                let unavailable = SwapRefusal {
+                    outcome: Outcome::Unavailable,
+                    problem: ProblemKind::Unavailable,
+                    answer: Decision::Unavailable,
+                };
+                return self.refuse_swap(grant, facts, unavailable).await;
+            }
+            // A renewal the issuer refused ended the session.
+            other => return (Answer::Decided(other), Counted::Refused),
         }
         // A renewal can take a while: the pass may have been released, or
         // its session ended, meanwhile.
-        match self.inner.passes.lookup(pass) {
+        match self.inner.passes.lookup_swap(pass, product) {
             Lookup::Live(_) if self.inner.store.still_live(session).is_some() => {}
-            Lookup::Live(_) | Lookup::SessionEnded => return Answer::Decided(Decision::Expired),
-            _ => return Answer::Decided(Decision::CallEnded),
+            Lookup::Live(_) => return (Answer::Decided(Decision::Expired), Counted::Refused),
+            Lookup::SessionEnded => return (Answer::Decided(Decision::Expired), Counted::Already),
+            _ => return (Answer::Decided(Decision::CallEnded), Counted::Already),
         }
-        let allowed = self.record_swap(&grant, module.id.as_str(), decision).await;
+        let allowed = self.record_swap(grant, facts, decision).await;
         if !matches!(allowed, Decision::Allow { .. }) {
-            return Answer::Decided(allowed);
+            return (Answer::Decided(allowed), Counted::Refused);
         }
-        swapped(allowed, &grant.call_id)
+        match swapped(allowed, &grant.call_id) {
+            answer @ Answer::Swapped { .. } => (answer, Counted::Ok),
+            answer => (answer, Counted::Refused),
+        }
+    }
+
+    /// Record a refused swap, then give its answer; one the journal cannot
+    /// record is unavailable.
+    async fn refuse_swap(
+        &self,
+        grant: &PassGrant,
+        facts: CallFacts,
+        refusal: SwapRefusal,
+    ) -> (Answer, Counted) {
+        let answer = match self
+            .journal_swap(
+                grant,
+                facts,
+                refusal.outcome,
+                Some(refusal.problem.suffix()),
+            )
+            .await
+        {
+            Ok(()) => refusal.answer,
+            Err(()) => Decision::Unavailable,
+        };
+        (Answer::Decided(answer), Counted::Refused)
     }
 
     /// Record the swap, then let `allowed` out; a swap the journal cannot
     /// record is unavailable.
-    async fn record_swap(&self, grant: &PassGrant, module: &str, allowed: Decision) -> Decision {
-        let PassHolder::Person { session, kind } = &grant.holder;
-        let Some(journal) = &self.inner.journal else {
-            tracing::error!("a pass swap was refused: the service has no audit journal");
-            return Decision::Unavailable;
-        };
-        let Some((issuer, subject)) = self.inner.store.person(session) else {
-            return Decision::Expired;
-        };
-        let Ok(person) = journal.person_at(&issuer, &subject) else {
-            tracing::error!("a pass swap was refused: no pseudonym could be derived");
-            return Decision::Unavailable;
-        };
-        let facts = CallFacts {
-            function: &grant.function,
-            call_id: &grant.call_id,
-            module: Some(module),
-        };
-        match journal
-            .record_call(Action::FunctionSwap, kind, Some(&person), facts)
-            .await
-        {
+    async fn record_swap(
+        &self,
+        grant: &PassGrant,
+        facts: CallFacts,
+        allowed: Decision,
+    ) -> Decision {
+        match self.journal_swap(grant, facts, Outcome::Ok, None).await {
             Ok(()) => allowed,
-            Err(error) => {
-                tracing::error!(%error, "a pass swap was refused: it could not be audited");
-                Decision::Unavailable
-            }
+            Err(()) => Decision::Unavailable,
         }
     }
+
+    async fn journal_swap(
+        &self,
+        grant: &PassGrant,
+        facts: CallFacts,
+        outcome: Outcome,
+        reason: Option<&str>,
+    ) -> Result<(), ()> {
+        let PassHolder::Person {
+            kind, principal, ..
+        } = &grant.holder;
+        let Some(journal) = &self.inner.journal else {
+            tracing::error!("a pass swap was refused: the service has no audit journal");
+            return Err(());
+        };
+        journal
+            .record_call(
+                Action::FunctionSwap,
+                kind,
+                Some(principal),
+                facts,
+                outcome,
+                reason,
+            )
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "a pass swap was refused: it could not be audited");
+            })
+    }
+}
+
+/// A swap refused on a live pass: recorded with this outcome and the
+/// problem's suffix as its reason, then answered.
+struct SwapRefusal {
+    outcome: Outcome,
+    problem: ProblemKind,
+    answer: Decision,
 }
 
 /// The router for the pass listener: the door itself, `/healthz`, `/readyz`.
@@ -331,6 +481,8 @@ mod tests {
     use std::time::Duration;
 
     use axum::http::StatusCode;
+
+    use serde_json::{json, Value};
 
     use super::super::tests::{captured_logs, AuditLines, Harness, Reply, PERSON};
     use super::*;
@@ -436,6 +588,15 @@ mod tests {
                 .await
         }
 
+        /// Give `pass` back as the binding does, with what it sends.
+        async fn release(&self, pass: &str, extra: &[(&str, &str)]) -> Reply {
+            let bearer = format!("Bearer {pass}");
+            let mut headers = vec![("authorization", bearer.as_str())];
+            headers.extend_from_slice(extra);
+            self.door("DELETE", "/pass/registry-call-pass", &headers)
+                .await
+        }
+
         /// A swap as the binding sends it: the pass as bearer, acting as the
         /// caller.
         async fn swap(&self, pass: &str, target: &str) -> Reply {
@@ -489,6 +650,354 @@ mod tests {
         assert_eq!(lines.text(), admitted);
     }
 
+    /// The one `function-end` record in `lines`, once every end handed to
+    /// the journal is written.
+    async fn the_end(harness: &Harness, lines: &AuditLines) -> Value {
+        harness.ends_settled().await;
+        let ends = lines.responses("function-end");
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        ends[0].clone()
+    }
+
+    /// Two swaps that got the token, one refused on the live pass, for the
+    /// pass's end to count.
+    async fn three_swaps(harness: &Harness, pass: &str) {
+        let target = "/pass/products/permits/records";
+        for _ in 0..2 {
+            assert_eq!(harness.swap(pass, target).await.status, StatusCode::OK);
+        }
+        let bearer = format!("Bearer {pass}");
+        let refused = harness
+            .door("GET", target, &[("authorization", &bearer)])
+            .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn a_swap_record_names_the_door_the_module_and_the_route_value() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        let call_id = harness.checker.passes().find(&pass).expect("live").call_id;
+        let digest = "0123456789abcdef".repeat(4);
+        let bearer = format!("Bearer {pass}");
+        let reply = harness
+            .door(
+                "GET",
+                "/pass/products/permits/records/bn-20261?name=query-canary",
+                &[
+                    ("authorization", &bearer),
+                    ("registry-function-authority", "caller"),
+                    ("registry-bundle-digest", &digest),
+                ],
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        // A write, a bundle digest of another shape, and the product's own
+        // path.
+        let upper = digest.to_uppercase();
+        let prefixed = format!("sha256:{digest}");
+        for (method, target, sent) in [
+            (
+                "POST",
+                "/pass/products/permits/v1/proposals/a1b2c3/review-context",
+                prefixed.as_str(),
+            ),
+            ("HEAD", "/pass/products/permits", upper.as_str()),
+        ] {
+            let reply = harness
+                .door(
+                    method,
+                    target,
+                    &[
+                        ("authorization", &bearer),
+                        ("registry-function-authority", "caller"),
+                        ("registry-bundle-digest", sent),
+                    ],
+                )
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{method} {target}");
+        }
+        let swaps = lines.responses("function-swap");
+        assert_eq!(swaps.len(), 3, "{swaps:?}");
+        let mut first = swaps[0].clone();
+        let object = first.as_object_mut().expect("record");
+        assert!(object.remove("clientPseudonym").is_some());
+        assert!(object.remove("principalPseudonym").is_some());
+        assert_eq!(
+            first,
+            json!({
+                "event": "session", "action": "function-swap", "outcome": "ok",
+                "signIn": "citizen", "function": "renew", "callId": call_id,
+                "door": "pass", "callerKind": "person", "authority": "caller",
+                "module": "breg", "product": "breg", "route": "/records/{id}",
+                "methodClass": "read", "bundleDigest": digest,
+            })
+        );
+        assert_eq!(swaps[1]["methodClass"], "write");
+        assert_eq!(swaps[1]["route"], "/v1/proposals/{id}/review-context");
+        assert!(swaps[1].get("bundleDigest").is_none());
+        assert_eq!(swaps[2]["methodClass"], "read");
+        assert_eq!(swaps[2]["route"], "/");
+        assert!(swaps[2].get("bundleDigest").is_none());
+    }
+
+    /// Every refusal of a swap on a live pass writes one response entry with
+    /// its outcome and reason; a pass that is not live writes none.
+    #[tokio::test]
+    async fn each_refused_swap_on_a_live_pass_is_journaled_once() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        // A product the pass does not reach, then one whose module no longer
+        // admits the kind, as a pass minted before a change of the file
+        // could.
+        let reply = harness.swap(&pass, "/pass/products/casework/tasks").await;
+        assert_eq!(reply.code(), "session.refused");
+        let forged = harness
+            .checker
+            .passes()
+            .mint(PassGrant {
+                holder: PassHolder::Person {
+                    session: SessionKey::of_cookie("a"),
+                    kind: "citizen".to_owned(),
+                    principal: "person-pseudonym".to_owned(),
+                },
+                function: "renew".to_owned(),
+                as_caller: vec![PassProduct {
+                    product: "casework".to_owned(),
+                    module: "casework".to_owned(),
+                }],
+                call_id: "call".to_owned(),
+                deadline: harness.checker.passes().now() + Duration::from_secs(10),
+            })
+            .expect("minted");
+        let reply = harness
+            .swap(forged.expose(), "/pass/products/casework/tasks")
+            .await;
+        assert_eq!(reply.code(), "session.refused");
+        let refused = lines.responses("function-swap");
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        for record in &refused {
+            assert_eq!(record["outcome"], "refused", "{record}");
+            assert_eq!(record["reason"], "refused", "{record}");
+            assert_eq!(record["route"], "/tasks", "{record}");
+        }
+        assert!(refused[0].get("module").is_none(), "{}", refused[0]);
+        assert!(refused[0].get("product").is_none(), "{}", refused[0]);
+        assert_eq!(refused[1]["module"], "casework");
+        assert_eq!(refused[1]["product"], "casework");
+        assert_eq!(refused[1]["principalPseudonym"], "person-pseudonym");
+
+        // A refusal the journal cannot record is unavailable.
+        lines.fail();
+        let reply = harness.swap(&pass, "/pass/products/casework/tasks").await;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.code(), "session.unavailable");
+        assert_eq!(reply.authorization(), None);
+    }
+
+    /// A pass the host gave back ends as released at its deadline, counting
+    /// the swaps presented after the release, with the status and the
+    /// bundle digest the release sent.
+    #[tokio::test]
+    async fn a_released_pass_ends_once_with_its_swaps_and_status() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        let call_id = harness.checker.passes().find(&pass).expect("live").call_id;
+        three_swaps(&harness, &pass).await;
+        let digest = "f".repeat(64);
+        let released = harness
+            .release(
+                &pass,
+                &[
+                    ("registry-function-status", "201"),
+                    ("registry-bundle-digest", &digest),
+                ],
+            )
+            .await;
+        assert_eq!(released.status, StatusCode::NO_CONTENT);
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.code(), "session.call-ended");
+        harness.ends_settled().await;
+        assert!(lines.responses("function-end").is_empty());
+        // The released pass holds no slot, and no swap entry was written
+        // for the swap after the release.
+        assert_eq!(harness.checker.passes().live(), 0);
+        assert_eq!(lines.responses("function-swap").len(), 3);
+
+        harness.clock.advance(Duration::from_secs(10));
+        harness.store.reap();
+        let mut end = the_end(&harness, &lines).await;
+        let object = end.as_object_mut().expect("record");
+        assert!(object.remove("clientPseudonym").is_some());
+        assert!(object.remove("principalPseudonym").is_some());
+        assert_eq!(
+            end,
+            json!({
+                "event": "session", "action": "function-end", "outcome": "ok",
+                "signIn": "citizen", "function": "renew", "callId": call_id,
+                "door": "cookie", "callerKind": "person", "ended": "released",
+                "swaps": {"breg": {"ok": 2, "refused": 2}}, "status": 201,
+                "bundleDigest": digest,
+            })
+        );
+        // Nothing ends it again.
+        harness.swap(&pass, "/pass/products/permits/records").await;
+        harness.store.reap();
+        harness
+            .checker
+            .live_calls()
+            .end_all(Duration::from_secs(5))
+            .await;
+        the_end(&harness, &lines).await;
+    }
+
+    /// A status that is not three digits of an HTTP status is not recorded.
+    #[tokio::test]
+    async fn a_release_status_is_three_digits_of_an_http_status() {
+        for (sent, recorded) in [
+            ("204", json!(204)),
+            ("599", json!(599)),
+            ("600", Value::Null),
+            ("099", Value::Null),
+            ("20", Value::Null),
+            ("2001", Value::Null),
+            ("+20", Value::Null),
+            ("ok", Value::Null),
+        ] {
+            let lines = AuditLines::default();
+            let harness = harness(&lines);
+            let (pass, _) = harness.pass_for("citizen").await;
+            harness
+                .release(&pass, &[("registry-function-status", sent)])
+                .await;
+            harness.clock.advance(Duration::from_secs(10));
+            harness.store.reap();
+            let end = the_end(&harness, &lines).await;
+            assert_eq!(end["ended"], "released", "{sent}");
+            assert_eq!(
+                end.get("status").cloned().unwrap_or(Value::Null),
+                recorded,
+                "{sent}"
+            );
+        }
+    }
+
+    /// A pass that reaches its deadline ends as such, found on a swap or by
+    /// the sweep, and the swap that found it is counted.
+    #[tokio::test]
+    async fn a_pass_past_its_deadline_ends_once_on_lookup_or_on_the_sweep() {
+        for on_lookup in [true, false] {
+            let lines = AuditLines::default();
+            let harness = harness(&lines);
+            let (pass, _) = harness.pass_for("citizen").await;
+            three_swaps(&harness, &pass).await;
+            harness.clock.advance(Duration::from_secs(10));
+            let refused = if on_lookup {
+                let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+                assert_eq!(reply.code(), "session.call-ended");
+                2
+            } else {
+                harness.store.reap();
+                1
+            };
+            let end = the_end(&harness, &lines).await;
+            assert_eq!(end["ended"], "deadline", "on lookup: {on_lookup}");
+            assert_eq!(
+                end["swaps"],
+                json!({"breg": {"ok": 2, "refused": refused}}),
+                "on lookup: {on_lookup}"
+            );
+            assert!(end.get("status").is_none());
+            harness.swap(&pass, "/pass/products/permits/records").await;
+            harness.store.reap();
+            the_end(&harness, &lines).await;
+        }
+    }
+
+    /// A pass whose session ends while it is live ends as session-ended at
+    /// its deadline, counting the swaps presented after the session ended.
+    #[tokio::test]
+    async fn a_pass_of_a_session_that_ended_ends_as_session_ended() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        three_swaps(&harness, &pass).await;
+        harness
+            .store
+            .remove(&SessionKey::of_cookie(&cookie))
+            .expect("signed out");
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.code(), "session.expired");
+        // A release after the session ended does not change why it ended.
+        harness
+            .release(&pass, &[("registry-function-status", "200")])
+            .await;
+        harness.clock.advance(Duration::from_secs(10));
+        harness.store.reap();
+        let end = the_end(&harness, &lines).await;
+        assert_eq!(end["ended"], "session-ended");
+        assert_eq!(end["swaps"], json!({"breg": {"ok": 2, "refused": 2}}));
+        assert!(end.get("status").is_none());
+        assert_eq!(lines.responses("function-swap").len(), 3);
+    }
+
+    /// A stopping service ends each pass it still holds: a live one as
+    /// stopped, a released one as released, each once.
+    #[tokio::test]
+    async fn a_stopping_service_ends_every_pass_it_holds_once() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (live, _) = harness.pass_for("citizen").await;
+        let (released, _) = harness.pass_for("citizen").await;
+        three_swaps(&harness, &live).await;
+        harness.release(&released, &[]).await;
+        let calls = harness.checker.live_calls();
+        calls.end_all(Duration::from_secs(5)).await;
+        let ends = lines.responses("function-end");
+        assert_eq!(ends.len(), 2, "{ends:?}");
+        let ended: std::collections::BTreeMap<String, Value> = ends
+            .iter()
+            .map(|end| {
+                (
+                    end["ended"].as_str().expect("ended").to_owned(),
+                    end.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            ended["stopped"]["swaps"],
+            json!({"breg": {"ok": 2, "refused": 1}})
+        );
+        assert_eq!(
+            ended["released"]["swaps"],
+            json!({"breg": {"ok": 0, "refused": 0}})
+        );
+        assert_eq!(harness.checker.passes().live(), 0);
+        calls.end_all(Duration::from_secs(5)).await;
+        harness.store.reap();
+        assert_eq!(lines.responses("function-end").len(), 2);
+    }
+
+    /// The end of a pass is not awaited: a journal that refuses it leaves
+    /// the call that let it go unaffected, and is logged.
+    #[tokio::test]
+    async fn an_end_the_journal_refuses_is_logged() {
+        captured_logs();
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        lines.fail();
+        harness.clock.advance(Duration::from_secs(10));
+        let reply = harness.swap(&pass, "/pass/products/permits/records").await;
+        assert_eq!(reply.code(), "session.call-ended");
+        harness.ends_settled().await;
+        assert!(lines.responses("function-end").is_empty());
+        assert!(captured_logs().contains("the end of a function call could not be audited"));
+    }
+
     #[tokio::test]
     async fn a_live_pass_is_swapped_for_the_persons_token_to_a_declared_module() {
         let lines = AuditLines::default();
@@ -518,17 +1027,45 @@ mod tests {
             "{trace}"
         );
         assert_eq!(parts[2].len(), 16);
+        // A refused swap, a record id, a release and the pass's end.
+        let bearer = format!("Bearer {pass}");
+        harness
+            .door(
+                "POST",
+                "/pass/products/permits/records/bn-20261?id=record-canary",
+                &[("authorization", &bearer)],
+            )
+            .await;
+        harness
+            .swap(&pass, "/pass/products/permits/records/a1b2c3/history")
+            .await;
+        harness
+            .release(&pass, &[("registry-function-status", "200")])
+            .await;
+        harness.swap(&pass, "/pass/products/permits/bn-20261").await;
+        harness.clock.advance(Duration::from_secs(10));
+        harness.store.reap();
+        harness.ends_settled().await;
         let audit = lines.text();
         assert!(audit.contains("\"action\":\"function-swap\""), "{audit}");
+        assert!(audit.contains("\"action\":\"function-end\""), "{audit}");
         assert!(audit.contains("\"module\":\"breg\""), "{audit}");
+        let token = reply.authorization().expect("a token");
         for secret in [
             pass.as_str(),
+            &pass[pass.len() - 43..],
             &cookie,
+            token.to_str().expect("ascii"),
             "query-canary",
+            "record-canary",
+            "bn-20261",
+            "a1b2c3",
+            "?",
             "/api/registry",
             "/products",
             "permits",
             "access-",
+            "subject-",
         ] {
             assert!(!audit.contains(secret), "the audit carries {secret}");
         }
@@ -608,6 +1145,7 @@ mod tests {
                 holder: PassHolder::Person {
                     session: SessionKey::of_cookie("a"),
                     kind: "citizen".to_owned(),
+                    principal: "person-pseudonym".to_owned(),
                 },
                 function: "renew".to_owned(),
                 as_caller: vec![PassProduct {
@@ -654,7 +1192,20 @@ mod tests {
             assert_eq!(reply.code(), "session.refused", "{headers:?}");
             assert_eq!(reply.authorization(), None, "{headers:?}");
         }
-        assert!(!lines.text().contains("function-swap"));
+        // Each refusal on the live pass is journaled once. The record names
+        // an authority only when the binding named one the service knows.
+        let refused = lines.responses("function-swap");
+        assert_eq!(refused.len(), cases.len(), "{refused:?}");
+        for record in &refused {
+            assert_eq!(record["outcome"], "refused", "{record}");
+            assert_eq!(record["reason"], "refused", "{record}");
+            assert_eq!(record["module"], "breg", "{record}");
+        }
+        let named: Vec<&Value> = refused
+            .iter()
+            .filter_map(|record| record.get("authority"))
+            .collect();
+        assert_eq!(named, [&Value::from("service")]);
         // An ended pass says so whatever the authority, so the host learns
         // the call is over.
         let released = harness
@@ -902,6 +1453,7 @@ mod tests {
                 holder: PassHolder::Person {
                     session: SessionKey::of_cookie("gone"),
                     kind: "citizen".to_owned(),
+                    principal: "person-pseudonym".to_owned(),
                 },
                 function: "renew".to_owned(),
                 as_caller: vec![PassProduct {
@@ -1022,6 +1574,7 @@ mod tests {
                 holder: PassHolder::Person {
                     session: SessionKey::of_cookie("a"),
                     kind: "citizen".to_owned(),
+                    principal: "person-pseudonym".to_owned(),
                 },
                 function: "renew".to_owned(),
                 as_caller: vec![],

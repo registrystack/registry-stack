@@ -16,6 +16,7 @@ use registry_platform_ratelimit::token_bucket::{TokenBucketConfig, TokenBucketLi
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::call_ends::LiveCalls;
 use crate::check::{check_router, pass_router, Checker};
 use crate::clock::{Clock, SystemClock};
 use crate::config::{describe_secret_failure, RateLimitConfig, RuntimeConfig};
@@ -54,11 +55,17 @@ pub struct Service {
     pub pass: Option<Router>,
     /// The session store both routers share.
     pub store: Arc<Store>,
+    /// The function calls' passes, ended when the service stops.
+    pub calls: LiveCalls,
 }
 
 /// How often sign-ins and sessions that are over are reaped and their refresh
 /// tokens queued for revocation.
 const REAP_INTERVAL: Duration = Duration::from_secs(15);
+
+/// How long a stopping service waits for the ends of the calls still held
+/// to reach the audit journal.
+const CALL_ENDS_GRACE: Duration = Duration::from_secs(5);
 
 fn limiter(rate: RateLimitConfig) -> Result<TokenBucketLimiter, RuntimeError> {
     TokenBucketLimiter::new(TokenBucketConfig {
@@ -176,6 +183,7 @@ impl Service {
         let pass = config
             .pass_check_listener
             .map(|_| pass_router(checker.clone()).layer(posture_mark(posture)));
+        let calls = checker.live_calls();
         let app = Arc::new(App {
             global_sign_in: limiter(config.rate_limits.global_sign_in)?,
             per_person: limiter(config.rate_limits.per_person)?,
@@ -190,6 +198,7 @@ impl Service {
             sender,
             pass,
             store,
+            calls,
         })
     }
 }
@@ -240,7 +249,9 @@ pub async fn serve_until(
         .await
 }
 
-/// Serve every listener until the process is interrupted or terminated.
+/// Serve every listener until the process is interrupted or terminated,
+/// then end the function calls still held, waiting a bounded time for their
+/// ends to be journaled.
 /// `sender` is the sender listener, required when the service has a sender
 /// router and refused otherwise; `pass` likewise for the pass router.
 pub async fn serve(
@@ -307,6 +318,7 @@ pub async fn serve(
         optional(sender),
         optional(pass),
     );
+    service.calls.end_all(CALL_ENDS_GRACE).await;
     public_result?;
     check_result?;
     sender_result?;

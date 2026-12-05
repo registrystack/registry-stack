@@ -901,6 +901,8 @@ pub struct SignedIn {
 pub struct Harness {
     pub issuer: FakeIssuer,
     pub store: Arc<registry_session::store::Store>,
+    /// The function calls' passes, as the service's stop ends them.
+    pub calls: registry_session::call_ends::LiveCalls,
     pub public: String,
     pub check: String,
     /// The sender listener's base URL, when the options name a peer.
@@ -1104,6 +1106,7 @@ impl Harness {
             .await
             .expect("service starts");
         let store = service.store.clone();
+        let calls = service.calls.clone();
         tokio::spawn(registry_session::runtime::serve_until(
             public_listener,
             service.public,
@@ -1141,6 +1144,7 @@ impl Harness {
         Self {
             issuer,
             store,
+            calls,
             public,
             check: format!("http://{check_address}"),
             sender,

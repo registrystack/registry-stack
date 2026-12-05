@@ -150,18 +150,21 @@ A runtime file with `functions` changes the boundary for calls under `/api/funct
   The gateway puts the token in place of the pass, so the incoming bearer never reaches the product.
 - The admission and every swap are recorded in the audit journal before the pass or the token leaves the service.
   A call the journal cannot record gets no pass, and a swap gets no token.
-  The records name pseudonyms, the function, the call id and the module, never a path, query, pass or token.
+  A call refused for a signed-in caller, and a swap refused on a live pass, are recorded before the answer too, and one the journal cannot record is `session.unavailable`.
+  Each pass's end is recorded once, without holding up the request that ended it.
+  The records name pseudonyms, the function, the call id, the module and the route value with every segment that could name a record replaced, never a raw path, query, record id, pass or token.
 - With functions declared, the generated head filter removes every `registry-call-*` header from requests before the check and from every answer.
   On every route but the service's own, the cookie strip removes from the upstream's answer any `Set-Cookie` naming a service cookie.
 
 {/* Evidence: crates/registry-session/src/check.rs function_call, function_entry, Decision::into_response;
     crates/registry-session/src/pass.rs PassTable, well_formed_pass;
-    crates/registry-session/src/check/pass_door.rs decide_pass, record_swap;
-    crates/registry-session/src/journal.rs record_call;
+    crates/registry-session/src/check/pass_door.rs decide_pass, swap_live, refuse_swap, record_swap;
+    crates/registry-session/src/journal.rs record_call, record_end;
+    crates/registry-session/src/call_ends.rs CallEnds;
     crates/registry-session/src/gateway.rs internal_listener, call_strip_source, lua_source;
     crates/registry-session/src/gateway/verify.rs internal_listener_rules;
     crates/registry-session/src/check.rs the_entry_rule_holds_for_every_method, a_function_call_the_journal_cannot_record_gets_no_pass;
-    crates/registry-session/src/check/pass_door.rs a_pass_of_a_signed_out_session_is_refused, a_swap_the_journal_cannot_record_carries_no_token;
+    crates/registry-session/src/check/pass_door.rs a_pass_of_a_signed_out_session_is_refused, a_swap_the_journal_cannot_record_carries_no_token, each_refused_swap_on_a_live_pass_is_journaled_once, a_released_pass_ends_once_with_its_swaps_and_status;
     crates/registry-session/tests/functions.rs. */}
 
 ## Operator obligations

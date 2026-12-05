@@ -365,7 +365,10 @@ characters, 256 random bits. The service holds the pass only as a SHA-256
 digest beside the session, the sign-in
 kind, the function, the products the pass may reach with their modules, the
 call id and the deadline. It records the admission in the audit journal before it answers,
-and a call the journal cannot record gets no pass. The allow removes the
+and a call the journal cannot record gets no pass. A call it refuses for a
+signed-in caller, a sign-in kind the function does not admit
+(`session.refused`) or no pass free (`session.busy`), is recorded before the
+answer too, and one the journal cannot record is `session.unavailable`. The allow removes the
 cookie, any `Authorization` and `Registry-Source-Authorization`, attaches
 no token, and sets these request headers for the host:
 
@@ -403,9 +406,13 @@ the audit journal, and answers with the token, which the gateway puts in
 place of the pass, and a `traceparent` with the call id as its trace id, in
 place of any the host sent. The gateway removes what the binding sent for
 the door (`registry-function-authority`, `registry-declaration-digest`,
-`registry-bundle-digest`) before the call goes on. A swap the journal cannot record is
-`session.unavailable`. `DELETE /registry-call-pass` with the pass as bearer
-gives the pass back early. It answers 204 for any bearer of the pass's
+`registry-bundle-digest`) before the call goes on. Each refusal of a swap
+presented with a live pass to a path under `/products/<product>` is recorded
+before the door answers too. A swap the journal cannot record, allowed or
+refused, is `session.unavailable`. `DELETE /registry-call-pass` with the pass
+as bearer gives the pass back early, with `registry-function-status`, the
+status the function answered, and `registry-bundle-digest` for the pass's
+end record. It answers 204 for any bearer of the pass's
 shape, live, ended or unknown, since release is best effort and the
 deadline is the guarantee, and 403 `session.refused` otherwise. The internal
 door answers 404 to every other path.
@@ -448,11 +455,48 @@ the page as the gateway's `session.unavailable`, without `Retry-After` or
 the call id, because Envoy's HTTP check client takes any 5xx from the check
 as a failed check and drops its answer.
 
-Each admission and each swap writes a `function-admit` or `function-swap` audit
-record that names the sign-in kind, the client and person pseudonyms, the
-function, the call id and, for a swap, the module id. It names no path,
-query, pass, token or subject. The check and the pass door log one
-value-free line per call.
+The audit journal, schema `registry-session-audit/v1`, writes a request and
+a response entry with one correlation for each of these actions:
+
+| Action | Written |
+| --- | --- |
+| `sign-in` | For each sign-in the service completes (`ok`) or refuses after a valid pending sign-in (`refused`). |
+| `sign-out` | For each sign-out, `ok` or `revocation-failed`. |
+| `session-ended` | For some ends of a session without a sign-out, such as a renewal the issuer refused. |
+| `function-admit` | For a function call of a signed-in caller, admitted (`ok`) or refused (`refused`, `busy`), before the check answers. |
+| `function-swap` | For each swap presented with a live pass to a product path, allowed (`ok`) or refused (`refused`, `unavailable`), before the pass door answers. |
+| `function-end` | Once per pass, when the service lets the pass go: at its deadline, found by a swap or by the sweep every 15 seconds, or when the service stops. Not awaited: one the journal refuses is logged. |
+
+A refusal that needs no signed-in caller writes nothing: an entry-rule
+failure, a missing session, a path no function holds, or a swap presented
+with an unknown, given-back or expired pass, or none. So an anonymous flood
+cannot fill the audit disk. Every record names `event`, `action`,
+`outcome`, `signIn`, `clientPseudonym` and, with a person, its
+`principalPseudonym`. A function call record adds:
+
+| Field | In | Value |
+| --- | --- | --- |
+| `reason` | admit, swap | When `outcome` is not `ok`: the suffix of the problem code the caller got, such as `refused` or `busy`. |
+| `function`, `callId` | all three | The function's id, and the call id the page and the host were given. |
+| `door` | all three | `cookie` for an admission and the call's end, `pass` for a swap. |
+| `callerKind` | all three | `person`. |
+| `via` | admit | `page`. |
+| `authority` | swap | The authority the binding named, when it named `caller` or `service`. |
+| `module`, `product` | swap | The module the product is reached through, and the kind of product it declares, when the pass reaches the product. |
+| `route` | swap | The route value of the path below `/products/<product>`, without the query, as the access log writes it: `/products/permits/records/bn-20261` gives `/records/{id}`. |
+| `methodClass` | swap | `read` for `GET` and `HEAD`, `write` otherwise. |
+| `bundleDigest` | swap, end | The `registry-bundle-digest` the binding sent on the swap or the release, when it is 64 lower-case hex. |
+| `ended` | end | Why the pass stopped working, the first of: `released` (the host gave it back), `deadline`, `session-ended` (its session ended while it was live), `stopped` (the service stopped while it was live). |
+| `swaps` | end | Each module the pass reaches, with `ok` and `refused` counts of the swaps presented to it. Swaps presented after the pass stopped working, until its deadline, count as refused. |
+| `status` | end | The `registry-function-status` the release sent, when it is a three-digit HTTP status. |
+
+A pass that stopped working stays known until its deadline, so the door can
+say why and its end can count what is still presented: its end is written
+then, at most the function's timeout and one sweep after it stopped. A
+given-back pass holds no slot meanwhile. After a crash no end is written
+for the passes the service held; their admissions remain. A record names no
+raw path, query, record id, pass, token or subject. The check and the pass
+door log one value-free line per call.
 
 The gateway writes an access log line, one JSON object on its standard
 output, for each request under `/api/functions/` (the `access-log.yaml`
@@ -482,7 +526,8 @@ generated Lua head filter computes the same value, and tests hold the two
 equal.
 
 When the audit destination fails, the journal's writer stops, and every
-admission and swap is refused with `session.unavailable`. Module calls do not
+admission and swap, and every refusal of either that would be recorded, is
+answered with `session.unavailable`. Module calls do not
 use the journal and keep working. The next call that needs the journal opens
 the configured destination again, at most once a second. For a file, the
 stopped writer is dropped first, so its single-writer lock is free once the

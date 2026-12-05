@@ -26,6 +26,7 @@ use registry_platform_httputil::BearerToken;
 use tokio::sync::{OwnedMutexGuard, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
+use crate::call_ends::{CallEnds, LiveCalls};
 use crate::config::{
     prefix_holds, FunctionConfig, ModuleConfig, ModuleProduct, Route, RuntimeConfig,
     FUNCTIONS_PREFIX, SESSION_COOKIE,
@@ -229,6 +230,8 @@ struct Inner<G> {
     /// Where a session ended by a refused renewal, and each function call, is
     /// recorded. A function call is refused without one.
     journal: Option<Arc<Journal>>,
+    /// Where the end of each call's pass is written, with a journal.
+    ends: Option<Arc<CallEnds>>,
     /// The live call passes.
     passes: Arc<PassTable>,
     refresh_permits: Semaphore,
@@ -264,6 +267,7 @@ impl<G: Grants> Checker<G> {
                 store,
                 grants,
                 journal: None,
+                ends: None,
                 passes,
                 refresh_permits: Semaphore::new(MAXIMUM_CONCURRENT_REFRESHES),
                 #[cfg(test)]
@@ -282,14 +286,30 @@ impl<G: Grants> Checker<G> {
         self
     }
 
-    /// Record sessions that end because the issuer refused their renewal.
-    /// Only call this before the checker is cloned.
+    /// Record sessions that end because the issuer refused their renewal,
+    /// and each function call. Only call this before the checker is cloned.
     #[must_use]
     pub fn with_journal(mut self, journal: Arc<Journal>) -> Self {
-        Arc::get_mut(&mut self.inner)
-            .expect("a checker is configured before it is cloned")
-            .journal = Some(journal);
+        let inner =
+            Arc::get_mut(&mut self.inner).expect("a checker is configured before it is cloned");
+        let ends = CallEnds::new(journal.clone());
+        let sink = ends.clone();
+        inner
+            .passes
+            .on_end(Box::new(move |ended| sink.record(ended)));
+        inner.ends = Some(ends);
+        inner.journal = Some(journal);
         self
+    }
+
+    /// The passes of this checker and where their ends are written, so the
+    /// service's stop can end them.
+    #[must_use]
+    pub fn live_calls(&self) -> LiveCalls {
+        LiveCalls {
+            passes: self.inner.passes.clone(),
+            ends: self.inner.ends.clone(),
+        }
     }
 
     /// The session store the check reads.
@@ -437,12 +457,45 @@ impl<G: Grants> Checker<G> {
             Route::Page(page) if live.kind == page.sign_in.as_str() => Decision::allow(None),
             Route::Page(_) => sign_in(original),
             Route::Module(module) => self.module_call(module, &key, &live, deadline).await,
-            Route::Function(function) if function.admits_page(&live.kind) => match call_id {
-                Some(call_id) => self.function_call(function, &key, &live, call_id).await,
+            Route::Function(function) => match call_id {
+                Some(call_id) if function.admits_page(&live.kind) => {
+                    self.function_call(function, &key, &live, call_id).await
+                }
+                Some(call_id) => {
+                    let refused = AdmitRefusal {
+                        outcome: Outcome::Refused,
+                        problem: ProblemKind::Refused,
+                        answer: Decision::Refused,
+                    };
+                    match self.caller_pseudonym(&key) {
+                        Ok((journal, person)) => {
+                            let call = (function.id.as_str(), call_id);
+                            refused.record(journal, &live.kind, &person, call).await
+                        }
+                        Err(answer) => answer,
+                    }
+                }
                 None => Decision::Unavailable,
             },
-            Route::Function(_) => Decision::Refused,
         }
+    }
+
+    /// The journal and the pseudonym of the person of `key`, or the answer
+    /// when either is missing.
+    fn caller_pseudonym(&self, key: &SessionKey) -> Result<(&Journal, String), Decision> {
+        let inner = &self.inner;
+        let Some(journal) = &inner.journal else {
+            tracing::error!("a function call was refused: the service has no audit journal");
+            return Err(Decision::Unavailable);
+        };
+        let Some((issuer, subject)) = inner.store.person(key) else {
+            return Err(Decision::Expired);
+        };
+        let Ok(pseudonym) = journal.person_at(&issuer, &subject) else {
+            tracing::error!("a function call was refused: no pseudonym could be derived");
+            return Err(Decision::Unavailable);
+        };
+        Ok((journal, pseudonym))
     }
 
     /// Mint a pass for a page's call to `function` and record the admission
@@ -456,16 +509,12 @@ impl<G: Grants> Checker<G> {
         call_id: &str,
     ) -> Decision {
         let inner = &self.inner;
-        let Some(journal) = &inner.journal else {
-            tracing::error!("a function call was refused: the service has no audit journal");
-            return Decision::Unavailable;
+        let (journal, pseudonym) = match self.caller_pseudonym(key) {
+            Ok(found) => found,
+            Err(answer) => return answer,
         };
         let Some((issuer, subject)) = inner.store.person(key) else {
             return Decision::Expired;
-        };
-        let Ok(pseudonym) = journal.person_at(&issuer, &subject) else {
-            tracing::error!("a function call was refused: no pseudonym could be derived");
-            return Decision::Unavailable;
         };
         let call_id = call_id.to_owned();
         let as_caller = function
@@ -488,6 +537,7 @@ impl<G: Grants> Checker<G> {
             holder: PassHolder::Person {
                 session: *key,
                 kind: live.kind.clone(),
+                principal: pseudonym.clone(),
             },
             function: function.id.as_str().to_owned(),
             as_caller,
@@ -510,19 +560,30 @@ impl<G: Grants> Checker<G> {
                 table: &inner.passes,
                 pass: Some(pass),
             },
-            Err(MintError::Busy) => return Decision::Busy,
+            Err(MintError::Busy) => {
+                let busy = AdmitRefusal {
+                    outcome: Outcome::Busy,
+                    problem: ProblemKind::Busy,
+                    answer: Decision::Busy,
+                };
+                let call = (function.id.as_str(), call_id.as_str());
+                return busy.record(journal, &live.kind, &pseudonym, call).await;
+            }
             Err(MintError::Random(error)) => {
                 tracing::error!(%error, "the operating system random source failed");
                 return Decision::Unavailable;
             }
         };
-        let facts = CallFacts {
-            function: function.id.as_str(),
-            call_id: &call_id,
-            module: None,
-        };
+        let facts = CallFacts::admission(function.id.as_str(), &call_id);
         if let Err(error) = journal
-            .record_call(Action::FunctionAdmit, &live.kind, Some(&pseudonym), facts)
+            .record_call(
+                Action::FunctionAdmit,
+                &live.kind,
+                Some(&pseudonym),
+                facts,
+                Outcome::Ok,
+                None,
+            )
             .await
         {
             tracing::error!(%error, "a function call was refused: it could not be audited");
@@ -538,8 +599,47 @@ impl<G: Grants> Checker<G> {
     }
 }
 
-/// A pass minted for a call not yet given out: released when dropped, so a
-/// call refused or dropped before [`MintedPass::keep`] leaves no pass behind.
+/// A function call refused for a known caller: journaled before the answer
+/// leaves, as an admission is.
+struct AdmitRefusal {
+    outcome: Outcome,
+    problem: ProblemKind,
+    answer: Decision,
+}
+
+impl AdmitRefusal {
+    /// Record the refusal of `call`, the function and the call id, then give
+    /// the answer; one the journal cannot record is unavailable.
+    async fn record(
+        self,
+        journal: &Journal,
+        kind: &str,
+        person: &str,
+        (function, call_id): (&str, &str),
+    ) -> Decision {
+        match journal
+            .record_call(
+                Action::FunctionAdmit,
+                kind,
+                Some(person),
+                CallFacts::admission(function, call_id),
+                self.outcome,
+                Some(self.problem.suffix()),
+            )
+            .await
+        {
+            Ok(()) => self.answer,
+            Err(error) => {
+                tracing::error!(%error, "a function call refusal could not be audited");
+                Decision::Unavailable
+            }
+        }
+    }
+}
+
+/// A pass minted for a call not yet given out: discarded when dropped, so a
+/// call refused or dropped before [`MintedPass::keep`] leaves no pass behind
+/// and no end.
 struct MintedPass<'a> {
     table: &'a PassTable,
     pass: Option<Pass>,
@@ -554,7 +654,7 @@ impl MintedPass<'_> {
 impl Drop for MintedPass<'_> {
     fn drop(&mut self) {
         if let Some(pass) = &self.pass {
-            self.table.release(pass.expose());
+            self.table.discard(pass.expose());
         }
     }
 }
@@ -1230,6 +1330,16 @@ pub(crate) mod tests {
             String::from_utf8(self.lines.lock().expect("lines").clone()).expect("utf-8")
         }
 
+        /// The records of the response entries of `action`, in order.
+        pub(crate) fn responses(&self, action: &str) -> Vec<Value> {
+            self.text()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("json line"))
+                .filter(|entry| entry["phase"] == "response" && entry["record"]["action"] == action)
+                .map(|entry| entry["record"].clone())
+                .collect()
+        }
+
         pub(crate) fn journal(&self, config: &RuntimeConfig) -> Arc<Journal> {
             Arc::new(self.unshared_journal(config))
         }
@@ -1293,6 +1403,17 @@ pub(crate) mod tests {
                     .with_journal(journal);
             self.router = check_router(self.checker.clone());
             self
+        }
+
+        /// Wait until every pass end handed to the journal is written.
+        pub(crate) async fn ends_settled(&self) {
+            self.checker
+                .inner
+                .ends
+                .as_ref()
+                .expect("a journal")
+                .settled()
+                .await;
         }
 
         /// A function call from the service's own page.
@@ -2660,6 +2781,81 @@ pub(crate) mod tests {
         assert!(lines.text().contains("\"action\":\"function-admit\""));
     }
 
+    /// A known caller refused at admission is journaled once, with the
+    /// problem code's suffix as the reason, before the answer leaves.
+    #[tokio::test]
+    async fn a_refused_admission_of_a_known_caller_is_journaled_once() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        // A kind the function does not admit.
+        let staff = harness.sign_in("staff");
+        let reply = harness.function(&staff, "POST").await;
+        assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+        let call_id = reply
+            .header("registry-call-id")
+            .expect("call id")
+            .to_owned();
+        let refused = lines.responses("function-admit");
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let record = &refused[0];
+        assert_eq!(record["outcome"], "refused");
+        assert_eq!(record["reason"], "refused");
+        assert_eq!(record["callId"], call_id.as_str());
+        assert_eq!(record["function"], "renew");
+        assert_eq!(record["door"], "cookie");
+        assert_eq!(record["via"], "page");
+        assert_eq!(record["callerKind"], "person");
+        assert_eq!(record["signIn"], "staff");
+        assert!(record["principalPseudonym"].is_string());
+        assert!(record["clientPseudonym"].is_string());
+
+        // A session at its bound of live passes is busy.
+        let citizen = harness.sign_in("citizen");
+        for _ in 0..16 {
+            assert_eq!(
+                harness.function(&citizen, "POST").await.status,
+                StatusCode::OK
+            );
+        }
+        let reply = harness.function(&citizen, "POST").await;
+        assert_problem(&reply, StatusCode::SERVICE_UNAVAILABLE, "session.busy");
+        let busy: Vec<Value> = lines
+            .responses("function-admit")
+            .into_iter()
+            .filter(|record| record["outcome"] == "busy")
+            .collect();
+        assert_eq!(busy.len(), 1, "{busy:?}");
+        assert_eq!(busy[0]["reason"], "busy");
+        assert_eq!(busy[0]["signIn"], "citizen");
+        assert_eq!(
+            busy[0]["callId"],
+            reply.header("registry-call-id").expect("call id")
+        );
+        assert_eq!(lines.responses("function-admit").len(), 18);
+    }
+
+    /// A refusal the journal cannot record is unavailable, as an admission
+    /// is.
+    #[tokio::test]
+    async fn a_refused_admission_the_journal_cannot_record_is_unavailable() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let staff = harness.sign_in("staff");
+        let citizen = harness.sign_in("citizen");
+        for _ in 0..16 {
+            harness.function(&citizen, "POST").await;
+        }
+        lines.fail();
+        for cookie in [&staff, &citizen] {
+            let reply = harness.function(cookie, "POST").await;
+            assert_problem(
+                &reply,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session.unavailable",
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_page_call_to_a_function_gets_a_pass_and_never_a_token() {
         let lines = AuditLines::default();
@@ -2741,7 +2937,15 @@ pub(crate) mod tests {
             grant.holder,
             PassHolder::Person {
                 session: SessionKey::of_cookie(&cookie),
-                kind: "citizen".to_owned()
+                kind: "citizen".to_owned(),
+                principal: harness
+                    .checker
+                    .inner
+                    .journal
+                    .as_ref()
+                    .expect("journal")
+                    .person_at("https://id.example", &format!("subject-{cookie}"))
+                    .expect("pseudonym"),
             }
         );
         let audit = lines.text();

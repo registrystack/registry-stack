@@ -5,7 +5,10 @@
 //! and never holds a token, a call pass, a cookie, a state value, a path, a
 //! query or a network address. The gateway check writes nothing for a module
 //! or page call: only a session's start and its ends are recorded, and for a
-//! function call, its admission and each swap of its pass for a token.
+//! function call, its admission or a refusal of a known caller, each swap
+//! presented with a live pass, and the pass's end. A product path appears
+//! only as its route value, with every segment that could name a record
+//! replaced.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -19,6 +22,8 @@ use registry_platform_audit::{
 use serde_json::{json, Map, Value};
 
 use crate::clock::Clock;
+use crate::pass::EndedPass;
+use crate::route_value::route_value;
 
 /// Opens a writer over the configured audit destination again, after the one
 /// in use stopped.
@@ -56,9 +61,11 @@ pub enum Action {
     SessionEnded,
     /// A page's call to a service function was admitted and given a pass.
     FunctionAdmit,
-    /// A function's host swapped its pass for the person's token to one
-    /// module.
+    /// A function's host presented its live pass for the person's token to
+    /// one module.
     FunctionSwap,
+    /// A function call's pass ended.
+    FunctionEnd,
 }
 
 impl Action {
@@ -69,6 +76,7 @@ impl Action {
             Self::SessionEnded => "session-ended",
             Self::FunctionAdmit => "function-admit",
             Self::FunctionSwap => "function-swap",
+            Self::FunctionEnd => "function-end",
         }
     }
 }
@@ -80,6 +88,10 @@ pub enum Outcome {
     /// A sign-out ended the session but the issuer did not confirm every
     /// revocation.
     RevocationFailed,
+    /// A function call was refused: no pass could be minted now.
+    Busy,
+    /// A swap was refused: the service could not decide it now.
+    Unavailable,
 }
 
 impl Outcome {
@@ -88,6 +100,8 @@ impl Outcome {
             Self::Ok => "ok",
             Self::Refused => "refused",
             Self::RevocationFailed => "revocation-failed",
+            Self::Busy => "busy",
+            Self::Unavailable => "unavailable",
         }
     }
 }
@@ -129,24 +143,96 @@ pub struct Operation {
     call: Map<String, Value>,
 }
 
-/// What a call record names: the function, the call id, and for a swap the
-/// module reached. Never a path, a query or a pass.
-#[derive(Clone, Copy, Debug)]
-pub struct CallFacts<'a> {
-    pub function: &'a str,
-    pub call_id: &'a str,
-    pub module: Option<&'a str>,
-}
+/// What a function call record names beside the person: the function, the
+/// call id, the door and the caller, and for a swap the module and the route
+/// value. Never a path, a query, a token or a pass.
+#[derive(Clone, Debug)]
+pub struct CallFacts(Map<String, Value>);
 
-impl CallFacts<'_> {
-    fn into_map(self) -> Map<String, Value> {
-        let mut map = Map::new();
-        map.insert("function".to_owned(), Value::from(self.function));
-        map.insert("callId".to_owned(), Value::from(self.call_id));
-        if let Some(module) = self.module {
-            map.insert("module".to_owned(), Value::from(module));
+impl CallFacts {
+    /// A person's call to `function` from a page, at the cookie door.
+    #[must_use]
+    pub fn admission(function: &str, call_id: &str) -> Self {
+        Self::call(function, call_id, "cookie").with("via", "page")
+    }
+
+    /// A swap presented at the pass door with a live pass of a person's call.
+    #[must_use]
+    pub fn swap(function: &str, call_id: &str) -> Self {
+        Self::call(function, call_id, "pass")
+    }
+
+    /// The end of a person's call admitted at the cookie door.
+    #[must_use]
+    pub fn end(ended: &EndedPass) -> Self {
+        let swaps: Map<String, Value> = ended
+            .swaps
+            .iter()
+            .map(|(module, counts)| {
+                (
+                    module.clone(),
+                    json!({"ok": counts.ok, "refused": counts.refused}),
+                )
+            })
+            .collect();
+        let mut facts = Self::call(&ended.function, &ended.call_id, "cookie")
+            .with("ended", ended.ended.as_str())
+            .with("swaps", swaps);
+        if let Some(status) = ended.status {
+            facts = facts.with("status", status);
         }
-        map
+        facts.bundle_digest(ended.bundle_digest.as_deref())
+    }
+
+    fn call(function: &str, call_id: &str, door: &str) -> Self {
+        Self(Map::new())
+            .with("function", function)
+            .with("callId", call_id)
+            .with("door", door)
+            .with("callerKind", "person")
+    }
+
+    fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.0.insert(key.to_owned(), value.into());
+        self
+    }
+
+    /// The authority a swap acts under.
+    #[must_use]
+    pub fn authority(self, authority: &str) -> Self {
+        self.with("authority", authority)
+    }
+
+    /// The module a swap reaches, and the kind of product it declares.
+    #[must_use]
+    pub fn module(self, module: &str, product: Option<&str>) -> Self {
+        let facts = self.with("module", module);
+        match product {
+            Some(product) => facts.with("product", product),
+            None => facts,
+        }
+    }
+
+    /// The route value of `path`, the product path below the door's prefix
+    /// without its query.
+    #[must_use]
+    pub fn route(self, path: &str) -> Self {
+        self.with("route", route_value(path))
+    }
+
+    /// `read` for a GET or a HEAD, `write` for any other method.
+    #[must_use]
+    pub fn method_class(self, read: bool) -> Self {
+        self.with("methodClass", if read { "read" } else { "write" })
+    }
+
+    /// The bundle digest the binding sent, when it sent one.
+    #[must_use]
+    pub fn bundle_digest(self, digest: Option<&str>) -> Self {
+        match digest {
+            Some(digest) => self.with("bundleDigest", digest),
+            None => self,
+        }
     }
 }
 
@@ -251,18 +337,35 @@ impl Journal {
     }
 
     /// Record one step of a function call, both halves written before it
-    /// returns, so a step the journal cannot hold does not go ahead.
+    /// returns, so a step the journal cannot hold does not go ahead. A step
+    /// whose `outcome` is not ok names its `reason`, the suffix of the
+    /// problem code it was answered with.
     pub async fn record_call(
         &self,
         action: Action,
         kind: &str,
         person: Option<&str>,
-        call: CallFacts<'_>,
+        call: CallFacts,
+        outcome: Outcome,
+        reason: Option<&str>,
     ) -> Result<(), JournalError> {
-        self.begin_with(action, kind, person, call.into_map())
+        self.begin_with(action, kind, person, call.0)
             .await?
-            .finish(Outcome::Ok, None)
+            .respond(outcome, reason, None)
             .await
+    }
+
+    /// Record the end of a call's pass.
+    pub async fn record_end(&self, ended: &EndedPass) -> Result<(), JournalError> {
+        self.record_call(
+            Action::FunctionEnd,
+            &ended.kind,
+            Some(&ended.principal),
+            CallFacts::end(ended),
+            Outcome::Ok,
+            None,
+        )
+        .await
     }
 
     /// Reopen the destination through `open` once the writer in use stops,
@@ -364,8 +467,17 @@ impl Operation {
     /// Append the terminal response before the protected result is released.
     /// `person` supplies the principal learned during sign-in.
     pub async fn finish(self, outcome: Outcome, person: Option<&str>) -> Result<(), JournalError> {
+        self.respond(outcome, None, person).await
+    }
+
+    async fn respond(
+        self,
+        outcome: Outcome,
+        reason: Option<&str>,
+        person: Option<&str>,
+    ) -> Result<(), JournalError> {
         let person = person.or(self.person.as_deref());
-        let response = record(
+        let mut response = record(
             self.action,
             Some(outcome.as_str()),
             &self.kind,
@@ -373,6 +485,9 @@ impl Operation {
             person,
             &self.call,
         );
+        if let Some(reason) = reason {
+            response["reason"] = Value::from(reason);
+        }
         self.request
             .finish(response)
             .await
@@ -478,12 +593,8 @@ mod tests {
         }
     }
 
-    fn facts(call_id: &str) -> CallFacts<'_> {
-        CallFacts {
-            function: "renew",
-            call_id,
-            module: None,
-        }
+    fn facts(call_id: &str) -> CallFacts {
+        CallFacts::admission("renew", call_id)
     }
 
     fn journal_over(writer: AuditWriter) -> Journal {
@@ -540,20 +651,45 @@ mod tests {
         }
     }
 
+    /// The keys a function call record may carry: nothing that names a
+    /// path, a query, a token, a pass or a record.
+    const CALL_KEYS: [&str; 21] = [
+        "event",
+        "action",
+        "outcome",
+        "reason",
+        "signIn",
+        "clientPseudonym",
+        "principalPseudonym",
+        "function",
+        "callId",
+        "door",
+        "callerKind",
+        "via",
+        "authority",
+        "module",
+        "product",
+        "route",
+        "methodClass",
+        "bundleDigest",
+        "ended",
+        "swaps",
+        "status",
+    ];
+
     #[tokio::test]
-    async fn a_call_record_names_the_function_call_and_module_and_nothing_else() {
+    async fn call_records_carry_their_fields_and_nothing_else() {
         let lines = Lines::default();
         let (journal, writer) = journal(&lines);
+        let digest = "a".repeat(64);
         journal
             .record_call(
                 Action::FunctionAdmit,
                 "citizen",
                 Some("person-pseudonym"),
-                CallFacts {
-                    function: "renew",
-                    call_id: "call-1",
-                    module: None,
-                },
+                CallFacts::admission("renew", "call-1"),
+                Outcome::Ok,
+                None,
             )
             .await
             .expect("admission");
@@ -562,39 +698,85 @@ mod tests {
                 Action::FunctionSwap,
                 "citizen",
                 Some("person-pseudonym"),
-                CallFacts {
-                    function: "renew",
-                    call_id: "call-1",
-                    module: Some("breg"),
-                },
+                CallFacts::swap("renew", "call-1")
+                    .authority("caller")
+                    .module("breg", Some("breg"))
+                    .route("/records/bn-20261")
+                    .method_class(false)
+                    .bundle_digest(Some(&digest)),
+                Outcome::Refused,
+                Some("refused"),
             )
             .await
             .expect("swap");
+        journal
+            .record_end(&EndedPass {
+                function: "renew".to_owned(),
+                call_id: "call-1".to_owned(),
+                kind: "citizen".to_owned(),
+                principal: "person-pseudonym".to_owned(),
+                ended: crate::pass::Ended::Released,
+                swaps: vec![(
+                    "breg".to_owned(),
+                    crate::pass::SwapCounts { ok: 2, refused: 1 },
+                )],
+                status: Some(201),
+                bundle_digest: None,
+            })
+            .await
+            .expect("end");
         writer.wait_for_detached_entries();
         let entries = lines.entries();
-        assert_eq!(entries.len(), 4, "{entries:?}");
+        assert_eq!(entries.len(), 6, "{entries:?}");
         let records: Vec<&Value> = entries.iter().map(|entry| &entry["record"]).collect();
-        assert_eq!(records[1]["action"], "function-admit");
-        assert_eq!(records[1]["outcome"], "ok");
-        assert_eq!(records[1]["function"], "renew");
-        assert_eq!(records[1]["callId"], "call-1");
-        assert!(records[1].get("module").is_none());
-        assert_eq!(records[3]["action"], "function-swap");
-        assert_eq!(records[3]["module"], "breg");
+        let without_identity = |record: &Value| {
+            let mut record = record.clone();
+            let object = record.as_object_mut().expect("record");
+            assert!(object.remove("clientPseudonym").is_some());
+            assert_eq!(
+                object.remove("principalPseudonym"),
+                Some(Value::from("person-pseudonym"))
+            );
+            record
+        };
+        assert_eq!(
+            without_identity(records[1]),
+            json!({
+                "event": "session", "action": "function-admit", "outcome": "ok",
+                "signIn": "citizen", "function": "renew", "callId": "call-1",
+                "door": "cookie", "callerKind": "person", "via": "page",
+            })
+        );
+        assert_eq!(
+            without_identity(records[3]),
+            json!({
+                "event": "session", "action": "function-swap", "outcome": "refused",
+                "reason": "refused", "signIn": "citizen", "function": "renew",
+                "callId": "call-1", "door": "pass", "callerKind": "person",
+                "authority": "caller", "module": "breg", "product": "breg",
+                "route": "/records/{id}", "methodClass": "write", "bundleDigest": digest,
+            })
+        );
+        assert_eq!(
+            without_identity(records[5]),
+            json!({
+                "event": "session", "action": "function-end", "outcome": "ok",
+                "signIn": "citizen", "function": "renew", "callId": "call-1",
+                "door": "cookie", "callerKind": "person", "ended": "released",
+                "swaps": {"breg": {"ok": 2, "refused": 1}}, "status": 201,
+            })
+        );
+        // The request halves carry no outcome and no reason.
+        for request in [records[0], records[2], records[4]] {
+            assert!(request.get("outcome").is_none(), "{request}");
+            assert!(request.get("reason").is_none(), "{request}");
+        }
         for record in records {
             let record = record.as_object().expect("record");
-            assert!(record.keys().all(|key| matches!(
-                key.as_str(),
-                "event"
-                    | "action"
-                    | "outcome"
-                    | "signIn"
-                    | "clientPseudonym"
-                    | "principalPseudonym"
-                    | "function"
-                    | "callId"
-                    | "module"
-            )));
+            assert!(
+                record.keys().all(|key| CALL_KEYS.contains(&key.as_str())),
+                "{record:?}"
+            );
         }
     }
 
@@ -633,25 +815,53 @@ mod tests {
 
         lines.fail();
         journal
-            .record_call(Action::FunctionAdmit, "citizen", None, facts("down"))
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("down"),
+                Outcome::Ok,
+                None,
+            )
             .await
             .expect_err("the sink is down");
         // The writer that stopped is replaced, and the new one finds the sink
         // still down.
         journal
-            .record_call(Action::FunctionAdmit, "citizen", None, facts("still"))
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("still"),
+                Outcome::Ok,
+                None,
+            )
             .await
             .expect_err("the sink is still down");
         assert_eq!(opened.load(Ordering::SeqCst), 1);
         lines.heal();
         journal
-            .record_call(Action::FunctionAdmit, "citizen", None, facts("early"))
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("early"),
+                Outcome::Ok,
+                None,
+            )
             .await
             .expect_err("no second attempt within the second");
         assert_eq!(opened.load(Ordering::SeqCst), 1);
         clock.advance(Duration::from_secs(1));
         journal
-            .record_call(Action::FunctionAdmit, "citizen", None, facts("healed"))
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("healed"),
+                Outcome::Ok,
+                None,
+            )
             .await
             .expect("recorded after the sink healed");
         assert!(journal.ready().await);
@@ -742,7 +952,14 @@ mod tests {
             .expect_err("the sink is down");
         lines.heal();
         journal
-            .record_call(Action::FunctionAdmit, "citizen", None, facts("after"))
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("after"),
+                Outcome::Ok,
+                None,
+            )
             .await
             .expect("recorded on the new writer");
         assert_eq!(opened.load(Ordering::SeqCst), 1);
@@ -794,7 +1011,14 @@ mod tests {
         )
         .with_reopen(open, clock.clone());
         journal
-            .record_call(Action::FunctionAdmit, "citizen", None, facts("first"))
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("first"),
+                Outcome::Ok,
+                None,
+            )
             .await
             .expect("recorded");
         let operation = journal
@@ -807,7 +1031,14 @@ mod tests {
         let moved = root.path().join("moved.jsonl");
         std::fs::rename(&path, &moved).expect("move the active file");
         journal
-            .record_call(Action::FunctionAdmit, "citizen", None, facts("locked"))
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("locked"),
+                Outcome::Ok,
+                None,
+            )
             .await
             .expect_err("the operation still holds the stopped writer's lock");
         assert_eq!(opened.load(Ordering::SeqCst), 1);
@@ -819,7 +1050,14 @@ mod tests {
         tokio::task::yield_now().await;
         clock.advance(Duration::from_secs(1));
         journal
-            .record_call(Action::FunctionAdmit, "citizen", None, facts("reopened"))
+            .record_call(
+                Action::FunctionAdmit,
+                "citizen",
+                None,
+                facts("reopened"),
+                Outcome::Ok,
+                None,
+            )
             .await
             .expect("recorded through the reopened file");
         assert_eq!(opened.load(Ordering::SeqCst), 2);

@@ -7,7 +7,9 @@
 mod support;
 
 use axum::http::StatusCode;
-use support::{audience_of, AuditSink, Harness, Options, Page, PERSON_AUDIENCE};
+use std::time::Duration;
+
+use support::{audience_of, AuditSink, Harness, Options, Page, TestClock, PERSON_AUDIENCE};
 
 async fn started(sink: &AuditSink) -> Harness {
     Harness::start_with(Options {
@@ -100,9 +102,17 @@ async fn a_page_call_gets_a_pass_the_pass_door_swaps_until_sign_out() {
 
     let audit = sink.text();
     assert!(audit.contains("\"action\":\"function-admit\""), "{audit}");
+    // The swap that got the token, and the one refused on the live pass, a
+    // request and a response each. The path outside the products and the
+    // swap after sign-out write nothing.
     assert_eq!(
         audit.matches("\"action\":\"function-swap\"").count(),
-        2,
+        4,
+        "{audit}"
+    );
+    assert_eq!(
+        audit.matches("\"outcome\":\"refused\"").count(),
+        1,
         "{audit}"
     );
     for secret in [
@@ -237,4 +247,94 @@ async fn a_file_journal_that_stopped_is_reopened_without_a_restart() {
         2,
         "{after}"
     );
+}
+
+/// The response records of `action` in `sink`.
+fn responses(sink: &AuditSink, action: &str) -> Vec<serde_json::Value> {
+    sink.text()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("json line"))
+        .filter(|entry| entry["phase"] == "response" && entry["record"]["action"] == action)
+        .map(|entry| entry["record"].clone())
+        .collect()
+}
+
+/// The `function-end` records once `count` of them are written: an end is
+/// written in its own task.
+async fn ends(sink: &AuditSink, count: usize) -> Vec<serde_json::Value> {
+    for _ in 0..500 {
+        let ends = responses(sink, "function-end");
+        if ends.len() >= count {
+            return ends;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{count} function ends were not written: {}", sink.text());
+}
+
+/// A pass given back ends once at its deadline with the status the release
+/// sent, and a live pass ends as stopped when the service stops.
+#[tokio::test]
+async fn each_pass_ends_once_in_the_journal() {
+    let sink = AuditSink::default();
+    let clock = TestClock::new();
+    let harness = Harness::start_with(Options {
+        audit_sink: Some(sink.clone()),
+        functions: true,
+        clock: Some(clock.clone()),
+        ..Options::default()
+    })
+    .await;
+    let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    let given_back = harness.function_call(&citizen.cookie).await;
+    let given_back = given_back
+        .header("registry-call-pass")
+        .expect("a pass")
+        .to_owned();
+    let base = harness.pass.as_deref().expect("a pass listener");
+    let released = harness
+        .http
+        .delete(format!("{base}/pass/registry-call-pass"))
+        .header("authorization", format!("Bearer {given_back}"))
+        .header("registry-function-status", "201")
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(released.status(), StatusCode::NO_CONTENT);
+
+    // The sweep lets the given-back pass go at its deadline.
+    clock.advance(Duration::from_secs(10));
+    harness.store.reap();
+    let first = ends(&sink, 1).await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0]["ended"], "released");
+    assert_eq!(first[0]["status"], 201);
+    assert_eq!(first[0]["door"], "cookie");
+
+    let live = harness.function_call(&citizen.cookie).await;
+    let live = live
+        .header("registry-call-pass")
+        .expect("a pass")
+        .to_owned();
+    let swap = harness
+        .door(
+            "GET",
+            "/pass/products/permits/records/bn-20261",
+            Some(&live),
+        )
+        .await;
+    assert_eq!(swap.status, StatusCode::OK);
+    harness.calls.end_all(Duration::from_secs(5)).await;
+    let both = ends(&sink, 2).await;
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert_eq!(both[1]["ended"], "stopped");
+    assert_eq!(
+        both[1]["swaps"],
+        serde_json::json!({"breg": {"ok": 1, "refused": 0}})
+    );
+    let swap = responses(&sink, "function-swap");
+    assert_eq!(swap[0]["route"], "/records/{id}");
+    for secret in [live.as_str(), given_back.as_str(), "bn-20261", "citizen-a"] {
+        assert!(!sink.text().contains(secret), "the audit carries {secret}");
+    }
 }

@@ -582,10 +582,11 @@ impl Store {
         }
     }
 
-    /// Remove every sign-in and session that is over, and queue their refresh
-    /// tokens for revocation. Called on a timer, so tokens of sign-ins nobody
-    /// returns to, and of sessions nobody presents again, do not wait for the
-    /// store to fill. Returns how many sign-ins and sessions ended.
+    /// Remove every sign-in and session that is over, queue their refresh
+    /// tokens for revocation, and let go the call passes past their
+    /// deadline. Called on a timer, so tokens of sign-ins nobody returns to,
+    /// and of sessions nobody presents again, do not wait for the store to
+    /// fill. Returns how many sign-ins and sessions ended.
     pub fn reap(&self) -> (usize, usize) {
         let now = self.now();
         let mut expired_sign_ins = Vec::new();
@@ -593,7 +594,7 @@ impl Store {
         for entry in &expired_sign_ins {
             self.release_pending(entry);
         }
-        let ended = {
+        let (ended, passes) = {
             let mut sessions = lock(&self.sessions);
             sessions.last_sweep = Some(now);
             let over: Vec<Key> = sessions
@@ -610,8 +611,13 @@ impl Store {
             if let Some(passes) = &sessions.passes {
                 passes.retain_sessions(|key| sessions.entries.contains_key(key));
             }
-            ended
+            (ended, sessions.passes.clone())
         };
+        // Passes past their deadline end here, so their end is written even
+        // when no call presents them again.
+        if let Some(passes) = passes {
+            passes.reap();
+        }
         for session in &ended {
             self.release(session);
         }

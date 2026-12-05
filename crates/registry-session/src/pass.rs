@@ -9,10 +9,15 @@
 //! pass's deadline. The table holds each pass by its digest, so it never holds
 //! a value the host presents, and bounds how many are live per session, per
 //! function and in total: a call over a bound is refused at once.
+//!
+//! A pass that stops working, given back or of a session that ended, stays
+//! known until its deadline, counting the swaps still presented with it. It
+//! ends once, when the table lets it go: at its deadline, or when the service
+//! stops. Each end is handed to the table's end sink as an [`EndedPass`].
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -128,6 +133,9 @@ pub enum PassHolder {
         session: SessionKey,
         /// The session's sign-in kind.
         kind: String,
+        /// The person's pseudonym in the audit journal, so the pass's end
+        /// names them after their session is gone.
+        principal: String,
     },
 }
 
@@ -174,6 +182,68 @@ impl PassGrant {
     }
 }
 
+/// Why a pass stopped working: the first of these to happen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Ended {
+    /// The host gave it back.
+    Released,
+    /// Its deadline passed.
+    Deadline,
+    /// Its session ended while it was live.
+    SessionEnded,
+    /// The service stopped while it was live.
+    Stopped,
+}
+
+impl Ended {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Released => "released",
+            Self::Deadline => "deadline",
+            Self::SessionEnded => "session-ended",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+/// How many swaps were presented with a pass for one module: those that got
+/// the token, and those refused, after the pass stopped working included.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SwapCounts {
+    pub ok: u32,
+    pub refused: u32,
+}
+
+/// A pass the table let go, with what its end record names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EndedPass {
+    pub function: String,
+    pub call_id: String,
+    /// The holder's sign-in kind.
+    pub kind: String,
+    /// The holder's pseudonym.
+    pub principal: String,
+    pub ended: Ended,
+    /// Each module the pass reached as the caller, once, in the grant's
+    /// order, with its swaps.
+    pub swaps: Vec<(String, SwapCounts)>,
+    /// The status the function answered, as the release sent it.
+    pub status: Option<u16>,
+    /// The bundle digest the release sent.
+    pub bundle_digest: Option<String>,
+}
+
+/// What the host sent with a release, for the pass's end record only.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Release {
+    pub status: Option<u16>,
+    pub bundle_digest: Option<String>,
+}
+
+/// Where the table hands each pass it lets go.
+pub type EndSink = Box<dyn Fn(EndedPass) + Send + Sync>;
+
 /// Why no pass was minted.
 #[derive(Debug, thiserror::Error)]
 pub enum MintError {
@@ -210,15 +280,83 @@ pub struct PassTable {
     maximum_per_function: usize,
     maximum_live: usize,
     inner: Mutex<Inner>,
+    /// Where each pass the table lets go is handed.
+    ends: OnceLock<EndSink>,
 }
 
-/// A pass the table holds: its grant, and whether its session has ended.
-/// A pass of an ended session stays until its deadline, so the door can say
-/// why it no longer works.
+/// Whether a held pass still works, and if not, why it stopped.
+#[derive(Debug)]
+enum State {
+    Live,
+    /// Its session ended. It keeps its slot until its deadline, as its host
+    /// may still be running.
+    SessionEnded,
+    /// Its host gave it back. It holds no slot.
+    Released(Release),
+}
+
+/// A pass the table holds: its grant, whether it still works, and the swaps
+/// presented with it, one count per product of the grant. A pass that
+/// stopped working stays until its deadline, so the door can say why and
+/// its end counts the swaps still presented.
 #[derive(Debug)]
 struct Held {
     grant: PassGrant,
-    session_ended: bool,
+    state: State,
+    swaps: Vec<SwapCounts>,
+}
+
+impl Held {
+    fn count(&mut self, product: &str, ok: bool) {
+        let Some(index) = self
+            .grant
+            .as_caller
+            .iter()
+            .position(|pair| pair.product == product)
+        else {
+            return;
+        };
+        let counts = &mut self.swaps[index];
+        let count = if ok {
+            &mut counts.ok
+        } else {
+            &mut counts.refused
+        };
+        *count = count.saturating_add(1);
+    }
+
+    /// The end record of a pass let go, which ended as `if_live` if it was
+    /// still working.
+    fn ended(self, if_live: Ended) -> EndedPass {
+        let PassHolder::Person {
+            kind, principal, ..
+        } = self.grant.holder;
+        let (ended, release) = match self.state {
+            State::Live => (if_live, Release::default()),
+            State::SessionEnded => (Ended::SessionEnded, Release::default()),
+            State::Released(release) => (Ended::Released, release),
+        };
+        let mut swaps: Vec<(String, SwapCounts)> = Vec::new();
+        for (pair, counts) in self.grant.as_caller.into_iter().zip(self.swaps) {
+            match swaps.iter_mut().find(|(module, _)| *module == pair.module) {
+                Some((_, total)) => {
+                    total.ok = total.ok.saturating_add(counts.ok);
+                    total.refused = total.refused.saturating_add(counts.refused);
+                }
+                None => swaps.push((pair.module, counts)),
+            }
+        }
+        EndedPass {
+            function: self.grant.function,
+            call_id: self.grant.call_id,
+            kind,
+            principal,
+            ended,
+            swaps,
+            status: release.status,
+            bundle_digest: release.bundle_digest,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -226,11 +364,16 @@ struct Inner {
     grants: HashMap<[u8; 32], Held>,
     /// The digests of each session's live passes.
     per_session: HashMap<SessionKey, Vec<[u8; 32]>>,
+    /// How many of the held passes were given back.
+    released: usize,
 }
 
 impl Inner {
     fn remove(&mut self, key: &[u8; 32]) -> Option<Held> {
         let held = self.grants.remove(key)?;
+        if matches!(held.state, State::Released(_)) {
+            self.released -= 1;
+        }
         let session = held.grant.session();
         if let Some(keys) = self.per_session.get_mut(&session) {
             keys.retain(|held| held != key);
@@ -241,41 +384,50 @@ impl Inner {
         Some(held)
     }
 
+    /// Let a pass go, ending it as `if_live` if it still worked.
+    fn end(&mut self, key: &[u8; 32], if_live: Ended) -> Option<EndedPass> {
+        self.remove(key).map(|held| held.ended(if_live))
+    }
+
     /// End every pass of `session`; how many there were. They hold no slot
     /// of the session and stay until their deadline.
     fn end_session(&mut self, session: &SessionKey) -> usize {
         let keys = self.per_session.remove(session).unwrap_or_default();
         for key in &keys {
             if let Some(held) = self.grants.get_mut(key) {
-                held.session_ended = true;
+                held.state = State::SessionEnded;
             }
         }
         keys.len()
     }
 
-    fn reap(&mut self, now: Instant) {
+    /// Let go every pass past its deadline.
+    fn reap(&mut self, now: Instant) -> Vec<EndedPass> {
         let over: Vec<[u8; 32]> = self
             .grants
             .iter()
             .filter(|(_, held)| held.grant.deadline <= now)
             .map(|(key, _)| *key)
             .collect();
-        for key in over {
-            self.remove(&key);
-        }
+        over.iter()
+            .filter_map(|key| self.end(key, Ended::Deadline))
+            .collect()
     }
 
     /// Whether the table, the session or the function holds as many passes
     /// as it may. A pass whose session ended keeps its slot until its
-    /// deadline, as its host may still be running.
+    /// deadline, as its host may still be running; a pass given back holds
+    /// none.
     fn full(&self, session: SessionKey, function: &str, bounds: [usize; 3]) -> bool {
         let [per_session, per_function, live] = bounds;
-        self.grants.len() >= live
+        self.grants.len() - self.released >= live
             || self.per_session.get(&session).map_or(0, Vec::len) >= per_session
             || self
                 .grants
                 .values()
-                .filter(|held| held.grant.function == function)
+                .filter(|held| {
+                    held.grant.function == function && !matches!(held.state, State::Released(_))
+                })
                 .count()
                 >= per_function
     }
@@ -300,6 +452,29 @@ impl PassTable {
             maximum_per_function: limits.per_function.get() as usize,
             maximum_live: limits.total.get() as usize,
             inner: Mutex::new(Inner::default()),
+            ends: OnceLock::new(),
+        }
+    }
+
+    /// Hand each pass the table lets go to `sink`. Only the first sink set
+    /// is kept.
+    pub fn on_end(&self, sink: EndSink) {
+        if self.ends.set(sink).is_err() {
+            tracing::error!("a second end sink was refused: the call pass table keeps its first");
+        }
+    }
+
+    /// Hand `ended` to the end sink, outside the table's lock.
+    fn emit(&self, ended: Vec<EndedPass>) {
+        if ended.is_empty() {
+            return;
+        }
+        match self.ends.get() {
+            Some(sink) => ended.into_iter().for_each(sink),
+            None => tracing::warn!(
+                count = ended.len(),
+                "call passes ended with no journal to record their end"
+            ),
         }
     }
 
@@ -336,16 +511,31 @@ impl PassTable {
             self.maximum_live,
         ];
         let mut inner = self.inner();
+        let mut reaped = Vec::new();
         if inner.full(session, &grant.function, bounds) {
-            inner.reap(self.clock.now());
-            if inner.full(session, &grant.function, bounds) {
-                return Err(MintError::Busy);
-            }
+            reaped = inner.reap(self.clock.now());
         }
+        let minted = if inner.full(session, &grant.function, bounds) {
+            Err(MintError::Busy)
+        } else {
+            Self::insert_drawn(&mut inner, &self.boot, grant, draw)
+        };
+        drop(inner);
+        self.emit(reaped);
+        minted
+    }
+
+    fn insert_drawn(
+        inner: &mut Inner,
+        boot: &BootId,
+        grant: PassGrant,
+        draw: impl FnOnce() -> Result<String, registry_platform_crypto::RandomTokenError>,
+    ) -> Result<Pass, MintError> {
+        let session = grant.session();
         let secret = Zeroizing::new(draw()?);
         let pass = Zeroizing::new(format!(
             "{PASS_PREFIX}{}_{}",
-            self.boot.as_str(),
+            boot.as_str(),
             secret.as_str()
         ));
         let key = digest(&pass);
@@ -354,11 +544,13 @@ impl PassTable {
             // live pass keeps its grant.
             return Err(MintError::Busy);
         }
+        let swaps = vec![SwapCounts::default(); grant.as_caller.len()];
         inner.grants.insert(
             key,
             Held {
                 grant,
-                session_ended: false,
+                state: State::Live,
+                swaps,
             },
         );
         inner.per_session.entry(session).or_default().push(key);
@@ -384,9 +576,20 @@ impl PassTable {
         }
     }
 
-    /// What `pass` is. One past its deadline is removed.
+    /// What `pass` is. One past its deadline is let go.
     #[must_use]
     pub fn lookup(&self, pass: &str) -> Lookup {
+        self.lookup_counting(pass, None)
+    }
+
+    /// [`PassTable::lookup`] for a swap to `product`: a pass the table still
+    /// knows that no longer works counts the swap as refused.
+    #[must_use]
+    pub fn lookup_swap(&self, pass: &str, product: &str) -> Lookup {
+        self.lookup_counting(pass, Some(product))
+    }
+
+    fn lookup_counting(&self, pass: &str, product: Option<&str>) -> Lookup {
         let Some(boot) = boot_of(pass) else {
             return Lookup::NotAPass;
         };
@@ -396,17 +599,34 @@ impl PassTable {
         let key = digest(pass);
         let now = self.clock.now();
         let mut inner = self.inner();
-        let Some(held) = inner.grants.get(&key) else {
+        let Some(held) = inner.grants.get_mut(&key) else {
             return Lookup::Ended;
         };
+        let live = matches!(held.state, State::Live) && held.grant.deadline > now;
+        if !live {
+            if let Some(product) = product {
+                held.count(product, false);
+            }
+        }
         if held.grant.deadline <= now {
-            inner.remove(&key);
+            let ended = inner.end(&key, Ended::Deadline);
+            drop(inner);
+            self.emit(ended.into_iter().collect());
             return Lookup::Ended;
         }
-        if held.session_ended {
-            return Lookup::SessionEnded;
+        match &held.state {
+            State::Live => Lookup::Live(held.grant.clone()),
+            State::SessionEnded => Lookup::SessionEnded,
+            State::Released(_) => Lookup::Ended,
         }
-        Lookup::Live(held.grant.clone())
+    }
+
+    /// Count a swap presented with `pass` to `product`, which got the token
+    /// when `ok`. A pass the table no longer knows counts nothing.
+    pub fn count_swap(&self, pass: &str, product: &str, ok: bool) {
+        if let Some(held) = self.inner().grants.get_mut(&digest(pass)) {
+            held.count(product, ok);
+        }
     }
 
     /// The grant of a live pass, if `pass` is one.
@@ -421,21 +641,92 @@ impl PassTable {
     /// Give back a pass before its deadline. Whether a live pass was
     /// released.
     pub fn release(&self, pass: &str) -> bool {
+        self.release_with(pass, Release::default())
+    }
+
+    /// [`PassTable::release`], keeping what the host sent for the pass's end
+    /// record. The pass frees its slots at once and stays known until its
+    /// deadline, unless as many given-back passes are held as live ones may
+    /// be: then it ends at once.
+    pub fn release_with(&self, pass: &str, release: Release) -> bool {
         if !well_formed_pass(pass) {
             return false;
         }
+        let key = digest(pass);
         let now = self.clock.now();
         let mut inner = self.inner();
-        inner
-            .remove(&digest(pass))
-            .is_some_and(|held| held.grant.deadline > now && !held.session_ended)
+        let Some(held) = inner.grants.get_mut(&key) else {
+            return false;
+        };
+        if held.grant.deadline <= now {
+            let ended = inner.end(&key, Ended::Deadline);
+            drop(inner);
+            self.emit(ended.into_iter().collect());
+            return false;
+        }
+        if !matches!(held.state, State::Live) {
+            return false;
+        }
+        held.state = State::Released(release);
+        let session = held.grant.session();
+        inner.released += 1;
+        if let Some(keys) = inner.per_session.get_mut(&session) {
+            keys.retain(|held| *held != key);
+            if keys.is_empty() {
+                inner.per_session.remove(&session);
+            }
+        }
+        if inner.released > self.maximum_live {
+            let ended = inner.end(&key, Ended::Released);
+            drop(inner);
+            self.emit(ended.into_iter().collect());
+        }
+        true
     }
 
-    /// How many passes the table holds, including any past their deadline
-    /// that no call has reaped yet.
+    /// Remove a pass that was never given out, with no end: its call was
+    /// never admitted.
+    pub fn discard(&self, pass: &str) {
+        self.inner().remove(&digest(pass));
+    }
+
+    /// Let go every pass past its deadline.
+    pub fn reap(&self) {
+        let ended = self.inner().reap(self.clock.now());
+        self.emit(ended);
+    }
+
+    /// Let go every pass, as the service stops: those still working end as
+    /// stopped. Their ends are returned, not handed to the sink.
+    #[must_use]
+    pub fn end_all(&self) -> Vec<EndedPass> {
+        let now = self.clock.now();
+        let mut inner = self.inner();
+        let keys: Vec<([u8; 32], bool)> = inner
+            .grants
+            .iter()
+            .map(|(key, held)| (*key, held.grant.deadline <= now))
+            .collect();
+        keys.into_iter()
+            .filter_map(|(key, over)| {
+                inner.end(
+                    &key,
+                    if over {
+                        Ended::Deadline
+                    } else {
+                        Ended::Stopped
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// How many passes the table holds that were not given back, including
+    /// any past their deadline that no call has reaped yet.
     #[must_use]
     pub fn live(&self) -> usize {
-        self.inner().grants.len()
+        let inner = self.inner();
+        inner.grants.len() - inner.released
     }
 }
 
@@ -470,6 +761,7 @@ mod tests {
             holder: PassHolder::Person {
                 session: SessionKey::of_cookie(session),
                 kind: "citizen".to_owned(),
+                principal: "person-pseudonym".to_owned(),
             },
             function: "renew".to_owned(),
             as_caller: vec![PassProduct {
