@@ -351,10 +351,11 @@ fn machine_function_deployment_generates_a_default_caller() {
 fn function_identity_accepts_nonidentity_members_of_service_functions() {
     machine_service_deployment(
         |_, service, _| {
+            service["connections"] = json!({"ledger": {"kind": "postgres"}});
             service["functions"]["portal"] = json!({
                 "callers": {"page": {}}, "asCaller": ["registry"],
                 "secrets": ["notice-key"], "outbound": ["notice.example.test"],
-                "limits": {"timeoutSeconds": 20}
+                "connections": ["ledger"], "limits": {"timeoutSeconds": 20}
             });
         },
         |_, receipt| assert!(receipt["functionBindings"].is_object()),
