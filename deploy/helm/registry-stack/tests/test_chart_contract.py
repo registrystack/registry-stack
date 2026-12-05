@@ -1545,8 +1545,8 @@ class WorkflowModulesTest(ChartTest):
                 self.assert_refused(args, fragment, values=self.VALUES)
 
 
-class OperatorRenderTest(ChartTest):
-    """The operator's own values render with Session and the host enabled."""
+class OperatorValues(ChartTest):
+    """The operator module and the one-host values, with Session and the host enabled."""
 
     def setUp(self):
         import sys
@@ -1572,6 +1572,11 @@ class OperatorRenderTest(ChartTest):
             namespace=NAMESPACE, release=RELEASE, kube_context="contract", kubectl_bin="kubectl",
             helm_bin=HELM, chart=CHART, values=values, timeout=60, operator_reference="CHANGE-1",
         )
+
+
+
+class OperatorRenderTest(OperatorValues):
+    """The operator's own values render with Session and the host enabled."""
 
     def installation(self):
         installation = self.operator.Installation(self.args)
@@ -1631,6 +1636,158 @@ class OperatorRenderTest(ChartTest):
             with self.subTest(state=label), tempfile_values(values) as path:
                 result = helm_template((), values=(path,))
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class OperatorCommandTest(OperatorValues):
+    """Each operator command runs its own code path against the real chart.
+
+    A fake cluster answers kubectl and Helm's release store. Every Job render
+    and every release apply goes through the chart with ``helm template``, so
+    a values set the chart refuses fails the command as it would on a cluster.
+    """
+
+    DATABASE_ID = "directory-db"
+
+    def setUp(self):
+        super().setUp()
+        self.digest = self.target["breg"]["package"]["expectedDigest"]
+        self.release = None  # The values Helm records, once a release exists.
+        self.active = None  # The package digest the BReg ledger reports as active.
+        self.jobs = {}  # Job name to operation kind, in creation order.
+        self.applied = []  # The (BReg, Session, host) serve flags of each release apply.
+
+    def helm(self, args, data):
+        command = args[5]
+        if command == "template":
+            return run(args, input=data)
+        if command == "upgrade":
+            self.assertEqual(args[6:10], ["--install", RELEASE, str(CHART), "-f"])
+            rendered = run([HELM, "template", RELEASE, str(CHART), "--namespace", NAMESPACE, "-f", "-"], input=data)
+            if rendered.returncode == 0:
+                self.release = json.loads(data)
+                self.applied.append(tuple(
+                    self.release.get(module, {}).get("serve") for module in ("breg", "session", "application")
+                ))
+            return rendered
+        if command == "list":
+            return json.dumps([{"name": RELEASE, "status": "deployed"}] if self.release else [])
+        if command == "get":
+            self.assertEqual(args[6:8], ["values", RELEASE])
+            return json.dumps(self.release)
+        self.fail(f"Unexpected Helm command {command}")
+
+    def report(self, kind):
+        if kind == "plan":
+            initial = self.active is None
+            return {
+                "ok": True, "command": "plan", "packageDigest": self.digest, "roleMode": "split",
+                "pending": initial, "activation": "initial" if initial else "none", "activePackageDigest": self.active,
+                "resumesActivationId": None, "requiredBackups": [],
+            }
+        if kind == "apply-initial":
+            self.active = self.digest
+            return {"ok": True, "command": "apply", "packageDigest": self.digest}
+        if kind == "status":
+            return {
+                "ok": True, "command": "status", "databaseId": self.DATABASE_ID, "activePackageDigest": self.active,
+                "activationId": "contract-activation", "roleMode": "split", "maintenanceStatus": "ready",
+                "maintenanceTargetPackageDigest": None,
+            }
+        if kind == "claim-status":
+            return {"ok": True, "command": "claim-status", "instanceClaim": {"claim": "contract", "matches": True}}
+        return {"ok": True, "command": kind}
+
+    def kubectl(self, args, data):
+        match args:
+            case ["create", "--dry-run=client", "-f", "-", "-o", "json"]:
+                return run([YQ, "-o=json", "-I=0", "."], input=data)
+            case ["create", "-f", "-", "-o", "json"]:
+                created = json.loads(data)
+                created["metadata"]["uid"] = f"uid-{len(self.jobs)}"
+                if created["kind"] == "Job":
+                    self.jobs[created["metadata"]["name"]] = created["metadata"]["labels"]["registry.stack/operation"]
+                return json.dumps(created)
+            case ["create", "-f", "-", "-o", "name"] | ["patch", *_] | ["delete", *_]:
+                return ""
+            case ["get", "job", name, "-o", "json"]:
+                self.assertIn(name, self.jobs)
+                return json.dumps({"status": {"conditions": [{"type": "Complete", "status": "True"}]}})
+            case ["logs", job, "--container", "bregctl"]:
+                return json.dumps(self.report(self.jobs[job.removeprefix("job/")]))
+            case ["get", "pods" | "deployments", "-l", *_]:
+                return json.dumps({"items": []})
+            case ["get", "configmap", *_]:
+                return ""
+        self.fail(f"Unexpected kubectl call {args}")
+
+    def run_command(self, *command):
+        """Run stack_operator.main for one command and return its standard output."""
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        def command_output(args, label, data=None, timeout=60):
+            if args[0] == HELM:
+                result = self.helm(list(args), data)
+            else:
+                self.assertEqual(args[:5], ["kubectl", "--context", "contract", "--namespace", NAMESPACE])
+                result = self.kubectl(list(args[5:]), data)
+            if isinstance(result, str):
+                return result
+            if result.returncode:
+                raise self.operator.CommandFailed(f"{label} failed: {result.stderr.strip()}", result.stderr)
+            return result.stdout
+
+        argv = [
+            "stack_operator.py", "--kube-context", "contract", "--namespace", NAMESPACE, "--release", RELEASE,
+            "--database-id", self.DATABASE_ID, "--values", str(self.args.values), "--chart", str(CHART),
+            "--helm-bin", HELM, "--kubectl-bin", "kubectl", "--timeout", "60", *command,
+        ]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch.object(self.operator, "command_output", command_output), patch("sys.argv", argv),
+            contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr),
+        ):
+            try:
+                self.operator.main()
+            except SystemExit as exit:
+                self.fail(f"{' '.join(command)} exited {exit.code}: {stderr.getvalue().strip()}")
+        return stdout.getvalue()
+
+    def serving(self):
+        self.release = self.operator.release_values(self.target, serve=True)
+        self.active = self.digest
+
+    def test_install(self):
+        self.run_command("install", "--operator-reference", "CHANGE-1")
+        self.assertEqual(list(self.jobs.values()), ["plan", "apply-initial", "status", "doctor"])
+        # Held, then the products, then the front.
+        self.assertEqual(self.applied, [(False, False, False), (True, False, False), (True, True, True)])
+
+    def test_status(self):
+        self.serving()
+        output = json.loads(self.run_command("status"))
+        self.assertEqual(output["database"]["activePackageDigest"], self.digest)
+        self.assertEqual(list(self.jobs.values()), ["status"])
+
+    def test_claim_status(self):
+        self.serving()
+        output = json.loads(self.run_command("claim-status"))
+        self.assertTrue(output["instanceClaim"]["matches"])
+        self.assertEqual(list(self.jobs.values()), ["claim-status"])
+
+    def test_stop(self):
+        self.serving()
+        self.assertIn("Serving workloads are stopped", self.run_command("stop"))
+        self.assertEqual(self.applied, [(True, False, False), (False, False, False)])
+
+    def test_reopen_after_stop(self):
+        # OPERATIONS.md reopens a stopped release by running install again.
+        self.serving()
+        self.release = self.operator.release_values(self.target, serve=False)
+        self.run_command("install")
+        self.assertEqual(list(self.jobs.values()), ["plan", "status", "doctor"])
+        self.assertEqual(self.applied, [(True, False, False), (True, True, True)])
 
 
 class tempfile_values:
