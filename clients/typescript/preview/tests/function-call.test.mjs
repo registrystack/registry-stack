@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
 import crypto from 'node:crypto'
+import http from 'node:http'
 import { createServer, request as httpRequest } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
@@ -1083,6 +1084,32 @@ test('the gateway and the host refuse a function timeout they would not run at',
   await assert.rejects(gateway({ who: 60_001 }), /Expected each page function's timeout as whole milliseconds up to 60 seconds\./u)
   await (await host({ who: 900_000 })).close()
   await (await gateway({ who: 60_000, publish: 900_000 })).close()
+})
+
+test('the gateway transport allows the longest function budget and keeps a tighter header deadline', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-transport-timeout-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const configurations = []
+  const listenServer = http.Server.prototype.listen
+  t.mock.method(http.Server.prototype, 'listen', function (...args) {
+    configurations.push([this.requestTimeout, this.timeout, this.headersTimeout])
+    return listenServer.apply(this, args)
+  })
+  for (const functionTimeouts of [undefined, { page: 60_000 }, { page: 60_000, workflow: 900_000 }]) {
+    const gateway = await startPreviewGateway({
+      port: 0, application: 'http://127.0.0.1:9', publicDirectory: root, person: officer,
+      preview: { page: '/', functions: ['page'], coordinatorFunctions: ['workflow'], actors: { officer: {} } },
+      actor: 'officer',
+      products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), functionTimeouts,
+    })
+    await gateway.close()
+  }
+  assert.deepEqual(configurations, [
+    [15_000, 15_000, 15_000],
+    [65_000, 65_000, 15_000],
+    [905_000, 905_000, 15_000],
+  ])
 })
 
 test('an actor without a credential for a declared product is refused that product, and still served the function', async t => {

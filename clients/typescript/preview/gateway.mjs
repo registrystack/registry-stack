@@ -18,6 +18,7 @@ const maxResponseSize = 4 * 1024 * 1024
 const maxProductBodySize = 32_768
 const maxStaticSize = 32 * 1024 * 1024
 const timeout = 15_000
+const functionTransportMarginMs = 5_000
 // Scheduling rejects unknown query fields. Only these public operations
 // select an access profile in the query.
 const schedulingProfilePaths = new Set(['/v1/operational/appointments', '/v1/source-busy/apply', '/v1/source-busy/preview'])
@@ -369,6 +370,8 @@ export async function startPreviewGateway({
 }) {
   const log = message => writeLog(singleLogLine(message))
   const timeoutFor = functionTimeoutFor(functionTimeouts)
+  const transportTimeout = Object.values(functionTimeouts ?? {}).reduce(
+    (longest, budget) => Math.max(longest, budget + functionTransportMarginMs), timeout)
   const verifyMachine = machine === undefined ? undefined : machineCaller(machine)
   // The actor this gateway signs in as: its own in an actors preview, or the
   // plan's one actor.
@@ -742,7 +745,7 @@ export async function startPreviewGateway({
   }
 
   const server = createServer({
-    requestTimeout: timeout,
+    requestTimeout: transportTimeout,
     headersTimeout: timeout,
     connectionsCheckingInterval: 1000,
   }, (request, response) => {
@@ -752,7 +755,7 @@ export async function startPreviewGateway({
         error instanceof RequestError ? error.message : 'Preview service unavailable')
     })
   })
-  server.setTimeout(timeout, socket => socket.destroy())
+  server.setTimeout(transportTimeout, socket => socket.destroy())
   await new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(port, '127.0.0.1', resolve)
