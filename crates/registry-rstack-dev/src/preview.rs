@@ -3,6 +3,7 @@
 use super::{clock, issuer, plan, write_private, Issuer, Product, RunInput};
 use anyhow::{ensure, Context, Result};
 use registry_platform_config::service_compiler::{self as service, ProductKind, UiReference};
+use registry_platform_config::session_functions::PassCaps;
 use registry_platform_config::{SecretProvider, SecretReference};
 use registry_platform_yaml::{Diagnostic, LocalId, Report, Severity, UniqueList};
 use serde::{Deserialize, Serialize};
@@ -407,10 +408,22 @@ fn serve_functions(
         secrets: BTreeMap::new(),
         manifest: Vec::new(),
     };
+    // The preview gateway uses the same default per-function pass cap as Session.
+    let pass_cap = PassCaps::default().per_function.get();
     for function in &service.compiled_functions {
         let id = &function.id;
         let name = id.as_str();
         let at = format!("/functions/{name}");
+        if function.limits.total > pass_cap {
+            findings.push(finding(
+                &format!("{at}/limits/concurrency/total"),
+                "rstack.service.function-concurrency-above-pass-cap",
+                &format!(
+                    "Function {name} exceeds the preview's per-function pass cap of {pass_cap}."
+                ),
+                "Lower limits.concurrency.total for this function.",
+            ));
+        }
         if let Some(identity) = &function.as_service {
             for (index, product) in identity.products.iter().enumerate() {
                 if !multi && product.kind != ProductKind::Breg {
@@ -467,16 +480,25 @@ fn serve_functions(
         served.entries.insert(id.clone(), entry.clone());
         if let Some(page) = &function.callers.page {
             served.page.push(id.clone());
-            let admitted = actors.iter().filter(|actor| {
-                page.roles.is_empty()
-                    || people_roles.get(**actor).is_some_and(|held| {
-                        page.roles.iter().any(|role| held.contains(role.as_str()))
-                    })
-            });
-            served.actors.insert(
-                id.clone(),
-                admitted.map(|actor| (*actor).to_owned()).collect(),
-            );
+            let admitted: Vec<_> = actors
+                .iter()
+                .filter(|actor| {
+                    page.roles.is_empty()
+                        || people_roles.get(**actor).is_some_and(|held| {
+                            page.roles.iter().any(|role| held.contains(role.as_str()))
+                        })
+                })
+                .map(|actor| (*actor).to_owned())
+                .collect();
+            if !page.roles.is_empty() && admitted.is_empty() {
+                findings.push(finding(
+                    &format!("{at}/callers/page/roles"),
+                    "rstack.service.function-role-no-sign-in",
+                    &format!("No preview actor holds a page role for function {name}."),
+                    "Assign one of the listed roles to a development person and name that person as a preview actor.",
+                ));
+            }
+            served.actors.insert(id.clone(), admitted);
         } else {
             served.coordinator_only.push(id.clone());
         }
@@ -1732,6 +1754,43 @@ functions:
         assert!(built.machine_callable("review-and-notify"));
         assert!(!built.machine_callable("assess-permit"));
         assert!(!built.machine_callable("lookup"));
+    }
+
+    #[test]
+    fn the_preview_refuses_unreachable_page_roles_and_totals_above_the_pass_cap() {
+        let mut preview = actors();
+        preview["actors"].as_object_mut().unwrap().remove("officer");
+        let built = build_with(preview, |root| {
+            declare(
+                root,
+                "",
+                "functions:
+  reachable:
+    callers: {page: {roles: [officer, applicant]}}
+    limits: {concurrency: {total: 64}}
+  unreachable:
+    callers: {page: {roles: [officer]}}
+  too-many:
+    callers: {machine: {}}
+    limits: {concurrency: {total: 65}}
+",
+                &["reachable", "unreachable", "too-many"],
+            );
+        });
+        let (_, found) = service_findings(built);
+        assert_eq!(
+            found,
+            findings(&[
+                (
+                    "rstack.service.function-role-no-sign-in",
+                    "/functions/unreachable/callers/page/roles"
+                ),
+                (
+                    "rstack.service.function-concurrency-above-pass-cap",
+                    "/functions/too-many/limits/concurrency/total"
+                )
+            ])
+        );
     }
 
     #[test]
