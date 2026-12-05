@@ -1143,10 +1143,12 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
       }
       const kind = status >= 500 || status === 0 ? 'unreachable' : status >= 400 && problem ? 'refused' : 'unexpected'
       const callId = answerCallId(response.headers)
-      const functionOutcome = callId !== undefined && problem?.traceId === callId && problem.status === status
+      const correlated = callId !== undefined && problem?.traceId === callId && problem.status === status
+      const functionOutcome = correlated && (problem.outcomeUnknown === true || (
+        problem.outcomeUnknown === false
         && typeof problem.code === 'string' && /^[a-z0-9][a-z0-9_.-]{0,127}$/u.test(problem.code)
-        && problem.type === functionProblemBase + problem.code.replace(/^function[.]/u, '')
-        && typeof problem.outcomeUnknown === 'boolean' ? problem.outcomeUnknown : undefined
+        && problem.type === functionProblemBase + problem.code.replace(/^function[.]/u, '')))
+        ? problem.outcomeUnknown : undefined
       throw failure(kind, status === 412 ? 'stale' : 'status', false, problem, functionOutcome)
     }
     stage = 'schema'

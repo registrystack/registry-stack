@@ -45,8 +45,8 @@ async function failure(promise: Promise<unknown>): Promise<RegistryError> {
 
 const functionType = 'https://id.registrystack.org/problems/registry-platform/function/'
 const traceId = '0af7651916cd43dd8448eb211c80319c'
-function functionAnswer(code: string, status: number, outcomeUnknown: boolean) {
-  return Response.json({ type: functionType + code, code: 'function.' + code, status, outcomeUnknown, traceId }, {
+function functionAnswer(code: string, status: number, outcomeUnknown: boolean, fields: Record<string, unknown> = {}) {
+  return Response.json({ type: functionType + code, code: 'function.' + code, status, outcomeUnknown, traceId, ...fields }, {
     status, headers: { 'content-type': 'application/problem+json', 'registry-call-id': traceId, 'retry-after': '1' },
   })
 }
@@ -308,6 +308,11 @@ test('both function invokers use the verified write outcome before the status he
   }
   for (const [response, status, unknown] of [
     [() => functionAnswer('product-refused', 422, true), 422, true],
+    [() => functionAnswer('product-refused', 422, true, { type: 'https://agency.example/problems/duplicate' }), 422, true],
+    [() => functionAnswer('PRODUCT-REFUSED', 422, true), 422, true],
+    [() => functionAnswer('failed', 500, false, { type: 'https://agency.example/problems/error' }), 500, true],
+    [() => functionAnswer('product-refused', 422, true, { traceId: 'b'.repeat(32) }), 422, false],
+    [() => functionAnswer('product-refused', 422, true, { status: 403 }), 422, false],
     [() => functionAnswer('upstream-failed', 502, false), 502, false],
     [mismatched, 500, true],
     [() => new Response(null, { status: 422 }), 422, false],
