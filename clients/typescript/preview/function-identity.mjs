@@ -51,6 +51,6 @@ export function coordinatorRun(headers) {
   if (!runIdentifier.test(id) || !runIdentifier.test(step) || !/^[0-9]{1,10}$/u.test(attempt)
     || Number(attempt) === 0 || Number(attempt) > 0xffffffff || !/^[0-9]{1,20}$/u.test(timeout)) return undefined
   const milliseconds = BigInt(timeout)
-  if (milliseconds <= 200n || milliseconds > 0xffff_ffff_ffff_ffffn) return undefined
-  return { id, step, attempt: Number(attempt), timeout: Number(milliseconds - 200n) }
+  if (milliseconds > 0xffff_ffff_ffff_ffffn) return undefined
+  return { id, step, attempt: Number(attempt), timeout: Number(milliseconds > 200n ? milliseconds - 200n : 0n) }
 }

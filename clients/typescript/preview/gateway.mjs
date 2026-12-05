@@ -927,6 +927,7 @@ export async function startPreviewGateway({
   }
 
   async function route(request, response) {
+    const arrived = performance.now()
     const { method, url: rawTarget, headers } = request
     const [rawPath, ...search] = rawTarget.split('?')
     if (headers.host !== new URL(origin).host || request.headersDistinct.host?.length !== 1) {
@@ -972,10 +973,18 @@ export async function startPreviewGateway({
         sendSessionProblem(response, 400, ['refused', 'Forbidden'], {}, 'Machine requests other than GET or HEAD require one idempotency-key header.')
         return
       }
-      const run = machineCall.kind === 'coordinator' ? coordinatorRun(request.headersDistinct) : undefined
-      if (machineCall.kind === 'coordinator' && run === undefined) return refuse()
       const callId = newCallId()
       response.setHeader(functionCallHeaders.id, callId)
+      const run = machineCall.kind === 'coordinator' ? coordinatorRun(request.headersDistinct) : undefined
+      if (machineCall.kind === 'coordinator') {
+        if (run === undefined) {
+          return sendSessionProblem(response, 400, ['coordinator-run-headers', 'Invalid Coordinator run headers'])
+        }
+        run.timeout = Math.floor(Math.min(timeoutFor(name), run.timeout) - (performance.now() - arrived))
+        if (run.timeout <= 0) {
+          return sendSessionProblem(response, 504, ['coordinator-timeout', 'Coordinator call timed out'])
+        }
+      }
       await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, machineCall, run)
       return
     }

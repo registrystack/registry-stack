@@ -470,12 +470,26 @@ test('function doors return the Session statuses, codes and headers', async t =>
   await problem('draft', jwt(), [429, 'session.rate-limited', '1', 'no-store', null, '1'])
   const coordinator = jwt({ client_id: coordinatorCaller.clientId, scope: 'function:workflow function:draft' })
   await problem('draft', coordinator, unauthorized)
-  await problem('workflow', coordinator, unauthorized)
-  const expiredRun = await call('workflow', coordinator, {
+  const run = {
     'registry-run-id': sampleId, 'registry-run-step': 'digest', 'registry-run-attempt': '2', 'registry-run-timeout': '200',
-  })
-  assert.deepEqual([expiredRun.status, expiredRun.headers.get('www-authenticate'), expiredRun.headers.get('registry-call-id')],
-    [401, 'Bearer', null])
+  }
+  for (const [headers, status, code, title] of [
+    [{}, 400, 'coordinator-run-headers', 'Invalid Coordinator run headers'],
+    [{ ...run, 'registry-run-attempt': '0' }, 400, 'coordinator-run-headers', 'Invalid Coordinator run headers'],
+    [run, 504, 'coordinator-timeout', 'Coordinator call timed out'],
+    [{ ...run, 'registry-run-timeout': '0' }, 504, 'coordinator-timeout', 'Coordinator call timed out'],
+  ]) {
+    const answer = await call('workflow', coordinator, headers)
+    assert.deepEqual([answer.status, answer.headers.get('registry-session-answer'), answer.headers.get('cache-control'),
+      answer.headers.get('www-authenticate'), answer.headers.get('registry-call-pass')], [status, '1', 'no-store', null, null])
+    assert.match(answer.headers.get('registry-call-id') ?? '', /^[0-9a-f]{32}$/u)
+    assert.deepEqual(await answer.json(), {
+      type: 'https://id.registrystack.org/problems/registry-platform/session/' + code,
+      title, status, code: 'session.' + code,
+    })
+  }
+  await problem('workflow', jwt(), unauthorized)
+  assert.equal(seen.length, 1)
   const workflow = await call('workflow', coordinator, {
     'registry-run-id': sampleId, 'registry-run-step': 'digest', 'registry-run-attempt': '2', 'registry-run-timeout': '800',
     'registry-call-run-attempt': '99',
