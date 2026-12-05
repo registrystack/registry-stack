@@ -154,6 +154,7 @@ struct Shared {
     access_lifetime: AtomicU64,
     omit_refresh_token: AtomicBool,
     fault: Mutex<Option<Fault>>,
+    advance_on_jwks: Mutex<PendingClockAdvance>,
     /// Holds the token endpoint before it redeems a code.
     code_gate: Gate,
     /// Holds the token endpoint after it rotated a refresh token and before
@@ -172,6 +173,10 @@ pub struct FakeIssuer {
 }
 
 impl FakeIssuer {
+    pub fn advance_clock_on_next_jwks(&self, clock: Arc<TestClock>, by: std::time::Duration) {
+        *self.shared.advance_on_jwks.lock().expect("lock") = Some((clock, by));
+    }
+
     pub async fn start(redirect_uri: &str, client_secrets: &[(&str, &str)]) -> Self {
         let (key, _) = fixtures::ed25519_pair();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -197,6 +202,7 @@ impl FakeIssuer {
             access_lifetime: AtomicU64::new(600),
             omit_refresh_token: AtomicBool::new(false),
             fault: Mutex::new(None),
+            advance_on_jwks: Mutex::new(None),
             code_gate: Gate::open(),
             refresh_response_gate: Gate::open(),
             revoke_gate: Gate::open(),
@@ -771,6 +777,9 @@ async fn revoke(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
 }
 
 async fn jwks(State(shared): State<Arc<Shared>>) -> Response {
+    if let Some((clock, by)) = shared.advance_on_jwks.lock().expect("lock").take() {
+        clock.advance(by);
+    }
     json_response(
         StatusCode::OK,
         &registry_platform_testing::jwks_from_private_jwk(&shared.key),

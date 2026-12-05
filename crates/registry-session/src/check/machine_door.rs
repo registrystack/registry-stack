@@ -261,13 +261,10 @@ impl<G: Grants> Checker<G> {
             .await;
         };
         let mut lifetime = Duration::from_secs(u64::from(function.timeout_seconds.get()));
-        let coordinator = if let MachineHeaders::Coordinator(run) = &machine {
+        if let MachineHeaders::Coordinator(run) = &machine {
             lifetime = lifetime.min(Duration::from_millis(run.milliseconds.saturating_sub(200)));
             facts = facts.run(&run.correlation);
-            true
-        } else {
-            false
-        };
+        }
         let deadline = started + lifetime;
         let pass = destination.passes.mint(PassGrant {
             holder: holder.clone(),
@@ -296,18 +293,14 @@ impl<G: Grants> Checker<G> {
             .saturating_duration_since(destination.passes.now())
             .as_millis();
         if remaining == 0 {
-            return if coordinator {
-                machine_run_refusal(
-                    journal,
-                    &holder,
-                    facts,
-                    call_id,
-                    ProblemKind::CoordinatorTimeout,
-                )
-                .await
-            } else {
-                Decision::MachineRefused
-            };
+            return machine_run_refusal(
+                journal,
+                &holder,
+                facts,
+                call_id,
+                ProblemKind::CoordinatorTimeout,
+            )
+            .await;
         }
         if let Err(error) = journal
             .record_holder(Action::FunctionAdmit, &holder, facts, outcome, reason)

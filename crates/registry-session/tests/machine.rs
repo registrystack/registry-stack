@@ -535,3 +535,52 @@ async fn coordinator_admission_written_before_the_deadline_has_one_terminal_outc
     assert_eq!(answer.status, StatusCode::OK);
     assert!(answer.header("registry-call-pass").is_some());
 }
+
+#[tokio::test]
+async fn verified_machine_call_times_out_when_verification_spends_its_budget() {
+    let journal = AuditSink::default();
+    let clock = TestClock::new();
+    let harness = Harness::start_with(Options {
+        functions: true,
+        machine: true,
+        audit_sink: Some(journal.clone()),
+        clock: Some(clock.clone()),
+        edit: Box::new(|text| {
+            text.replace(
+                "      prefix: /api/functions/renew\n",
+                "      prefix: /api/functions/renew\n      timeoutSeconds: 1\n",
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    harness
+        .issuer
+        .advance_clock_on_next_jwks(clock, Duration::from_secs(1));
+    let answer = call(&harness, "renew", &token, &[]).await;
+    assert_eq!(answer.header("registry-session-status"), Some("504"));
+    assert_eq!(answer.status, StatusCode::FAILED_DEPENDENCY);
+    assert_eq!(answer.header("www-authenticate"), None);
+    assert_eq!(answer.header("registry-call-pass"), None);
+    let problem: Value = serde_json::from_str(&answer.body).unwrap();
+    assert_eq!(problem["code"], "session.coordinator-timeout");
+    let call_id = answer.header("registry-call-id").expect("audited call id");
+    let entry = journal
+        .text()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["phase"] == "response" && line["record"]["callId"] == call_id)
+        .expect("refusal audited before answering");
+    let record = &entry["record"];
+    assert_eq!(record["action"], "function-admit");
+    assert_eq!(record["outcome"], "refused");
+    assert_eq!(record["reason"], "coordinator-timeout");
+    assert_eq!(record["via"], "machine");
+    assert_eq!(record["callerRole"], "scheduler");
+    assert!(record["clientPseudonym"]
+        .as_str()
+        .is_some_and(|id| !id.is_empty()));
+}

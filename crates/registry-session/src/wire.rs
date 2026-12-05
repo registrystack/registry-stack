@@ -238,7 +238,7 @@ impl ProblemKind {
             Self::CoordinatorRunHeaders => {
                 "Coordinator must send one valid registry-run-id, registry-run-step, registry-run-attempt and registry-run-timeout header."
             }
-            Self::CoordinatorTimeout => "The Coordinator call has no time left to start.",
+            Self::CoordinatorTimeout => "The function call has no time left to start.",
             Self::DeclarationMismatch => {
                 "The function was built from another declaration of the service than the session \
                  service holds. Deploy the function and the session service's configuration from \
@@ -297,7 +297,7 @@ impl ProblemKind {
             Self::Restarted => "Session service restarted",
             Self::DeclarationMismatch => "Declaration mismatch",
             Self::CoordinatorRunHeaders => "Invalid Coordinator run headers",
-            Self::CoordinatorTimeout => "Coordinator call timed out",
+            Self::CoordinatorTimeout => "Function call timed out",
         }
     }
 }
