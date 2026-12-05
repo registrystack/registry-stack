@@ -218,7 +218,8 @@ and connection header, adds the call's `Registry-Call-Id`, and adds
 them. The gateway removes any `Set-Cookie` that names one of the session service's cookies, so a
 function cannot sign a browser in or out. A function may set a cookie of its own. Scope it with
 `Path=/api/functions/NAME`, `HttpOnly`, `Secure` and `SameSite`, and never start its name with
-`registry-`. The binding still removes `Cookie` from the request the handler gets.
+`registry-`. The page's cookies reach the function handler. Both the gateway and the binding
+remove Session-owned cookies, including names with mixed case. Machine calls do not pass cookies.
 
 Throw `FunctionProblem` with the HTTP status, code and detail you want the caller to see.
 The binding adds the call ID as `traceId`. It maps a refused, busy or unavailable product

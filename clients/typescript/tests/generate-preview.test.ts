@@ -176,7 +176,7 @@ assert.equal(calls[0][1].get('authorization'), null)
 assert.equal(calls[0][1].get('registry-client'), 'page')
 assert.throws(() => defineFunction('missing', () => new Response(null)), /service.yaml declares no function "missing"/u)
 
-// The handler gets the public request without credentials, cookies or the platform's headers, and
+// The handler gets the public request without credentials or the platform's headers, and
 // a context the platform's headers and the host fill.
 const seen = []
 const renew = defineFunction('renew', async (request, ctx) => {
@@ -193,7 +193,7 @@ const started = Date.now()
 const answer = await renew.handle(new Request('http://127.0.0.1:8080/api/functions/renew/sub?profile=x', {
   method: 'POST', body: '{"licenceId":"l-1"}',
   headers: {
-    ...platformHeaders(), 'content-type': 'application/json', 'user-agent': 'synthetic-agent', cookie: 'session=browser',
+    ...platformHeaders(), 'content-type': 'application/json', 'user-agent': 'synthetic-agent', cookie: 'ReGiStRy-SeSsIoN=browser',
     authorization: 'Bearer browser', 'proxy-authorization': 'Basic cHJveHk6cHJveHk=', 'x-envoy-original-path': '/x',
     'registry-source-profile': 'forged', 'Registry-Call-Run-Id': 'forged', te: 'trailers', connection: 'x-hop', 'x-hop': 'gone',
     'idempotency-key': 'page-key', traceparent: '00-' + callId + '-00f067aa0ba902b7-01',
@@ -814,6 +814,31 @@ try {
   await listener.close()
 }
 `, compile(), join(root, 'preview'))
+})
+
+test('a function-owned HttpOnly cookie makes a round trip without Session cookies', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+globalThis.fetch = async () => new Response(null, { status: 204 })
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const preference = 'screen=compact; Path=/api/functions/renew; HttpOnly; Secure; SameSite=Strict'
+const handler = defineFunction('renew', request => Response.json({ cookie: request.headers.get('cookie') }, {
+  headers: { 'set-cookie': preference },
+}))
+const call = (caller, cookie) => handler.handle(new Request('https://app.example/api/functions/renew', {
+  headers: { ...platformHeaders({ 'registry-call-caller': encode(caller) }), Cookie: cookie },
+}), hostCall())
+const first = await call(person, 'ReGiStRy-SeSsIoN=opaque')
+assert.deepEqual(first.headers.getSetCookie(), [preference])
+assert.deepEqual(await first.json(), { cookie: null })
+const ownCookie = first.headers.getSetCookie()[0].split(';')[0]
+const cookies = 'ReGiStRy-SiGnIn=opaque; ' + ownCookie + '; __HOST-Registry-Session=opaque, __Host-Registry-SignIn=opaque'
+assert.deepEqual(await (await call(person, cookies)).json(), { cookie: ownCookie })
+assert.deepEqual(await (await call(coordinator, cookies)).json(), { cookie: null })
+`, compile())
 })
 
 test('a response body that can still write cannot make a 429 retryable', t => {

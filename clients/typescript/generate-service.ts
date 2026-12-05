@@ -527,14 +527,23 @@ function connectionNames(headers: Headers): string[] {
   return (headers.get("connection") ?? "").split(",").map(name => name.trim().toLowerCase()).filter(Boolean)
 }
 
-// The handler never sees a credential, a cookie, the platform's or the edge proxy's headers, or
-// the connection's own. Everything else reaches it.
-function handlerHeaders(headers: Headers): Headers {
+const sessionCookieNames = ["__host-registry-session", "registry-session", "__host-registry-signin", "registry-signin"]
+
+// Strip platform credentials and headers, and headers owned by the connection.
+function handlerHeaders(headers: Headers, page: boolean): Headers {
   const connection = connectionNames(headers)
   const kept = new Headers()
   for (const [name, value] of headers) {
-    if (name === "cookie" || name === "authorization" || name.startsWith("registry-") || name.startsWith("x-envoy-")
+    if (name === "authorization" || name.startsWith("registry-") || name.startsWith("x-envoy-")
       || hopByHop.includes(name) || connection.includes(name)) continue
+    if (name === "cookie") {
+      if (page) {
+        const cookies = value.split(/[;,]/u).map(pair => pair.trim()).filter(pair =>
+          pair && !sessionCookieNames.includes(pair.split("=", 1)[0]!.trim().toLowerCase()))
+        if (cookies.length) kept.set(name, cookies.join("; "))
+      }
+      continue
+    }
     kept.append(name, value)
   }
   return kept
@@ -1065,7 +1074,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       if (request.signal.aborted) return "aborted" as const
       if (Date.now() >= deadline.getTime()) return "ended" as const
       const copy = new Request(request.url, {
-        method: request.method, headers: handlerHeaders(request.headers), body: body?.stream(), duplex: "half", signal: request.signal,
+        method: request.method, headers: handlerHeaders(request.headers, caller.kind === "person"), body: body?.stream(),
+        duplex: "half", signal: request.signal,
       } as RequestInit)
       started = true
       return runHandler(dispatch, () => handler(copy, ctx))
