@@ -13,8 +13,8 @@ import { readAuthorization } from '../config.mjs'
 import { Client as Casework } from '../../generated/casework.ts'
 import { caseworkCommands } from '../../tasks/casework.ts'
 
-// For a Casework product, the preview sends the review calls that need the
-// reviewer's source credential the way the session service does in a deployment.
+// The preview relays Casework calls that need the reviewer's source credential
+// to the local pair-mode provider.
 const shapeFile = fileURLToPath(new URL('../../../../products/casework/contracts/source-pair-routes.json', import.meta.url))
 const task = '00000000-0000-4000-8000-00000000000a'
 const caseworkToken = 'Bearer officer.casework'
