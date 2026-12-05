@@ -3,10 +3,8 @@ import { defineFunction } from '../../generated/server.js'
 import { prepare } from './prepare.js'
 import { makeRegistrationHandler } from './register.js'
 
-// The reference host imports only this export. Under rstack dev, the default export below
-// prepares the input the same way and calls BReg through the preview's own client.
-export { prepare }
-
+// rstack dev and the reference host both run this default export: it prepares the input and
+// calls BReg through the generated client, which carries the signed-in person's credential.
 export default defineFunction(async (request, businesses) => {
   const handler = makeRegistrationHandler(async ({ input: submitted, idempotencyKey }) => {
     const input = prepare(submitted)
