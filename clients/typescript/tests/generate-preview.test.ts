@@ -1609,6 +1609,50 @@ const problem = await answer.json()
 assert.deepEqual([problem.code, problem.status, problem.outcomeUnknown], ['function.not-started', 503, false])
 assert.deepEqual([logs, ran], [[], false])
 `, compiled))
+  await t.test('a completed upload still has to leave time on the monotonic clock', () => runScript(setup + String.raw`
+let ran = false
+const limited = defineFunction('renew', () => { ran = true; return new Response(null, { status: 204 }) })
+let tick = performance.now()
+const now = Date.now
+const wall = now()
+Date.now = () => wall
+Object.defineProperty(performance, 'now', { value: () => tick, configurable: true })
+try {
+  let upload
+  const pending = limited.handle(request({
+    body: new ReadableStream({ start(stream) { upload = stream } }),
+  }, { 'registry-call-timeout': '1000' }), small)
+  tick += 1001
+  upload.enqueue(new Uint8Array([1]))
+  upload.close()
+  const answer = await pending
+  assert.equal(answer.status, 503)
+  assert.deepEqual([(await answer.json()).code, ran], ['function.timeout', false])
+} finally {
+  Date.now = now
+  delete performance.now
+}
+`, compiled))
+  await t.test('the upload and the handler share the original cancellation signal', () => runScript(setup + String.raw`
+const abort = new AbortController()
+const entered = Promise.withResolvers()
+const finish = Promise.withResolvers()
+const limited = defineFunction('renew', async (incoming, ctx) => {
+  assert.equal(await incoming.text(), 'four')
+  entered.resolve()
+  await finish.promise
+  return Response.json([incoming.signal.aborted, ctx.signal.aborted])
+})
+const pending = limited.handle(request({
+  body: new ReadableStream({
+    start(stream) { stream.enqueue(new TextEncoder().encode('four')); stream.close() },
+  }), signal: abort.signal,
+}), small)
+await Promise.race([entered.promise, pending.then(answer => assert.fail('Handler never started: ' + answer.status))])
+abort.abort()
+finish.resolve()
+assert.deepEqual(await (await pending).json(), [true, true])
+`, compiled))
 })
 
 test('a function gets a typed client per declared product and its own secrets, and its call ends after its afterResponse work', t => {

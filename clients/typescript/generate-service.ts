@@ -894,6 +894,7 @@ async function readBody(body: ReadableStream<Uint8Array>, limit: number, ended: 
 }
 
 async function serveCall(name: string, declared: DeclaredFunction, handler: Handler, request: Request, host: HostCall): Promise<Response> {
+  const arrivedAt = performance.now()
   const read = (header: string) => request.headers.get(header)
   const id = read(functionCallHeaders.id)
   const callId = id !== null && callIdPattern.test(id) ? id : undefined
@@ -914,15 +915,16 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     log.error("The call came without the platform's call headers, so the function did not run.")
     return problem(500, "failed", "Function failed", "The function could not run this call.", callId, false)
   }
-  const timeLeft = Number(timeout)
-  const deadline = new Date(Date.now() + timeLeft)
+  const expiresAt = arrivedAt + Number(timeout)
+  const remaining = () => Math.max(0, expiresAt - performance.now())
+  const deadline = new Date(Date.now() + remaining())
   // The signal aborts a margin before the deadline, so the answer still reaches the caller in time.
   const margin = Math.min(250, Math.floor(host.limits.timeoutSeconds * 100))
   const early = new AbortController()
   const timers = [setTimeout(() => early.abort(new DOMException("The call's deadline is near.", "TimeoutError")),
-    Math.max(0, timeLeft - margin))]
-  const ended = new Promise<"ended">(resolve => { timers.push(setTimeout(resolve, timeLeft, "ended")) })
-  const signal = early.signal
+    Math.ceil(Math.max(0, remaining() - margin)))]
+  const ended = new Promise<"ended">(resolve => { timers.push(setTimeout(resolve, Math.ceil(remaining()), "ended")) })
+  const signal = AbortSignal.any([request.signal, early.signal])
   const dispatch = { writes: 0, pending: 0 }
   const work: Promise<unknown>[] = []
   const outcomeUnknown = () => dispatch.writes > 0 || dispatch.pending > 0 || work.length > 0
@@ -1053,7 +1055,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       Object.hasOwn(host.secrets, secret) ? [[secret, host.secrets[secret]]] : []))),
     signal,
     deadline,
-    timeLeft: () => Math.max(0, deadline.getTime() - Date.now()),
+    timeLeft: () => Math.floor(remaining()),
     idempotencyKey,
     afterResponse: (pending: Promise<unknown>) => {
       work.push(Promise.resolve(pending).catch(error => log.error("Work passed to afterResponse failed: " + failureText(error))))
@@ -1072,11 +1074,11 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       const body = request.body === null ? undefined : await readBody(request.body, host.limits.bodyBytes, ended, request.signal)
       if (typeof body === "string") return body
       if (request.signal.aborted) return "aborted" as const
-      if (Date.now() >= deadline.getTime()) return "ended" as const
       const copy = new Request(request.url, {
         method: request.method, headers: handlerHeaders(request.headers, caller.kind === "person"), body: body?.stream(),
-        duplex: "half", signal: request.signal,
+        duplex: "half", signal,
       } as RequestInit)
+      if (performance.now() >= expiresAt) return "ended" as const
       started = true
       return runHandler(dispatch, () => handler(copy, ctx))
     }

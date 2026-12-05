@@ -37,6 +37,7 @@ export interface HostCall {
 
 export interface FunctionModule {
   readonly name: string
+  /** Pass the live request and its signal before reading the body. The upload spends the call's remaining time and body limit. */
   handle(request: Request, host: HostCall): Promise<Response>
   notStarted(request: Request): Response
 }
