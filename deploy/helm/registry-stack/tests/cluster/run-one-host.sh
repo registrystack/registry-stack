@@ -38,6 +38,7 @@ done
 sudo -n true || refuse 'Run with passwordless sudo for disposable input ownership.'
 
 here=$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")")
+node --test "$here/browser-request.test.mjs"
 chart=$(realpath -- "$here/../..")
 repo=$(realpath -- "$chart/../../..")
 recipe="$repo/deploy/examples/business-registration"

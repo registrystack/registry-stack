@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as pause } from 'node:timers/promises'
+import { callPage } from './browser-request.mjs'
 
 const [playwright, config, bundle] = process.argv.slice(2)
 if (![playwright, config, bundle].every(path => path && isAbsolute(path))) {
@@ -93,42 +94,40 @@ try {
   const reviewer = await signIn('/apply/', 'reference-registrar-two', 'SECOND_REGISTRAR_PASSWORD', 'registrar')
   assert.notEqual(reviewer.subject, registrar.subject)
   const admin = await signIn('/admin/', 'reference-review-admin', 'ADMIN_REVIEW_PASSWORD', 'casework-admin')
-  const call = (page, path, body, match) => page.evaluate(async ({ path, body, match, key }) => {
-    const response = await fetch(path, {
-      cache: 'no-store', method: body === undefined ? 'GET' : 'POST',
-      headers: { 'Registry-Client': 'page', ...(body === undefined ? {} : {
-        'Content-Type': 'application/json', 'Idempotency-Key': key,
-      }), ...(match === undefined ? {} : { 'If-Match': match }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    })
-    return { status: response.status, body: await response.json(), etag: response.headers.get('etag') }
-  }, { path, body, match, key: randomUUID() })
   const queue = 'reviews'
-  const staffed = await call(admin.page, '/casework-admin/v1/directory/bootstrap?accessProfile=administrator',
-    { teamId: 'reviewers', staff: [{ issuer, subject: reviewer.subject }], supervisors: [], queueId: queue }, '"0"')
+  const staffed = await callPage(admin.page, '/casework-admin/v1/directory/bootstrap?accessProfile=administrator', {
+    method: 'POST', match: '"0"',
+    body: { teamId: 'reviewers', staff: [{ issuer, subject: reviewer.subject }], supervisors: [], queueId: queue },
+  })
   assert.equal(staffed.status, 200, 'The administrator did not staff the review queue.')
   const base = '/registry/businesses/v1'
   const code = 'CLUSTER-REVIEW-' + randomUUID().slice(0, 8)
-  const created = await call(page, base + '/records/records?accessProfile=operator',
-    { data: { code, registrationNumber: code, status: 'retired', label: 'Synthetic cluster review' } })
+  const created = await callPage(page, base + '/records/records?accessProfile=operator', {
+    method: 'POST', body: { data: { code, registrationNumber: code, status: 'retired', label: 'Synthetic cluster review' } },
+  })
   assert.equal(created.status, 201, 'The operator did not create the review record.')
-  const draft = await call(page, base + '/actions/correct-status/proposals?accessProfile=operator',
-    { input: { subjectId: created.body.data.recordId, status: 'active' } })
+  const draft = await callPage(page, base + '/actions/correct-status/proposals?accessProfile=operator', {
+    method: 'POST', body: { input: { subjectId: created.body.data.recordId, status: 'active' } },
+  })
   assert.equal(draft.status, 201, 'The operator did not draft the proposed correction.')
   const proposal = draft.body.id
-  const submittedProposal = await call(page, base + '/proposals/' + proposal + '/submit?accessProfile=operator', {}, draft.etag)
+  const submittedProposal = await callPage(page, base + '/proposals/' + proposal + '/submit?accessProfile=operator', {
+    method: 'POST', body: {}, match: draft.etag,
+  })
   assert.equal(submittedProposal.status, 200, 'The operator did not submit the proposal.')
   let task
   for (const deadline = Date.now() + 30_000; !task; await pause(250)) {
-    const inbox = await call(reviewer.page, '/casework/v1/review-tasks?queue=' + queue + '&accessProfile=staff')
+    const inbox = await callPage(reviewer.page, '/casework/v1/review-tasks?queue=' + queue + '&accessProfile=staff')
     assert.equal(inbox.status, 200, 'The reviewer could not list the queue.')
     task = inbox.body.items.find(item => item.subject?.id === proposal)
     assert.ok(task || Date.now() < deadline, 'The BReg proposal did not reach the queue.')
   }
   const taskPath = '/casework/v1/review-tasks/' + task.taskId
-  const claim = await call(reviewer.page, taskPath + '/claim?accessProfile=staff', {}, '"' + task.revision + '"')
+  const claim = await callPage(reviewer.page, taskPath + '/claim?accessProfile=staff', {
+    method: 'POST', match: '"' + task.revision + '"',
+  })
   assert.equal(claim.status, 200, 'The reviewer could not claim the task.')
-  const review = await call(reviewer.page, taskPath + '/context?accessProfile=staff')
+  const review = await callPage(reviewer.page, taskPath + '/context?accessProfile=staff')
   assert.equal(review.status, 200, 'Casework did not return live BReg context to the reviewer.')
   const { currentStatus, proposedStatus } = review.body.context.projection.display
   assert.deepEqual({ currentStatus, proposedStatus }, { currentStatus: 'retired', proposedStatus: 'active' })
