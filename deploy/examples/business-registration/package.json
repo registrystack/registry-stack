@@ -13,6 +13,7 @@
     "test:functions": "node --test tests/functions.test.mjs tests/function-parity.test.mjs"
   },
   "devDependencies": {
-    "axios": "1.22.0"
+    "axios": "1.22.0",
+    "pg": "8.23.1"
   }
 }

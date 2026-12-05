@@ -1,0 +1,47 @@
+# Opt in to one TCP destination. Use the destination certificate's DNS name as
+# the bridge alias so a driver can verify the upstream certificate end to end.
+services:
+  function-tcp:
+    extends:
+      file: compose.yaml
+      service: function-relay
+    volumes: !reset []
+    networks: !override
+      function-egress:
+        ipv4_address: ${REGISTRY_FUNCTIONS_TCP_RELAY_ADDRESS:-172.30.51.4}
+        aliases:
+          - ${REGISTRY_FUNCTIONS_TCP_NAME:?Set the destination certificate DNS name}
+      tcp-outbound:
+        gw_priority: 1
+    command:
+      - --config-yaml
+      - |
+        static_resources:
+          listeners:
+            - name: destination
+              address:
+                socket_address:
+                  address: "${REGISTRY_FUNCTIONS_TCP_RELAY_ADDRESS:-172.30.51.4}"
+                  port_value: ${REGISTRY_FUNCTIONS_TCP_PORT:?Set the destination TCP port}
+              filter_chains:
+                - filters:
+                    - name: envoy.filters.network.tcp_proxy
+                      typed_config:
+                        "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
+                        stat_prefix: destination
+                        cluster: destination
+          clusters:
+            - name: destination
+              type: STATIC
+              connect_timeout: 2s
+              load_assignment:
+                cluster_name: destination
+                endpoints:
+                  - lb_endpoints:
+                      - endpoint:
+                          address:
+                            socket_address:
+                              address: "${REGISTRY_FUNCTIONS_TCP_ADDRESS:?Set the destination IP address}"
+                              port_value: ${REGISTRY_FUNCTIONS_TCP_PORT:?Set the destination TCP port}
+networks:
+  tcp-outbound:

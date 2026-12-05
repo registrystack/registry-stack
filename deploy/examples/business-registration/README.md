@@ -177,6 +177,24 @@ Review function code and the data its product clients can read before
 deploying it. The proxy logs the HTTP method and decision, with no request
 URL.
 
+### Named TCP destinations
+
+Add [`tcp-egress.compose.yaml`](tcp-egress.compose.yaml) to the Compose files
+to give functions one private TCP destination, such as PostgreSQL. Set
+`REGISTRY_FUNCTIONS_TCP_NAME` to the DNS name on the destination's TLS
+certificate, `REGISTRY_FUNCTIONS_TCP_ADDRESS` to its IP address, and
+`REGISTRY_FUNCTIONS_TCP_PORT` to its TCP port. The overlay makes the name an
+alias of the relay on the private functions bridge. The relay forwards
+one port to that exact IP and port. An ordinary driver uses the DNS name
+and port with its normal CA and hostname verification. TLS goes through
+the relay to the destination.
+
+For more destinations, use the overlay as a template for one relay service
+per destination. Give each relay a distinct certificate name, service name,
+private bridge address and outbound network. The default relay bridge
+address is `172.30.51.4`, settable with `REGISTRY_FUNCTIONS_TCP_RELAY_ADDRESS`.
+The function namespace has no direct route to the destination IPs.
+
 The overlay's machine clients stand in for an institution's backends:
 `casework-seed`, and `intake` with the reviewed-notice overlay. They fetch
 their tokens from the issuer, so they run in a namespace of their own, held

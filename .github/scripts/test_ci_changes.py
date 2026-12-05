@@ -4490,6 +4490,7 @@ on:
         for path in (
             "deploy/examples/business-registration/egress.conf",
             "deploy/examples/business-registration/function-node.sh",
+            "deploy/examples/business-registration/tcp-egress.compose.yaml",
             "deploy/examples/business-registration/tests/test-egress.sh",
         ):
             with self.subTest(path=path):
