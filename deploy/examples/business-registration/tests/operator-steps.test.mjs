@@ -426,6 +426,23 @@ test('a failed Coordinator proof prints only the validated outcome fields', () =
   assert.doesNotMatch(runner, /"\$\(coordinator_calls\)" >&2/u)
 })
 
+// The probe waits for the host's Coordinator listener from the products' namespace, so the
+// proof's one call never races the host's start.
+test('the runner and the guide probe the Coordinator listener before the proof', () => {
+  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
+  const serving = runner.indexOf('\nwait_for_serving || refuse ')
+  const ready = runner.indexOf('"${run[@]}" --no-deps function-host-ready')
+  const proof = runner.indexOf(' coordinator-proof ')
+  assert.ok(serving !== -1 && serving < ready && ready < proof, 'The runner probes the listener between serving and the proof.')
+  // The probe's one refused call comes before the proof's one call.
+  assert.ok(runner.includes(`[[ "$(coordinator_calls)" == '[${[401, 400].map(status =>
+    `{"function":"register-business","caller":"coordinator","status":${status}}`).join(',')}]' ]]`))
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const guideReady = readme.indexOf('\ntimeout --kill-after=5s 45s "${compose[@]}" run -T --rm --no-deps function-host-ready\n')
+  const guideProof = readme.indexOf('\ntimeout --kill-after=5s 90s "${compose[@]}" run -T --rm --no-deps coordinator-proof\n')
+  assert.ok(guideReady !== -1 && guideReady < guideProof, 'The guide probes the listener before the proof.')
+})
+
 test('the Coordinator proof runs once the reference host serves', () => {
   const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
   const serving = runner.indexOf('\nwait_for_serving || refuse ')

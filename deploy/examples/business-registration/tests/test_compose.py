@@ -137,6 +137,19 @@ class ComposeReference(unittest.TestCase):
         self.assertNotIn("/reference/config/coordinator/function-host",
                          {mount["source"] for mount in services["coordinator"]["volumes"]})
 
+    def test_the_coordinator_readiness_probe_runs_once_in_the_products_namespace(self):
+        probe = self.render("coordinator/compose.yaml")["services"]["function-host-ready"]
+        self.assertEqual(probe["profiles"], ["setup"])
+        self.assertEqual(probe["network_mode"], "service:upstreams")
+        self.assertEqual(probe["entrypoint"], ["node", "/run/reference/function-host-ready.mjs"])
+        self.assertTrue(probe["read_only"])
+        self.assertEqual(probe["cap_drop"], ["ALL"])
+        self.assertIn("no-new-privileges:true", probe["security_opt"])
+        # It holds no key: the check is a call the listener refuses.
+        self.assertEqual([(mount["source"], mount["target"], mount.get("read_only", False)) for mount in probe["volumes"]],
+                         [(str(EXAMPLE / "coordinator" / "function-host-ready.mjs"), "/run/reference/function-host-ready.mjs", True)])
+        self.assertNotIn("environment", probe)
+
     def test_one_shots_keep_bootstrap_authority_out_of_serving_mounts(self):
         for name in ("breg-admin", "thunderid-setup"):
             self.assertEqual(self.services[name]["profiles"], ["setup"])

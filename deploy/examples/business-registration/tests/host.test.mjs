@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, realpath, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -381,6 +381,32 @@ test('a failing outcome hook on the host leaves its own answer unchanged', async
   assert.deepEqual(logged.mock.calls.map(call => call.arguments), [
     ['The function outcome hook failed.'], ['The function outcome hook failed.'], ['The function outcome hook failed.'],
   ])
+})
+
+// The Coordinator overlay's readiness probe, run from the products' namespace before the
+// Coordinator proof, by the runner and the guide alike.
+const readinessProbe = fileURLToPath(new URL('../coordinator/function-host-ready.mjs', import.meta.url))
+const probe = (origin, seconds) => new Promise(resolve => {
+  execFile(process.execPath, [readinessProbe, origin, String(seconds)], (error, stdout, stderr) =>
+    resolve({ code: error?.code ?? 0, stdout, stderr }))
+})
+
+test('the Coordinator readiness probe passes once the listener refuses a call without the host key', async t => {
+  const { host, outcomes } = await start(t, await fixture(t), { hostKeyFile: await keyFile(t) })
+  assert.deepEqual(await probe(host.coordinatorOrigin, 5), { code: 0, stdout: '', stderr: '' })
+  assert.deepEqual(outcomes, [{ function: 'register-business', caller: 'coordinator', status: 401 }])
+})
+
+test('the Coordinator readiness probe fails within its deadline for a listener that never answers 401', async t => {
+  const { host } = await start(t, await fixture(t))
+  // The page listener answers this call 200, and a closed port answers nothing.
+  for (const origin of [host.functionsOrigin, 'http://127.0.0.1:9']) {
+    const started = Date.now()
+    const result = await probe(origin, 1)
+    assert.equal(result.code, 1, origin)
+    assert.match(result.stderr, /^The function host's Coordinator listener did not answer 401: [A-Za-z0-9 ]+\n$/u, origin)
+    assert.ok(Date.now() - started < 4000, origin)
+  }
 })
 
 test('the outcome log carries no submitted value and no credential', async t => {
