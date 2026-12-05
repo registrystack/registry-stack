@@ -692,26 +692,37 @@ function cutAtDeadline(body: ReadableStream<Uint8Array>, ended: Promise<unknown>
 
 // Read at most the configured bytes before handing the handler a body. This
 // also rejects an oversized request when the handler would ignore its body.
-async function readBody(body: ReadableStream<Uint8Array>, limit: number, ended: Promise<unknown>): Promise<Blob | null> {
+async function readBody(body: ReadableStream<Uint8Array>, limit: number, ended: Promise<unknown>,
+  signal: AbortSignal): Promise<Blob | "body-too-large" | "ended" | "aborted"> {
   const reader = body.getReader()
   const chunks: Uint8Array<ArrayBuffer>[] = []
   let length = 0
   let open = true
-  const stop = () => { if (open) void reader.cancel().catch(() => undefined) }
-  void ended.then(stop)
+  let stopped: "ended" | "aborted" | undefined
+  const cancel = () => { if (open) void reader.cancel().catch(() => undefined) }
+  const stop = (reason: "ended" | "aborted") => {
+    stopped ??= reason
+    cancel()
+  }
+  const abort = () => stop("aborted")
+  void ended.then(() => stop("ended"))
+  signal.addEventListener("abort", abort, { once: true })
   try {
+    if (signal.aborted) abort()
     for (;;) {
       const next = await reader.read()
+      if (stopped !== undefined) return stopped
       if (next.done) return new Blob(chunks)
       length += next.value.byteLength
       if (length > limit) {
-        stop()
-        return null
+        cancel()
+        return "body-too-large"
       }
       chunks.push(Uint8Array.from(next.value))
     }
   } finally {
     open = false
+    signal.removeEventListener("abort", abort)
     reader.releaseLock()
   }
 }
@@ -785,32 +796,49 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   // The handler gets a fresh request: none of the call's credentials or the platform's headers,
   // and none of a host's own request object.
   let answer: Response
+  let started = false
+  const abandoned = () => new Response(null, { status: 499, headers: answerHeaders(new Headers(), callId) })
   try {
     const invoke = async () => {
-      const body = request.body === null ? undefined : await readBody(request.body, host.limits.bodyBytes, ended)
-      if (body === null) return "body-too-large" as const
+      const body = request.body === null ? undefined : await readBody(request.body, host.limits.bodyBytes, ended, request.signal)
+      if (typeof body === "string") return body
+      if (request.signal.aborted) return "aborted" as const
       if (Date.now() >= deadline.getTime()) return "ended" as const
       const copy = new Request(request.url, {
         method: request.method, headers: handlerHeaders(request.headers), body: body?.stream(), duplex: "half", signal: request.signal,
       } as RequestInit)
+      started = true
       return handler(copy, ctx)
     }
     const result = await Promise.race([invoke(), ended])
     if (result === "ended") {
       log.error("The function did not answer by the call's deadline.")
-      answer = problem(504, "timeout", "Function timed out", "The function did not answer in time.", callId, true)
+      answer = problem(504, "timeout", "Function timed out", "The function did not answer in time.", callId, started)
+    } else if (result === "aborted") {
+      answer = abandoned()
     } else if (result === "body-too-large") {
       answer = problem(413, "body-too-large", "Function body too large", "The request body exceeds the function limit.", callId, false)
     } else {
       if (!(result instanceof Response)) throw new TypeError("The handler did not return a Response.")
-      answer = new Response(result.body === null ? null : cutAtDeadline(result.body, ended, log),
-        { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
+      const length = result.headers.get("content-length")
+      if (length !== null && /^[0-9]+$/u.test(length) && Number(length) > host.limits.bodyBytes) {
+        void result.body?.cancel().catch(() => undefined)
+        answer = problem(500, "answer-too-large", "Function answer too large", "The declared answer length exceeds the function limit.",
+          callId, true)
+      } else {
+        answer = new Response(result.body === null ? null : cutAtDeadline(result.body, ended, log),
+          { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
+      }
     }
   } catch (error) {
-    log.error("The function failed: " + failureText(error))
-    const shown = host.dev?.showErrors && error instanceof Error ? { stack: error.stack ?? "" } : {}
-    answer = problem(500, "failed", "Function failed", host.dev?.showErrors ? failureText(error) : "The function failed.",
-      callId, true, {}, shown)
+    if (!started && request.signal.aborted) {
+      answer = abandoned()
+    } else {
+      log.error("The function failed: " + failureText(error))
+      const shown = host.dev?.showErrors && error instanceof Error ? { stack: error.stack ?? "" } : {}
+      answer = problem(500, "failed", "Function failed", host.dev?.showErrors ? failureText(error) : "The function failed.",
+        callId, started, {}, shown)
+    }
   }
   // The call ends after the answer's last byte and the work passed to afterResponse, or at the deadline.
   let sent!: () => void

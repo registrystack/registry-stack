@@ -250,9 +250,9 @@ for (const headers of [
   { 'registry-call-timeout': undefined }, { 'registry-call-timeout': 'soon' }, { 'registry-call-timeout': '-1' },
   { 'registry-call-caller': undefined }, { 'registry-call-caller': 'page' }, { 'registry-call-caller': encode('not json') },
   { 'registry-call-caller': encode({ ...person, roles: ['holder'] }) },
+  { 'registry-call-caller': encode({ ...coordinator, via: 'robot' }) },
   { 'registry-call-caller': encode({ ...person, person: { ...person.person, claims: [] } }) },
   { 'registry-call-caller': encode({ ...person, person: { ...person.person, subject: 'a\nb' } }) },
-  { 'registry-call-caller': encode({ ...coordinator, via: 'robot' }) },
   { 'registry-call-caller': encode({ kind: 'person', via: 'page', person: { subject: 's', issuer: 'i', signInKind: 'k' } }) },
   { 'registry-call-pass': undefined }, { 'registry-call-pass': 'a,b' }, { 'registry-call-pass': 'rcp_' + 'A'.repeat(43) },
 ]) {
@@ -363,6 +363,66 @@ assert.deepEqual([invokedUrl, invokedMethod, invokedHeaders.get('registry-client
 assert.match(invokedHeaders.get('idempotency-key'), /^[0-9a-f-]{36}$/u)
 await assert.rejects(functions.invoke('missing'), /Unknown function/u)
 `, compiled, join(root, 'preview', 'host.mjs'))
+})
+
+test('the function binding rejects an oversized declared answer and stops incomplete uploads', async t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew=licence-registry:breg')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  const setup = callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const request = (options = {}, headers = {}) => new Request('http://127.0.0.1:8080/api/functions/renew', {
+  method: 'POST', headers: platformHeaders({ 'registry-call-pass': undefined, 'registry-call-caller': encode(coordinator), ...headers }),
+  duplex: 'half', ...options,
+})
+const small = hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 4 } })
+`
+  await t.test('a declared answer length above bodyBytes is refused', () => runScript(setup + String.raw`
+let cancelled = false
+const limited = defineFunction('renew', () => new Response(new ReadableStream({
+  cancel() { cancelled = true },
+}), { headers: { 'content-length': '5' } }))
+const answer = await limited.handle(request(), small)
+assert.equal(answer.status, 500)
+assert.deepEqual([answer.headers.get('registry-call-id'), (await answer.json()).code, cancelled],
+  [callId, 'function.answer-too-large', true])
+const exact = defineFunction('renew', () => new Response('four', { headers: { 'content-length': '4' } }))
+assert.equal(await (await exact.handle(request(), small)).text(), 'four')
+`, compiled))
+  await t.test('an upload cancelled by the timer never reaches the handler', () => runScript(setup + String.raw`
+let ran = false
+let cancelled = false
+const limited = defineFunction('renew', () => { ran = true; return new Response(null) })
+const started = Date.now()
+const now = Date.now
+Date.now = () => started
+try {
+  const answer = await limited.handle(request({ body: new ReadableStream({
+    start(stream) { stream.enqueue(new Uint8Array([1])) },
+    cancel() { cancelled = true },
+  }) }, { 'registry-call-timeout': '20' }), small)
+  assert.equal(answer.status, 504)
+  assert.deepEqual([(await answer.json()).outcomeUnknown, cancelled, ran], [false, true, false])
+} finally {
+  Date.now = now
+}
+`, compiled))
+  await t.test('an aborted upload never reports a handler failure', () => runScript(setup + String.raw`
+let ran = false
+const abort = new AbortController()
+const limited = defineFunction('renew', () => { ran = true; return new Response(null) })
+const pending = limited.handle(request({
+  body: new ReadableStream({ start() {} }), signal: abort.signal,
+}), small)
+abort.abort()
+const answer = await pending
+assert.equal(answer.status, 499)
+assert.equal(answer.headers.get('registry-call-id'), callId)
+assert.deepEqual([logs, ran], [[], false])
+`, compiled))
 })
 
 test('a function gets a typed client per declared product and its own secrets, and its call ends after its afterResponse work', t => {

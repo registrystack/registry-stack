@@ -13,7 +13,7 @@ import {
 } from '../../core.ts'
 import { createCallPasses, functionCallHeaders, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
 import { compileRoutes, startPreviewGateway } from '../gateway.mjs'
-import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from '../host.mjs'
+import { functionHostAuthorizer, maxRequestBodySize, previewNotStartedHeader, startFunctionHost } from '../host.mjs'
 
 // A function the gateway admits gets a call pass, never the actor's token. It
 // reaches its declared products on the run's internal listener with that pass,
@@ -639,11 +639,67 @@ test('a function answer cut at the call deadline reaches the page as the gateway
   assert.deepEqual(logs, ['Function endless call ' + callId + ' did not answer in time.'])
 })
 
+test('the gateway releases the pass from a function that the host did not start', async t => {
+  const passes = createCallPasses({ limit: 1 })
+  let seen = 0
+  const { page } = await functionRun(t, {
+    handlers: {
+      draft: request => {
+        seen++
+        assert.match(request.headers.get(functionCallHeaders.pass) ?? '', passShape)
+        return Response.json({ code: 'function.not-started' }, { status: 503, headers: {
+          'retry-after': '1', [previewNotStartedHeader]: '1',
+        } })
+      },
+    },
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
+    functionProducts: {}, passes,
+  })
+  for (let index = 0; index < 2; index++) {
+    const answer = await page('/api/functions/draft')
+    assert.deepEqual([answer.status, answer.headers.get('retry-after'), (await answer.json()).code],
+      [503, '1', 'function.not-started'])
+    assert.equal(answer.headers.get(previewNotStartedHeader), null)
+  }
+  assert.equal(seen, 2)
+})
+
+test('the function gateway times out a slow upload before dispatching it', async t => {
+  let ran = false
+  const { gateway } = await functionRun(t, {
+    handlers: { draft: () => { ran = true; return new Response(null) } },
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
+    functionProducts: {},
+    functionTimeouts: { draft: 100 },
+  })
+  const answer = await new Promise((resolve, reject) => {
+    const upload = httpRequest(gateway.origin + '/api/functions/draft', {
+      method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page' },
+    }, async response => {
+      try {
+        const chunks = []
+        for await (const chunk of response) chunks.push(chunk)
+        resolve({ status: response.statusCode, callId: response.headers['registry-call-id'],
+          problem: JSON.parse(Buffer.concat(chunks).toString()) })
+      } catch (error) { reject(error) }
+    })
+    upload.once('error', reject)
+    upload.setTimeout(3000, () => upload.destroy(new Error('The gateway did not end the upload.')))
+    upload.write('partial')
+  })
+  assert.equal(answer.status, 504)
+  assert.match(answer.callId, callIdShape)
+  assert.deepEqual([answer.problem.code, answer.problem.traceId, answer.problem.outcomeUnknown, ran],
+    ['function.timeout', answer.callId, false, false])
+})
+
 test('a function answer keeps its own headers and cookies, but cannot set a session cookie or speak for the session service', async t => {
   const { page } = await functionRun(t, {
     handlers: {
-      answer: () => {
-        const headers = new Headers({ 'content-type': 'text/plain', 'x-trace': 'kept', 'registry-session-answer': '1' })
+      answer: request => {
+        const headers = new Headers({ 'content-type': 'text/plain', 'x-trace': 'kept', 'registry-session-answer': '1',
+          'x-fixture-call-id': request.headers.get(functionCallHeaders.id), 'registry-call-id': 'f'.repeat(32),
+          'registry-call-timeout': '500' })
         for (const cookie of ['__Host-registry-session=forged; Path=/; Secure; HttpOnly', 'registry-session=forged',
           '__Host-registry-signin=forged; Path=/; Secure', 'registry-signin=forged', '__HOST-Registry-Session=forged; Path=/; Secure',
           'theme=dark; Path=/']) headers.append('set-cookie', cookie)
@@ -659,6 +715,9 @@ test('a function answer keeps its own headers and cookies, but cannot set a sess
   assert.equal(answer.headers.get('content-type'), 'text/plain')
   assert.equal(answer.headers.get('x-trace'), 'kept')
   assert.equal(answer.headers.get('x-content-type-options'), 'nosniff')
+  assert.match(answer.headers.get(functionCallHeaders.id) ?? '', callIdShape)
+  assert.equal(answer.headers.get(functionCallHeaders.id), answer.headers.get('x-fixture-call-id'))
+  assert.equal(answer.headers.get(functionCallHeaders.timeout), null)
   assert.equal(answer.headers.get('registry-session-answer'), null)
   assert.deepEqual(answer.headers.getSetCookie(), ['theme=dark; Path=/'])
 })

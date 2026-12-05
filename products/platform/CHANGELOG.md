@@ -26,12 +26,27 @@
 - The local preview enforces each function's declared request size, timeout,
   and concurrency limits from the bundle manifest. Overlapping calls above
   either concurrency limit receive `function.not-started` with `Retry-After: 1`.
+  TypeScript function bindings reject requests larger than `bodyBytes` and
+  answers that declare a larger `Content-Length`. The local gateway separately
+  limits collected answers to 4 MiB after decoding, and answers
+  `function.timeout` when an upload or answer reaches the call deadline.
 
 - Functions in an actors preview can reach Adapter, Documents, Evidence,
   Messaging, Render and Scheduling through the synthetic actor's product
   grant. Coordinator and Evidence use the service's authored function
   reference on the pass door. The preview checks each declared secret has
   an owner-only development value before starting the function host.
+  TypeScript function bindings generate a typed client for each declared
+  product. Adapter and Render clients are server-only. The preview refuses
+  plans where an admitted actor lacks a grant to a product the function uses.
+
+- BREAKING: `adapter` and `render` are reserved generated client member names.
+  Rename a BReg, Coordinator or Evidence project whose generated client member
+  uses either name.
+
+- `rstack dev` runs several BReg, Coordinator or Evidence projects from one
+  service, with isolated storage, audiences, and product credentials. A
+  function addresses each project by its declared reference.
 
 - BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
   their declarations. The list form is refused with
@@ -2166,7 +2181,7 @@
   Casework, Messaging, and Scheduling clients share:
   `client::retry_keyed_mutation`,
   `DEFAULT_MUTATION_RETRIES` and `MAXIMUM_MUTATION_RETRIES` (both 2),
-  `MAXIMUM_MUTATION_`Retry-After: 1`_SECONDS` (5), the `KeyedMutationAttempt`
+  `MAXIMUM_MUTATION_RETRY_AFTER_SECONDS` (5), the `KeyedMutationAttempt`
   outcome, `RetryAfter`, which reads one delta-seconds `Retry-After` field,
   and `classify_keyed_attempt`, the one rule that resends an unknown outcome
   on a 5xx answer and never after a 4xx status line. Waits are 250 ms, then

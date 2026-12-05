@@ -332,13 +332,9 @@ fn serve_functions(
                     format!("Function {name} reaches {product_id}, but the preview routes one BReg product and this service declares more."),
                     "Keep one BReg project in service.yaml to preview this function.".to_owned(),
                 ),
-                kind @ (ProductKind::Casework | ProductKind::Coordinator) => (
-                    format!("Function {name} reaches {product_id}, a {} product the preview routes only for actors.", kind.as_str()),
-                    format!("Use actors in the dev.yaml preview, or remove {product_id} from this function's asCaller."),
-                ),
                 kind => (
-                    format!("Function {name} reaches {product_id}, a {} product the preview does not route yet.", kind.as_str()),
-                    format!("Remove {product_id} from this function's asCaller to preview it."),
+                    format!("Function {name} reaches {product_id}, a {} product the preview routes only for actors.", kind.as_str()),
+                    format!("Use preview.actors in dev.yaml, or remove {product_id} from this function's asCaller."),
                 ),
             };
             findings.push(finding(
@@ -619,6 +615,31 @@ impl Preview {
                 .map(|grant| grant.profile.clone()),
             (None, Some(actors)) => {
                 check_actors(native, actors)?;
+                for function in &service.compiled_functions {
+                    for actor in served.actors.get(&function.id).into_iter().flatten() {
+                        let person = &native.people[actor];
+                        for reference in &function.as_caller {
+                            let entry = native.products.iter().find(|entry| {
+                                entry.product.name() == reference.kind.as_str()
+                                    && entry
+                                        .id
+                                        .as_ref()
+                                        .is_none_or(|id| Some(id) == reference.project.as_ref())
+                            });
+                            if entry.is_none_or(|entry| person.grant_for(entry).is_none()) {
+                                return plan::refuse(
+                                    &format!("/preview/actors/{actor}"),
+                                    &format!(
+                                        "Preview actor {actor} has no grant for product {} reached by function {}.",
+                                        reference.name, function.id
+                                    ),
+                                    "Give the person a role for the product, or restrict the function's page callers.",
+                                )
+                                .map_err(Into::into);
+                            }
+                        }
+                    }
+                }
                 actors
                     .keys()
                     .next()
@@ -1631,6 +1652,43 @@ functions:
         assert!(error
             .to_string()
             .contains("Direct Coordinator routes require one project."));
+    }
+
+    #[test]
+    fn function_checks_refuse_an_admitted_actor_without_a_product_grant() {
+        let error = build_with(actors(), |root| {
+            declare(
+                root,
+                "",
+                "functions:\n  inspect:\n    asCaller: [coordinator]\n    callers: {page: {roles: [officer]}}\n",
+                &["inspect"],
+            );
+        })
+        .err()
+        .expect("officer has no grant for the function's Coordinator project");
+        let message = error.to_string();
+        for name in ["officer", "inspect", "coordinator"] {
+            assert!(message.contains(name), "{message}");
+        }
+    }
+
+    #[test]
+    fn function_checks_point_a_single_actor_to_actors_for_other_products() {
+        let single = json!({"actor": "applicant", "page": "/", "breg": {}});
+        let (report, _) = service_findings(build_with(single, |root| {
+            fs::create_dir(root.join("render")).unwrap();
+            fs::write(root.join("render/render.yaml"), "{}\n").unwrap();
+            declare(
+                root,
+                "  render: {path: render}\n",
+                "functions:\n  print:\n    asCaller: [render]\n",
+                &["print"],
+            );
+        }));
+        assert_eq!(
+            message(&report, "/functions/print/asCaller/0"),
+            "Function print reaches render, a render product the preview routes only for actors."
+        );
     }
 
     #[test]

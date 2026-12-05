@@ -266,9 +266,10 @@ function cannot sign a browser in or out. A function may set a cookie of its own
 When the handler throws, the binding answers 500 with the `function.failed` problem. Under
 `rstack dev` the problem names the error and holds its stack. When the handler has not answered
 by the deadline, the binding answers 504 with `function.timeout`. Each problem carries the call ID
-as `traceId`, and `outcomeUnknown` is true, because the function may have written before it
-stopped. An answer whose body has not ended by the deadline is cut there. Its body ends with an
-error, and the call ends.
+as `traceId`. Once the handler starts, `outcomeUnknown` is true because the function may have
+written. An upload that reaches the deadline before the handler starts receives
+`function.timeout` with `outcomeUnknown: false`. If the answer body reaches the deadline,
+the gateway returns 504 `function.timeout` with the same call ID.
 
 The `rstack dev` gateway reads a function's whole answer before it sends it to the page, up to
 4 MiB once decoded from `gzip`, `deflate`, `br` or `zstd`. Past that it answers 500 with
@@ -349,7 +350,11 @@ leave the key out instead.
 
 `rstack dev` applies the limits from each function's manifest entry. A request past
 `bodyBytes` receives 413 `function.body-too-large`. A call above either concurrency limit
-receives 503 `function.not-started` with `Retry-After: 1`.
+receives 503 `function.not-started` with `Retry-After: 1`. The binding buffers each request
+before calling the handler, so request payloads can occupy up to `bodyBytes` times
+`concurrency.total` bytes per function. An answer declaring a `Content-Length` above
+`bodyBytes` receives 500 `function.answer-too-large`. The gateway applies its separate
+4 MiB cap to the collected answer after decoding.
 
 {/* Evidence: clients/typescript/preview/run.mjs manifestFunctionLimits, clients/typescript/preview/host.mjs startFunctionHost, clients/typescript/preview/gateway.mjs relayFunction. */}
 
@@ -470,7 +475,7 @@ README lists the few answers that differ on purpose.
     clients/typescript/preview/tests/source-pair.test.mjs;
     clients/typescript/preview/host.mjs, functionHostAuthorizer, startFunctionHost;
     clients/typescript/preview/call-pass.mjs, createCallPasses, startCallListener, pageCaller, callerHeader;
-    clients/typescript/preview/config.mjs, functionPerson, functionTimeouts, functionProducts, machineFunctions;
+    clients/typescript/preview/config.mjs, functionPerson, manifestFunctionLimits, functionProducts, machineFunctions;
     clients/typescript/preview/tests/function-call.test.mjs;
     clients/typescript/preview/run.mjs;
     clients/typescript/generate-service.ts, generatePreviewFunctionBinding, generatePreviewRoutes;
@@ -800,11 +805,6 @@ To adapt a plan to your own project, change these parts and leave the structure 
   leave them out of `dev.yaml`.
 - `audiences` gives each project its token audience, keyed by its project ID (the member name
   under `projects`, or the product kind for a single `path`).
-- `personAudience` is optional. It names one audience, an absolute URI, that products a person
-  calls from a page will share. Only BReg can be a member, by setting its entry in `audiences`
-  to the same value. It may be a member whether or not it checks task grants, because it is the one member
-  allowed to. Casework keeps its own audience, Messaging takes no person token, and Evidence cannot
-  join yet, so `check` and `start` refuse each of them as a member. Declaring `personAudience` alone
   For repeated kinds, use each project ID under the roles' `accessProfiles` and give each
   project a distinct audience. A function names each project in `asCaller` and uses its
   generated member, for example `ctx.asCaller.civilRegister`. To preview these functions,
@@ -812,6 +812,11 @@ To adapt a plan to your own project, change these parts and leave the structure 
   order. Kind-based Stack journey steps and product bindings require a single project of the
   kind they address. Supply an empty `journeys: []` list for a run that exercises the repeated
   projects through functions alone.
+- `personAudience` is optional. It names one audience, an absolute URI, that products a person
+  calls from a page will share. Only BReg can be a member, by setting its entry in `audiences`
+  to the same value. It may be a member whether or not it checks task grants, because it is the one member
+  allowed to. Casework keeps its own audience, Messaging takes no person token, and Evidence cannot
+  join yet, so `check` and `start` refuse each of them as a member. Declaring `personAudience` alone
   changes nothing at run time. Every other audience must stay distinct.
 - `people` declares synthetic test people with subjects and role IDs. Define the roles in
   the sibling `service.yaml`. Set `actor` on each step in BReg's `tests/journeys.yaml`

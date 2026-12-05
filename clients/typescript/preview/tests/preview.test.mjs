@@ -485,6 +485,8 @@ test('a run gives each function only its own secrets and the products it declare
   await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Preview"')
   await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
   await writeFile(generator, '#!/usr/bin/env bash\nset -euo pipefail\nprintf "%s\\n" "$@" > "$(dirname "$0")/generator-arguments"\n', { mode: 0o700 })
+  const entered = join(root, 'draft-entered')
+  const release = join(root, 'release-draft')
   const functions = {}
   for (const name of ['draft', 'publish']) {
     const directory = join(root, 'functions', name)
@@ -494,12 +496,19 @@ test('a run gives each function only its own secrets and the products it declare
     // path it sees, and the scheme of its own module URL: the run loads each function from its file.
     await writeFile(functions[name], 'export default { name: ' + JSON.stringify(name) + ','
       + ' notStarted: () => Response.json({ code: "function.not-started" }, { status: 503, headers: { "retry-after": "1" } }),'
-      + ' handle: (request: Request, host: { secrets: object; productsUrl: string; limits: object; declarationDigest: string;'
-      + ' bundleDigest: string; serviceId: string; dev?: object }) => Response.json({ secrets: host.secrets,'
+      + ' handle: async (request: Request, host: { secrets: object; productsUrl: string; limits: object; declarationDigest: string;'
+      + ' bundleDigest: string; serviceId: string; dev?: object }) => {'
+      + ' if (request.headers.get("x-fixture-hold") === "1") {'
+      + ' const moduleName = "node:fs/promises";'
+      + ' const { access, writeFile } = await import(moduleName as string);'
+      + ' await writeFile(' + JSON.stringify(entered) + ', "entered");'
+      + ' while (!(await access(' + JSON.stringify(release) + ').then(() => true, () => false))) {'
+      + ' await new Promise(resolve => setTimeout(resolve, 15)); } }'
+      + ' return Response.json({ secrets: host.secrets,'
       + ' productsUrl: host.productsUrl, limits: host.limits, digests: [host.declarationDigest, host.bundleDigest, host.serviceId],'
       + ' dev: host.dev, caller: request.headers.get("registry-call-caller"),'
       + ' timeout: Number(request.headers.get("registry-call-timeout")), path: new URL(request.url).pathname,'
-      + ' module: new URL(import.meta.url).protocol }) }')
+      + ' module: new URL(import.meta.url).protocol }) } }')
   }
   const plan = {
     file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
@@ -689,14 +698,36 @@ test('a run gives each function only its own secrets and the products it declare
       subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer', claims: {},
     } })
     assert.deepEqual(rest, { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' } })
-    const call = body => fetch(origin + '/api/functions/draft', {
-      method: 'POST', headers: { origin, 'registry-client': 'page', connection: 'close' }, body,
+    const call = (body, headers) => fetch(origin + '/api/functions/draft', {
+      method: 'POST', headers: { origin, 'registry-client': 'page', connection: 'close', ...headers }, body,
     })
     const maximum = await call('a'.repeat(2 * 1024 * 1024))
     assert.equal(maximum.status, 200)
     await maximum.arrayBuffer()
     const oversized = await call('a'.repeat(2 * 1024 * 1024 + 1))
     assert.deepEqual([oversized.status, (await oversized.json()).code], [413, 'function.body-too-large'])
+    const first = call('', { 'x-fixture-hold': '1' })
+    try {
+      let active = false
+      for (let attempt = 0; attempt < 200 && !active; attempt++) {
+        active = await readFile(entered, 'utf8').then(marker => marker === 'entered', error => {
+          if (error.code !== 'ENOENT') throw error
+          return false
+        })
+        if (!active) await delay(15)
+      }
+      assert.equal(active, true)
+      const refusal = await call('', { 'x-registry-preview-caller': 'page-supplied-key' })
+      assert.deepEqual([refusal.status, refusal.headers.get('retry-after'), (await refusal.json()).code],
+        [503, '1', 'function.not-started'])
+      // Only one page call is active, so the Coordinator has a slot in the same function.
+      assert.equal((await coordinator('draft')).timeout, 20_000)
+      assert.equal((await coordinator('publish')).timeout, 120_000)
+    } finally {
+      await writeFile(release, 'release')
+      assert.equal((await first).status, 200)
+    }
+    assert.equal((await call('')).status, 200)
 
   } finally {
     runner.kill()
@@ -839,14 +870,17 @@ test('the manifest concurrency caps span callers and hold until the response bod
     return host.close()
   })
   const call = caller => fetch(host.origin + '/functions/draft', { headers: { 'x-registry-preview-caller': caller } })
-  const first = await call('one')
-  const second = await call('two')
-  assert.deepEqual([first.status, second.status], [200, 200])
-  for (const caller of ['one', 'three']) {
+  const refused = async caller => {
     const refusal = await call(caller)
     assert.deepEqual([refusal.status, refusal.headers.get('retry-after'), (await refusal.json()).code],
       [503, '1', 'function.not-started'])
   }
+  const first = await call('one')
+  assert.equal(first.status, 200)
+  await refused('one')
+  const second = await call('two')
+  assert.equal(second.status, 200)
+  await refused('three')
   const firstStream = streams.values().next().value
   streams.delete(firstStream)
   firstStream.close()

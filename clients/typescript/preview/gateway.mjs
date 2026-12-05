@@ -206,10 +206,11 @@ export async function collectStaticFiles(directory) {
   return files
 }
 
-async function readRequestBody(request, limit) {
+async function readRequestBody(request, limit, signal) {
   const chunks = []
   let length = 0
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    signal?.throwIfAborted()
     length += chunk.length
     if (length > limit) throw new RequestError(413, 'Payload too large')
     chunks.push(chunk)
@@ -276,8 +277,8 @@ const sessionProblems = new Map([
 // A function problem the gateway answers itself, in the shape of the binding's
 // own. The function ran, so whether its work took effect is unknown.
 const functionProblemType = 'https://id.registrystack.org/problems/registry-platform/function/'
-const bodyTooLarge = ['body-too-large', 'Function body too large', 'The request body exceeds the function limit.']
 const functionTimeout = ['timeout', 'Function timed out', 'The function did not answer in time.']
+const bodyTooLarge = ['body-too-large', 'Function body too large', 'The request body exceeds the function limit.']
 const answerTooLarge = ['answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB."]
 const answerUndecodable = ['failed', 'Function failed', "The function's answer could not be decoded."]
 
@@ -485,8 +486,8 @@ const unpassedAnswerHeaders = new Set(['connection', 'content-encoding', 'conten
 const sessionCookies = new Set(['__host-registry-session', 'registry-session', '__host-registry-signin', 'registry-signin'])
 const cookieName = cookie => (cookie.includes('=') ? cookie.slice(0, cookie.indexOf('=')) : cookie).trim().toLowerCase()
 
-function functionAnswerHeaders(headers) {
-  const result = {}
+function functionAnswerHeaders(headers, callId) {
+  const result = { [functionCallHeaders.id]: callId }
   for (const [name, value] of headers) if (!unpassedAnswerHeaders.has(name) && !isCallHeader(name)) result[name] = value
   const cookies = headers.getSetCookie().filter(cookie => !sessionCookies.has(cookieName(cookie)))
   if (cookies.length) result['set-cookie'] = cookies
@@ -716,15 +717,31 @@ export async function startPreviewGateway({
   // releases it, so the gateway holds a bounded number and answers busy above
   // that, as the session service does.
   async function relayFunction(request, response, name, callId, below, query) {
-    const deadline = performance.now() + timeoutFor(name)
+    const timeout = timeoutFor(name)
+    const deadline = performance.now() + timeout
+    const signal = AbortSignal.timeout(timeout)
     const limit = Object.hasOwn(functionLimits, name) ? functionLimits[name].bodyBytes : defaultFunctionBodyBytes
     let body
+    let abortUpload
     try {
-      if (!['GET', 'HEAD'].includes(request.method)) body = await readRequestBody(request, limit)
+      if (!['GET', 'HEAD'].includes(request.method)) {
+        const interrupted = new Promise((_, reject) => {
+          abortUpload = () => reject(signal.reason)
+          signal.addEventListener('abort', abortUpload, { once: true })
+        })
+        body = await Promise.race([readRequestBody(request, limit, signal), interrupted])
+      }
+      if (performance.now() >= deadline) throw new DOMException('The call deadline passed.', 'TimeoutError')
     } catch (error) {
+      if (error?.name === 'TimeoutError') {
+        sendFunctionProblem(response, 504, callId, functionTimeout, false)
+        return
+      }
       if (!(error instanceof RequestError) || error.status !== 413) throw error
       sendFunctionProblem(response, 413, callId, bodyTooLarge, false)
       return
+    } finally {
+      if (abortUpload) signal.removeEventListener('abort', abortUpload)
     }
     const pass = passes.mint({
       owner: passOwner, functionName: name, callId, deadline,
@@ -749,7 +766,7 @@ export async function startPreviewGateway({
     try {
       upstream = await fetch(applicationOrigin + '/functions/' + name + below + query, {
         method: request.method, body, headers, redirect: 'manual',
-        signal: AbortSignal.timeout(Math.max(1, Math.ceil(deadline - performance.now()))),
+        signal,
       })
       answer = await readResponseBody(upstream)
     } catch (error) {
@@ -772,7 +789,7 @@ export async function startPreviewGateway({
       throw new RequestError(502, 'Preview service unavailable')
     }
     if (upstream.headers.get(previewNotStartedHeader) === '1') passes.end(pass)
-    response.writeHead(upstream.status, functionAnswerHeaders(upstream.headers)).end(answer)
+    response.writeHead(upstream.status, functionAnswerHeaders(upstream.headers, callId)).end(answer)
   }
 
   // Forwards one product call a function made with its pass, from the
