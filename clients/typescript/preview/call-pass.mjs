@@ -247,25 +247,24 @@ export async function startCallListener({ passes, port = 0, log = message => con
     const authorityHeader = headersDistinct[functionDoorHeaders.authority]
     const authority = authorityHeader?.length === 1 ? authorityHeader[0] : undefined
     const allowed = authority === 'caller' ? call.products : authority === 'service' ? call.serviceProducts : undefined
-    // A function host holds no cookie and selects no source profile.
-    if (headers.cookie !== undefined || headers['registry-source-profile'] !== undefined || empty !== ''
-      || prefix !== 'products' || !allowed?.has(product) || rest.length === 0 || !rest.every(plainSegment)) {
+    const refuseCall = () => {
       log('Function ' + call.functionName + ' call ' + call.callId + ': a call'
         + (prefix === 'products' && localId.test(product ?? '') ? ' to ' + product : '') + ' was refused.')
       refused(response)
-      return
+    }
+    // A function host holds no cookie and selects no source profile.
+    if (headers.cookie !== undefined || headers['registry-source-profile'] !== undefined || empty !== ''
+      || prefix !== 'products' || !product || rest.length === 0 || !rest.every(plainSegment)
+      || allowed === undefined || (authority === 'service' && allowed.size === 0)) {
+      return refuseCall()
     }
     const declarations = headersDistinct[functionDoorHeaders.declarationDigest]
-    const bundles = headersDistinct[functionDoorHeaders.bundleDigest]
-    const digestShape = /^[0-9a-f]{64}$/u
-    if (declarations?.length !== 1 || bundles?.length !== 1 || !digestShape.test(declarations[0]) || !digestShape.test(bundles[0])) {
-      refused(response)
-      return
-    }
-    if (declarations[0] !== call.declarationDigest) {
+    if (declarations?.length !== 1 || !/^[0-9a-f]{64}$/u.test(declarations[0]) || declarations[0] !== call.declarationDigest) {
       refuse(response, 409, 'declaration-mismatch', 'Declaration mismatch')
       return
     }
+    // The bundle digest is audit metadata and does not govern the swap.
+    if (!allowed.has(product)) return refuseCall()
     const retry = authority === 'service' ? call.chargeService() : undefined
     if (retry !== undefined) {
       refuse(response, 429, 'rate-limited', 'Too many requests', { 'retry-after': String(retry) })

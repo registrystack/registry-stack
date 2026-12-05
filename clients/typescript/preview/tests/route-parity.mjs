@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { test } from 'node:test'
@@ -514,23 +514,51 @@ test('the preview checks the declaration digest and one explicit authority like 
     products: ['records'], declarationDigest: digest, deadline: performance.now() + 3000,
     forward: async (_request, response) => { forwarded++; response.writeHead(204).end() },
   })
-  const call = (pass, headers = {}) => fetch(door.origin + '/products/records/v1/records', {
-    headers: { authorization: 'Bearer ' + pass, ...headers },
+  const call = (pass, headers) => new Promise((resolve, reject) => {
+    const swap = request(door.origin + '/products/records/v1/records', {
+      headers: ['host', new URL(door.origin).host, 'authorization', 'Bearer ' + pass, ...headers.flat()],
+    }, async response => {
+      try {
+        const text = await Array.fromAsync(response)
+        resolve(new Response(text.length ? Buffer.concat(text) : null, { status: response.statusCode, headers: response.headers }))
+      } catch (error) {
+        reject(error)
+      }
+    })
+    swap.on('error', reject).end()
   })
   const answer = async (response, expected) => {
     assert.equal(response.status, expected[0])
     assert.deepEqual([response.status, response.headers.get('registry-session-answer'), (await response.json()).code], expected)
   }
   const pass = mint(declarationDigest)
-  const digests = { 'registry-declaration-digest': declarationDigest, 'registry-bundle-digest': 'b'.repeat(64) }
-  await answer(await call(pass, { ...digests, 'registry-function-authority': 'caller',
-    'registry-declaration-digest': 'a'.repeat(64) }), [409, '1', 'session.declaration-mismatch'])
-  await answer(await call(pass, digests), [403, '1', 'session.refused'])
-  await answer(await call(pass, { ...digests, 'registry-function-authority': 'caller, caller' }), [403, '1', 'session.refused'])
-  await answer(await call(mint(undefined)), [403, '1', 'session.refused'])
+  const wanted = ['registry-declaration-digest', declarationDigest]
+  const authority = ['registry-function-authority', 'caller']
+  const mismatch = [409, '1', 'session.declaration-mismatch']
+  const refused = [403, '1', 'session.refused']
+  for (const headers of [
+    [authority],
+    [authority, ['registry-declaration-digest', 'bad digest']],
+    [authority, wanted, wanted],
+    [authority, ['registry-declaration-digest', 'a'.repeat(64)]],
+  ]) {
+    const response = await call(pass, headers)
+    await answer(response, mismatch)
+  }
+  await answer(await call(pass, [wanted]), refused)
+  await answer(await call(pass, [wanted, authority, authority]), refused)
+  await answer(await call(mint(undefined), [wanted, authority]), mismatch)
   assert.equal(forwarded, 0)
-  assert.equal((await call(pass, { ...digests, 'registry-function-authority': 'caller' })).status, 204)
-  assert.equal(forwarded, 1)
+
+  for (const headers of [
+    [],
+    [['registry-bundle-digest', 'audit-metadata-only']],
+    [['registry-bundle-digest', 'b'.repeat(64)], ['registry-bundle-digest', 'c'.repeat(64)]],
+  ]) {
+    const response = await call(pass, [authority, wanted, ...headers])
+    assert.equal(response.status, 204)
+  }
+  assert.equal(forwarded, 3)
 })
 
 test('the preview pass door charges the person once, on the first service swap', async t => {
