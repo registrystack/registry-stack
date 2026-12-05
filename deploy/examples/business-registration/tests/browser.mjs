@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createHash, randomUUID, X509Certificate } from 'node:crypto'
+import { createHash, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, requestFrameForDiagnostics, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceFilename, browserEvidenceHeader, maxBrowserEvidenceRows } from './browser-edge.mjs'
+import { registerBusiness } from './browser-registration.mjs'
 import { assertReceipt } from './receipt.mjs'
 
 const [playwright, config, passwords, bundle, profile = 'breg', ...compose] = process.argv.slice(2)
@@ -84,23 +85,6 @@ async function checkAssets(page) {
     assets[file] = actual.digest
   }
   return assets
-}
-
-async function register(page, name) {
-  const legalName = 'Synthetic business for ' + name
-  const registrationNumber = 'LOGOUT-' + randomUUID().slice(0, 8)
-  await page.locator('#legal-name').fill(legalName)
-  await page.locator('#registration-number').fill(registrationNumber)
-  const response = page.waitForResponse(item =>
-    item.url() === origin + '/api/functions/register-business' && item.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Register business', exact: true }).click()
-  const submitted = await response
-  assert.equal(submitted.status(), 200)
-  const { recordId } = await submitted.json()
-  assert.match(recordId, /^[0-9a-f-]{36}$/i)
-  await page.getByRole('heading', { name: 'Business registered' }).waitFor()
-  assert.equal(await page.locator('#record-id').textContent(), recordId)
-  return { recordId, legalName, registrationNumber, registeringOffice: 'central' }
 }
 
 function recordPath(recordId) {
@@ -267,8 +251,8 @@ async function checkBaseline() {
   startStage(browserStages.verifyAssets)
   const assetSha256 = await checkAssets(first.page)
   startStage(browserStages.registerBusinesses)
-  const firstRecord = await register(first.page, registrars[0].username)
-  const secondRecord = await register(second.page, registrars[1].username)
+  const firstRecord = await registerBusiness(first.page, origin, registrars[0].username)
+  const secondRecord = await registerBusiness(second.page, origin, registrars[1].username)
   assert.notEqual(firstRecord.recordId, secondRecord.recordId)
 
   startStage(browserStages.verifyReadbacks)
@@ -350,7 +334,7 @@ async function checkCasework() {
   const audiences = [...reviewer.authorizations.values()]
   assert.deepEqual(audiences, [['urn:example:business-register'], ['urn:example:standalone-decision']])
   await checkAssets(page)
-  const record = await register(page, registrars[0].username)
+  const record = await registerBusiness(page, origin, registrars[0].username)
   const businessRead = await assertOwnRecord(page, record)
   const businessSubject = (await sessionIdentity(page)).claims?.sub
 

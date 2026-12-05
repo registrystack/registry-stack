@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserAuthorizationReceiptRows, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceHeader, createBrowserHeaderRecorder, startBrowserEdge } from './browser-edge.mjs'
+import { registerBusiness } from './browser-registration.mjs'
 import { assertReceipt } from './receipt.mjs'
 
 const edgeRow = (id, fields = {}) => ({
@@ -49,6 +50,46 @@ const casework = {
   noBrowserAuthorizationHeader: true,
   browserAuthorization,
 }
+
+test('the browser proof reads the registered record from the page if DevTools lost the response body', async () => {
+  const origin = 'https://app.example.test'
+  const recordId = '7d8bf719-b74f-49f8-8f43-a347f96dc360'
+  const fields = {}
+  let clicked = false
+  let rendered = false
+  const page = {
+    locator: selector => ({
+      fill: async value => { fields[selector] = value },
+      textContent: async () => {
+        assert.equal(selector, '#record-id')
+        assert.ok(rendered)
+        return recordId
+      },
+    }),
+    waitForResponse: async matches => {
+      assert.ok(matches({
+        url: () => origin + '/api/functions/register-business', request: () => ({ method: () => 'POST' }),
+      }))
+      return {
+        status: () => 200,
+        json: async () => { throw new Error('No resource with given identifier found') },
+      }
+    },
+    getByRole: (role, { name }) => {
+      if (role === 'button') {
+        assert.equal(name, 'Register business')
+        return { click: async () => { clicked = true } }
+      }
+      assert.deepEqual([role, name], ['heading', 'Business registered'])
+      return { waitFor: async () => { assert.ok(clicked); rendered = true } }
+    },
+  }
+  const registered = await registerBusiness(page, origin, 'registrar')
+  assert.deepEqual(registered, {
+    recordId, legalName: fields['#legal-name'], registrationNumber: fields['#registration-number'], registeringOffice: 'central',
+  })
+  assert.match(registered.registrationNumber, /^LOGOUT-[0-9a-f]{8}$/u)
+})
 
 test('baseline receipt pins the two registrar sessions and logout', () => {
   assertReceipt('breg', baseline)
