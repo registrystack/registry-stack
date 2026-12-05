@@ -774,6 +774,9 @@ pub(crate) fn percent_encode(value: &str) -> String {
     encoded
 }
 
+pub mod pass_door;
+pub use pass_door::{pass_router, PASS_CHECK_PREFIX};
+
 /// The router for the check listener: the check itself, `/healthz`, `/readyz`.
 pub fn check_router<G: Grants>(checker: Checker<G>) -> Router {
     Router::new()
@@ -836,17 +839,17 @@ pub(crate) mod tests {
     use crate::store::{random_token, Access, AudienceGrant, Session};
     use crate::wire::SOURCE_AUTHORIZATION_HEADER;
 
-    const PERSON: &str = "https://api.example/person";
+    pub(crate) const PERSON: &str = "https://api.example/person";
     const CASEWORK: &str = "https://casework.example/api";
 
-    struct Reply {
-        status: StatusCode,
-        headers: HeaderMap,
+    pub(crate) struct Reply {
+        pub(crate) status: StatusCode,
+        pub(crate) headers: HeaderMap,
         body: Vec<u8>,
     }
 
     impl Reply {
-        fn header(&self, name: &str) -> Option<&str> {
+        pub(crate) fn header(&self, name: &str) -> Option<&str> {
             self.headers
                 .get(name)
                 .map(|value| value.to_str().expect("ascii"))
@@ -856,17 +859,17 @@ pub(crate) mod tests {
             serde_json::from_slice(&self.body).expect("json body")
         }
 
-        fn authorization(&self) -> Option<HeaderValue> {
+        pub(crate) fn authorization(&self) -> Option<HeaderValue> {
             self.headers.get(header::AUTHORIZATION).cloned()
         }
     }
 
-    struct Harness {
-        clock: Arc<ManualClock>,
-        issuer: Arc<FakeIssuer>,
-        store: Arc<Store>,
-        config: Arc<RuntimeConfig>,
-        checker: Checker<Arc<FakeIssuer>>,
+    pub(crate) struct Harness {
+        pub(crate) clock: Arc<ManualClock>,
+        pub(crate) issuer: Arc<FakeIssuer>,
+        pub(crate) store: Arc<Store>,
+        pub(crate) config: Arc<RuntimeConfig>,
+        pub(crate) checker: Checker<Arc<FakeIssuer>>,
         router: Router,
     }
 
@@ -918,7 +921,7 @@ pub(crate) mod tests {
 
         /// A signed-in session of `kind` with a token for each audience of
         /// the kind, returning its cookie value.
-        fn sign_in(&self, kind: &str) -> String {
+        pub(crate) fn sign_in(&self, kind: &str) -> String {
             self.sign_in_with(kind, true)
         }
 
@@ -927,7 +930,7 @@ pub(crate) mod tests {
         }
 
         /// A session whose tokens last `lifetime` instead of the issuer's.
-        fn sign_in_short(&self, kind: &str, lifetime: Duration) -> String {
+        pub(crate) fn sign_in_short(&self, kind: &str, lifetime: Duration) -> String {
             self.sign_in_for(kind, true, Some(lifetime))
         }
 
@@ -965,12 +968,12 @@ pub(crate) mod tests {
             cookie
         }
 
-        fn cookie_header(&self, cookie: &str) -> String {
+        pub(crate) fn cookie_header(&self, cookie: &str) -> String {
             format!("{SESSION_COOKIE}={cookie}")
         }
 
         /// The `Authorization` value the session holds for `audience`.
-        fn bearer(&self, cookie: &str, audience: &str) -> HeaderValue {
+        pub(crate) fn bearer(&self, cookie: &str, audience: &str) -> HeaderValue {
             self.store
                 .access(&SessionKey::of_cookie(cookie), audience)
                 .expect("a token")
@@ -978,20 +981,33 @@ pub(crate) mod tests {
                 .authorization_header_value()
         }
 
-        async fn call(&self, method: &str, target: &str, headers: &[(&str, &str)]) -> Reply {
+        pub(crate) async fn call(
+            &self,
+            method: &str,
+            target: &str,
+            headers: &[(&str, &str)],
+        ) -> Reply {
+            self.send(&self.router, method, target, headers).await
+        }
+
+        pub(crate) async fn send(
+            &self,
+            router: &Router,
+            method: &str,
+            target: &str,
+            headers: &[(&str, &str)],
+        ) -> Reply {
             let mut request = Request::builder().method(method).uri(target);
             for (name, value) in headers {
                 request = request.header(*name, *value);
             }
             let request = request.body(Body::empty()).expect("request");
-            reply(
-                self.router
-                    .clone()
-                    .oneshot(request)
-                    .await
-                    .expect("response"),
-            )
-            .await
+            reply(router.clone().oneshot(request).await.expect("response")).await
+        }
+
+        /// The pass listener's router over the same checker.
+        pub(crate) fn pass_router(&self) -> Router {
+            pass_router(self.checker.clone())
         }
 
         /// A request with the session cookie of `cookie`.
@@ -1054,7 +1070,7 @@ pub(crate) mod tests {
     impl Harness {
         /// A harness over [`crate::config::functions_tests::with_function`],
         /// with `text` edited as given, auditing to `lines`.
-        fn with_functions(text: &str, lines: &AuditLines) -> Self {
+        pub(crate) fn with_functions(text: &str, lines: &AuditLines) -> Self {
             let mut harness =
                 Self::with_config(crate::config::tests::load(text).expect("config"), None);
             harness.checker = Checker::new(
@@ -1068,7 +1084,7 @@ pub(crate) mod tests {
         }
 
         /// A function call from the service's own page.
-        async fn function(&self, cookie: &str, method: &str) -> Reply {
+        pub(crate) async fn function(&self, cookie: &str, method: &str) -> Reply {
             let session = self.cookie_header(cookie);
             self.call(
                 method,

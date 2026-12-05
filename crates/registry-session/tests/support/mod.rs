@@ -792,6 +792,9 @@ pub struct Options {
     /// A plain loopback Casework peer: the Casework module gets a source
     /// pair sent there, and the service a sender listener. Development only.
     pub sender_peer: Option<String>,
+    /// A `renew` function the citizen and staff may call, reaching BReg and
+    /// Casework, and the pass listener it needs.
+    pub functions: bool,
 }
 
 impl Default for Options {
@@ -803,6 +806,7 @@ impl Default for Options {
             clock: None,
             posture: Posture::Development,
             sender_peer: None,
+            functions: false,
         }
     }
 }
@@ -901,6 +905,8 @@ pub struct Harness {
     pub check: String,
     /// The sender listener's base URL, when the options name a peer.
     pub sender: Option<String>,
+    /// The pass listener's base URL, when the options declare functions.
+    pub pass: Option<String>,
     pub http: reqwest::Client,
     pub directory: TempDir,
     pub audit_path: PathBuf,
@@ -959,6 +965,22 @@ fn with_source_pair(
             "{casework}    sourcePair:\n      sourceAudience: person\n      sourceProfiles:\n        \
              staff: proposal-reviewer\n      peer: {peer}\n      peerTransport: controlled-loopback\n"
         ),
+    )
+}
+
+/// `text` with a pass listener at `pass` and a `renew` function the citizen
+/// and staff may call from a page, reaching BReg and Casework.
+fn with_function(text: &str, check: std::net::SocketAddr, pass: std::net::SocketAddr) -> String {
+    let check_line = format!("checkListener: \"{check}\"\n");
+    assert!(text.contains(&check_line) && text.contains("pages:\n"));
+    text.replace(
+        &check_line,
+        &format!("{check_line}passListener: \"{pass}\"\n"),
+    )
+    .replace(
+        "pages:\n",
+        "functions:\n  renew:\n    modules: [breg, casework]\n    callers:\n      page:\n        \
+         signIns: [citizen, staff]\npages:\n",
     )
 }
 
@@ -1036,6 +1058,16 @@ impl Harness {
             }
             None => None,
         };
+        let pass_listener = if options.functions {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let address = listener.local_addr().expect("address");
+            text = with_function(&text, check_address, address);
+            Some((listener, address))
+        } else {
+            None
+        };
         let mut text = format!("{}{}", (options.edit)(text), options.extra_document);
         let loopback_issuer = (posture.posture == Posture::Production).then(|| {
             // Validate the production file with HTTPS URLs. The in-process
@@ -1091,12 +1123,25 @@ impl Harness {
             (None, None) => None,
             _ => panic!("the sender listener and the sender router go together"),
         };
+        let pass = match (pass_listener, service.pass) {
+            (Some((listener, address)), Some(router)) => {
+                tokio::spawn(registry_session::runtime::serve_until(
+                    listener,
+                    router,
+                    std::future::pending(),
+                ));
+                Some(format!("http://{address}"))
+            }
+            (None, None) => None,
+            _ => panic!("the pass listener and the pass router go together"),
+        };
         Self {
             issuer,
             store,
             public,
             check: format!("http://{check_address}"),
             sender,
+            pass,
             http: browser(),
             directory,
             audit_path,

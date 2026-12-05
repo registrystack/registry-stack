@@ -208,6 +208,10 @@ async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), Str
         .config
         .sender_listener
         .map(registry_platform_config::ListenerBind::socket_addr);
+    let pass_bind = loaded
+        .config
+        .pass_listener
+        .map(registry_platform_config::ListenerBind::socket_addr);
     let service = Service::build(loaded, None)
         .await
         .map_err(|error| error.to_string())?;
@@ -225,16 +229,22 @@ async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), Str
         ),
         None => None,
     };
-    match sender_bind {
-        Some(sender_bind) => tracing::info!(
-            %public_bind,
-            %check_bind,
-            %sender_bind,
-            "the session service is listening"
+    let pass = match pass_bind {
+        Some(pass_bind) => Some(
+            tokio::net::TcpListener::bind(pass_bind)
+                .await
+                .map_err(|error| format!("could not listen on {pass_bind}: {error}"))?,
         ),
-        None => tracing::info!(%public_bind, %check_bind, "the session service is listening"),
-    }
-    serve(public, check, sender, service)
+        None => None,
+    };
+    tracing::info!(
+        %public_bind,
+        %check_bind,
+        sender_bind = sender_bind.map(tracing::field::display),
+        pass_bind = pass_bind.map(tracing::field::display),
+        "the session service is listening"
+    );
+    serve(public, check, sender, pass, service)
         .await
         .map_err(|error| format!("the session service stopped: {error}"))?;
     tracing::info!("the session service stopped");

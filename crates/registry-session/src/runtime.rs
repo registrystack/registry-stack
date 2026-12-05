@@ -16,7 +16,7 @@ use registry_platform_ratelimit::token_bucket::{TokenBucketConfig, TokenBucketLi
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::check::{check_router, Checker};
+use crate::check::{check_router, pass_router, Checker};
 use crate::clock::{Clock, SystemClock};
 use crate::config::{describe_secret_failure, RateLimitConfig, RuntimeConfig};
 use crate::issuer::HttpIssuer;
@@ -45,12 +45,13 @@ pub enum RuntimeError {
 }
 
 /// The routers of a running service: the public listener's, the gateway
-/// check listener's, and the sender listener's when a module has a source
-/// pair.
+/// check listener's, the sender listener's when a module has a source pair,
+/// and the pass listener's when the file declares a function.
 pub struct Service {
     pub public: Router,
     pub check: Router,
     pub sender: Option<Router>,
+    pub pass: Option<Router>,
     /// The session store both routers share.
     pub store: Arc<Store>,
 }
@@ -164,6 +165,9 @@ impl Service {
             .with_journal(journal.clone());
         let sender = source_pair_sender(&config, &secrets, &checker, posture)?
             .map(|sender| sender_router(sender).layer(posture_mark(posture)));
+        let pass = config
+            .pass_listener
+            .map(|_| pass_router(checker.clone()).layer(posture_mark(posture)));
         let app = Arc::new(App {
             global_sign_in: limiter(config.rate_limits.global_sign_in)?,
             per_person: limiter(config.rate_limits.per_person)?,
@@ -176,6 +180,7 @@ impl Service {
             public: public::router(app).layer(posture_mark(posture)),
             check: check_router(checker).layer(posture_mark(posture)),
             sender,
+            pass,
             store,
         })
     }
@@ -229,11 +234,12 @@ pub async fn serve_until(
 
 /// Serve every listener until the process is interrupted or terminated.
 /// `sender` is the sender listener, required when the service has a sender
-/// router and refused otherwise.
+/// router and refused otherwise; `pass` likewise for the pass router.
 pub async fn serve(
     public: tokio::net::TcpListener,
     check: tokio::net::TcpListener,
     sender: Option<tokio::net::TcpListener>,
+    pass: Option<tokio::net::TcpListener>,
     service: Service,
 ) -> std::io::Result<()> {
     let sender = match (sender, service.sender) {
@@ -242,6 +248,15 @@ pub async fn serve(
         _ => {
             return Err(std::io::Error::other(
                 "the sender listener and the source pair must be configured together",
+            ));
+        }
+    };
+    let pass = match (pass, service.pass) {
+        (Some(listener), Some(router)) => Some((listener, router)),
+        (None, None) => None,
+        _ => {
+            return Err(std::io::Error::other(
+                "the pass listener and the functions must be configured together",
             ));
         }
     };
@@ -269,23 +284,25 @@ pub async fn serve(
     let until = |mut stopped: tokio::sync::watch::Receiver<bool>| async move {
         let _ = stopped.wait_for(|stop| *stop).await;
     };
-    let sending = {
+    let optional = |served: Option<(tokio::net::TcpListener, Router)>| {
         let stopped = stopped.clone();
         async move {
-            match sender {
+            match served {
                 Some((listener, router)) => serve_until(listener, router, until(stopped)).await,
                 None => Ok(()),
             }
         }
     };
-    let (public_result, check_result, sender_result) = tokio::join!(
+    let (public_result, check_result, sender_result, pass_result) = tokio::join!(
         serve_until(public, service.public, until(stopped.clone())),
-        serve_until(check, service.check, until(stopped)),
-        sending,
+        serve_until(check, service.check, until(stopped.clone())),
+        optional(sender),
+        optional(pass),
     );
     public_result?;
     check_result?;
     sender_result?;
+    pass_result?;
     match fault.try_recv() {
         Ok(error) => Err(error),
         Err(_) => Ok(()),

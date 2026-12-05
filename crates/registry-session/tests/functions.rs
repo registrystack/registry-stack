@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A service function's call over the running service's listeners: the check
+//! listener gives a page's call a pass, the pass listener swaps it for the
+//! person's token while the session lives, and each listener serves only its
+//! own door.
+
+mod support;
+
+use axum::http::StatusCode;
+use support::{audience_of, AuditSink, Harness, Options, Page, PERSON_AUDIENCE};
+
+async fn started(sink: &AuditSink) -> Harness {
+    Harness::start_with(Options {
+        audit_sink: Some(sink.clone()),
+        functions: true,
+        ..Options::default()
+    })
+    .await
+}
+
+impl Harness {
+    /// What the gateway's call to the check listener gets back for a page's
+    /// call to the `renew` function.
+    async fn function_call(&self, cookie: &str) -> Page {
+        let response = self
+            .http
+            .post(format!("{}/check/api/functions/renew", self.check))
+            .header("cookie", cookie)
+            .header("registry-client", "page")
+            .header("origin", &self.public)
+            .send()
+            .await
+            .expect("response");
+        support::page(response).await
+    }
+
+    /// What the internal listener's call to the pass listener gets back.
+    async fn door(&self, method: &str, path: &str, pass: Option<&str>) -> Page {
+        let base = self.pass.as_deref().expect("a pass listener");
+        let mut request = self.http.request(
+            reqwest::Method::from_bytes(method.as_bytes()).expect("method"),
+            format!("{base}{path}"),
+        );
+        if let Some(pass) = pass {
+            request = request.header("authorization", format!("Bearer {pass}"));
+        }
+        support::page(request.send().await.expect("response")).await
+    }
+}
+
+fn bearer(page: &Page) -> &str {
+    page.header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .expect("a bearer")
+}
+
+#[tokio::test]
+async fn a_page_call_gets_a_pass_the_pass_door_swaps_until_sign_out() {
+    let sink = AuditSink::default();
+    let harness = started(&sink).await;
+    let citizen = harness.sign_in("/apply/", "citizen-subject-canary").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    assert_eq!(call.status, StatusCode::OK);
+    assert_eq!(call.header("authorization"), None);
+    let pass = call
+        .header("registry-call-pass")
+        .expect("a pass")
+        .to_owned();
+
+    let swap = harness
+        .door("GET", "/pass/api/registry/records", Some(&pass))
+        .await;
+    assert_eq!(swap.status, StatusCode::OK);
+    assert_eq!(audience_of(bearer(&swap)), PERSON_AUDIENCE);
+    let refused = harness
+        .door("GET", "/pass/api/casework/tasks", Some(&pass))
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(refused.header("authorization"), None);
+
+    harness
+        .sign_out(
+            Some(&citizen.cookie),
+            &[("origin", harness.public.as_str())],
+        )
+        .await;
+    let ended = harness
+        .door("GET", "/pass/api/registry/records", Some(&pass))
+        .await;
+    assert_eq!(ended.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(ended.header("authorization"), None);
+
+    let audit = sink.text();
+    assert!(audit.contains("\"action\":\"call-admitted\""), "{audit}");
+    assert_eq!(
+        audit.matches("\"action\":\"call-swap\"").count(),
+        2,
+        "{audit}"
+    );
+    for secret in [pass.as_str(), "citizen-subject-canary", "/api/registry"] {
+        assert!(!audit.contains(secret), "the audit carries {secret}");
+    }
+}
+
+#[tokio::test]
+async fn a_host_gives_its_pass_back_on_the_pass_listener() {
+    let sink = AuditSink::default();
+    let harness = started(&sink).await;
+    let staff = harness.sign_in("/staff/", "staff-a").await;
+    let call = harness.function_call(&staff.cookie).await;
+    let pass = call
+        .header("registry-call-pass")
+        .expect("a pass")
+        .to_owned();
+    let released = harness
+        .door("DELETE", "/pass/registry-call-pass", Some(&pass))
+        .await;
+    assert_eq!(released.status, StatusCode::NO_CONTENT);
+    let again = harness
+        .door("DELETE", "/pass/registry-call-pass", Some(&pass))
+        .await;
+    assert_eq!(again.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn each_listener_serves_only_its_own_door() {
+    let sink = AuditSink::default();
+    let harness = started(&sink).await;
+    let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    let pass = call
+        .header("registry-call-pass")
+        .expect("a pass")
+        .to_owned();
+    // The check listener has no pass door, and a pass is no session there.
+    let response = harness
+        .http
+        .get(format!("{}/pass/api/registry/records", harness.check))
+        .header("authorization", format!("Bearer {pass}"))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(response.headers().get("authorization").is_none());
+    let response = harness
+        .http
+        .get(format!("{}/check/api/registry/records", harness.check))
+        .header("authorization", format!("Bearer {pass}"))
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    // The public listener serves neither door.
+    for path in ["/pass/api/registry/records", "/check/api/registry/records"] {
+        let response = harness
+            .http
+            .get(format!("{}{path}", harness.public))
+            .header("authorization", format!("Bearer {pass}"))
+            .send()
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    // The pass listener has no check, no page, no session route, and no
+    // function route, and a session cookie is refused there.
+    for path in [
+        "/check/api/registry/records",
+        "/pass/apply/",
+        "/pass/session/me",
+        "/pass/api/functions/renew",
+        "/session/me",
+    ] {
+        let page = harness.door("GET", path, Some(&pass)).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(page.header("authorization"), None, "{path}");
+    }
+    let base = harness.pass.as_deref().expect("a pass listener");
+    let response = harness
+        .http
+        .get(format!("{base}/pass/api/registry/records"))
+        .header("cookie", &citizen.cookie)
+        .send()
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}

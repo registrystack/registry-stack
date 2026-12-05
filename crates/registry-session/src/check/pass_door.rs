@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The pass door: the check the gateway's internal listener calls.
+//!
+//! A function's host calls a product through the internal listener with its
+//! call pass as the one bearer. The gateway forwards the original method and
+//! path under [`PASS_CHECK_PREFIX`]. The door finds the pass, checks its
+//! deadline, that the path is a module the pass may reach for the holder's
+//! sign-in kind, and that the holder's session still lives, then answers with
+//! the person's token for that module, renewed when due. Each swap is
+//! recorded before the token leaves; one the journal cannot record is
+//! refused. A `DELETE` of [`RELEASE_PATH`] gives a pass back early.
+//!
+//! The router here is served on the pass listener only, which only the
+//! gateway reaches. It never reads a cookie: a request that carries one is
+//! refused.
+
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::response::Response;
+use axum::routing::get;
+use axum::Router;
+use tokio::time::Instant;
+
+use super::{clean_path, healthy, single_header, Checker, Decision};
+use crate::config::{Route, RELEASE_PATH};
+use crate::grants::Grants;
+use crate::journal::{Action, CallFacts};
+use crate::pass::{PassGrant, PassHolder};
+use crate::wire::SOURCE_PROFILE_HEADER;
+
+/// The path prefix the internal listener adds to the original path.
+pub const PASS_CHECK_PREFIX: &str = "/pass";
+
+/// What the door decided for one request.
+#[derive(Debug)]
+enum Answer {
+    /// Swap, refuse, or report the session: the check's own decisions.
+    Decided(Decision),
+    /// 204: the pass was given back.
+    Released,
+}
+
+impl Answer {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Decided(decision) => decision.into_response(),
+            Self::Released => {
+                let mut response = Response::new(Body::empty());
+                *response.status_mut() = StatusCode::NO_CONTENT;
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
+            }
+        }
+    }
+
+    fn outcome(&self) -> &'static str {
+        match self {
+            Self::Decided(decision) => decision.outcome(),
+            Self::Released => "released",
+        }
+    }
+}
+
+/// The one call pass a request presents as its bearer, when it presents
+/// exactly one `Authorization` value of the form `Bearer rcp_...`.
+fn presented_pass(headers: &HeaderMap) -> Option<&str> {
+    let value = single_header(headers, header::AUTHORIZATION.as_str()).ok()??;
+    let pass = value.strip_prefix("Bearer ")?;
+    crate::pass::well_formed_pass(pass).then_some(pass)
+}
+
+impl<G: Grants> Checker<G> {
+    /// Decide a request the internal listener forwarded: `target` is the
+    /// path with query as the gateway sent it, `/pass` prefix included.
+    async fn decide_pass(&self, method: &Method, target: &str, headers: &HeaderMap) -> Answer {
+        let deadline = Instant::now() + self.inner.config.check_timeout();
+        let refused = Answer::Decided(Decision::Refused);
+        let Some(stripped) = target
+            .strip_prefix(PASS_CHECK_PREFIX)
+            .filter(|rest| rest.starts_with('/'))
+        else {
+            return refused;
+        };
+        let path = stripped.split_once('?').map_or(stripped, |(path, _)| path);
+        // A host holds no cookie and selects no source: a request with
+        // either did not come from a function's host as it should.
+        if !clean_path(path)
+            || headers.contains_key(header::COOKIE)
+            || headers.contains_key(SOURCE_PROFILE_HEADER)
+        {
+            return refused;
+        }
+        let Some(pass) = presented_pass(headers) else {
+            return Answer::Decided(Decision::Expired);
+        };
+        if path == RELEASE_PATH {
+            if method != Method::DELETE {
+                return refused;
+            }
+            return if self.inner.passes.release(pass) {
+                Answer::Released
+            } else {
+                Answer::Decided(Decision::Expired)
+            };
+        }
+        let config = &self.inner.config;
+        let Some(Route::Module(module)) = config.route(path) else {
+            return refused;
+        };
+        if crate::sender::reaches_a_sender_operation(config, method.as_str(), path) {
+            return refused;
+        }
+        let Some(grant) = self.inner.passes.find(pass) else {
+            return Answer::Decided(Decision::Expired);
+        };
+        let PassHolder::Person { session, kind } = &grant.holder;
+        if !grant.reaches(module.id.as_str()) || !module.admits(kind) {
+            return refused;
+        }
+        let Some(live) = self.inner.store.live(session) else {
+            return Answer::Decided(Decision::Expired);
+        };
+        let decision = self.module_call(module, session, &live, deadline).await;
+        if matches!(decision, Decision::Allow { .. }) {
+            return Answer::Decided(self.record_swap(&grant, module.id.as_str(), decision).await);
+        }
+        Answer::Decided(decision)
+    }
+
+    /// Record the swap, then let `allowed` out; a swap the journal cannot
+    /// record is unavailable.
+    async fn record_swap(&self, grant: &PassGrant, module: &str, allowed: Decision) -> Decision {
+        let PassHolder::Person { session, kind } = &grant.holder;
+        let Some(journal) = &self.inner.journal else {
+            tracing::error!("a pass swap was refused: the service has no audit journal");
+            return Decision::Unavailable;
+        };
+        let Some((issuer, subject)) = self.inner.store.person(session) else {
+            return Decision::Expired;
+        };
+        let Ok(person) = journal.person_at(&issuer, &subject) else {
+            tracing::error!("a pass swap was refused: no pseudonym could be derived");
+            return Decision::Unavailable;
+        };
+        let facts = CallFacts {
+            function: &grant.function,
+            call_id: &grant.call_id,
+            module: Some(module),
+        };
+        match journal
+            .record_call(Action::CallSwap, kind, Some(&person), facts)
+            .await
+        {
+            Ok(()) => allowed,
+            Err(error) => {
+                tracing::error!(%error, "a pass swap was refused: it could not be audited");
+                Decision::Unavailable
+            }
+        }
+    }
+}
+
+/// The router for the pass listener: the door itself, `/healthz`, `/readyz`.
+pub fn pass_router<G: Grants>(checker: Checker<G>) -> Router {
+    Router::new()
+        .route("/healthz", get(healthy))
+        .route("/readyz", get(healthy))
+        .fallback(pass_handler::<G>)
+        .with_state(checker)
+}
+
+async fn pass_handler<G: Grants>(State(checker): State<Checker<G>>, request: Request) -> Response {
+    let target = request
+        .uri()
+        .path_and_query()
+        .map_or("", |target| target.as_str());
+    let answer = checker
+        .decide_pass(request.method(), target, request.headers())
+        .await;
+    tracing::info!(outcome = answer.outcome(), "pass check");
+    answer.into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use axum::http::StatusCode;
+
+    use super::super::tests::{captured_logs, AuditLines, Harness, Reply, PERSON};
+    use super::*;
+    use crate::store::SessionKey;
+
+    const CASEWORK: &str = "https://casework.example/api";
+
+    /// A harness with one function the citizen and staff may call, reaching
+    /// BReg and Casework.
+    fn harness(lines: &AuditLines) -> Harness {
+        let text = crate::config::functions_tests::with_function()
+            .replace("[breg, documents]", "[breg, casework]")
+            .replace(
+                "signIns: [citizen]\npages",
+                "signIns: [citizen, staff]\npages",
+            );
+        Harness::with_functions(&text, lines)
+    }
+
+    impl Harness {
+        /// A pass minted by a page call for a session of `kind`, and that
+        /// session's cookie.
+        async fn pass_for(&self, kind: &str) -> (String, String) {
+            let cookie = self.sign_in(kind);
+            (self.pass_of(&cookie).await, cookie)
+        }
+
+        /// A pass minted by a page call for the session of `cookie`.
+        async fn pass_of(&self, cookie: &str) -> String {
+            let reply = self.function(cookie, "POST").await;
+            assert_eq!(reply.status, StatusCode::OK);
+            reply.header("registry-call-pass").expect("pass").to_owned()
+        }
+
+        async fn door(&self, method: &str, target: &str, headers: &[(&str, &str)]) -> Reply {
+            self.send(&self.pass_router(), method, target, headers)
+                .await
+        }
+
+        async fn swap(&self, pass: &str, target: &str) -> Reply {
+            let bearer = format!("Bearer {pass}");
+            self.door("GET", target, &[("authorization", &bearer)])
+                .await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_live_pass_is_swapped_for_the_persons_token_to_a_declared_module() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        let reply = harness
+            .swap(&pass, "/pass/api/registry/records?name=query-canary")
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.authorization(), Some(harness.bearer(&cookie, PERSON)));
+        assert_eq!(
+            reply.header("x-envoy-auth-headers-to-remove"),
+            Some("cookie,registry-source-authorization")
+        );
+        let audit = lines.text();
+        assert!(audit.contains("\"action\":\"call-swap\""), "{audit}");
+        assert!(audit.contains("\"module\":\"breg\""), "{audit}");
+        for secret in [
+            pass.as_str(),
+            &cookie,
+            "query-canary",
+            "/api/registry",
+            "access-",
+        ] {
+            assert!(!audit.contains(secret), "the audit carries {secret}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pass_never_reaches_a_module_it_was_not_given_or_a_page_or_function() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        // Declared but not open to a citizen, then undeclared.
+        for target in [
+            "/pass/api/casework/tasks",
+            "/pass/api/documents/x",
+            "/pass/apply/",
+            "/pass/api/functions/renew",
+            "/pass/session/me",
+            "/pass/api/nowhere",
+            "/pass/api/registry/../casework/tasks",
+            "/check/api/registry/records",
+            "/api/registry/records",
+        ] {
+            let reply = harness.swap(&pass, target).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{target}");
+            assert_eq!(reply.authorization(), None, "{target}");
+        }
+        let (staff, staff_cookie) = harness.pass_for("staff").await;
+        let reply = harness.swap(&staff, "/pass/api/casework/tasks").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            reply.authorization(),
+            Some(harness.bearer(&staff_cookie, CASEWORK))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_door_reads_one_bearer_pass_and_refuses_cookies_and_source_selection() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        let bearer = format!("Bearer {pass}");
+        let session = harness.cookie_header(&cookie);
+        let target = "/pass/api/registry/records";
+        let expired: [&[(&str, &str)]; 6] = [
+            &[],
+            &[("authorization", &pass)],
+            &[("authorization", &bearer), ("authorization", &bearer)],
+            &[("authorization", "Bearer rcp_short")],
+            &[("authorization", "Bearer access-token-canary")],
+            &[("registry-call-pass", &pass)],
+        ];
+        for headers in expired {
+            let reply = harness.door("GET", target, headers).await;
+            assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{headers:?}");
+            assert_eq!(reply.authorization(), None);
+        }
+        // A session cookie alone, or beside the pass, is never a way in.
+        for headers in [
+            &[("cookie", session.as_str())][..],
+            &[("authorization", &bearer), ("cookie", &session)],
+            &[("authorization", &bearer), ("registry-source-profile", "x")],
+        ] {
+            let reply = harness.door("GET", target, headers).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{headers:?}");
+            assert_eq!(reply.authorization(), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pass_stops_at_its_deadline() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        harness.clock.advance(Duration::from_millis(9_999));
+        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        harness.clock.advance(Duration::from_millis(1));
+        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.authorization(), None);
+    }
+
+    #[tokio::test]
+    async fn a_pass_of_a_signed_out_session_is_refused() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        harness
+            .store
+            .remove(&SessionKey::of_cookie(&cookie))
+            .expect("signed out");
+        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.authorization(), None);
+    }
+
+    #[tokio::test]
+    async fn a_pass_carries_a_renewed_token_and_none_after_a_refused_renewal() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let cookie = harness.sign_in_short("citizen", Duration::from_secs(10));
+        let pass = harness.pass_of(&cookie).await;
+        let before = harness.bearer(&cookie, PERSON);
+        // At half the token's lifetime, inside the pass's deadline.
+        harness.clock.advance(Duration::from_secs(5));
+        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let renewed = reply.authorization().expect("a token");
+        assert_eq!(harness.issuer.refresh_calls(), 1);
+        assert_ne!(renewed, before);
+        assert_eq!(renewed, harness.bearer(&cookie, PERSON));
+
+        let cookie = harness.sign_in_short("citizen", Duration::from_secs(10));
+        let pass = harness.pass_of(&cookie).await;
+        let refresh = harness
+            .store
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
+            .expect("refresh");
+        harness
+            .issuer
+            .revoke("citizen", &refresh)
+            .await
+            .expect("revoked");
+        harness.clock.advance(Duration::from_secs(5));
+        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.authorization(), None);
+    }
+
+    #[tokio::test]
+    async fn a_swap_the_journal_cannot_record_carries_no_token() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        lines.fail();
+        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.authorization(), None);
+    }
+
+    #[tokio::test]
+    async fn a_host_releases_its_pass_early_with_a_delete() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        let bearer = format!("Bearer {pass}");
+        let release = "/pass/registry-call-pass";
+        for method in ["GET", "POST"] {
+            let reply = harness
+                .door(method, release, &[("authorization", &bearer)])
+                .await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method}");
+        }
+        let reply = harness
+            .door("DELETE", release, &[("authorization", &bearer)])
+            .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT);
+        let reply = harness
+            .door("DELETE", release, &[("authorization", &bearer)])
+            .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        let reply = harness.swap(&pass, "/pass/api/registry/records").await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(harness.checker.passes().live(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_public_check_ignores_a_pass_and_has_no_pass_door() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        let bearer = format!("Bearer {pass}");
+        let reply = harness
+            .call(
+                "GET",
+                "/check/api/registry/records",
+                &[("authorization", &bearer)],
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(reply.authorization(), None);
+        let reply = harness
+            .call(
+                "GET",
+                "/pass/api/registry/records",
+                &[("authorization", &bearer)],
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN);
+        assert_eq!(reply.authorization(), None);
+    }
+
+    #[tokio::test]
+    async fn no_pass_door_log_line_carries_a_pass_a_token_or_a_path() {
+        captured_logs();
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, cookie) = harness.pass_for("citizen").await;
+        let access = harness.bearer(&cookie, PERSON);
+        harness
+            .swap(&pass, "/pass/api/registry/path-canary?q=query-canary")
+            .await;
+        harness.swap(&pass, "/pass/api/casework/path-canary").await;
+        lines.fail();
+        harness.swap(&pass, "/pass/api/registry/path-canary").await;
+        let text = captured_logs();
+        assert!(text.contains("pass check"));
+        for secret in [
+            pass.as_str(),
+            &pass[4..],
+            &cookie,
+            "canary",
+            access.to_str().expect("ascii"),
+        ] {
+            assert!(!text.contains(secret), "a log line carries a secret value");
+        }
+    }
+}
