@@ -1,0 +1,87 @@
+// Build a service's preview bundle with the client package's own preview
+// build, then export it as `rstack dev export-preview` does: the manifest,
+// each compiled function and every file below the static output.
+//
+// REFERENCE_CLIENT_PACKAGE names an installed and built clients/typescript
+// package. A stand-in bregctl hands the generator a fixture contract, so the
+// build needs no native tools.
+import { createHash } from 'node:crypto'
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+export const clientPackage = process.env.REFERENCE_CLIENT_PACKAGE
+
+const permitReview = new URL('../../../../products/platform/examples/service-previews/permit-review/', import.meta.url)
+
+// A test-only function beside permit-review's own, unchanged ones: it lists
+// records through the generated client, so a call reaches the stub BReg.
+const listRecords = `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction(async (_request, permits) => {
+  const page = await permits.list('licence', { accessProfile: 'licence-officer' })
+  return Response.json({ count: page.items.length }, { headers: { 'Cache-Control': 'no-store' } })
+})
+`
+
+const bregctl = `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == --version ]]; then printf 'bregctl %s\\n' "$REFERENCE_FIXTURE_VERSION"; exit; fi
+[[ "$1" == generate && "$2" == openapi && -d "$3" && "$4" == --output ]]
+mkdir -p "$5/generated"
+cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
+`
+
+// permit-review's assess-permit for pages and digest-application for the
+// Coordinator only, plus list-records for pages, as one exported bundle.
+export async function permitReviewBundle(scratch) {
+  if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
+  const root = await realpath(await mkdtemp(join(scratch ?? tmpdir(), 'reference-service-')))
+  const project = join(root, 'service')
+  for (const name of ['assess-permit', 'digest-application']) {
+    await cp(new URL('functions/' + name + '/', permitReview), join(project, 'functions', name), { recursive: true })
+  }
+  await mkdir(join(project, 'functions', 'list-records'), { recursive: true })
+  await writeFile(join(project, 'functions', 'list-records', 'index.ts'), listRecords)
+  await mkdir(join(project, 'project'))
+  await mkdir(join(project, 'web', 'src'), { recursive: true })
+  await mkdir(join(project, 'web', 'public'))
+  await writeFile(join(project, 'web', 'src', 'page.ts'), 'document.title = "Permit review"\n')
+  await writeFile(join(project, 'web', 'public', 'index.html'), '<script src="/app.js"></script>\n')
+  await writeFile(join(project, 'web', 'public', 'service.css'), 'body { margin: 0 }\n')
+  const service = await readFile(new URL('service.yaml', permitReview))
+  await writeFile(join(project, 'service.yaml'), service)
+
+  const compiler = join(root, 'bregctl')
+  await writeFile(compiler, bregctl)
+  await chmod(compiler, 0o700)
+  const { version } = JSON.parse(await readFile(join(clientPackage, 'package.json'), 'utf8'))
+  process.env.RSTACK_BREGCTL_BIN = compiler
+  process.env.REFERENCE_FIXTURE_VERSION = version
+  process.env.REFERENCE_FIXTURE_OPENAPI = join(clientPackage, 'tests', 'fixtures', 'breg-list.openapi.json')
+
+  const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
+  const built = join(root, 'built')
+  const functions = ['assess-permit', 'digest-application', 'list-records']
+  await buildPreview({
+    file: join(project, 'service.yaml'),
+    workspaceRoot: root,
+    declarationDigest: createHash('sha256').update(service).digest('hex'),
+    product: { id: 'permits', member: 'permits', project: join(project, 'project'), audience: 'urn:example:permits', profile: 'permit-applicant' },
+    ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
+    functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
+    preview: { page: '/', breg: {}, functions: ['assess-permit', 'list-records'], coordinatorFunctions: ['digest-application'] },
+  }, built)
+
+  const bundle = join(root, 'bundle')
+  const manifest = JSON.parse(await readFile(join(built, 'manifest.json'), 'utf8'))
+  await mkdir(join(bundle, 'functions'), { recursive: true })
+  await copyFile(join(built, 'manifest.json'), join(bundle, 'manifest.json'))
+  for (const name of manifest.functions) {
+    await copyFile(join(built, 'functions', name + '.mjs'), join(bundle, 'functions', name + '.mjs'))
+  }
+  await mkdir(dirname(join(bundle, manifest.staticOutput)), { recursive: true })
+  await cp(join(built, manifest.staticOutput), join(bundle, manifest.staticOutput), { recursive: true })
+  return { root, bundle, manifest }
+}
