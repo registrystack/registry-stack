@@ -99,6 +99,24 @@ test('the host builds each function from its default export and serves it to a p
   assert.deepEqual(outcomes, [{ function: 'register-business', caller: 'page', status: 200 }])
 })
 
+// A function that answers with as many bytes as the page asks for.
+const sizedModule = `
+  export default () => async request => new Response(new Uint8Array((await request.json()).size))
+`
+
+test('a page gets 502 for a function answer past 4 MiB, and the outcome says so', async t => {
+  const { host, outcomes } = await start(t, await fixture(t, { module: sizedModule }))
+  const limit = 4 * 1024 * 1024
+  const whole = await post(host.functionsOrigin, { body: { size: limit } })
+  assert.equal(whole.status, 200)
+  assert.equal((await whole.arrayBuffer()).byteLength, limit)
+  const past = await post(host.functionsOrigin, { body: { size: limit + 1 } })
+  assert.equal(past.status, 502)
+  assert.equal(past.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await past.json(), { message: 'Preview service unavailable' })
+  assert.deepEqual(outcomes.map(outcome => outcome.status), [200, 502])
+})
+
 test('the pinned export bundle serves register-business through its own default export', async t => {
   const bundle = fileURLToPath(new URL('./bundle', import.meta.url))
   const { host } = await start(t, bundle)
