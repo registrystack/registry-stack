@@ -142,6 +142,30 @@ pub fn inspect_review(
                     "Align the BReg Action's policy selection and source with the Casework policy and its context provider.",
                 )
             })?;
+            // The local runner supplies one status-reader identity. Human
+            // display uses the caller's own source credential.
+            if provider.capabilities.iter().any(|capability| {
+                !matches!(capability.as_str(), "human-display" | "service-status")
+            }) {
+                return Err(problem(
+                    service, "rstack.service.review-provider-capability", casework.source_pointer(),
+                    "Automatic local review wiring supports only human-display and service-status and supplies one status-reader identity.",
+                    "Use a provider limited to those capabilities for the local pair, or configure the provider and its separate credentials outside automatic wiring.",
+                ));
+            }
+            // Mirror the native provider pair destination rule. The owner
+            // already checked the authored file, if present, within its project.
+            if provider
+                .description
+                .as_deref()
+                .is_some_and(|path| !path.starts_with("context-providers/") || path.contains(".."))
+            {
+                return Err(problem(
+                    service, "rstack.service.review-provider-description", casework.source_pointer(),
+                    "The selected Casework provider description is outside the paths allowed by native pairing.",
+                    "Use a normalized description path below context-providers/ without double dots, or omit description to use the native pairing default.",
+                ));
+            }
             if actions.iter().any(|&(other_action, other_authority, ..)| {
                 other_action != action && other_authority == authority
             }) {
@@ -515,6 +539,8 @@ struct ContextProvider {
     id: LocalId,
     source_namespace: ExternalId,
     deployment_ref: ExternalId,
+    capabilities: Vec<String>,
+    description: Option<String>,
 }
 
 #[derive(Deserialize)]

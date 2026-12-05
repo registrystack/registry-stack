@@ -3,6 +3,7 @@
 
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::sha256_uri;
+use registry_platform_yaml::{ApiVersion, EnvelopeRule, Expect, FormatSpec, Reader};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -17,6 +18,16 @@ const CASEWORK_EXAMPLE: &str =
     include_str!("../../../../../products/casework/examples/canonical-review/casework.yaml");
 const CASEWORK_SCHEMA: &str =
     include_str!("../../../../../products/casework/generated/project/project.schema.json");
+const CASEWORK_PROJECT: FormatSpec<'static> = FormatSpec {
+    kind: "CaseworkProject",
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(
+            "id.registrystack.org/formats/casework/project/v1",
+        )],
+        retired_api_versions: &[],
+    },
+    removed_keys: &[],
+};
 
 const BREG_TOOL: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -291,7 +302,7 @@ impl ReviewFixture {
         contract
     }
 
-    pub(super) fn add_second_pair(&self, casework: &mut Value) {
+    pub(super) fn add_second_pair(&self, mut casework: Value) {
         let contract = self.add_withdrawal_export("withdrawal-check");
         casework["reviewPolicies"]
             .as_array_mut()
@@ -309,14 +320,28 @@ impl ReviewFixture {
                 "withdrawals",
                 "withdrawals-slot",
             ));
+        casework["trustedProducers"]
+            .as_array_mut()
+            .unwrap()
+            .push(Self::producer(
+                "withdrawal-requester",
+                "https://issuer.example.test",
+                "synthetic-withdrawal-producer",
+                "withdrawals",
+                "withdrawal-check",
+            ));
+        self.write_casework(casework);
     }
 
     fn write_json(&self, file: &str, value: &Value) {
         fs::write(self.root().join(file), serde_json::to_vec(value).unwrap()).unwrap();
     }
 
-    fn write_casework(&self, mut report: Value) {
-        let mut project: Value = serde_norway::from_str(CASEWORK_EXAMPLE).unwrap();
+    pub(super) fn write_casework(&self, mut report: Value) {
+        let mut project = Reader::new("casework.yaml")
+            .read(CASEWORK_EXAMPLE.as_bytes(), &Expect::one(&CASEWORK_PROJECT))
+            .unwrap()
+            .to_json_value();
         let submitted = project["reviewPolicies"]["decision"].clone();
         let mut current_source = project["reviewPolicies"]["facility-address-review"].clone();
         current_source["displaySchema"] = Self::display_schema();
@@ -355,9 +380,14 @@ impl ReviewFixture {
                     .as_array()
                     .unwrap()
                     .contains(&declaration["sourceNamespace"])));
-                let mut dependency = declaration.as_object().unwrap().clone();
-                dependency.insert("id".into(), json!(provider));
-                policy["dependencies"]["contextProvider"] = Value::Object(dependency);
+                let mut dependency = declaration.clone();
+                dependency["id"] = json!(provider);
+                // This fixture has no task templates or current-source routing.
+                // The compiled policy retains only the capabilities it uses.
+                dependency["capabilities"] = json!(["human-display", "service-status"]);
+                dependency["serviceProfiles"] =
+                    json!({"service-status": declaration["serviceProfiles"]["service-status"]});
+                policy["dependencies"]["contextProvider"] = dependency;
             }
             policy["dependencies"]["trustedProducers"] = json!(trusted);
         }

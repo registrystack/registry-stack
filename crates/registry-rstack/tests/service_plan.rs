@@ -509,11 +509,13 @@ fn refuses_only_a_casework_deployment_ref_shared_with_the_local_provider() {
     independent["id"] = json!("withdrawal-details");
     independent["sourceNamespace"] = json!("withdrawals");
     independent["deploymentRef"] = json!("withdrawals-slot");
+    independent["capabilities"] = json!(["human-display", "service-status", "task-grant-context"]);
+    independent["serviceProfiles"]["task-grant-context"] = json!("withdrawal-task-reader");
     let mut other = independent.clone();
     other["id"] = json!("withdrawal-summary");
     providers.push(independent);
     providers.push(other);
-    fs::write(&casework, serde_json::to_vec(&report).unwrap()).unwrap();
+    fixture.write_casework(report.clone());
 
     let output = fixture.run(&["--dev-config", "dev.yaml"]);
     assert!(output.status.success(), "{output:?}");
@@ -526,7 +528,7 @@ fn refuses_only_a_casework_deployment_ref_shared_with_the_local_provider() {
     );
 
     report["contextProviders"][1]["deploymentRef"] = json!("source-slot");
-    fs::write(&casework, serde_json::to_vec(&report).unwrap()).unwrap();
+    fixture.write_casework(report);
     let refusal = assert_refusal(
         fixture.run(&["--dev-config", "dev.yaml"]),
         "rstack.service.review-deployment-ref-shared",
@@ -538,6 +540,74 @@ fn refuses_only_a_casework_deployment_ref_shared_with_the_local_provider() {
         refusal["diagnostics"][0]["suggestedAction"],
         "Give providers that share this runtime binding distinct deploymentRef values in the Casework project.",
     );
+}
+
+#[test]
+fn refuses_local_review_wiring_for_a_provider_that_declares_task_grant_context() {
+    let fixture = strict_review_fixture();
+    let casework = fixture.root().join("casework/explanation.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&casework).unwrap()).unwrap();
+    let provider = &mut report["contextProviders"][0];
+    provider["capabilities"] = json!(["human-display", "service-status", "task-grant-context"]);
+    provider["serviceProfiles"]["task-grant-context"] = json!("review-task-reader");
+    fixture.write_casework(report);
+
+    for settings in [&[][..], &["--dev-config", "dev.yaml"][..]] {
+        let refusal = assert_refusal(
+            fixture.run(settings),
+            "rstack.service.review-provider-capability",
+            "/products/casework/path",
+        );
+        assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+        assert!(refusal.get("devPlan").is_none(), "{refusal}");
+        assert!(refusal["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("one status-reader identity"));
+        assert!(!refusal.to_string().contains("review-task-reader"));
+    }
+}
+
+#[test]
+fn refuses_local_review_wiring_for_a_description_native_pairing_rejects() {
+    let fixture = strict_review_fixture();
+    let casework = fixture.root().join("casework/explanation.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&casework).unwrap()).unwrap();
+    // The owner accepts existing descriptions below the project directory.
+    // This synthetic report varies their paths at the native pairing boundary.
+    let mut describe = |path| {
+        report["contextProviders"][0]["description"] = json!(path);
+        report["reviewPolicies"][0]["dependencies"]["contextProvider"]["description"] = json!(path);
+        fs::write(&casework, serde_json::to_vec(&report).unwrap()).unwrap();
+    };
+    for path in [
+        "providers/job-summary.json",
+        "context-providers/job-summary..json",
+    ] {
+        describe(path);
+        for settings in [&[][..], &["--dev-config", "dev.yaml"][..]] {
+            let refusal = assert_refusal(
+                fixture.run(settings),
+                "rstack.service.review-provider-description",
+                "/products/casework/path",
+            );
+            assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+            assert!(refusal.get("devPlan").is_none(), "{refusal}");
+            assert!(refusal["diagnostics"][0]["suggestedAction"]
+                .as_str()
+                .unwrap()
+                .contains("context-providers/"));
+            assert!(!refusal.to_string().contains(path));
+        }
+    }
+
+    describe("context-providers/native/job-summary.json");
+    let output = fixture.run(&["--dev-config", "dev.yaml"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["reviewWiring"]["contextProvider"], "job-summary");
+    assert!(!fixture.root().join("casework/context-providers").exists());
 }
 
 #[test]
@@ -606,6 +676,19 @@ fn complete_review_bindings_project_from_service_or_legacy_dev_inventory() {
             "{identity: synthetic-status}",
             "{id: job-summary, action: accept-repair, identity: synthetic-status}",
         );
+    let standalone = fixture.run(&[]);
+    assert!(standalone.status.success(), "{standalone:?}");
+    assert!(standalone.stderr.is_empty(), "{standalone:?}");
+    let standalone: Value = serde_json::from_slice(&standalone.stdout).unwrap();
+    assert_eq!(standalone["reviewWiring"]["deploymentRef"], "source-slot");
+
+    // Both service and legacy dev inventories can project complete bindings
+    // without asking Casework for an explanation.
+    fs::write(
+        fixture.root().join("caseworkctl"),
+        "#!/usr/bin/env bash\nexit 3\n",
+    )
+    .unwrap();
     let plan = || {
         let output = fixture.run(&["--dev-config", "dev.yaml"]);
         assert!(output.status.success(), "{output:?}");
@@ -615,7 +698,7 @@ fn complete_review_bindings_project_from_service_or_legacy_dev_inventory() {
 
     fs::write(&dev, &full_bindings).unwrap();
     let authored = plan();
-    assert_eq!(authored["reviewWiring"]["deploymentRef"], "source-slot");
+    assert!(authored.get("reviewWiring").is_none(), "{authored}");
     assert_eq!(
         authored["devPlan"]["bindings"],
         json!({
@@ -1028,8 +1111,7 @@ fn review_wiring_refuses_a_stale_contract_and_two_independent_pairs() {
         .unwrap()
         .pop()
         .unwrap();
-    fixture.add_second_pair(&mut report);
-    fs::write(&casework, serde_json::to_vec(&report).unwrap()).unwrap();
+    fixture.add_second_pair(report);
     assert_refusal(
         fixture.run(&[]),
         "rstack.service.review-ambiguous",
