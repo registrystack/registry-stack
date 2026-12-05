@@ -294,10 +294,11 @@ the call headers, the pass included, and the raw Node request can still contain 
 
 Declare each function in `service.yaml` under `functions`, a map from the function's ID to its
 declaration. The ID is also its folder, `functions/ID/index.ts`. A service with functions names
-itself in `service.publicService`.
+its publication manifest in `service.manifest` and itself in `service.publicService`.
 
 ```yaml
 service:
+  manifest: manifest.yaml
   publicService: review-a-permit
 functions:
   assess-permit:
@@ -318,19 +319,35 @@ functions:
 - `asService`: a service `role` and the `products` the function reaches as the service, under
   that role's access profile. The role needs `actorKind: service` and an access profile for the
   kind of each product. A function that declares `asService` must name its `callers`.
-- `secrets`: the secret names the function receives in `ctx.secrets`.
+- `secrets`: the secret names the function receives in `ctx.secrets`. A name has 1 to 63
+  characters: a lowercase letter, then lowercase letters, digits and `-`.
+- `outbound`: the host names the function calls outside the service, such as `api.example.org`,
+  without scheme, port or path. It records the function's reach. Nothing enforces it yet.
 - `callers.page`: people may call the function from a page. With `roles`, only people who hold
   one of those human roles may. Without `roles`, any signed-in person of the service may.
 - `callers.machine`: machine clients may call the function. `roles` names the service roles
   admitted beside the service's own generated caller client.
 - `callers.coordinator: {}`: every Coordinator project of the service may call the function.
-- `limits.timeoutSeconds`: how long one call may run, 10 seconds by default. It is 1 to 60 for a
-  function with a page caller and 1 to 900 for any other.
+- `limits`: the bounds of one call, in the table below.
+
+`asCaller` needs a person among the callers. A function that only machines or Coordinator call
+has nobody to act as, so it reaches products with `asService` instead.
 
 A function without `callers` and without `asService` has a page caller with no `roles`, so any
-signed-in person of the service may call it. A function may declare neither `asCaller` nor
-`asService`. It then uses only its secrets and its outbound calls. A list that is present must
-not be empty: leave the key out instead.
+signed-in person of the service may call it. The check warns about such a function, and about
+`callers.page` without `roles`. A function may declare neither `asCaller` nor `asService`. It
+then uses only its secrets and its outbound calls. A list that is present must not be empty:
+leave the key out instead.
+
+| Limit | Default | Allowed |
+| --- | --- | --- |
+| `limits.timeoutSeconds` | 10 | 1 to 60 with a page caller, 1 to 900 otherwise |
+| `limits.bodyBytes` | 1048576 (1 MiB) | 1 to 8388608 (8 MiB) |
+| `limits.concurrency.perCaller` | 8 | 1 to 64, and not above `total` |
+| `limits.concurrency.total` | 32 | 1 to 256 |
+
+The check enforces each range. `rstack dev` applies `timeoutSeconds`. It takes a request body
+up to 1 MiB whatever `bodyBytes` says, and does not apply `concurrency` yet.
 
 Name each product in `asCaller` and `asService.products` as the service's generated client
 does. The member on `ctx.asCaller` follows the same name:
@@ -340,7 +357,8 @@ does. The member on `ctx.asCaller` follows the same name:
 | A BReg project, such as `civil-register` | The project ID, `civil-register` | Its camelCase, `civilRegister` |
 | Casework, Documents, Messaging or Scheduling | `casework`, `documents`, `messaging` or `scheduling` | The same name |
 | Render or the Adapter project | `render` or `adapter` | The same name |
-| A Coordinator or Evidence project, such as `permit-flow` | The project ID, `permit-flow` | `coordinator` or `evidence` when the service has one such project, otherwise the project ID's camelCase |
+| One Coordinator or Evidence project | `coordinator` or `evidence` | The same name |
+| Several Coordinator or Evidence projects, such as `permit-flow` | The project ID, `permit-flow` | Its camelCase, `permitFlow` |
 
 A function cannot call Discovery.
 
@@ -356,15 +374,24 @@ next step:
 | `rstack.service.function-list-form` | `functions` written as a list. The next step shows the same IDs as a map. |
 | `rstack.service.function-file-missing` | A function without `functions/ID/index.ts`. |
 | `rstack.service.function-unknown-product` | A product that is not a product of the service. |
+| `rstack.service.function-product-spelling` | A product kind where the service names the project by its ID, or a name two products share. The message names the projects. |
 | `rstack.service.function-product-not-callable` | A product a function cannot call in this release. |
 | `rstack.service.function-unknown-role` | A role that is not a role of the service. |
 | `rstack.service.function-role-kind` | A service role under `callers.page`, or a human role under `callers.machine` or `asService`. |
 | `rstack.service.function-role-no-access-profile` | An `asService` product whose kind the role has no access profile for. |
 | `rstack.service.function-empty-list` | An empty list. |
 | `rstack.service.function-callers-required` | A function with `asService` that names no `callers`, or a `callers` that names no caller. |
+| `rstack.service.function-as-caller-without-person` | `asCaller` on a function that only machines or Coordinator call. |
 | `rstack.service.function-no-coordinator` | `callers.coordinator` in a service without a Coordinator project. |
-| `rstack.service.function-limit-range` | A `timeoutSeconds` above 60 for a function with a page caller. |
+| `rstack.service.function-limit-range` | A `timeoutSeconds` above 60 for a function with a page caller, or `perCaller` above `total`. |
+| `rstack.service.function-service-id` | Functions in a service file without a `service` section. |
+| `rstack.service.function-secret-name` | A secret name out of its form. |
+| `rstack.service.function-outbound-host` | An `outbound` entry that is not a lowercase host name. |
 | `rstack.service.function-not-available` | A reserved key. |
+
+The warning `rstack.service.function-any-signed-in-person` names a function that any signed-in
+person may call from a page. `rstack service check` prints it and still passes. With
+`--deny-warnings`, the check fails on it.
 
 The preview serves every function with a page, machine or Coordinator caller. The gateway routes
 only functions with a page caller from the page, and only for the actors who hold one of their
@@ -372,7 +399,9 @@ page roles. The function host refuses a gateway handoff for any other function. 
 Coordinator plays every machine and Coordinator caller. `rstack dev` refuses a function with
 `asService` with `rstack.dev.preview-function-as-service`, because it does not serve a function
 that acts as a service yet. It refuses the removed `dev.yaml` key `preview.functions` and names
-`callers` in `service.yaml` instead. It refuses the removed `preview.coordinatorFunctions` too.
+`functions.<id>.callers` in `service.yaml` instead. It refuses the removed
+`preview.coordinatorFunctions` too, and names `coordinator: {}` with no page caller under those
+callers instead.
 
 In `dev.yaml`, `preview.secrets` maps each secret name a served function declares to a
 `secret:file/<file>` reference to an owner-only file in `fixture/` beside `dev.yaml`. The run
@@ -396,7 +425,13 @@ rstack dev export-preview . --output ../preview-bundle
 ```
 
 The bundle holds the preview's `manifest.json`, each compiled function under `functions/`, and
-every file of the manifest's `staticOutput` directory. The report gives the bundle digest and
+every file of the manifest's `staticOutput` directory. The manifest names the service in
+`serviceId`, from `service.publicService`. It lists each function as an item: its `id`, its
+module as `entry` (`functions/ID.mjs`), the `secrets` it declares, and its `timeoutSeconds`,
+`bodyBytes` and `concurrency`. The export refuses a manifest without a valid `serviceId`, so a
+service that exports its preview names `service.publicService`.
+
+The report gives the bundle digest and
 the manifest's `declarationDigest` of the checked `service.yaml`. The bundle digest is the
 lowercase hex SHA-256 of a compact UTF-8 JSON array with one `["path","sha256"]` pair per file:
 the path relative to the bundle with `/` separators, and the file's lowercase hex SHA-256. The
