@@ -162,7 +162,7 @@ It keeps its `Idempotency-Key` until that request succeeds. Other methods and UR
 The invoker sends `Registry-Client: page` and same-origin credentials. You can pass a `method`
 (default `POST`), a `path` below the function, `query` parameters, a `body`, extra `headers` and
 an abort `signal`. The invoker sets the authorization-related request headers itself. An answer
-holds `ok`, `status`, `data` and `callId`. A problem answer also holds `problem`. The call ID is
+holds `ok`, `status`, `data`, `callId` and `outcomeUnknown`. A problem answer also holds `problem`. The call ID is
 empty before the service assigns one. Use it as a reference when you report an answer.
 
 The invoker retries once with the same key after 503 `function.not-started` or Session's
@@ -249,6 +249,10 @@ problems, `outcomeUnknown` is true after a counted write, while an observed requ
 or when the handler registered work with `ctx.afterResponse`.
 If your handler returns an error response after a possible write, the binding sets
 `Registry-Function-Outcome: unknown`. The page client keeps the key for that outcome.
+The binding also sets this header on function problems whose `outcomeUnknown` is true.
+The page client settles a 3xx answer without following it. The result has `redirect: true` and status
+zero if the browser hides the status. A workflow step has no use for a redirect, so Coordinator
+holds a 3xx as uncertain under the same command.
 The binding tracks its generated product calls and counts other outbound HTTP methods besides GET and HEAD as writes.
 When the Node.js fetch, Undici, HTTP or HTTPS diagnostics report another outbound request,
 the binding counts it for every handler running at that point.

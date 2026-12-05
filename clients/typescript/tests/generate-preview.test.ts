@@ -219,13 +219,25 @@ for (const showErrors of [false, true]) {
   })
   const answer = await authored.handle(request(), hostCall({ ...diagnostics, dev: { showErrors } }))
   assert.equal(answer.status, 422)
-  assert.equal(answer.headers.get('registry-function-outcome'), null)
+  assert.equal(answer.headers.get('registry-function-outcome'), 'unknown')
   const body = await answer.json()
   assert.equal(body.detail, 'Cannot open [redacted]')
   assert.equal(body.title, 'Ledger refused ' + user)
   assert.deepEqual(body.metadata, [{ values: canaries.map(() => '[redacted]'), [credential]: 'field', kept: 'useful' }])
   assert.deepEqual([body.code, body.traceId, body.outcomeUnknown], ['application.ledger-refused', callId, true])
 }
+const { createFunctionInvoker } = await import(new URL('../node_modules/@registrystack/client/dist/core.js',
+  pathToFileURL(process.argv[2] + '/')))
+globalThis.location = { origin: 'https://app.example' }
+const oversizedProblem = defineFunction('assess', (_request, ctx) => {
+  assert.equal(ctx.connections.ledger, url)
+  throw new FunctionProblem(422, 'application.ledger-refused', 'x'.repeat(4096))
+})
+const invoker = createFunctionInvoker({ assess: '/api/functions/assess' }, {
+  maxResponseBytes: 128, fetch: () => oversizedProblem.handle(request(), host),
+})
+const uncertain = await invoker.attempt('assess')()
+assert.deepEqual([uncertain.ok, uncertain.status, uncertain.outcomeUnknown, uncertain.problem], [false, 422, true, undefined])
 `, compiled)
 })
 
@@ -1337,6 +1349,7 @@ const assertProblem = async (promise, status, code, unknown = false, product, re
   assert.equal(answer.status, status, code)
   const body = await answer.json()
   assert.deepEqual([body.code, body.traceId, body.outcomeUnknown, body.product], ['function.' + code, callId, unknown, product], code)
+  assert.equal(answer.headers.get('registry-function-outcome'), unknown ? 'unknown' : null)
   assert.equal(answer.headers.get('retry-after'), retryAfter ?? null, code)
   return body
 }

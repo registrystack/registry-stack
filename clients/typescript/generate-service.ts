@@ -646,7 +646,7 @@ function problem(status: number, suffix: string, title: string, detail: string, 
   const body = { type: problemType + suffix, title, status, code: "function." + suffix, detail,
     ...(callId === undefined ? {} : { traceId: callId }), outcomeUnknown, ...extra }
   return new Response(JSON.stringify(body), {
-    status, headers: answerHeaders(new Headers({ ...headers, "content-type": "application/problem+json" }), callId),
+    status, headers: answerHeaders(new Headers({ ...headers, "content-type": "application/problem+json" }), callId, outcomeUnknown),
   })
 }
 
@@ -1262,7 +1262,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         // Append the binding's fields without running the author's JSON hooks again.
         const finalBody = body.slice(0, -1) + ',"status":' + status + ',"outcomeUnknown":' + unknown + "}"
         answer = new Response(finalBody,
-          { status, headers: answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId) })
+          { status, headers: answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId, unknown) })
         if (status !== requestedStatus) log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
       } catch {
         log.error("The function problem could not be encoded as JSON.")
