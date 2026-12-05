@@ -676,6 +676,7 @@ test('a function imports only Node builtins, however it names a bundle file', as
     const loads = {
       addon: () => createRequire(import.meta.url)('./addon.node'),
       variant: () => import(${JSON.stringify(pathToFileURL(join(variant, 'functions/helper.mjs')).href)}),
+      data: () => import('data:text/javascript,globalThis.referenceOutside=true'),
       outside: () => createRequire(${JSON.stringify(pathToFileURL(join(outside, 'parent.js')).href)})(${JSON.stringify(join(variant, 'functions/addon.node'))}),
       builtin: async () => { await import('node:path'); createRequire(import.meta.url)('node:os') },
     }
@@ -690,6 +691,7 @@ test('a function imports only Node builtins, however it names a bundle file', as
   delete globalThis.referenceOutside
   assert.equal(await call('addon'), refused)
   assert.equal(await call('variant'), refused)
+  assert.equal(await call('data'), refused)
   assert.equal(globalThis.referenceOutside, undefined)
   // A parent outside the bundle: the file it resolves to is compared after links and letter case.
   const caseInsensitive = existsSync(join(variant, 'functions/addon.node'))
