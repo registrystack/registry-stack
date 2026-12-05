@@ -238,6 +238,13 @@ const invoker = createFunctionInvoker({ assess: '/api/functions/assess' }, {
 })
 const uncertain = await invoker.attempt('assess')()
 assert.deepEqual([uncertain.ok, uncertain.status, uncertain.outcomeUnknown, uncertain.problem], [false, 422, true, undefined])
+const validation = defineFunction('assess', (_request, ctx) => {
+  assert.equal(ctx.connections.ledger, url)
+  throw new FunctionProblem(422, 'application.invalid', 'Check the input', { outcomeUnknown: false })
+})
+const invalid = await validation.handle(request(), host)
+assert.equal(invalid.headers.get('registry-function-outcome'), null)
+assert.equal((await invalid.json()).outcomeUnknown, false)
 `, compiled)
 })
 
@@ -1434,6 +1441,27 @@ const writtenRefusal = await call(async (_request, ctx) => {
 assert.equal(writtenRefusal.status, 422)
 assert.equal(writtenRefusal.headers.get('registry-function-outcome'), 'unknown')
 assert.equal(await writtenRefusal.text(), 'Check the input')
+const explicitRefusal = async (_request, ctx) => {
+  try {
+    await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+      senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
+    } })
+  } catch (error) {
+    assert.equal(error.name, 'RegistryError')
+  }
+  throw new FunctionProblem(422, 'application.invalid', 'Check the input', { outcomeUnknown: false })
+}
+for (const [productAnswer, unknown] of [
+  [reply, false],
+  [product(422), false],
+  [() => { throw new TypeError('The product answer was lost.') }, true],
+]) {
+  reply = productAnswer
+  const explicitlyRefused = await call(explicitRefusal)
+  assert.equal(explicitlyRefused.status, 422)
+  assert.equal(explicitlyRefused.headers.get('registry-function-outcome'), unknown ? 'unknown' : null)
+  assert.equal((await explicitlyRefused.json()).outcomeUnknown, unknown)
+}
 assert.ok(logs.some(line => /refused.*notifications/u.test(line.message)))
 assert.ok(logs.some(line => /notifications.*401/u.test(line.message)))
 reply = product(500)

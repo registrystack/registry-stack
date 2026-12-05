@@ -238,6 +238,7 @@ function cannot sign a browser in or out. A function may set a cookie of its own
 remove Session-owned cookies, including names with mixed case. Machine calls do not pass cookies.
 
 Throw `FunctionProblem` with the HTTP status, code and detail you want the caller to see.
+For a validation error after reading a connection, throw `FunctionProblem` with `outcomeUnknown: false` in its extras.
 The binding adds the call ID as `traceId`. It maps a refused, busy or unavailable product
 call to a function problem. An unexpected handler error becomes `function.failed`.
 In production, automatic exception reports omit exception details. In `rstack dev`, the binding

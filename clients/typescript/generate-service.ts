@@ -1054,6 +1054,16 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   }
   let failedSwap: FailedSwap | undefined
   const failedProducts = new WeakMap<RegistryError, string>()
+  const refusedMutations = new WeakSet<AbortSignal>()
+  let pendingMutations = 0
+  let mutationOutcomeUnknown = false
+  const observeMutation = (requestSignal: AbortSignal) => {
+    pendingMutations++
+    return (unknown: boolean) => {
+      pendingMutations--
+      mutationOutcomeUnknown ||= unknown && !refusedMutations.has(requestSignal)
+    }
+  }
   const failureAnswer = (status: number, suffix: string, title: string, detail: string, retryAfter?: string,
     extra: Record<string, unknown> = {}) => {
     const serviceRetry = caller.kind === "service" && ["upstream-failed", "timeout", "busy"].includes(suffix)
@@ -1110,7 +1120,10 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         const kind = code.slice("session.".length) as DoorProblem
         if (code === "session." + kind && Object.hasOwn(doorProblems, kind) && response.status === doorProblems[kind].from
           && plainObject(refusal) && refusal.type === sessionProblemType + kind && refusal.status === response.status) {
-          if (write) dispatch.writes--
+          if (write) {
+            dispatch.writes--
+            if (init?.signal) refusedMutations.add(init.signal)
+          }
           if (kind === "refused") log.error("The platform refused a call to " + product + ".")
           failedSwap ??= { kind, retryAfter: response.headers.get("retry-after") ?? "1" }
         }
@@ -1134,6 +1147,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         const baseUrl = door.base + "/products/" + product
         clients[member] = callerClient(kind, client,
           new Transport({ baseUrl, token: () => pass, fetch: doorFetch(product, authority), writeIdempotencyKey,
+            observeMutation,
             onFailure: error => { failedProducts.set(error, product) } }), baseUrl)
       }
     }
@@ -1250,7 +1264,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         const encodeProblem = () => {
           const { code, detail, status: requestedStatus } = error
           if (!Number.isInteger(requestedStatus)) throw new TypeError("The function problem needs an HTTP status.")
-          const { type, title, traceId: _traceId, status: _status, code: _code, outcomeUnknown: _outcome,
+          const { type, title, traceId: _traceId, status: _status, code: _code, outcomeUnknown: declaredOutcome,
             detail: _detail, toJSON: _toJSON, ...extras } = error.extras
           const scrub = diagnosticScrubber(host)
           const safeCode = scrub(code) === code ? code : "function.failed"
@@ -1261,11 +1275,13 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
             title: typeof title === "string" ? scrub(title) : "Function refused", code: safeCode,
             ...(typeof detail === "string" && { detail: scrub(detail) }), traceId: callId,
           })
-          return { body, requestedStatus }
+          return { body, requestedStatus, declaredOutcome }
         }
-        const { body, requestedStatus } = outboundTracking === undefined
+        const { body, requestedStatus, declaredOutcome } = outboundTracking === undefined
           ? encodeProblem() : outboundTracking.context.run(dispatch, encodeProblem)
-        const unknown = outcomeUnknown()
+        const unknown = declaredOutcome === false
+          ? pendingMutations > 0 || mutationOutcomeUnknown
+          : declaredOutcome === true || outcomeUnknown()
         const status = requestedStatus === 429 && unknown ? 503 : requestedStatus
         // Append the binding's fields without running the author's JSON hooks again.
         const finalBody = body.slice(0, -1) + ',"status":' + status + ',"outcomeUnknown":' + unknown + "}"

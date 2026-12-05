@@ -68,6 +68,8 @@ export interface ClientOptions {
   writeIdempotencyKey?: (operationId: string, supplied?: string) => string
   /** Observes a failed exchange before the client returns its error. */
   onFailure?: (error: RegistryError) => void
+  /** @internal Tracks a binding's dispatched mutation through response decoding. */
+  observeMutation?: (signal: AbortSignal) => (outcomeUnknown: boolean) => void
 }
 
 export interface CallOptions {
@@ -765,6 +767,8 @@ export class Transport {
     let stage: ErrorReason = 'input'
     let callerSignal: AbortSignal | undefined
     let ownError: RegistryError | undefined
+    let finishMutation: ((outcomeUnknown: boolean) => void) | undefined
+    let succeeded = false
     const pageMode = this.#options.token === undefined && !operation.signed && !operation.anonymous
     const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false) => {
       const status = response?.status
@@ -876,6 +880,7 @@ export class Transport {
       const fetcher = this.#options.fetch ?? globalThis.fetch
       stage = 'network'
       dispatched = true
+      if (operation.mutating === true) finishMutation = this.#options.observeMutation?.(signal)
       // Only page-mode calls send cookies, and only to the page's own origin.
       const progress = (transfer || mixedResponse || operation.signed) && values.onProgress ? progressReporter(values.onProgress) : undefined
       const downloads = progress && successVariants.some(variant => variant.mode === 'binary')
@@ -983,6 +988,7 @@ export class Transport {
           data = { bytes: raw, mediaType: media }
           break
       }
+      succeeded = true
       return { data: data as T, status: response.status, headers: response.headers, developmentPeer, idempotencyKey }
     } catch (error) {
       if (ownError && error === ownError) throw ownError
@@ -997,6 +1003,7 @@ export class Transport {
       throw failure(unreachable ? 'unreachable' : 'unexpected', reason)
     } finally {
       clearTimeout(timer)
+      finishMutation?.(ownError?.outcomeUnknown ?? !succeeded)
     }
   }
 }
