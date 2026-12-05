@@ -420,6 +420,35 @@ fn one_function(
             "Name each clientId exactly once.",
         ));
     }
+    let machine = function
+        .callers
+        .machine
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| ("machine", index, &entry.client_id));
+    let coordinator = function
+        .callers
+        .coordinator
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| ("coordinator", index, &entry.client_id));
+    for (door, index, client_id) in machine.chain(coordinator) {
+        if config
+            .sign_ins
+            .iter()
+            .any(|sign_in| sign_in.client_id == *client_id)
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.function-machine-caller",
+                &format!("{base}/callers/{door}/{index}/clientId"),
+                &format!(
+                    "function {} lists a sign-in client as a {door} caller",
+                    function.id
+                ),
+                "Use a dedicated function caller clientId.",
+            ));
+        }
+    }
     let named_machine_roles = function
         .callers
         .machine
@@ -931,6 +960,31 @@ pub(crate) mod tests {
             );
             assert!(diagnostic.message.contains("renew"));
             assert!(diagnostic.suggested_action.contains(reason));
+        }
+    }
+
+    #[test]
+    fn the_runtime_refuses_sign_in_clients_as_machine_or_coordinator_callers() {
+        let valid = include_str!("../../tests/gateway/runtime-machine.yaml");
+        for (door, original, sign_in_client) in [
+            ("machine", "scheduler-client", "citizen-app"),
+            ("coordinator", "coordinator-client", "staff-app"),
+        ] {
+            let text = valid.replace(original, sign_in_client);
+            let (_dir, path) = super::super::tests::written(&text);
+            let report =
+                super::super::check_runtime(&path, true, super::super::tests::TEST_DEVELOPMENT);
+            let [diagnostic] = report.diagnostics.as_slice() else {
+                panic!("expected one refusal for {door}");
+            };
+            assert_eq!(diagnostic.code, code("function-machine-caller"));
+            assert_eq!(
+                diagnostic.path,
+                format!("/functions/entries/renew/callers/{door}/0/clientId")
+            );
+            assert!(diagnostic.message.contains("renew"));
+            assert!(diagnostic.message.contains("sign-in client"));
+            assert!(diagnostic.suggested_action.contains("dedicated"));
         }
     }
 

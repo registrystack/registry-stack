@@ -183,7 +183,7 @@ async fn machine_requires_a_service_actor() {
 }
 
 #[tokio::test]
-async fn machine_refuses_even_a_listed_sign_in_client() {
+async fn machine_refuses_a_sign_in_client() {
     rejects("at+jwt", |claims| {
         claims["client_id"] = json!(CITIZEN_CLIENT)
     })
