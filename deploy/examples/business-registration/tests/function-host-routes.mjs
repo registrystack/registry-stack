@@ -72,6 +72,17 @@ function clusterEndpoints(clusters, name) {
 const chainsOf = listener => [...(listener.filter_chains ?? []),
   ...(listener.default_filter_chain ? [listener.default_filter_chain] : [])]
 
+// Every cluster the relay defines is one a listener's route reaches. Anything else that names a
+// cluster, such as an access log or tracing sink, a virtual host's mirror policy or an upgrade's
+// filters, sends where the route walk does not read, so it finds no cluster of its own.
+function assertEveryClusterRouted({ listeners, clusters }) {
+  const routed = new Set(listeners.flatMap(listener => chainsOf(listener).flatMap(chain =>
+    (chain.filters ?? []).flatMap(filter => filterClusters(listener, filter)))))
+  for (const cluster of clusters) {
+    assert.ok(routed.has(cluster.name), `a listener's route reaches the ${cluster.name} cluster`)
+  }
+}
+
 // Each route as [listener name, where it listens, where it forwards], through
 // every address, filter chain, filter, route and endpoint of the listeners of
 // a relay's static_resources that `listens` selects, in listener order.
@@ -91,6 +102,7 @@ function routesFrom({ listeners, clusters }, listens) {
       }
     }
   }
+  assertEveryClusterRouted({ listeners, clusters })
   return routes
 }
 

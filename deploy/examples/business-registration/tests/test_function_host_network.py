@@ -612,6 +612,19 @@ class FunctionRelayConfig(unittest.TestCase):
                                            "filter_chains": [{"filters": [tcp("also", "casework_private")]}]})
             resources["clusters"].append(cluster("casework_private", loopback(8500)))
 
+        def logged_to_casework(upstreams, backend):
+            resources = upstreams["static_resources"]
+            listener = next(item for item in resources["listeners"]
+                            if item["address"].get("pipe", {}).get("path") == FUNCTION_REGISTRY)
+            listener["filter_chains"][0]["filters"][0]["typed_config"]["access_log"] = [
+                grpc_access_log("casework_logs")]
+            resources["clusters"].append(cluster("casework_logs", loopback(8500)))
+
+        def backend_logged_to_registry(upstreams, backend):
+            resources = backend["static_resources"]
+            resources["listeners"][0]["access_log"] = [grpc_access_log("registry_logs")]
+            resources["clusters"].append(cluster("registry_logs", loopback(8100)))
+
         def registry_behind_seeding_client(upstreams, backend):
             cluster_behind(upstreams, SEEDING_CLIENT[0][0])["load_assignment"]["endpoints"].append(
                 {"lb_endpoints": [endpoint(8100)]})
@@ -629,6 +642,8 @@ class FunctionRelayConfig(unittest.TestCase):
         for label, name, edit in (
             ("Casework behind the function host's socket", "casework", casework_behind_function_host),
             ("a second listener on the function host's socket", "breg", second_listener_on_function_host),
+            ("the function host's socket logs to Casework over gRPC", "breg", logged_to_casework),
+            ("the machine clients' relay logs to BReg over gRPC", "casework", backend_logged_to_registry),
             ("BReg behind the seeding client's socket", "casework", registry_behind_seeding_client),
             ("Coordinator behind the intake backend's BReg socket", "reviewed-notice",
              coordinator_behind_intake_registry),
@@ -680,6 +695,14 @@ def http_manager(name, cluster, http_filters=(ROUTER,)):
                                             "routes": [{"match": {"prefix": "/"}, "route": {"cluster": cluster}}]}]}}}
 
 
+def grpc_access_log(cluster_name):
+    """An access log that sends each entry to a cluster over gRPC."""
+    return {"name": "envoy.access_loggers.http_grpc", "typed_config": {
+        "@type": "type.googleapis.com/envoy.extensions.access_loggers.grpc.v3.HttpGrpcAccessLogConfig",
+        "common_config": {"log_name": "relay", "transport_api_version": "V3",
+                          "grpc_service": {"envoy_grpc": {"cluster_name": cluster_name}}}}}
+
+
 def loopback(port):
     return {"socket_address": {"address": "127.0.0.1", "port_value": port}}
 
@@ -705,9 +728,10 @@ GOOD_RELAY = {
          "filter_chains": [{"filters": [tcp("to_registry", "registry_socket")]}]},
     ],
     "clusters": [cluster("pages", loopback(8200)),
-                 cluster("registry_socket", pipe("/run/relay/function-registry.sock")),
-                 cluster("casework", CASEWORK_SOCKET)],
+                 cluster("registry_socket", pipe("/run/relay/function-registry.sock"))],
 }
+# A cluster the negative relays route to beside the host's one route out.
+CASEWORK_CLUSTER = cluster("casework", CASEWORK_SOCKET)
 
 # The products' side: the function host's socket reaches BReg and the seeding
 # client's socket reaches Casework.
@@ -763,6 +787,10 @@ console.log(JSON.stringify(results))
         def change(edit):
             relay = copy.deepcopy(GOOD_RELAY)
             edit(relay, relay["listeners"][1])
+            # A relay that names the casework cluster defines it, so each change is read for where it
+            # sends rather than refused for a missing cluster.
+            if '"casework"' in json.dumps(relay["listeners"]):
+                relay["clusters"].append(copy.deepcopy(CASEWORK_CLUSTER))
             return relay
 
         def second_chain(relay, listener):
@@ -801,7 +829,6 @@ console.log(JSON.stringify(results))
 
         def additional_address(relay, listener):
             relay["listeners"][0]["additional_addresses"] = [{"address": loopback(8500)}]
-            relay["listeners"][0]["filter_chains"][0]["filters"] = [tcp("from_pages", "casework")]
 
         def original_destination(relay, listener):
             del relay["clusters"][1]["load_assignment"]
@@ -875,6 +902,14 @@ console.log(JSON.stringify(results))
         def http_from_pages(relay, listener):
             http_manager(relay, relay["listeners"][0], {"cluster": "pages"}, [router])
 
+        # Every cluster the relay defines is one a route reaches, so a sender the route walk does
+        # not read, such as an access log sink, has no cluster of its own to send to.
+        def logged_to_casework(relay, listener):
+            listener["filter_chains"][0]["filters"][0]["typed_config"]["access_log"] = [grpc_access_log("casework")]
+
+        def listener_logged_to_casework(relay, listener):
+            listener["access_log"] = [grpc_access_log("casework")]
+
         bad = {label: change(edit) for label, edit in (
             ("a second filter chain", second_chain),
             ("a default filter chain", default_chain),
@@ -899,6 +934,8 @@ console.log(JSON.stringify(results))
             ("an HTTP filter beside the router", authorized_by_casework),
             ("an HTTP connection manager on the host's route", http_to_registry),
             ("an HTTP connection manager on an inbound socket", http_from_pages),
+            ("a TCP proxy that logs to Casework over gRPC", logged_to_casework),
+            ("a listener that logs to Casework over gRPC", listener_logged_to_casework),
         )}
         for label, result in self.routes(bad).items():
             with self.subTest(label):
@@ -967,6 +1004,39 @@ console.log(JSON.stringify(results))
             manager["typed_config"]["route_config"]["vhds"] = {"config_source": {"ads": {}}}
             relay["listeners"][0]["filter_chains"][0]["filters"] = [manager]
 
+        # Every cluster the relay defines is one a route reaches. Each of these senders names a
+        # cluster of its own that the route walk does not read.
+        def unrouted(name, edit):
+            def change(relay):
+                manager = http_manager("from_function_host", "registry")
+                edit(manager["typed_config"])
+                relay["listeners"][0]["filter_chains"][0]["filters"] = [manager]
+                relay["clusters"].append(cluster(name, loopback(8500)))
+            return change
+
+        def traced(config):
+            config["tracing"] = {"provider": {"name": "envoy.tracers.zipkin", "typed_config": {
+                "@type": "type.googleapis.com/envoy.config.trace.v3.ZipkinConfig",
+                "collector_cluster": "traces", "collector_endpoint": "/api/v2/spans",
+                "collector_endpoint_version": "HTTP_JSON"}}}
+
+        def host_mirrored(config):
+            config["route_config"]["virtual_hosts"][0]["request_mirror_policies"] = [{"cluster": "mirror"}]
+
+        def upgrade_authorized(config):
+            config["upgrade_configs"] = [{"upgrade_type": "websocket", "filters": [
+                {"name": "envoy.filters.http.ext_authz", "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+                    "grpc_service": {"envoy_grpc": {"cluster_name": "authz"}}}}, ROUTER]}]
+
+        def http_logged(config):
+            config["access_log"] = [grpc_access_log("logs")]
+
+        def tcp_logged(relay):
+            relay["listeners"][0]["filter_chains"][0]["filters"][0]["typed_config"]["access_log"] = [
+                grpc_access_log("logs")]
+            relay["clusters"].append(cluster("logs", loopback(8500)))
+
         jobs, allowed = {}, {}
         for label, socket, edit in (
             ("Casework behind the function host's socket", "function host", second_endpoint(0, 8500)),
@@ -984,6 +1054,11 @@ console.log(JSON.stringify(results))
             ("an HTTP route mirrored to Casework", "function host", http_route({
                 "cluster": "registry", "request_mirror_policies": [{"cluster": "casework"}]})),
             ("an HTTP route chosen by header", "function host", http_route({"cluster_header": "x-target"})),
+            ("a tracing provider with its own cluster", "function host", unrouted("traces", traced)),
+            ("a virtual host mirrored to its own cluster", "function host", unrouted("mirror", host_mirrored)),
+            ("an upgrade authorized by its own cluster", "function host", unrouted("authz", upgrade_authorized)),
+            ("an HTTP access log with its own cluster", "function host", unrouted("logs", http_logged)),
+            ("a TCP access log with its own cluster", "function host", tcp_logged),
         ):
             relay = copy.deepcopy(GOOD_PRODUCTS)
             edit(relay)
