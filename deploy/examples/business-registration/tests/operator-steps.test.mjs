@@ -368,3 +368,24 @@ test('each runner removes the copied issuer secrets once the agent bootstrap has
     assert.doesNotMatch(runner.slice(runner.indexOf('\n', removal)), /agent[-_]secrets/, name + ' uses no copied issuer secret afterwards.')
   }
 })
+
+// The guide's count of relay sockets is the number the base recipe's relays use.
+test('the guide counts the relay sockets the base recipe uses', () => {
+  const sockets = new Set(['edge.yaml', 'function-relay.yaml', 'upstreams.yaml'].flatMap(file =>
+    readFileSync(join(recipe, file), 'utf8').match(/\/run\/relay\/[a-z-]+\.sock/gu) ?? []))
+  const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8').replaceAll(/\s+/gu, ' ')
+  assert.match(readme, new RegExp(`over ${words[sockets.size]} private owner-only Unix sockets`, 'u'))
+})
+
+// The restore sets the same three outside inputs the backup archives, and no others.
+test('the restore names the outside inputs the backup archives', () => {
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const archived = /outside-inputs\.tgz" ([^\n]+)\n\s+([^\n]+)\n/u.exec(readme)
+  assert.ok(archived, 'The backup archives the outside inputs.')
+  const inputs = [...(archived[1] + archived[2]).matchAll(/\$\{([A-Z_]+)#\/\}/gu)].map(match => match[1])
+  assert.deepEqual(inputs, ['BUSINESS_BUNDLE', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'])
+  const restore = /Set `RECIPE`, `REFERENCE_CONFIG`([^.]*)as\s+before/u.exec(readme)
+  assert.ok(restore, 'The restore says which paths to set.')
+  assert.deepEqual([...restore[1].matchAll(/`([A-Z_]+)`/gu)].map(match => match[1]), inputs)
+})
