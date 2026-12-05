@@ -43,7 +43,7 @@ async function copySource(path, target, exclude) {
 }
 
 // An actors preview names no Proposal author: each actor's gateway pins its own
-// BReg profile, so no single author profile fits every actor's page. The
+// BReg profile, so only actors with a Proposal start route supply profiles. The
 // function binding gets a typed client for each product kind a function
 // declares besides BReg, and names each function's products with their kinds.
 export function generatorArguments(plan, staged) {
@@ -69,7 +69,8 @@ export function generatorArguments(plan, staged) {
     ...(plan.registers ?? []).flatMap(register => ['--register', register.member + '=' + (plan.sourceProjects?.[register.id] ?? register.project),
       '--route-prefix', register.member + '=/registry/' + register.id]),
     ...(used.has('adapter') ? ['--register', 'adapter=' + plan.adapterProject, '--route-prefix', 'adapter=/registry/adapter'] : []),
-    ...(plan.preview.actors === undefined ? ['--author-profile', member + '=' + profile] : []),
+    ...(plan.preview.actors === undefined ? [profile] : plan.proposalAuthorProfiles ?? [])
+      .flatMap(author => ['--author-profile', member + '=' + author]),
     ...(products.length ? ['--products', products.join(',')] : []),
     '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', pageFunction(name)]),
     ...(plan.preview.coordinatorFunctions ?? []).flatMap(name => ['--preview-machine-function', name]),
@@ -84,7 +85,7 @@ export function generatorArguments(plan, staged) {
 export function generationError(stderr, actors) {
   const diagnostic = stderr.trim()
   if (actors && /has Proposals, so the service description needs authorProfiles/u.test(diagnostic)) {
-    return new Error(diagnostic + '\nAn actors preview cannot start Proposals: no single actor profile authors them. Use the single-actor form for a register with Proposals.')
+    return new Error(diagnostic + '\nA preview of a register with Proposals needs an actor with a BReg Proposal start route and profile that permits it.')
   }
   if (/cannot start Proposals/u.test(diagnostic)) {
     return new Error(diagnostic + '\nSelect a preview actor whose BReg profile can start Proposals.')

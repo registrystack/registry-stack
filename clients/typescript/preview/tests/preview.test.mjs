@@ -1309,7 +1309,7 @@ test('each actor gateway carries only its own credentials and routes', async t =
   ])
 })
 
-test('an actors preview names no Proposal author and refuses a register with Proposals', () => {
+test('an actors preview supplies the checked Proposal authors and diagnoses their absence', () => {
   const product = { id: 'permits', member: 'permits', project: '/project', profile: 'permit-applicant' }
   const functionProducts = { 'assess-permit': [] }
   const single = generatorArguments({ product, preview: { functions: ['assess-permit'] }, functionProducts }, '/staged')
@@ -1319,10 +1319,15 @@ test('an actors preview names no Proposal author and refuses a register with Pro
     product, preview: { functions: ['assess-permit'], actors: { applicant: {} } }, functionProducts,
   }, '/staged')
   assert.equal(actors.includes('--author-profile'), false)
+  const reviewed = generatorArguments({
+    product, preview: { actors: {}, functions: [] }, proposalAuthorProfiles: ['author', 'other-author'],
+  }, '/staged')
+  assert.deepEqual(reviewed.flatMap((arg, index) => arg === '--author-profile' ? [reviewed[index + 1]] : []),
+    [product.member + '=author', product.member + '=other-author'])
   const proposals = generationError('The register permits has Proposals, so the service description needs authorProfiles.', true).message
   // The generator's own diagnostic comes first, then the preview's hint.
   assert.ok(proposals.startsWith('The register permits has Proposals'), proposals)
-  assert.match(proposals, /\nAn actors preview cannot start Proposals/u)
+  assert.match(proposals, /\nA preview of a register with Proposals needs an actor/u)
   assert.match(generationError('The authorProfile "x" cannot start Proposals in permits.', false).message,
     /Select a preview actor whose BReg profile can start Proposals/u)
   assert.equal(generationError('generator diagnostic', true).message, 'generator diagnostic')
