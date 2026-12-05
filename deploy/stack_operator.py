@@ -320,8 +320,9 @@ def named_item(item):
 
 
 def phased_item(item):
-    """A listed object whose status, if any, is an object."""
-    return isinstance(item.get("status", {}), dict)
+    """A listed object whose status, if any, is an object whose phase, if any, is a string."""
+    status = item.get("status", {})
+    return isinstance(status, dict) and isinstance(status.get("phase", ""), str)
 
 
 class Installation:

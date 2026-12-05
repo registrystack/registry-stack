@@ -763,7 +763,8 @@ class StopTest(unittest.TestCase):
     def test_a_poll_answer_that_is_not_a_list_reports_the_wait_state(self):
         # A kubectl wrapper can succeed after printing something else first.
         self.recorded = release_values(self.target, serve=False)
-        for answer in ("banner\n{\"items\": []}", "{}", "{\"items\": {}}", "{\"items\": [{\"status\": null}]}"):
+        for answer in ("banner\n{\"items\": []}", "{}", "{\"items\": {}}", "{\"items\": [{\"status\": null}]}",
+                       "{\"items\": [{\"status\": {\"phase\": []}}]}"):
             with self.subTest(answer=answer):
                 installation = self.installation()
                 installation.kubectl = Mock(return_value=answer)
@@ -1056,6 +1057,18 @@ class FrontStopStartTest(StopTest):
             patch("stack_operator.time", fake_clock()),
             self.assertRaisesRegex(
                 OperationError, r"^Session and application host Pods did not terminate\. The products still serve\. kubectl get timed out\.$",
+            ),
+        ):
+            self.installation().stop()
+        self.assertEqual(self.applied, [{"breg": True, "appKit": True, "session": False, "application": False}])
+
+    def test_a_front_pod_with_an_unusable_phase_says_the_products_still_serve(self):
+        self.front_pods = lambda: [{"status": {"phase": []}}]
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(
+                OperationError, r"^Session and application host Pods did not terminate\. The products still serve\. "
+                r"pods did not produce usable items\.$",
             ),
         ):
             self.installation().stop()
