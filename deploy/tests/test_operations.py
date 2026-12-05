@@ -910,11 +910,22 @@ class FrontStopStartTest(StopTest):
             self.assertRaisesRegex(
                 OperationError,
                 r"Deployment directory-registry-stack-session .*The products still serve\..*"
-                r"`kubectl delete deployment directory-registry-stack-session -n pilot`",
+                r"`kubectl --context test-only --namespace pilot delete deployment "
+                r"directory-registry-stack-session`",
             ),
         ):
             self.installation().stop()
         self.assertEqual(self.applied, [])
+
+    def test_the_surviving_front_command_quotes_the_operator_context(self):
+        self.front_off_recorded()
+        self.front_deployments = (("directory-registry-stack-session", self.OWNED),)
+        self.args.kube_context = "staging east"
+        with (
+            patch("stack_operator.time", fake_clock()),
+            self.assertRaisesRegex(OperationError, r"`kubectl --context 'staging east' --namespace pilot delete"),
+        ):
+            self.installation().stop()
 
     def test_a_front_deployment_of_another_owner_is_left_alone(self):
         # The same grouping labels on Deployments this release does not own.

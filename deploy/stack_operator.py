@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -525,9 +526,11 @@ class Installation:
             owner = (annotations.get("meta.helm.sh/release-name"), annotations.get("meta.helm.sh/release-namespace"))
             if owner == (self.args.release, self.args.namespace):
                 name = deployment["metadata"]["name"]
+                command = shlex.join(["kubectl", "--context", self.args.kube_context, "--namespace",
+                                      self.args.namespace, "delete", "deployment", name])
                 raise OperationError(
                     f"Deployment {name} of this release outlived its stopped front. The products still serve. "
-                    f"Run `kubectl delete deployment {name} -n {self.args.namespace}`, then retry stop."
+                    f"With the kubeconfig this operator used, run `{command}`, then retry stop."
                 )
 
     def wait_for_pods(self, selector, message, resources=("pods",)):
