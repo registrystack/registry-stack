@@ -44,6 +44,7 @@ const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
 const TOOL_POLL: Duration = Duration::from_millis(10);
 const TOOL_UNAVAILABLE: &str = "rstack.service.review-tool-unavailable";
 const TOOL_FAILED: &str = "rstack.service.review-inspection";
+const TOOL_INTERRUPTED: &str = "rstack.service.review-interrupted";
 
 pub enum ReviewToolFailure {
     Unavailable,
@@ -58,10 +59,12 @@ pub struct ReviewToolOutput {
 }
 
 pub fn review_tool_failure(report: &Report) -> Option<&Diagnostic> {
-    report
-        .diagnostics()
-        .iter()
-        .find(|item| item.code == TOOL_UNAVAILABLE || item.code == TOOL_FAILED)
+    report.diagnostics().iter().find(|item| {
+        matches!(
+            item.code.as_str(),
+            TOOL_UNAVAILABLE | TOOL_FAILED | TOOL_INTERRUPTED
+        )
+    })
 }
 
 /// Run a selected local authoring tool without collecting its stderr or
@@ -669,7 +672,7 @@ fn inspection_error(service: &Document, product: &Product, failure: ReviewToolFa
             "Check that bregctl and caseworkctl are from the same build, then run the owning tool's check on the referenced project.",
         ),
         ReviewToolFailure::Interrupted => (
-            "rstack.service.review-interrupted",
+            TOOL_INTERRUPTED,
             "Review inspection was interrupted.",
             "Run the command again when ready to complete review inspection.",
         ),
@@ -915,6 +918,20 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn interrupted_inspection_is_an_operational_failure() {
+        let report = Report::new(vec![Diagnostic::error(
+            "rstack.service.review-interrupted",
+            "/products/breg/projects/workshops/path",
+            "Review inspection was interrupted.",
+            "Run the command again when ready to complete review inspection.",
+        )]);
+        assert_eq!(
+            review_tool_failure(&report).map(|finding| finding.code.as_str()),
+            Some("rstack.service.review-interrupted")
+        );
+    }
 
     #[test]
     fn interrupted_review_does_not_launch_owner() {

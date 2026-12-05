@@ -2418,7 +2418,11 @@ mod tests {
         let error = decode_authored_plan(root.path(), &AtomicBool::new(true))
             .err()
             .expect("review inspection was interrupted");
-        assert!(format!("{error:#}").contains("interrupt"), "{error:#}");
+        let failure = error
+            .downcast_ref::<super::super::products::InspectionUnavailable>()
+            .expect("an interrupted owner inspection is operational");
+        assert_eq!(failure.field(), "/products/breg/projects/breg/path");
+        assert_eq!(failure.reason(), "Review inspection was interrupted.");
     }
 
     #[test]
