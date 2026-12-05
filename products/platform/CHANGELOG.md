@@ -113,10 +113,11 @@
   because they reach a header without naming it, and refuses them. It also
   refuses `%SECRET(...)%` and `%FILE_CONTENT(...)%`, which write out a secret
   or a file, and every `formatters` entry except the metadata and query-less
-  request header formatters. This holds for log formats in every assembly,
-  and for reply formats, header values and host filter configurations in the
-  connection managers that serve the public authority. The CEL access-log
-  filter stays allowed.
+  request header formatters. This holds for `access_log` and `upstream_log`
+  formats anywhere in the file and, in a manager serving the public
+  authority, for local reply mappers and body format, host and per-route
+  filter configurations, and headers added above the generated routes. The
+  CEL access-log filter and `%ENVIRONMENT(...)%` stay allowed.
   A host that set a refused member on that virtual host must move it to a
   separate virtual host. A refused route configuration, manager or router
   member, a host local reply mapper or a `body_format` must move to
