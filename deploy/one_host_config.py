@@ -228,10 +228,11 @@ def rewrite_members(text, rules, name):
             seen = True
             if re.search(r"[ \t]#", raw):
                 raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} without an inline comment.")
-            listed = raw.startswith("[") or item
-            if listed and (not is_list or not raw.strip("[ ,]")):
+            flow = raw.startswith("[")
+            if (flow or item) if not is_list else \
+                    not (flow or item) or (flow and (item or not any(e.strip() for e in raw[1:-1].split(",")))):
                 raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} as "
-                                  + ("a list of at least one URI." if is_list else "one value, not a list."))
+                                  + ("a flat list of at least one URI." if is_list else "one value, not a list."))
 
             def rewrite(value, path=path, old=old, new=new, prefix=prefix):
                 if value != old and not (prefix and value.startswith(old + "/")):
@@ -254,6 +255,27 @@ def rewrite_members(text, rules, name):
                 raise ConfigError(f"{name}: line {index + 1} ({line.strip()}) names {old}, the origin session.yaml "
                                   "names, outside the members this tool rewrites. Change or remove it first.")
     return "\n".join(lines)
+
+
+def require_each_item(text, parent, members, name):
+    """Each item of the block list at parent holds a value for every member."""
+    lines = text.split("\n")
+    items = []
+    for index, path, raw, bare in walk(lines):
+        if path[:len(parent)] != parent or len(path) > len(parent) + 1:
+            continue
+        if bare and path == parent:
+            items.append((index, set()))
+        elif len(path) == len(parent) + 1:
+            if not bare and lines[index].lstrip(" ").startswith("-"):
+                items.append((index, set()))
+            if items and (raw or bare):
+                items[-1][1].add(path[-1])
+    for index, held in items:
+        missing = [member for member in members if member not in held]
+        if missing:
+            raise ConfigError(f"{name}: line {index + 1}, the {'.'.join(parent)} entry there must hold "
+                              f"{', '.join('.'.join(parent + (member,)) for member in missing)}.")
 
 
 def set_members(text, values, name):
@@ -292,6 +314,7 @@ def companion_files(args, source):
     if args.identity_deployment:
         name = f"The identity deployment {args.identity_deployment}"
         text = Path(args.identity_deployment).read_text(encoding="utf-8")
+        require_each_item(text, ("sessionApps",), ("origin", "redirectUris", "postLogoutRedirectUris"), name)
         files[IDENTITY_OUTPUT] = rewrite_members(text, [
             (("sessionApps", "origin"), public, args.public_origin, False, False),
             (("sessionApps", "redirectUris"), public, args.public_origin, True, True),

@@ -308,6 +308,14 @@ class GeneratorTest(unittest.TestCase):
                 "authentication.oidc.issuers.thunderid.issuer"),
             "session origin block list": ("--identity-deployment", identity.replace(
                 f"    origin: {public}\n", f"    origin:\n      - {public}\n"), "sessionApps.origin"),
+            "tab-only redirects": ("--identity-deployment", identity.replace(
+                f"redirectUris: [{public}/session/callback]", "redirectUris: [\t]"), "sessionApps.redirectUris"),
+            "redirect scalar": ("--identity-deployment", identity.replace(
+                f"redirectUris: [{public}/session/callback]", f"redirectUris: {public}/session/callback"),
+                "sessionApps.redirectUris"),
+            "nested redirect list": ("--identity-deployment", identity.replace(
+                f"    redirectUris: [{public}/session/callback]\n",
+                f"    redirectUris:\n      - [{public}/session/callback]\n"), "sessionApps.redirectUris"),
             "empty redirects": ("--identity-deployment", identity.replace(
                 f"redirectUris: [{public}/session/callback]", "redirectUris: []"), "sessionApps.redirectUris"),
             "blank redirects": ("--identity-deployment", identity.replace(
@@ -347,6 +355,25 @@ class GeneratorTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("  - origin: https://apply.example.org\n    id: business-registrar\n",
                       (self.scratch / "out" / "identity-deployment.yaml").read_text())
+
+    def test_each_session_app_holds_its_origin_and_redirects(self):
+        identity = COMPOSE_IDENTITY.read_text()
+        second = ("  - id: second-app\n    clientSecretRef: secret:env/SECOND_CLIENT_SECRET\n"
+                  "    origin: https://127.0.0.1:8443\n"
+                  "    redirectUris: [https://127.0.0.1:8443/session/callback]\n"
+                  "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n")
+        cases = {
+            "no origin": second.replace("    origin: https://127.0.0.1:8443\n", ""),
+            "no redirects": second.replace("    redirectUris: [https://127.0.0.1:8443/session/callback]\n", ""),
+            "empty block redirects": second.replace(
+                "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n",
+                "    postLogoutRedirectUris:\n"),
+            "a scalar app": "  - second-app\n",
+        }
+        for case, app in cases.items():
+            with self.subTest(case=case):
+                self.refused("--identity-deployment", identity.replace("users:\n", app + "users:\n"),
+                             "line 16", "entry there must hold sessionApps.")
 
     def test_an_issuer_entry_without_an_issuer_is_refused(self):
         breg = COMPOSE_BREG.read_text()
