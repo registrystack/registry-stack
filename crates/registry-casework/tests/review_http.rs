@@ -8241,17 +8241,7 @@ async fn session_source_routes_use_one_casework_bearer_and_refuse_the_pair() {
     idp.stop().await;
 }
 
-#[tokio::test]
-async fn session_source_routes_return_marked_door_refusals_to_the_caller() {
-    use registry_casework_breg::{build_provider, BregBinding, BregContextExport};
-    use std::os::unix::fs::PermissionsExt;
-    use wiremock::{
-        matchers::{method, path, query_param},
-        Mock, MockServer, ResponseTemplate,
-    };
-
-    let idp = MockIdp::start().await;
-    let mut project = project(&idp.issuer());
+fn session_breg_export(project: &mut CaseworkProject) -> registry_casework_breg::BregContextExport {
     let policy = project
         .review_policies
         .iter_mut()
@@ -8275,7 +8265,7 @@ async fn session_source_routes_return_marked_door_refusals_to_the_caller() {
         revision,
         schema_digest: ContentDigest::for_bytes(schema_bytes.as_bytes()),
     };
-    let export = BregContextExport {
+    registry_casework_breg::BregContextExport {
         api_version: registry_casework_breg::DESCRIPTION_API_VERSION.into(),
         kind: registry_casework_breg::DESCRIPTION_KIND.into(),
         source_namespace: "registry".into(),
@@ -8284,25 +8274,26 @@ async fn session_source_routes_return_marked_door_refusals_to_the_caller() {
         contract: contract.clone(),
         schema,
         schema_bytes,
-    };
-    let (base, service, _, _, _, _, database) = app_with_project(&idp, project.clone()).await;
-    let mut request = review_request_for_subject(
-        &Uuid::new_v4().to_string(),
-        "session-door-refusal",
-        &idp.issuer(),
-    );
-    request.subject.subject_type = "proposal".into();
-    let (_, task) = create_task(&base, &database, &idp, &request).await;
-    let door = MockServer::start().await;
-    let direct = MockServer::start().await;
+    }
+}
+
+fn session_breg_provider(
+    project: &CaseworkProject,
+    export: &registry_casework_breg::BregContextExport,
+    base_url: &str,
+    read_url: &str,
+) -> Arc<dyn ReviewContextProvider> {
+    use registry_casework_breg::{build_provider, BregBinding};
+    use std::os::unix::fs::PermissionsExt;
+
     let binding: BregBinding = serde_json::from_value(json!({
-        "baseUrl": direct.uri(),
+        "baseUrl": base_url,
         "humanSourceReads": {
-            "mode": "session", "readUrl": format!("{}/source/", door.uri()),
+            "mode": "session", "readUrl": read_url,
             "accessProfile": "reviewer-source"
         },
         "statusProfile": "status-reader",
-        "tokenEndpoint": format!("{}/token", direct.uri()),
+        "tokenEndpoint": format!("{base_url}/token"),
         "clientAssertionAudience": "https://identity.example.test",
         "clientIdRef": "secret:file/client-id",
         "clientAssertionKeyRef": "secret:file/client-key"
@@ -8322,15 +8313,43 @@ async fn session_source_routes_return_marked_door_refusals_to_the_caller() {
     }
     let secrets =
         SecretResolver::new([SecretProvider::File], root.path().canonicalize().unwrap()).unwrap();
-    let provider: Arc<dyn ReviewContextProvider> = Arc::new(
+    Arc::new(
         build_provider(
             &binding,
             &project.context_providers[0],
-            &export,
+            export,
             &secrets,
             Posture::Production,
         )
         .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn session_source_routes_return_marked_door_refusals_to_the_caller() {
+    use wiremock::{
+        matchers::{method, path, query_param},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    let idp = MockIdp::start().await;
+    let mut project = project(&idp.issuer());
+    let export = session_breg_export(&mut project);
+    let (base, service, _, _, _, _, database) = app_with_project(&idp, project.clone()).await;
+    let mut request = review_request_for_subject(
+        &Uuid::new_v4().to_string(),
+        "session-door-refusal",
+        &idp.issuer(),
+    );
+    request.subject.subject_type = "proposal".into();
+    let (_, task) = create_task(&base, &database, &idp, &request).await;
+    let door = MockServer::start().await;
+    let direct = MockServer::start().await;
+    let provider = session_breg_provider(
+        &project,
+        &export,
+        &direct.uri(),
+        &format!("{}/source/", door.uri()),
     );
     let app = router(HttpState {
         posture: PostureReport::new(DeclaredPosture {
@@ -8390,6 +8409,313 @@ async fn session_source_routes_return_marked_door_refusals_to_the_caller() {
         assert_eq!(door.received_requests().await.unwrap().len(), 3);
     }
     assert!(direct.received_requests().await.unwrap().is_empty());
+    idp.stop().await;
+}
+
+#[tokio::test]
+async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
+    use wiremock::{
+        matchers::{method, path, query_param},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Shape {
+        operation_id: String,
+        method: String,
+        path: String,
+        headers: Vec<String>,
+        json_body: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Contract {
+        shapes: Vec<Shape>,
+    }
+    let Contract { mut shapes } = serde_json::from_str(include_str!(
+        "../../../products/casework/contracts/source-pair-routes.json"
+    ))
+    .unwrap();
+    // The reads see an open task first. After claim, exercise its draft and
+    // grant before moving the caseload and transferring the same task.
+    shapes.sort_by_key(|shape| match shape.operation_id.as_str() {
+        "claimReviewTask" => 1,
+        "saveReviewDecisionDraft" => 2,
+        "getReviewDecisionDraft" => 3,
+        "deleteReviewDecisionDraft" => 4,
+        "previewReviewTaskTemplates" | "previewReviewClockRecompute" => 5,
+        "approveReviewTaskGrant" | "applyReviewClockRecompute" => 6,
+        "listReviewTaskGrants" | "previewReviewCaseload" => 7,
+        "applyReviewCaseload" => 8,
+        "assignReviewTask" => 9,
+        "delegateReviewTask" => 10,
+        "askApplicant" => 11,
+        "decideReviewTask" => 12,
+        "listOwnReviewDecisions" => 13,
+        _ => 0,
+    });
+
+    let idp = MockIdp::start().await;
+    let issuer = idp.issuer();
+    let mut project = project(&issuer);
+    project.review_policies[0].stages[0].asks = Some(ReviewStageAsksPolicy::default());
+    for producer in &mut project.trusted_producers {
+        producer.reads_asks = true;
+    }
+    project.task_templates = vec![serde_json::from_value(json!({
+        "id": "summary", "version": "1", "label": "Prepare summary",
+        "eligibleTeams": ["review-team"], "eligibleProfiles": ["staff"],
+        "source": "registry", "reviewPolicies": ["registry-correction"],
+        "agent": {"issuer": issuer, "subject": "summary-agent"},
+        "client": "summary-client", "resource": "urn:example:breg",
+        "purpose": "prepare-summary", "scopes": ["records:get"],
+        "bounds": {"type": "breg", "permissions": [{"collection": "records", "operations": ["get"]}]},
+        "subjects": {}, "lifetimeSeconds": 120
+    }))
+    .unwrap()];
+    let export = session_breg_export(&mut project);
+    let (base, service, _, _, _, _, database) = app_with_project(&idp, project.clone()).await;
+    let template = &project.task_templates[0];
+    database
+        .execute(
+            "INSERT INTO casework_task_templates(template_id,template_version,document,active)
+             VALUES($1,$2,$3,true)",
+            &[
+                &template.id,
+                &template.version,
+                &serde_json::to_value(template).unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+    let proposal = Uuid::new_v4().to_string();
+    let mut input = review_request_for_subject(&proposal, "session-shapes", &issuer);
+    input.subject.subject_type = "proposal".into();
+    let (created, task) = create_task(&base, &database, &idp, &input).await;
+
+    let door = MockServer::start().await;
+    let direct = MockServer::start().await;
+    let provider = session_breg_provider(
+        &project,
+        &export,
+        &direct.uri(),
+        &format!("{}/source/", door.uri()),
+    );
+    let scalar_path = format!("/source/v1/proposals/{proposal}/review-context");
+    let reply = |document: Value| {
+        ResponseTemplate::new(200)
+            .insert_header(
+                "registry-engine-version",
+                registry_platform_buildinfo::DISPLAY_VERSION,
+            )
+            .insert_header(
+                "traceparent",
+                "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+            )
+            .insert_header("cache-control", "no-store")
+            .insert_header("vary", "authorization, accept")
+            .set_body_json(document)
+    };
+    let metadata = |profile, operation| {
+        json!({
+            "metadataVersion": "2", "id": "registry", "version": "1",
+            "revision": input.subject.digest, "recordTypes": [], "operations": [],
+            "proposals": {
+                "method": "GET", "path": "/v1/proposals", "accessProfiles": [],
+                "get": {"method": "GET", "path": "/v1/proposals/{proposal_id}", "accessProfiles": []},
+                "actions": [{
+                    "actionId": "correct-address", "accessProfile": profile,
+                    "operations": [operation], "readableInputs": []
+                }]
+            }
+        })
+    };
+    let mut document = json!({
+        "id": proposal, "actionId": "correct-address", "actionRevision": input.subject.digest,
+        "submissionVersion": 1, "revision": 1, "effectDigest": input.subject.digest,
+        "subject": {
+            "source": input.subject.source, "subjectType": input.subject.subject_type,
+            "id": input.subject.id, "version": input.subject.version, "digest": input.subject.digest
+        },
+        "context": {
+            "reference": "Proposal review", "contract": export.contract,
+            "fields": {"summary": "Review the submitted correction"}
+        },
+        "reviewable": true
+    });
+    for (route, response) in [
+        (
+            "/source/v1/registry",
+            metadata("reviewer-source", "get-review-context"),
+        ),
+        (scalar_path.as_str(), document.clone()),
+        (
+            "/source/v1/proposals/review-context",
+            json!({"items": [{"id": proposal, "status": "visible", "context": document}]}),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .and(query_param("accessProfile", "reviewer-source"))
+            .respond_with(reply(response))
+            .mount(&door)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "fixture-service-bearer", "token_type": "Bearer", "expires_in": 300
+        })))
+        .mount(&direct)
+        .await;
+    document["context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("fields");
+    for (route, response) in [
+        (
+            "/v1/registry".to_owned(),
+            metadata("status-reader", "get-review-status"),
+        ),
+        (format!("/v1/proposals/{proposal}/review-status"), document),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .and(query_param("accessProfile", "status-reader"))
+            .respond_with(reply(response))
+            .mount(&direct)
+            .await;
+    }
+
+    let app = router(HttpState {
+        posture: PostureReport::new(DeclaredPosture {
+            posture: Posture::Production,
+            source: PostureSource::Flag,
+        }),
+        service: CaseworkService::new(service.store().clone(), project.clone(), [provider])
+            .unwrap()
+            .with_task_authority_for_test()
+            .unwrap(),
+        authenticator: Arc::new(session_source_test_authenticator(&idp, &project)),
+        project: Arc::new(project),
+    });
+    let mut caseload_preview = Value::Null;
+    let mut clock_preview = Value::Null;
+    let mut observed_reads = std::collections::BTreeSet::new();
+    let mut observed_count = 0;
+    for shape in shapes {
+        let operation = shape.operation_id.as_str();
+        let (principal, profile) = match operation {
+            "applyReviewCaseload"
+            | "previewReviewCaseload"
+            | "assignReviewTask"
+            | "listSupervisoryReviewTasks" => ("supervisor", "supervisor"),
+            "applyReviewClockRecompute" | "previewReviewClockRecompute" => {
+                ("administrator", "administrator")
+            }
+            "askApplicant" | "decideReviewTask" | "listOwnReviewDecisions" => {
+                ("colleague", "staff")
+            }
+            _ => ("reviewer", "staff"),
+        };
+        let reviewer = json!({"issuer": issuer, "subject": "reviewer"});
+        let colleague = json!({"issuer": issuer, "subject": "colleague"});
+        let body = match operation {
+            "previewReviewCaseload" => Some(json!({
+                "from": reviewer, "to": colleague, "queue": "review", "reason": "Shift change"
+            })),
+            "applyReviewCaseload" => Some(json!({"previewId": caseload_preview})),
+            "previewReviewClockRecompute" => Some(json!({"taskIds": [task]})),
+            "applyReviewClockRecompute" => Some(json!({"previewId": clock_preview})),
+            "addReviewNote" => Some(json!({"audience": "reviewers", "note": "Checked"})),
+            "saveReviewDecisionDraft" => Some(json!({"body": {"note": "Checked"}})),
+            "approveReviewTaskGrant" => {
+                Some(json!({"templateId": "summary", "templateVersion": "1"}))
+            }
+            "assignReviewTask" => Some(json!({"assignee": reviewer})),
+            "delegateReviewTask" => Some(json!({"delegate": colleague})),
+            "askApplicant" => {
+                Some(json!({"text": "Please confirm.", "wants": [{"kind": "answer"}]}))
+            }
+            "decideReviewTask" => {
+                Some(json!({"decision": {"type": "approve", "outcome": "approved"}}))
+            }
+            _ => shape.json_body.then(|| json!({})),
+        };
+        assert_eq!(body.is_some(), shape.json_body, "{operation}");
+        let route = shape
+            .path
+            .replace("{requestId}", &created.request_id.to_string())
+            .replace("{taskId}", &task.to_string());
+        let bearer = human_token(&idp, principal, profile).authorization_header_value();
+        let mut headers = vec![
+            ("authorization", bearer.to_str().unwrap().to_owned()),
+            (ACCESS_PROFILE_QUERY_PARAM, profile.to_owned()),
+        ];
+        for header in &shape.headers {
+            match header.as_str() {
+                "traceparent" => headers.push((
+                    "traceparent",
+                    "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".into(),
+                )),
+                "idempotency-key" => headers.push(("idempotency-key", operation.to_owned())),
+                "if-match" => {
+                    let revision: i64 = database
+                        .query_one(
+                            "SELECT revision FROM casework_review_tasks WHERE task_id=$1",
+                            &[&task],
+                        )
+                        .await
+                        .unwrap()
+                        .get(0);
+                    headers.push(("if-match", format!("\"{revision}\"")));
+                }
+                header => panic!("missing fixture for {operation}'s {header}"),
+            }
+        }
+        let (status, response) =
+            pair_call(&app, &shape.method, &route, &headers, body.as_ref()).await;
+        assert!(status.is_success(), "{operation}: {status} {response}");
+        match operation {
+            "previewReviewCaseload" => caseload_preview = response["previewId"].clone(),
+            "previewReviewClockRecompute" => clock_preview = response["previewId"].clone(),
+            _ => {}
+        }
+        let recorded = door.received_requests().await.unwrap();
+        for read in &recorded[observed_count..] {
+            assert_eq!(read.method.as_str(), "GET", "{operation}");
+            assert!(
+                read.headers
+                    .get("authorization")
+                    .is_some_and(|value| value == &bearer),
+                "{operation} must forward the Casework bearer"
+            );
+            observed_reads.insert(read.url.path().to_owned());
+        }
+        observed_count = recorded.len();
+    }
+    assert_eq!(
+        observed_reads,
+        [
+            "/source/v1/registry".into(),
+            scalar_path,
+            "/source/v1/proposals/review-context".into()
+        ]
+        .into()
+    );
+    let direct_requests = direct.received_requests().await.unwrap();
+    for request in direct_requests
+        .iter()
+        .filter(|request| request.method.as_str() == "GET")
+    {
+        assert!(
+            request
+                .headers
+                .get("authorization")
+                .is_some_and(|value| value == "Bearer fixture-service-bearer"),
+            "direct reads must carry the service bearer"
+        );
+    }
     idp.stop().await;
 }
 

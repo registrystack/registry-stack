@@ -854,6 +854,28 @@ impl TaskAuthority {
 }
 
 impl crate::CaseworkService {
+    /// Supply an ephemeral signing authority to PostgreSQL HTTP fixtures.
+    #[cfg(feature = "postgres-test")]
+    #[doc(hidden)]
+    pub fn with_task_authority_for_test(self) -> Result<Self, StoreError> {
+        let key = registry_platform_crypto::generate_private_jwk(
+            registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+        )
+        .map_err(|_| StoreError::Configuration)?;
+        let identifiers = self.store.audit_identifiers()?;
+        Ok(self.with_task_authority(Some(TaskAuthority {
+            posture: registry_platform_config::Posture::Production,
+            config: crate::TaskAuthorityConfig {
+                issuer: "https://task-authority.example.test".into(),
+                exchange_audience: "https://issuer.example.test/token".into(),
+                signing_key_ref: "secret:env/TEST_ONLY".into(),
+                status_clients: Default::default(),
+            },
+            key,
+            identifiers,
+        })))
+    }
+
     pub(crate) fn with_task_authority(mut self, authority: Option<TaskAuthority>) -> Self {
         self.task_authority = authority.map(std::sync::Arc::new);
         self
