@@ -42,6 +42,7 @@
             - exact: "content-type"
             - exact: "cache-control"
             - exact: "location"
+            - exact: "retry-after"
             - exact: "registry-session-answer"
     allowed_headers:
       patterns:
@@ -50,6 +51,9 @@
         - exact: "sec-fetch-site"
         - exact: "registry-client"
         - exact: "registry-source-profile"
+    disallowed_headers:
+      patterns:
+        - exact: "authorization"
 - name: "registry-session.strip-cookies"
   typed_config:
     "@type": type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua

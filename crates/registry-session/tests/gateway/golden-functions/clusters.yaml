@@ -36,3 +36,10 @@
                 socket_address:
                   address: "registry-session"
                   port_value: 8123
+  circuit_breakers:
+    thresholds:
+      - priority: DEFAULT
+        max_connections: 4096
+        max_pending_requests: 4096
+        max_requests: 4096
+        max_retries: 0

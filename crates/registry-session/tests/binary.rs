@@ -821,11 +821,18 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     ];
     let mut refusal = problem.to_vec();
     refusal.push(("registry-call-id", refused_id.as_str()));
+    // What the check would see of a browser's bearer, in a header the
+    // gateway hands back.
+    refusal.push(("location", "%REQ(authorization)%"));
+    let mut busy = problem.to_vec();
+    busy.push(("registry-call-id", refused_id.as_str()));
+    busy.push(("retry-after", "1"));
     listeners.push(stub_listener(
         "stub-check",
         8121,
         json!([
             stub_route("/check/api/functions/renew/refuse", 401, &refusal),
+            stub_route("/check/api/functions/renew/busy", 503, &busy),
             stub_route(
                 "/check/api/functions/renew",
                 200,
@@ -853,6 +860,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         ("registry-call-pass", "rcp_back"),
         ("registry-session-answer", "1"),
         ("set-cookie", "__Host-registry-session=forged; Path=/"),
+        ("set-cookie", "kept=1; Path=/"),
         ("x-seen-pass", "%REQ(registry-call-pass)%"),
         ("x-seen-call-id", "%REQ(registry-call-id)%"),
         ("x-seen-authorization", "%REQ(authorization)%"),
@@ -920,6 +928,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             .header("registry-client", "page")
             .header("registry-call-pass", "rcp_browser")
             .header("registry-call-id", forged.as_str())
+            .header("authorization", "Bearer browser")
             .send()
     };
     let mut ready = false;
@@ -969,12 +978,35 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         header(&refused, "content-type"),
         ["application/problem+json"]
     );
+    assert_eq!(
+        header(&refused, "location"),
+        Vec::<String>::new(),
+        "the check saw a bearer"
+    );
+
+    // The check's own 503 matches the generated mapper for a failed check,
+    // which answers in its place: a busy function call reaches the page as
+    // the gateway's marked session.unavailable, without Retry-After or the
+    // call id.
+    let busy = get("/api/functions/renew/busy").await.expect("answer");
+    assert_eq!(busy.status(), 503);
+    assert_eq!(header(&busy, "registry-session-answer"), ["1"]);
+    assert_eq!(header(&busy, "retry-after"), Vec::<String>::new());
+    assert_eq!(header(&busy, "registry-call-id"), Vec::<String>::new());
+    let problem: serde_json::Value = busy.json().await.expect("a problem");
+    assert_eq!(problem["code"], "session.unavailable");
+
+    // The host sets no cookie, and its answer is private unless it says
+    // otherwise.
+    assert_eq!(header(&answer, "cache-control"), ["private, no-store"]);
 
     // A product's answer carries no call id.
     let product = get("/api/registry/records").await.expect("answer");
     assert_eq!(product.status(), 200);
     assert_eq!(header(&product, "x-seen-authorization"), ["Bearer stub"]);
     assert_eq!(header(&product, "x-seen-call-id"), Vec::<String>::new());
+    // A product's own cookies pass; the service's are removed.
+    assert_eq!(header(&product, "set-cookie"), ["kept=1; Path=/"]);
     for name in [
         "registry-call-id",
         "registry-call-pass",

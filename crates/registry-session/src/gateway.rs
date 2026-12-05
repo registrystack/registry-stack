@@ -104,7 +104,8 @@ pub const PUBLIC_PATHS: [&str; 5] = [
 ];
 
 /// The check's answer headers the gateway passes on to the browser.
-pub const CHECK_CLIENT_HEADERS: [&str; 3] = ["content-type", "cache-control", "location"];
+pub const CHECK_CLIENT_HEADERS: [&str; 4] =
+    ["content-type", "cache-control", "location", "retry-after"];
 
 /// The header the check's allow answer fills in with the bearer token.
 pub const AUTHORIZATION_HEADER: &str = "authorization";
@@ -716,6 +717,12 @@ fn http_filters(check_timeout_milliseconds: u64, functions: bool) -> String {
     for name in CHECK_REQUEST_HEADERS {
         out.push_str(&format!("        - exact: {}\n", quoted(name)));
     }
+    // Envoy forwards `authorization` to an HTTP authorization service
+    // whatever `allowed_headers` lists; the check reads no bearer.
+    out.push_str(&format!(
+        "    disallowed_headers:\n      patterns:\n        - exact: {}\n",
+        quoted(AUTHORIZATION_HEADER)
+    ));
     out.push_str(&format!(
         "- name: {}\n\
          \x20 typed_config:\n\
@@ -1151,9 +1158,19 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
         if let Some(rewrite) = route.prefix_rewrite {
             out.push_str(&format!("    prefix_rewrite: {}\n", quoted(rewrite)));
         }
+        if route.kind == Guarded::Function {
+            // A second past the host's own deadline, so the host's timeout
+            // answer is the one the page reads. A function call may act, so
+            // it is never sent twice.
+            out.push_str(&format!(
+                "    timeout: {}s\n    retry_policy:\n      num_retries: 0\n",
+                route.timeout_seconds + 1
+            ));
+        } else {
+            out.push_str(&format!("    timeout: {}s\n", route.timeout_seconds));
+        }
         out.push_str(&format!(
-            "    timeout: {}s\n  request_headers_to_remove:\n    - {}\n",
-            route.timeout_seconds,
+            "  request_headers_to_remove:\n    - {}\n",
             quoted(COOKIE_HEADER)
         ));
         if route.kind != Guarded::Module {
@@ -1169,10 +1186,22 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
             // a browser never reads it as another type.
             Guarded::Function => {
                 response_header_lines(&mut out, "x-content-type-options", "nosniff");
+                out.push_str(&format!(
+                    "\x20   - header:\n\
+                     \x20       key: {}\n\
+                     \x20       value: {}\n\
+                     \x20     append_action: ADD_IF_ABSENT\n",
+                    quoted("cache-control"),
+                    quoted("private, no-store")
+                ));
             }
             Guarded::Module => {}
         }
         marker_removal_lines(&mut out);
+        if route.kind == Guarded::Function {
+            // A host sets no cookie on the service's origin.
+            out.push_str(&format!("    - {}\n", quoted("set-cookie")));
+        }
         out.push_str("  typed_per_filter_config:\n");
         csrf_on(&mut out);
         check_on(&mut out);
@@ -1246,6 +1275,18 @@ fn clusters(
                 service.host.as_str(),
                 internal.pass_port,
             );
+            // No more swaps in flight at the pass door than passes may be
+            // live.
+            let cap = config.call_passes.maximum_live.get();
+            out.push_str(&format!(
+                "  circuit_breakers:\n\
+                 \x20   thresholds:\n\
+                 \x20     - priority: DEFAULT\n\
+                 \x20       max_connections: {cap}\n\
+                 \x20       max_pending_requests: {cap}\n\
+                 \x20       max_requests: {cap}\n\
+                 \x20       max_retries: 0\n"
+            ));
         }
     }
     out
@@ -1353,8 +1394,27 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
          \x20         stat_prefix: \"registry_session_internal\"\n\
          \x20         normalize_path: false\n\
          \x20         merge_slashes: false\n\
-         \x20         path_with_escaped_slashes_action: REJECT_REQUEST\n\
-         \x20         route_config:\n\
+         \x20         path_with_escaped_slashes_action: REJECT_REQUEST\n",
+        name = quoted(INTERNAL_LISTENER),
+        address = quoted(&internal.bind.ip().to_string()),
+        port = internal.bind.port(),
+    ));
+    // A pass door the gateway cannot reach is the service's marked
+    // `session.unavailable`, which a host tells apart from a product's 503.
+    let mut reply = "local_reply_config:\n  mappers:\n".to_owned();
+    problem_mapper(
+        &mut reply,
+        ProblemKind::Unavailable,
+        503,
+        &["UAEX"],
+        None,
+        &[],
+    );
+    for line in reply.lines() {
+        out.push_str(&format!("          {line}\n"));
+    }
+    out.push_str(&format!(
+        "\x20         route_config:\n\
          \x20           name: {name}\n\
          \x20           virtual_hosts:\n\
          \x20             - name: {name}\n\
@@ -1362,8 +1422,6 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
          \x20                 - \"*\"\n\
          \x20               routes:\n",
         name = quoted(INTERNAL_LISTENER),
-        address = quoted(&internal.bind.ip().to_string()),
-        port = internal.bind.port(),
     ));
     let mut routes = String::new();
     // The pass door answers a release itself; the route is only reached if
@@ -2889,9 +2947,12 @@ end
             route["match"],
             json!({"path_separated_prefix": "/api/functions/renew"})
         );
+        // One second past the host's own deadline, so the host's timeout
+        // answer is the one the page reads, and never a retry.
         assert_eq!(
             route["route"],
-            json!({"cluster": "function-host", "prefix_rewrite": "/run/renew", "timeout": "20s"})
+            json!({"cluster": "function-host", "prefix_rewrite": "/run/renew", "timeout": "21s",
+                   "retry_policy": {"num_retries": 0}})
         );
         assert_eq!(
             route["request_headers_to_remove"],
@@ -2899,14 +2960,25 @@ end
         );
         assert_eq!(
             route["response_headers_to_add"],
-            json!([{
-                "header": {"key": "x-content-type-options", "value": "nosniff"},
-                "append_action": "OVERWRITE_IF_EXISTS_OR_ADD",
-            }])
+            json!([
+                {
+                    "header": {"key": "x-content-type-options", "value": "nosniff"},
+                    "append_action": "OVERWRITE_IF_EXISTS_OR_ADD",
+                },
+                {
+                    "header": {"key": "cache-control", "value": "private, no-store"},
+                    "append_action": "ADD_IF_ABSENT",
+                },
+            ])
         );
+        // A host sets no cookie on the service's origin.
         assert_eq!(
             route["response_headers_to_remove"],
-            json!(["registry-session-answer", "registry-source-authorization"])
+            json!([
+                "registry-session-answer",
+                "registry-source-authorization",
+                "set-cookie"
+            ])
         );
         let per_filter = route["typed_per_filter_config"]
             .as_object()
@@ -3045,6 +3117,51 @@ end
             ),
             Some(&json!({"address": "registry-session", "port_value": 8123}))
         );
+        // No more swaps in flight than passes may be live.
+        assert_eq!(
+            cluster["circuit_breakers"],
+            json!({"thresholds": [{"priority": "DEFAULT", "max_connections": 4096,
+                   "max_pending_requests": 4096, "max_requests": 4096, "max_retries": 0}]})
+        );
+        // A door the gateway cannot reach is the service's marked answer.
+        let manager = &listener["filter_chains"][0]["filters"][0]["typed_config"];
+        let mappers = manager
+            .pointer("/local_reply_config/mappers")
+            .and_then(Value::as_array)
+            .expect("the internal listener's mappers");
+        assert_eq!(mappers.len(), 1);
+        let local = parse_fragment(
+            generated
+                .iter()
+                .find(|file| file.name == "local-reply.yaml")
+                .expect("local replies"),
+        )
+        .expect("valid YAML");
+        assert_eq!(mappers[0], local["local_reply_config"]["mappers"][0]);
+        assert!(serde_json::to_string(&mappers[0])
+            .expect("json")
+            .contains("UAEX"));
+    }
+
+    #[test]
+    fn the_check_never_receives_a_bearer_and_hands_back_retry_after() {
+        for config in [fixture(), functions_fixture(), paired_fixture()] {
+            let generated = files(&config);
+            let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+            let check = &filters
+                .iter()
+                .find(|filter| text(filter, "name") == Some(CHECK_FILTER))
+                .expect("the check")["typed_config"];
+            assert_eq!(
+                check["disallowed_headers"],
+                json!({"patterns": [{"exact": "authorization"}]})
+            );
+            assert!(check
+                .pointer("/http_service/authorization_response/allowed_client_headers/patterns")
+                .and_then(Value::as_array)
+                .expect("client headers")
+                .contains(&json!({"exact": "retry-after"})));
+        }
     }
 
     #[test]

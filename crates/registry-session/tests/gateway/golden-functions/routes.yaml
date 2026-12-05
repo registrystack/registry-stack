@@ -221,7 +221,9 @@
   route:
     cluster: "function-host"
     prefix_rewrite: "/run/renew"
-    timeout: 20s
+    timeout: 21s
+    retry_policy:
+      num_retries: 0
   request_headers_to_remove:
     - "cookie"
     - "authorization"
@@ -231,9 +233,14 @@
         key: "x-content-type-options"
         value: "nosniff"
       append_action: OVERWRITE_IF_EXISTS_OR_ADD
+    - header:
+        key: "cache-control"
+        value: "private, no-store"
+      append_action: ADD_IF_ABSENT
   response_headers_to_remove:
     - "registry-session-answer"
     - "registry-source-authorization"
+    - "set-cookie"
   typed_per_filter_config:
     "registry-session.csrf":
       "@type": type.googleapis.com/envoy.extensions.filters.http.csrf.v3.CsrfPolicy
