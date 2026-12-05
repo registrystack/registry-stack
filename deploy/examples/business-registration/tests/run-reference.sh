@@ -117,7 +117,6 @@ fi
 scratch=$(realpath -- "$(mktemp -d)")
 project=reference-${profile}-$(openssl rand -hex 8)
 export REFERENCE_CONFIG="$scratch/input"
-export REFERENCE_HOST_CLIENT="$scratch/host-client"
 export BUSINESS_BUNDLE="$scratch/bundle"
 export BUSINESS_BUNDLE_SHA256=preparing
 export RSTACK_BREG_BIN="$REFERENCE_ARTIFACTS/breg"
@@ -134,7 +133,7 @@ if [[ "$profile" == coordinator ]]; then
   if ! "$candidate"; then compose_files+=("$recipe/coordinator/compose.local.yaml"); fi
 fi
 if "$candidate"; then
-  export REFERENCE_HOST="$REFERENCE_HOST_CLIENT"
+  export REFERENCE_HOST="$scratch/host"
   export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"
   export PLAYWRIGHT_BROWSERS_PATH="$scratch/chromium"
   compose_files+=("$repo/release/scripts/candidate-host.compose.yaml")
@@ -248,6 +247,11 @@ if "$candidate"; then
   node "$dependencies/node_modules/playwright-core/cli.js" install "${chromium_options[@]}" chromium
   playwright="$dependencies/node_modules/playwright-core/index.mjs"
   yaml="$dependencies/node_modules/yaml/dist/index.js"
+  # The staged workflow check needs the yaml package staged above, so it runs here and
+  # fails, rather than skips, without it.
+  if [[ "$profile" == coordinator ]]; then
+    REFERENCE_YAML_MODULE="$yaml" REFERENCE_YAML_REQUIRED=1 node --test "$recipe/tests/coordinator.test.mjs"
+  fi
   archive="$REFERENCE_ARTIFACTS/client.tgz"
 else
   archive=$(npm pack "$client" --ignore-scripts --silent --pack-destination "$scratch")
@@ -289,9 +293,6 @@ install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
 chmod 0755 "$REFERENCE_CONFIG/trust"
 fixture="$recipe/tests/prepare-inputs.mjs"
 node "$fixture" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project"
-# The host's register-business client, generated from the sealed project with the same bregctl.
-node "$recipe/tests/build-host-client.mjs" "$preview" "$REFERENCE_HOST_CLIENT"
-node "$recipe/tests/build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"
 
 if "$candidate"; then
   node_image=$(jq -er '.services.application.image' <<<"$model")
@@ -431,22 +432,12 @@ if "$candidate"; then
   done
 fi
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
-if [[ "$profile" == coordinator ]]; then
-  phase 'read back an authenticated Coordinator completion'
-  timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"
-  jq -es 'select(length == 1) | .[0] |
-    select(.workflow == "reference-coordinator" and .state == "finished"
-      and (.runId | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
-      and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
-    {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
-    "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
-fi
-
 app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mapping.'
 issuer_mapping=$("${compose[@]}" port edge 9443) || refuse 'Missing issuer edge mapping.'
 
 # TLS requests through the published gateway reach both Session listeners.
-# The application reaches BReg, and Casework with that overlay, through its own relays.
+# The application reaches BReg through its own relay. With the Casework
+# overlay, the issuer check's image asks Casework on the products' loopback.
 serving_ready() {
   local status
   local -a https=(curl --disable --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem"
@@ -454,13 +445,12 @@ serving_ready() {
     --max-time 2 --output /dev/null --write-out '%{http_code}')
   status=$("${https[@]}" https://127.0.0.1:8443/session/me) && [[ "$status" == 401 ]] || return 1
   status=$("${https[@]}" https://127.0.0.1:8443/apply/) && [[ "$status" == 302 ]] || return 1
-  timeout --kill-after=1s 4s "${compose[@]}" exec -T application node --input-type=module - "$profile" <<'JS'
+  timeout --kill-after=1s 4s "${compose[@]}" exec -T application node --input-type=module - <<'JS' || return 1
 const endpoints = [
   ['http://127.0.0.1:8100/ready', 200],
   ['http://127.0.0.1:8200/', 200],
   ['http://127.0.0.1:8300/functions/register-business', 405],
 ]
-if (process.argv[2] === 'casework') endpoints.push(['http://127.0.0.1:8500/ready', 200])
 const ready = await Promise.all(endpoints.map(async ([url, expected]) => {
   try {
     const response = await fetch(url, {
@@ -472,6 +462,13 @@ const ready = await Promise.all(endpoints.map(async ([url, expected]) => {
   }
 }))
 if (!ready.every(Boolean)) process.exitCode = 1
+JS
+  [[ "$profile" == casework ]] || return 0
+  timeout --kill-after=1s 10s "${run[@]}" --no-deps issuer-ready node --input-type=module - <<'JS'
+const response = await fetch('http://127.0.0.1:8500/ready', {
+  method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(1500),
+}).catch(() => undefined)
+if (response?.status !== 200) process.exitCode = 1
 JS
 }
 wait_for_serving() {
@@ -485,6 +482,33 @@ wait_for_serving() {
   return 1
 }
 wait_for_serving || refuse "The $profile reference host did not become ready."
+if [[ "$profile" == coordinator ]]; then
+  phase 'read back an authenticated Coordinator completion'
+  # Every line the application logged for a Coordinator call, as logged, so an
+  # extra field fails the exact check below.
+  coordinator_calls() {
+    "${compose[@]}" logs --no-log-prefix --no-color application |
+      jq -Rsc '[split("\n")[] | fromjson? | select(type == "object" and .caller == "coordinator")]'
+  }
+  # Function code runs in the host's process and can log its own objects with a
+  # caller field. A failed proof prints only each line's validated function,
+  # caller and status, to show which side answered.
+  coordinator_outcome_fields='[.[] | {function: (.function | select(type == "string" and test("^[a-z][a-z0-9_-]{0,63}$")) // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
+  coordinator_outcomes() { coordinator_calls | jq -c "$coordinator_outcome_fields"; }
+  if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
+    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
+    refuse 'The Coordinator proof failed.'
+  fi
+  jq -es 'select(length == 1) | .[0] |
+    select(.workflow == "reference-coordinator" and .state == "finished"
+      and (.runId | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
+      and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
+    {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
+    "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
+  # The run's one function call reached the host's Coordinator listener.
+  [[ "$(coordinator_calls)" == '[{"function":"register-business","caller":"coordinator","status":400}]' ]] ||
+    refuse 'The Coordinator run did not call register-business once on the reference host.'
+fi
 
 phase 'start test-only browser edge'
 edge_ready="$scratch/browser-edge-ready"

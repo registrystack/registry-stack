@@ -186,12 +186,14 @@ the path relative to the bundle with `/` separators, and the file's lowercase he
 pairs are sorted by the bytes of the path. Two exports of the same source give the same bytes,
 wherever the project and the state directory are, so a deployment can pin the bundle digest. The
 [business registration reference host](https://github.com/registrystack/registry-stack/tree/main/deploy/examples/business-registration)
-serves an exported bundle under that pin.
+serves an exported bundle under that pin. It runs every function the manifest names through
+that function's own `defineFunction` handler, with the same contract as `rstack dev`. Its
+README lists the few answers that differ on purpose.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     crates/registry-rstack-dev/src/preview.rs;
     crates/registry-rstack-dev/src/preview_export.rs;
-    deploy/examples/business-registration/host.mjs, bundleDigest;
+    deploy/examples/business-registration/host.mjs, bundleDigest, startHost;
     crates/registry-platform-config/src/service_roles.rs, roles_from_document();
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;

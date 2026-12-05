@@ -466,7 +466,6 @@ SERVICE_PREVIEW_INPUTS = (
     "deploy/examples/business-registration/host.mjs",
     "deploy/examples/business-registration/package.json",
     "deploy/examples/business-registration/package-lock.json",
-    "deploy/examples/business-registration/tests/build-host-client.mjs",
 )
 
 # registry-rstack-dev pins the digest of this shared bundle fixture, and the
@@ -2017,12 +2016,8 @@ def classify(
             "deploy/**",
             # The operator tests read the successor warnings bregctl prints.
             "crates/registry-bregctl/src/apply_lifecycle.rs",
-            # The reference host wrapper loads the holder binding from source.
-            "clients/typescript/holder-function.ts",
-            "clients/typescript/core.ts",
-            "clients/typescript/version.ts",
-            "clients/typescript/generated-client-version.ts",
-            "clients/typescript/package.json",  # Sets the module type for those imports.
+            # The function host network test renders these release overlays.
+            "release/scripts/candidate-host*.compose.yaml",
         ) for path in paths),
         "reference_host_smoke": complete
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
@@ -2038,9 +2033,13 @@ def classify(
             "products/breg/acceptance/reviewed-evidence-journey/**",
             "clients/typescript/*.ts",
             "clients/typescript/tsconfig*.json",
+            # The service function tests compile their bundle against this contract.
+            "clients/typescript/tests/fixtures/breg-list.openapi.json",
             "products/casework/examples/standalone-decision/**",
             "products/platform/scripts/prepare-service-preview-locks.mjs",
             ".github/workflows/ci.yml",
+            # The function host network test renders these release overlays.
+            "release/scripts/candidate-host*.compose.yaml",
             *SERVICE_PREVIEW_INPUTS,
         ) for path in paths),
         # The chart cluster run serves the reference host's preview from the

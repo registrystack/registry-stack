@@ -124,10 +124,10 @@ function outsideInputCommands(readme) {
   return { backup: command('c'), restore: command('x') }
 }
 
-// Each recipe's outside inputs: the base recipe mounts a bundle and builds the
-// application from a host client; reviewed-notice has neither.
+// Each recipe's outside inputs: the base recipe mounts a bundle; reviewed-notice
+// has none.
 const outsideInputs = {
-  'README.md': ['BUSINESS_BUNDLE', 'REFERENCE_HOST_CLIENT', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
+  'README.md': ['BUSINESS_BUNDLE', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
   'reviewed-notice/README.md': ['REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
 }
 
@@ -170,6 +170,21 @@ for (const [readmePath, names] of Object.entries(outsideInputs)) {
     }
   })
 }
+
+// The host serves every function from the checked bundle through the function's
+// own defineFunction binding, so no guide, image or runner builds or passes a
+// separate client for it.
+test('no guide, image or runner builds or names a host client', () => {
+  const files = [
+    'README.md', 'reviewed-notice/README.md', 'reviewed-source/README.md', 'Dockerfile', 'compose.yaml',
+    'casework/compose.yaml', 'coordinator/compose.yaml', 'tests/run-reference.sh', 'tests/run-reviewed-notice.sh',
+    'tests/run-reviewed-source.sh', 'tests/backup-restore.sh', '../../README.md',
+    '../../helm/registry-stack/tests/cluster/run-one-host.sh',
+  ]
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(join(recipe, file), 'utf8'), /host[- ]client|REFERENCE_HOST_CLIENT/iu, file)
+  }
+})
 
 // The restore's step that makes the missing parents of the outside inputs,
 // owned by the operator, before root's tar would make them root-owned.
@@ -219,7 +234,7 @@ test('the base restore makes the parents for owner 1000 when REFERENCE_UID and R
   const made = spawnSync('bash', ['-c', 'set -euo pipefail\n' + stub + step.replace(/sudo /g, '')], { env, encoding: 'utf8' })
   assert.equal(made.status, 0, made.stderr)
   const lines = readFileSync(calls, 'utf8').trim().split('\n')
-  assert.equal(lines.length, 4)
+  assert.equal(lines.length, outsideInputs['README.md'].length)
   for (const line of lines) assert.match(line, /^-d -m 0700 -o 1000 -g 1000 \//)
 })
 
@@ -227,11 +242,11 @@ test('reviewed-notice backs up and restores with its own commands, and the resto
   const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
   const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
   assert.doesNotMatch(readme, /base recipe's\s+commands/i,
-    "The base recipe's backup archives a bundle and host client this overlay does not have.")
+    "The base recipe's backup archives a bundle this overlay does not have.")
   const section = readme.slice(readme.indexOf('### Back up and restore the instance'), readme.indexOf('## What the runner sets'))
   assert.match(section, /\nPROJECT=reviewed-notice\n/)
-  assert.doesNotMatch(section, /build-host-client|BUSINESS_BUNDLE|REFERENCE_HOST_CLIENT|--build/,
-    'The overlay has no host client to check and no application image to build.')
+  assert.doesNotMatch(section, /BUSINESS_BUNDLE|--build/,
+    'The overlay has no bundle and no application image to build.')
   const { backup, restore } = outsideInputCommands(section)
   for (const command of [backup, restore,
     'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .',
@@ -251,7 +266,7 @@ test('reviewed-notice backs up and restores with its own commands, and the resto
   const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/.exec(section.slice(section.indexOf('To restore')))
   assert.ok(create, 'The section restore creates the project.')
   assert.ok(script.includes('\n' + create[1] + '\n'), 'The restore check creates the project as the section does.')
-  assert.doesNotMatch(script, /build-host-client|create --build/)
+  assert.doesNotMatch(script, /create --build/)
   // The outside inputs are gone, link target included, before the restore.
   const removed = script.indexOf('mv "$outside" "$scratch/replaced-outside"')
   assert.ok(removed != -1 && removed < script.indexOf('\nas_root_' + restore + '\n'),
@@ -352,4 +367,67 @@ test('each runner removes the copied issuer secrets once the agent bootstrap has
     assert.ok(removal > bootstrap, name + ' removes the copied issuer secrets after the agent bootstrap.')
     assert.doesNotMatch(runner.slice(runner.indexOf('\n', removal)), /agent[-_]secrets/, name + ' uses no copied issuer secret afterwards.')
   }
+})
+
+// The guide's count of relay sockets is the number the base recipe's relays use.
+test('the guide counts the relay sockets the base recipe uses', () => {
+  const sockets = new Set(['edge.yaml', 'function-relay.yaml', 'upstreams.yaml'].flatMap(file =>
+    readFileSync(join(recipe, file), 'utf8').match(/\/run\/relay\/[a-z-]+\.sock/gu) ?? []))
+  const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8').replaceAll(/\s+/gu, ' ')
+  assert.match(readme, new RegExp(`over ${words[sockets.size]} private owner-only Unix sockets`, 'u'))
+})
+
+// The restore sets the same three outside inputs the backup archives, and no others.
+test('the restore names the outside inputs the backup archives', () => {
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const archived = /outside-inputs\.tgz" ([^\n]+)\n\s+([^\n]+)\n/u.exec(readme)
+  assert.ok(archived, 'The backup archives the outside inputs.')
+  const inputs = [...(archived[1] + archived[2]).matchAll(/\$\{([A-Z_]+)#\/\}/gu)].map(match => match[1])
+  assert.deepEqual(inputs, ['BUSINESS_BUNDLE', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'])
+  const restore = /Set `RECIPE`, `REFERENCE_CONFIG`([^.]*)as\s+before/u.exec(readme)
+  assert.ok(restore, 'The restore says which paths to set.')
+  assert.deepEqual([...restore[1].matchAll(/`([A-Z_]+)`/gu)].map(match => match[1]), inputs)
+})
+
+// The candidate runner requires the staged workflow check, so a missing yaml package fails the
+// Coordinator suite instead of skipping that check.
+test('the Coordinator suite fails without the yaml package when a run requires it', () => {
+  const env = { ...process.env, REFERENCE_YAML_REQUIRED: '1' }
+  delete env.REFERENCE_YAML_MODULE
+  delete env.NODE_TEST_CONTEXT
+  const run = spawnSync(process.execPath, ['--test', join(recipe, 'tests/coordinator.test.mjs')], { env, encoding: 'utf8' })
+  assert.notEqual(run.status, 0, run.stdout)
+  assert.match(run.stdout, /Set REFERENCE_YAML_MODULE to the staged yaml package/u)
+})
+
+// Function code runs in the host's process and can log its own objects with a caller field, so
+// a failed Coordinator proof prints only the validated outcome fields of each line.
+test('a failed Coordinator proof prints only the validated outcome fields', () => {
+  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
+  const program = /^\s*coordinator_outcome_fields='([^']+)'$/mu.exec(runner)?.[1]
+  assert.ok(program, 'The runner names the outcome projection.')
+  const logged = [
+    { function: 'register-business', caller: 'coordinator', status: 400, input: 'synthetic value' },
+    { function: 'Bearer synthetic', caller: 'coordinator', status: '401 synthetic' },
+    { function: null, caller: 'coordinator', status: 404 },
+  ]
+  const run = spawnSync('jq', ['-c', program], { input: JSON.stringify(logged), encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(JSON.parse(run.stdout), [
+    { function: 'register-business', caller: 'coordinator', status: 400 },
+    { function: null, caller: 'coordinator', status: null },
+    { function: null, caller: 'coordinator', status: 404 },
+  ])
+  assert.match(runner, /printf 'Coordinator calls the reference host logged: %s\\n' "\$\(coordinator_outcomes\)" >&2/u)
+  assert.doesNotMatch(runner, /"\$\(coordinator_calls\)" >&2/u)
+})
+
+test('the Coordinator proof runs once the reference host serves', () => {
+  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
+  const serving = runner.indexOf('\nwait_for_serving || refuse ')
+  const proof = runner.indexOf(' coordinator-proof ')
+  assert.notEqual(serving, -1, 'The runner waits for the host to serve.')
+  assert.notEqual(proof, -1, 'The runner runs the Coordinator proof.')
+  assert.ok(serving < proof, 'The proof calls the host only after its listeners answer.')
 })

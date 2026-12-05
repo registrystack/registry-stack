@@ -3358,20 +3358,32 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertTrue(outputs["deployment"])
 
-    def test_reference_host_binding_inputs_run_the_deployment_tests(self) -> None:
+    def test_reference_host_function_inputs_run_the_reference_host_job(self) -> None:
+        # The deployment job reads no client source. The reference host job runs
+        # the service function tests against the built client.
         for path in (
-            "clients/typescript/holder-function.ts",
+            "clients/typescript/generate-service.ts",
             "clients/typescript/core.ts",
-            "clients/typescript/version.ts",
-            "clients/typescript/generated-client-version.ts",
+            "clients/typescript/holder-function.ts",
+            "clients/typescript/preview/build.mjs",
+            "clients/typescript/preview/host.mjs",
             "clients/typescript/package.json",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,), pull_request=True)
-                self.assertTrue(outputs["deployment"])
+                self.assertTrue(outputs["reference_host_smoke"])
+                self.assertFalse(outputs["deployment"])
                 self.assertFalse(outputs["rust"])
         outputs = classify(self.workspace, ("clients/typescript/browser.ts",), pull_request=True)
         self.assertFalse(outputs["deployment"])
+
+    def test_the_fixture_contract_the_service_function_tests_build_against_runs_the_reference_host_job(self) -> None:
+        # The reference host's service bundle compiles its functions against this
+        # list contract, so a fixture-only change still runs those tests.
+        outputs = classify(
+            self.workspace, ("clients/typescript/tests/fixtures/breg-list.openapi.json",), pull_request=True
+        )
+        self.assertTrue(outputs["reference_host_smoke"])
 
     def test_deployment_pins_node_before_running_the_reference_host_wrapper(self) -> None:
         steps = self.workflow_jobs["deployment"]["steps"]
@@ -4398,6 +4410,21 @@ on:
         self.assertIn("-p registry-session", build["run"])
         self.assertLess(steps.index(build), steps.index(parity))
 
+    def test_candidate_host_overlays_run_the_function_host_network_render(self) -> None:
+        # Both jobs run the function host network test over every composition,
+        # these release overlays included. The reference host smoke job
+        # requires Compose to do it.
+        for path in (
+            "release/scripts/candidate-host.compose.yaml",
+            "release/scripts/candidate-host-casework.compose.yaml",
+            "release/scripts/candidate-host-workflow.compose.yaml",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["deployment"])
+                self.assertTrue(outputs["reference_host_smoke"])
+                self.assertTrue(outputs["release_tool"])
+
     def test_reference_host_changes_require_both_browser_profiles(self) -> None:
         for path in (
             "deploy/examples/business-registration/casework/compose.yaml",
@@ -4419,8 +4446,12 @@ on:
                 self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
         self.assertFalse(classify(self.workspace, ("README.md",))["reference_host_smoke"])
         job = self.workflow_jobs["reference-host-smoke"]
+        steps = [step.get("run", "") for step in job["steps"]]
+        self.assertTrue(any("REFERENCE_COMPOSE_REQUIRED=1" in run and "test_function_host_network.py" in run
+                            for run in steps))
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
-        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework", "workflow", "source"])
+        self.assertEqual(job["strategy"]["matrix"]["profile"],
+                         ["breg", "casework", "coordinator", "workflow", "source"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
@@ -4443,7 +4474,10 @@ on:
             step for step in job["steps"]
             if step.get("name") == "Run the reference host and verify its browser receipt"
         )
-        self.assertEqual("matrix.profile == 'breg' || matrix.profile == 'casework'", browser["if"])
+        self.assertEqual(
+            "matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'",
+            browser["if"],
+        )
         run = browser["run"]
         logical_lines = run.replace("\\\n", "").splitlines()
         commands = [words for line in logical_lines if (words := shlex.split(line, comments=True))]
@@ -4456,11 +4490,16 @@ on:
                 "REFERENCE_YAML_MODULE=$client/node_modules/yaml/dist/index.js",
                 "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
                 "$recipe/tests/relays.test.mjs", "$recipe/tests/prepare-inputs.test.mjs",
-                "$recipe/tests/operator-steps.test.mjs",
+                "$recipe/tests/operator-steps.test.mjs", "$recipe/tests/coordinator.test.mjs",
             ],
             [
-                "REFERENCE_ESBUILD_PACKAGE=$client/node_modules/esbuild",
-                "node", "--test", "$recipe/tests/build-host-client.test.mjs",
+                "REFERENCE_CLIENT_PACKAGE=$client",
+                "python3", "-B", "-m", "unittest", "discover", "-s", "$recipe/tests", "-p", "test_host_node.py",
+            ],
+            [
+                "REFERENCE_COMPOSE_REQUIRED=1",
+                "python3", "-B", "-m", "unittest", "discover", "-s", "$recipe/tests",
+                "-p", "test_function_host_network.py",
             ],
             [
                 "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
@@ -4574,7 +4613,6 @@ on:
             "deploy/examples/business-registration/host.mjs",
             "deploy/examples/business-registration/package.json",
             "deploy/examples/business-registration/package-lock.json",
-            "deploy/examples/business-registration/tests/build-host-client.mjs",
             # permit-review starts Casework and the Coordinator.
             "crates/registry-casework/src/lib.rs",
             "crates/registry-caseworkctl/src/main.rs",

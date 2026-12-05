@@ -12,13 +12,24 @@ services:
   upstreams:
     volumes:
       - ${REFERENCE_CONFIG}/casework/upstreams.yaml:/run/reference/upstreams.yaml:ro
-  # The seeding client beside the function host fetches its token from the
-  # issuer, so the function host's namespace joins the issuer network only.
   function-relay:
-    network_mode: !reset null
-    networks: [issuer]
     volumes:
       - ${REFERENCE_CONFIG}/casework/function-relay.yaml:/run/reference/function-relay.yaml:ro
+  # The machine clients' namespace. The clients stand in for an institution's
+  # backends and fetch their tokens from the issuer, so this namespace, not
+  # the function host's, joins the issuer network. Its relay reaches the
+  # products only through owner-only sockets. It is the base file's relay,
+  # with that file's one Envoy pin, given its own network and configuration.
+  backend-relay:
+    extends:
+      file: ./compose.yaml
+      service: function-relay
+    network_mode: !reset null
+    networks: [issuer]
+    command: [-c, /run/reference/backend-relay.yaml]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/casework/backend-relay.yaml:/run/reference/backend-relay.yaml:ro
+      - ${REFERENCE_CONFIG}/relay:/run/relay:ro
   gateway-check:
     volumes:
       - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
@@ -64,7 +75,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     profiles: [setup]
-    network_mode: service:function-relay
+    network_mode: service:backend-relay
     entrypoint: [node, /run/reference/seed-task.mjs, /run/producer/key.json]
     environment:
       NODE_EXTRA_CA_CERTS: /run/trust/https-ca.pem
