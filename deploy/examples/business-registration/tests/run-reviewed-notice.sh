@@ -406,6 +406,8 @@ own 10001:10001 "$generated/registry-schema"
   --volume "$REFERENCE_CONFIG/thunderid/resources:/opt/thunderid/config/resources:ro" \
   --volume "$agent_secrets:/run/identity-secrets:ro" "${agent_mounts[@]}" thunderid-setup setup \
   >>"$scratch/thunderid-setup.log" 2>&1
+# The agent bootstrap has read the copied issuer secrets; keep no second copy.
+if [[ "$(uname -s)" == Linux ]]; then sudo -n rm -r -- "$agent_secrets"; else rm -r -- "$agent_secrets"; fi
 
 phase 'provision and activate the products'
 admin() {

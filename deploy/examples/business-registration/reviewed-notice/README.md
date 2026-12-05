@@ -379,12 +379,14 @@ sudo chmod -R u=rwX,go= "$generated/registry-schema"
 "${run[@]}" --volume "$REFERENCE_CONFIG/thunderid/deployment.yaml:/opt/thunderid/deployment.yaml:ro" \
   --volume "$REFERENCE_CONFIG/thunderid/resources:/opt/thunderid/config/resources:ro" \
   --volume "$agent_secrets:/run/identity-secrets:ro" "${agent_mounts[@]}" thunderid-setup setup
+sudo rm -r -- "$agent_secrets"
 ```
 
 `thunderid/agent-secrets/` holds copies of the issuer's secrets and the
-bootstrap administrator password, and only the second bootstrap reads it.
-After setup, remove the bootstrap administrator password from it and from
-`thunderid/bootstrap-secrets/`, or move it offline, as the base recipe's
+bootstrap administrator password. Only the second bootstrap reads it, so the
+last command removes it, as the runner does. Remove the bootstrap
+administrator password from `thunderid/bootstrap-secrets/` too, or move it
+offline, as the base recipe's
 [Start with empty state](../README.md#start-with-empty-state) does.
 
 ### 9. Provision and activate the products

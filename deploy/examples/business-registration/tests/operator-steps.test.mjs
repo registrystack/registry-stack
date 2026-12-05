@@ -168,3 +168,18 @@ test('the restore check tears down and recreates the instance with the README co
   assert.ok(script.includes('\n' + restored[1] + '\n'), 'The restore check creates the project as the README does.')
   assert.doesNotMatch(restored[1], /--no-build/, 'A restore on a new host has no application image to reuse.')
 })
+
+test('each runner removes the copied issuer secrets once the agent bootstrap has read them', () => {
+  for (const [name, directory] of [
+    ['run-reviewed-notice.sh', '"$agent_secrets"'],
+    ['run-reviewed-source.sh', '"$agent_secrets"'],
+    ['run-reference.sh', '"$REFERENCE_CONFIG/thunderid/agent-secrets"'],
+  ]) {
+    const runner = readFileSync(join(recipe, 'tests', name), 'utf8')
+    const bootstrap = runner.search(/:\/run\/identity-secrets:ro"[^\n]*\n?[^\n]*thunderid-setup setup/)
+    assert.notEqual(bootstrap, -1, name + ' runs the agent bootstrap.')
+    const removal = runner.indexOf('sudo -n rm -r -- ' + directory)
+    assert.ok(removal > bootstrap, name + ' removes the copied issuer secrets after the agent bootstrap.')
+    assert.doesNotMatch(runner.slice(runner.indexOf('\n', removal)), /agent[-_]secrets/, name + ' uses no copied issuer secret afterwards.')
+  }
+})

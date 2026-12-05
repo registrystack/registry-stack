@@ -392,6 +392,8 @@ if [[ "$profile" == casework ]]; then
   [[ ${#agents[@]} == 1 && -f "${agents[0]}" ]]
   sudo -n chown 10001:10001 "$generated/registry-schema/agent-type.yaml" "${agents[0]}"
   "${run[@]}" --volume "$REFERENCE_CONFIG/thunderid/deployment.yaml:/opt/thunderid/deployment.yaml:ro" --volume "$REFERENCE_CONFIG/thunderid/resources:/opt/thunderid/config/resources:ro" --volume "$REFERENCE_CONFIG/thunderid/agent-secrets:/run/identity-secrets:ro" --volume "$generated/registry-schema/agent-type.yaml:/opt/thunderid/bootstrap/70-registry-agent-type.yaml:ro" --volume "${agents[0]}:/opt/thunderid/bootstrap/80-registry-agent.yaml:ro" thunderid-setup setup-casework
+  # The agent bootstrap has read the copied issuer secrets; keep no second copy.
+  sudo -n rm -r -- "$REFERENCE_CONFIG/thunderid/agent-secrets"
   "$REFERENCE_ARTIFACTS/caseworkctl" package "$REFERENCE_CONFIG/casework/project" --posture production --output "$REFERENCE_CONFIG/casework/admin/package"
   "${run[@]}" casework-admin provision --posture production --runtime-config /run/casework/runtime.yaml --admin-url-file /run/casework/secrets/admin-database-url
   "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
