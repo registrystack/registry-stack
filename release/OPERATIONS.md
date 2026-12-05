@@ -1243,11 +1243,9 @@ python3 release/scripts/candidate_host_inputs.py verify \
 With read access to the private candidate packages, pull the exact
 references from `jq -er '.images[]' "$STAGE/inputs.json"` for
 `linux/amd64`. Then run the staged driver with no GitHub credentials in its
-environment. For `coordinator`, first run the staged fixture test.
-
-```sh
-node --test "$STAGE/source/deploy/examples/business-registration/tests/coordinator.test.mjs"
-```
+environment. For `coordinator`, the driver's runner also runs
+`coordinator.test.mjs` against the staged `yaml` package, so the staged
+workflow check fails rather than skips without it.
 
 ```sh
 bash "$STAGE/source/release/scripts/candidate-host-smoke.sh" \
