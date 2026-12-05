@@ -113,9 +113,9 @@ filter_chains:
                       end
                       headers:remove(source_header)
                     end
-                    -- A call id as the service writes it: 43 base64url characters.
+                    -- A call id as the service writes it: 32 lower-case hex.
                     local function well_formed(id)
-                      return id ~= nil and #id == 43 and string.find(id, "^[%w_-]+$") ~= nil
+                      return id ~= nil and #id == 32 and string.find(id, "^[0-9a-f]+$") ~= nil
                     end
                     function envoy_on_request(handle)
                       strip(handle:headers())

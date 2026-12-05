@@ -878,9 +878,10 @@ impl Drop for Container {
 #[tokio::test]
 #[ignore = "requires Docker and the pinned Envoy image"]
 async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
-    let ok_id = format!("ok{}", "o".repeat(41));
-    let refused_id = format!("no{}", "n".repeat(41));
-    let forged = format!("fx{}", "f".repeat(41));
+    let ok_id = "0".repeat(31) + "a";
+    let refused_id = "0".repeat(31) + "b";
+    let forged = "0".repeat(31) + "f";
+    let traceparent = format!("00-{ok_id}-00f067aa0ba902b7-01");
     let root = tempfile::tempdir().expect("directory");
     let (config, mut document) = functions_standalone(root.path());
     let listeners = document
@@ -913,9 +914,9 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
                 &[
                     ("registry-call-pass", "rcp_stub"),
                     ("registry-call-id", &ok_id),
-                    ("registry-call-caller", "page"),
-                    ("registry-call-person", "e30"),
-                    ("registry-call-deadline", "1"),
+                    ("registry-call-caller", "e30"),
+                    ("registry-call-timeout", "10000"),
+                    ("traceparent", &traceparent),
                     (
                         "x-envoy-auth-headers-to-remove",
                         "cookie,authorization,registry-source-authorization",
@@ -938,6 +939,9 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         ("x-seen-pass", "%REQ(registry-call-pass)%"),
         ("x-seen-call-id", "%REQ(registry-call-id)%"),
         ("x-seen-authorization", "%REQ(authorization)%"),
+        ("x-seen-traceparent", "%REQ(traceparent)%"),
+        ("x-seen-caller", "%REQ(registry-call-caller)%"),
+        ("x-seen-timeout", "%REQ(registry-call-timeout)%"),
     ];
     listeners.push(stub_listener(
         "stub-functions",
@@ -1003,6 +1007,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             .header("registry-call-pass", "rcp_browser")
             .header("registry-call-id", forged.as_str())
             .header("authorization", "Bearer browser")
+            .header("traceparent", format!("00-{forged}-0000000000000001-01"))
             .send()
     };
     let mut ready = false;
@@ -1030,6 +1035,13 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     assert_eq!(header(&answer, "registry-call-id"), [ok_id.as_str()]);
     assert_eq!(header(&answer, "x-seen-call-id"), [ok_id.as_str()]);
     assert_eq!(header(&answer, "x-seen-pass"), ["rcp_stub"]);
+    // The check's trace context replaces the browser's.
+    assert_eq!(
+        header(&answer, "x-seen-traceparent"),
+        [traceparent.as_str()]
+    );
+    assert_eq!(header(&answer, "x-seen-caller"), ["e30"]);
+    assert_eq!(header(&answer, "x-seen-timeout"), ["10000"]);
     assert_eq!(
         header(&answer, "x-seen-authorization"),
         Vec::<String>::new()

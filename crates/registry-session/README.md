@@ -347,10 +347,10 @@ no token, and sets these request headers for the host:
 | Header | Value |
 | --- | --- |
 | `registry-call-pass` | The pass. |
-| `registry-call-id` | The call's id, 43 base64url characters. |
-| `registry-call-caller` | `page`. |
-| `registry-call-person` | base64url, without padding, of the JSON object `{"iss", "sub", "signIn"}`. |
-| `registry-call-deadline` | The pass's deadline in Unix milliseconds. |
+| `registry-call-id` | The call's id, 32 lower-case hex. It is also the trace id. |
+| `registry-call-timeout` | The time the call has left, in milliseconds. |
+| `registry-call-caller` | base64url, without padding, of the JSON `{"kind": "person", "via": "page", "person": {"subject", "issuer", "signInKind", "claims"}}`, with the person's allow-listed claims. |
+| `traceparent` | `00-<call id>-<16 hex>-01`, in place of any the browser sent. |
 
 The host calls a product through the internal listener with
 `Authorization: Bearer <pass>`. The internal listener has one route per

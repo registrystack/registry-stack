@@ -43,24 +43,27 @@ pub const CALL_PASS_HEADER: &str = "registry-call-pass";
 /// The call's id, as the function's host was told it.
 pub const CALL_ID_HEADER: &str = "registry-call-id";
 
-/// Who called the function: `page` for a page of the service.
+/// The time the call has left, in milliseconds, a decimal integer. The
+/// receiver converts it on its own clock.
+pub const CALL_TIMEOUT_HEADER: &str = "registry-call-timeout";
+
+/// Who called the function: base64url, without padding, of the JSON of the
+/// caller, `{"kind": "person", "via": "page", "person": {"subject",
+/// "issuer", "signInKind", "claims"}}` for a page's call.
 pub const CALL_CALLER_HEADER: &str = "registry-call-caller";
 
-/// The person a page call acts for: base64url, without padding, of the JSON
-/// object `{"iss", "sub", "signIn"}`.
-pub const CALL_PERSON_HEADER: &str = "registry-call-person";
+/// The W3C trace context the check sets on a function call and on a pass
+/// swap, with the call id as its trace id. It replaces any the caller sent.
+pub const TRACEPARENT_HEADER: &str = "traceparent";
 
-/// When the call's pass stops working, in Unix milliseconds.
-pub const CALL_DEADLINE_HEADER: &str = "registry-call-deadline";
-
-/// The call headers the check sets on a function call, in the order the
-/// gateway allows them upstream.
+/// The headers the check sets on a function call, in the order the gateway
+/// allows them upstream.
 pub const CALL_HEADERS: [&str; 5] = [
     CALL_PASS_HEADER,
     CALL_ID_HEADER,
+    CALL_TIMEOUT_HEADER,
     CALL_CALLER_HEADER,
-    CALL_PERSON_HEADER,
-    CALL_DEADLINE_HEADER,
+    TRACEPARENT_HEADER,
 ];
 
 /// The request headers the gateway forwards to the check: the session cookie

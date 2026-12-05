@@ -590,7 +590,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn call_headers_print_neither_the_pass_nor_the_person() {
+    async fn call_headers_print_neither_the_pass_nor_the_caller() {
         let lines = AuditLines::default();
         let harness = harness(&lines);
         let pass = harness
@@ -611,12 +611,14 @@ mod tests {
         let headers = super::super::CallHeaders {
             pass,
             call_id: "call-id-shown".to_owned(),
-            person: "person-canary".to_owned(),
-            deadline: 7,
+            caller: "caller-canary".to_owned(),
+            timeout_milliseconds: 7,
+            traceparent: "trace-shown".to_owned(),
         };
         let printed = format!("{headers:?}");
         assert!(printed.contains("call-id-shown"), "{printed}");
-        assert!(!printed.contains("person-canary"), "{printed}");
+        assert!(printed.contains("trace-shown"), "{printed}");
+        assert!(!printed.contains("caller-canary"), "{printed}");
         assert!(!printed.contains(&value[value.len() - 43..]), "{printed}");
     }
 

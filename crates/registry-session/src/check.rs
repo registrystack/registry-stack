@@ -12,7 +12,7 @@
 //! the helper in [`testing`].
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -37,8 +37,8 @@ use crate::store::{
 };
 use crate::wire::{
     problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_CALLER_HEADER,
-    CALL_DEADLINE_HEADER, CALL_ID_HEADER, CALL_PASS_HEADER, CALL_PERSON_HEADER, CLIENT_HEADER,
-    FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER,
+    CALL_ID_HEADER, CALL_PASS_HEADER, CALL_TIMEOUT_HEADER, CLIENT_HEADER, FETCH_SITE_HEADER,
+    ORIGIN_HEADER, SOURCE_PROFILE_HEADER, TRACEPARENT_HEADER,
 };
 
 /// The path prefix the gateway adds to the original path.
@@ -82,11 +82,14 @@ pub enum Decision {
 /// What the check tells a function's host about one call.
 pub struct CallHeaders {
     pass: Pass,
+    /// 32 lower-case hex, also the trace id.
     call_id: String,
-    /// [`crate::wire::CALL_PERSON_HEADER`]'s value.
-    person: String,
-    /// The pass's deadline in Unix milliseconds.
-    deadline: u128,
+    /// [`crate::wire::CALL_CALLER_HEADER`]'s value.
+    caller: String,
+    /// The time the call has left, in milliseconds.
+    timeout_milliseconds: u128,
+    /// [`crate::wire::TRACEPARENT_HEADER`]'s value.
+    traceparent: String,
 }
 
 impl std::fmt::Debug for CallHeaders {
@@ -95,14 +98,15 @@ impl std::fmt::Debug for CallHeaders {
             .debug_struct("CallHeaders")
             .field("pass", &self.pass)
             .field("call_id", &self.call_id)
-            .field("person", &"..")
-            .field("deadline", &self.deadline)
+            .field("caller", &"..")
+            .field("timeout_milliseconds", &self.timeout_milliseconds)
+            .field("traceparent", &self.traceparent)
             .finish()
     }
 }
 
 fn header_value(value: &str) -> HeaderValue {
-    HeaderValue::from_str(value).expect("a call header value is base64url or digits")
+    HeaderValue::from_str(value).expect("a call header value is base64url, hex or digits")
 }
 
 impl Decision {
@@ -166,12 +170,12 @@ impl Decision {
                 for (name, value) in [
                     (CALL_PASS_HEADER, header_value(call.pass.expose())),
                     (CALL_ID_HEADER, header_value(&call.call_id)),
-                    (CALL_CALLER_HEADER, HeaderValue::from_static("page")),
-                    (CALL_PERSON_HEADER, header_value(&call.person)),
                     (
-                        CALL_DEADLINE_HEADER,
-                        header_value(&call.deadline.to_string()),
+                        CALL_TIMEOUT_HEADER,
+                        header_value(&call.timeout_milliseconds.to_string()),
                     ),
+                    (CALL_CALLER_HEADER, header_value(&call.caller)),
+                    (TRACEPARENT_HEADER, header_value(&call.traceparent)),
                 ] {
                     headers.insert(HeaderName::from_static(name), value);
                 }
@@ -316,7 +320,7 @@ impl<G: Grants> Checker<G> {
         // A function call has its id before anything is decided, so every
         // answer to it, a refusal included, can carry it.
         let call_id = match route {
-            Route::Function(_) => match random_token() {
+            Route::Function(_) => match random_hex(16) {
                 Ok(id) => Some(id),
                 Err(error) => {
                     tracing::error!(%error, "the operating system random source failed");
@@ -465,7 +469,17 @@ impl<G: Grants> Checker<G> {
             call_id: call_id.clone(),
             deadline: inner.passes.now() + lifetime,
         };
-        let deadline = unix_milliseconds(SystemTime::now() + lifetime);
+        let Some(claims) = inner.store.claims(key) else {
+            return Decision::Expired;
+        };
+        let caller = caller_header(&issuer, &subject, &live.kind, claims);
+        let traceparent = match random_hex(8) {
+            Ok(span) => format!("00-{call_id}-{span}-01"),
+            Err(error) => {
+                tracing::error!(%error, "the operating system random source failed");
+                return Decision::Unavailable;
+            }
+        };
         let pass = match inner.passes.mint(grant) {
             Ok(pass) => MintedPass {
                 table: &inner.passes,
@@ -492,8 +506,9 @@ impl<G: Grants> Checker<G> {
         Decision::Call(CallHeaders {
             pass: pass.keep(),
             call_id,
-            person: person_header(&issuer, &subject, &live.kind),
-            deadline,
+            caller,
+            timeout_milliseconds: lifetime.as_millis(),
+            traceparent,
         })
     }
 }
@@ -780,16 +795,36 @@ fn function_entry(headers: &HeaderMap, origin: &str) -> bool {
             .is_ok_and(|value| value.is_none_or(|v| v == "same-origin"))
 }
 
-/// The person a page's function call acts for, as the host reads it:
-/// base64url of `{"iss", "sub", "signIn"}`.
-fn person_header(issuer: &str, subject: &str, kind: &str) -> String {
-    let facts = serde_json::json!({ "iss": issuer, "sub": subject, "signIn": kind });
-    URL_SAFE_NO_PAD.encode(facts.to_string())
+/// Who a page's function call comes from, as the host reads it: base64url
+/// of the caller's JSON, with the person's allow-listed who-am-I claims.
+fn caller_header(
+    issuer: &str,
+    subject: &str,
+    kind: &str,
+    claims: serde_json::Map<String, serde_json::Value>,
+) -> String {
+    let caller = serde_json::json!({
+        "kind": "person",
+        "via": "page",
+        "person": {
+            "subject": subject,
+            "issuer": issuer,
+            "signInKind": kind,
+            "claims": claims,
+        },
+    });
+    URL_SAFE_NO_PAD.encode(caller.to_string())
 }
 
-fn unix_milliseconds(at: SystemTime) -> u128 {
-    at.duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis())
+/// `bytes` random bytes from the operating system, as lower-case hex.
+fn random_hex(bytes: usize) -> Result<String, registry_platform_crypto::RandomTokenError> {
+    let drawn = URL_SAFE_NO_PAD
+        .decode(random_token()?)
+        .expect("a random token is base64url");
+    Ok(drawn[..bytes]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 /// The one value of cookie `name` a request presents, when it presents
@@ -2510,7 +2545,6 @@ pub(crate) mod tests {
         let lines = AuditLines::default();
         let harness = Harness::with_functions(&functions(), &lines);
         let cookie = harness.sign_in("citizen");
-        let before = SystemTime::now();
         let reply = harness.function(&cookie, "POST").await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.authorization(), None);
@@ -2520,37 +2554,47 @@ pub(crate) mod tests {
         );
         let pass = pass_of(&reply);
         assert!(crate::pass::well_formed_pass(pass));
-        assert_eq!(reply.header("registry-call-caller"), Some("page"));
         let call_id = reply.header("registry-call-id").expect("call id");
-        assert_eq!(call_id.len(), 43);
-        let person: Value = serde_json::from_slice(
+        assert_eq!(call_id.len(), 32);
+        assert!(call_id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+        // The call id is the trace id; the span id is the check's own.
+        let trace = reply.header("traceparent").expect("traceparent");
+        let parts: Vec<&str> = trace.split('-').collect();
+        assert_eq!(parts.len(), 4, "{trace}");
+        assert_eq!((parts[0], parts[1], parts[3]), ("00", call_id, "01"));
+        assert_eq!(parts[2].len(), 16);
+        assert!(parts[2]
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        let caller: Value = serde_json::from_slice(
             &URL_SAFE_NO_PAD
-                .decode(reply.header("registry-call-person").expect("person"))
+                .decode(reply.header("registry-call-caller").expect("caller"))
                 .expect("base64url"),
         )
         .expect("json");
         assert_eq!(
-            person,
+            caller,
             serde_json::json!({
-                "iss": "https://id.example",
-                "sub": format!("subject-{cookie}"),
-                "signIn": "citizen",
+                "kind": "person",
+                "via": "page",
+                "person": {
+                    "subject": format!("subject-{cookie}"),
+                    "issuer": "https://id.example",
+                    "signInKind": "citizen",
+                    "claims": harness.store.claims(&SessionKey::of_cookie(&cookie)).expect("claims"),
+                },
             })
         );
-        let deadline: u128 = reply
-            .header("registry-call-deadline")
-            .expect("deadline")
-            .parse()
-            .expect("milliseconds");
-        let expected = unix_milliseconds(before + Duration::from_secs(10));
-        assert!(
-            (expected..expected + 5_000).contains(&deadline),
-            "{deadline}"
-        );
+        // The time the call has left, in milliseconds: the function's own
+        // timeout at the moment of the call.
+        assert_eq!(reply.header("registry-call-timeout"), Some("10000"));
         // Only the pass and the call's facts: no header carries a token.
         for (name, value) in &reply.headers {
             assert!(
                 name.as_str().starts_with("registry-call-")
+                    || name == "traceparent"
                     || name == "x-envoy-auth-headers-to-remove"
                     || name == header::CONTENT_LENGTH,
                 "{name}"
@@ -2713,10 +2757,10 @@ pub(crate) mod tests {
     async fn every_answer_to_a_function_call_carries_a_call_id() {
         fn call_id(reply: &Reply) -> String {
             let id = reply.header("registry-call-id").expect("a call id");
-            assert_eq!(id.len(), 43, "{id}");
+            assert_eq!(id.len(), 32, "{id}");
             assert!(id
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
             id.to_owned()
         }
         let lines = AuditLines::default();
@@ -2829,7 +2873,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn no_log_line_carries_a_pass_or_the_person() {
+    async fn no_log_line_carries_a_pass_or_the_caller() {
         captured_logs();
         let lines = AuditLines::default();
         let harness = Harness::with_functions(&functions(), &lines);
@@ -2837,8 +2881,8 @@ pub(crate) mod tests {
         let reply = harness.function(&cookie, "POST").await;
         let pass = pass_of(&reply).to_owned();
         let person = reply
-            .header("registry-call-person")
-            .expect("person")
+            .header("registry-call-caller")
+            .expect("caller")
             .to_owned();
         lines.fail();
         harness.function(&cookie, "POST").await;

@@ -583,9 +583,9 @@ local function strip(headers)
   end
   headers:remove(source_header)
 end
--- A call id as the service writes it: 43 base64url characters.
+-- A call id as the service writes it: 32 lower-case hex.
 local function well_formed(id)
-  return id ~= nil and #id == 43 and string.find(id, "^[%w_-]+$") ~= nil
+  return id ~= nil and #id == 32 and string.find(id, "^[0-9a-f]+$") ~= nil
 end
 function envoy_on_request(handle)
   strip(handle:headers())
@@ -2931,9 +2931,9 @@ end
                 {"exact": "authorization"},
                 {"exact": "registry-call-pass"},
                 {"exact": "registry-call-id"},
+                {"exact": "registry-call-timeout"},
                 {"exact": "registry-call-caller"},
-                {"exact": "registry-call-person"},
-                {"exact": "registry-call-deadline"},
+                {"exact": "traceparent"},
             ])
         );
         let routes = sequence(fragment_of(&generated, "routes.yaml"));
@@ -3221,8 +3221,8 @@ end
     #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_head_filter_puts_only_the_checks_call_id_on_an_answer_when_run() {
         let lua = lua();
-        let id = "A".repeat(43);
-        let other = "b".repeat(43);
+        let id = "0123456789abcdef".repeat(2);
+        let other = "fedcba9876543210".repeat(2);
         let mut script = call_strip_source();
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
@@ -3234,7 +3234,11 @@ end
              run('response', {{{{'registry-session-answer', '1'}}, {{'registry-call-id', 'short'}}}})\n\
              run('response', {{{{'registry-session-answer', '1'}}, {{'registry-call-id', id}}, \
              {{'registry-call-id', other}}}})\n\
-             run('response', {{{{'registry-session-answer', '1'}}, {{'registry-call-id', id .. ' '}}}})\n"
+             run('response', {{{{'registry-session-answer', '1'}}, {{'registry-call-id', id .. ' '}}}})\n\
+             run('response', {{{{'registry-session-answer', '1'}}, {{'registry-call-id', '{upper}'}}}})\n\
+             run('response', {{{{'registry-session-answer', '1'}}, {{'registry-call-id', '{old}'}}}})\n",
+            upper = id.to_uppercase(),
+            old = "A".repeat(43),
         ));
         let lines = run_lua(&lua, &script);
         assert_eq!(
@@ -3249,6 +3253,9 @@ end
                 "response registry-session-answer=1".to_owned(),
                 "response registry-session-answer=1".to_owned(),
                 "response registry-session-answer=1".to_owned(),
+                // Only 32 lower-case hex is a call id.
+                "response registry-session-answer=1".to_owned(),
+                "response registry-session-answer=1".to_owned(),
             ]
         );
     }
@@ -3259,7 +3266,7 @@ end
     #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_cookie_strip_keeps_the_checks_call_id_for_the_answer_when_run() {
         let lua = lua();
-        let id = "A".repeat(43);
+        let id = "0123456789abcdef".repeat(2);
         let mut script = lua_source(true);
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
