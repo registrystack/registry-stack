@@ -435,9 +435,9 @@ cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/en
 app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mapping.'
 issuer_mapping=$("${compose[@]}" port edge 9443) || refuse 'Missing issuer edge mapping.'
 
-# TLS requests through the published gateway reach both Session listeners.
-# The application reaches BReg through its own relay. With the Casework
-# overlay, the issuer check's image asks Casework on the products' loopback.
+# TLS requests through the published gateway reach Session. The application
+# probes the functions door and its own listeners. The issuer check's image
+# probes serving products on their private loopback.
 serving_ready() {
   local status
   local -a https=(curl --disable --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem"
@@ -446,29 +446,29 @@ serving_ready() {
   status=$("${https[@]}" https://127.0.0.1:8443/session/me) && [[ "$status" == 401 ]] || return 1
   status=$("${https[@]}" https://127.0.0.1:8443/apply/) && [[ "$status" == 302 ]] || return 1
   timeout --kill-after=1s 4s "${compose[@]}" exec -T application node --input-type=module - <<'JS' || return 1
+import { request } from 'node:http'
+
 const endpoints = [
-  ['http://127.0.0.1:8100/ready', 200],
-  ['http://127.0.0.1:8200/', 200],
-  ['http://127.0.0.1:8300/functions/register-business', 405],
+  ['http://127.0.0.1:8130/registry-call-pass', 'DELETE', 403],
+  ['http://127.0.0.1:8200/', 'HEAD', 200],
+  ['http://127.0.0.1:8300/api/functions/register-business', 'TRACE', 405],
 ]
-const ready = await Promise.all(endpoints.map(async ([url, expected]) => {
-  try {
-    const response = await fetch(url, {
-      method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(1500),
-    })
-    return response.status === expected
-  } catch {
-    return false
-  }
-}))
+const ready = await Promise.all(endpoints.map(([url, method, expected]) => new Promise(resolve => {
+  const probe = request(url, { method, signal: AbortSignal.timeout(1500) }, response => {
+    response.resume()
+    resolve(response.statusCode === expected)
+  })
+  probe.once('error', () => resolve(false))
+  probe.end()
+})))
 if (!ready.every(Boolean)) process.exitCode = 1
 JS
-  [[ "$profile" == casework ]] || return 0
-  timeout --kill-after=1s 10s "${run[@]}" --no-deps issuer-ready node --input-type=module - <<'JS'
-const response = await fetch('http://127.0.0.1:8500/ready', {
-  method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(1500),
-}).catch(() => undefined)
-if (response?.status !== 200) process.exitCode = 1
+  timeout --kill-after=1s 10s "${run[@]}" --no-deps issuer-ready node --input-type=module - "$profile" <<'JS'
+const ports = process.argv[2] === 'casework' ? [8100, 8500] : [8100]
+const responses = await Promise.all(ports.map(port => fetch(`http://127.0.0.1:${port}/ready`, {
+  redirect: 'manual', signal: AbortSignal.timeout(1500),
+})))
+if (responses.some(response => response.status !== 200)) process.exitCode = 1
 JS
 }
 wait_for_serving() {

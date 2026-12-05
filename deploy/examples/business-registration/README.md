@@ -11,33 +11,29 @@ Product, Session and database connections use verified TLS. Two issuer hops on
 internal Docker networks are plain HTTP, as described in
 [Plain HTTP issuer hops](#plain-http-issuer-hops).
 
-The browser receives an opaque Session cookie. Envoy checks it and supplies
-the registrar's access token on the private function and registry routes.
-The Node host hands each page call to the function's binding as the `rstack
-dev` gateway relays it: with that token and only the `Accept`, `Content-Type`,
-`If-Match` and `Idempotency-Key` request headers, and `Accept: */*` when the
-page sends none, as the gateway's own HTTP client does. The binding gives the
-function a product client that carries the token, and a copy of the request
-without its `Authorization`, `Cookie` and `Proxy-Authorization` headers. The
-browser gets the function's status and body with only its `Content-Type`,
-`ETag`, `Retry-After` and well-formed `traceparent` headers, plus
-`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, so a function
-cannot set a cookie. `register-business` calls the existing
-`register-business` Action through that client. The Action declares only the
-two registration fields. Its plan writes the registering office, `central`, and
-BReg refuses a registrar whose verified `registry_office` claim names another
-office. BReg also applies its own access profile, issuer and scope rules. The
-Node host has read-only bundle files and no database or issuer credentials.
+The browser receives an opaque Session cookie. On a function call, the
+gateway asks Session to check the cookie and forwards
+`/api/functions/register-business` with its original path. Session gives the
+call an opaque pass and call headers. The gateway removes the Session cookie
+and any incoming Authorization header before sending the request to the host.
 
-The binding does not isolate the function. Function code runs in the host's
-process, and its product client carries the registrar's token, so it can make
-any call that token and its access profile allow, as under `rstack dev`. BReg's
-access profile, not the host, bounds what a function can do. Serve only
-reviewed function code this way.
+The binding gives the function a product client. The client presents the
+pass at the gateway's functions door when it calls BReg. Session checks the
+pass against the function's declaration and supplies the registrar's access
+token to BReg. The binding keeps the pass out of the handler's request.
+`register-business` calls the existing Action through that client. The
+Action declares two registration fields and its plan writes the registering
+office, `central`. BReg verifies the registrar's `registry_office` claim
+and applies its own access profile, issuer and scope rules.
 
-Each function gets the same prepared run as under `rstack dev`: the BReg
-connection at `http://127.0.0.1:8100` for the manifest's product, and no
-credential or secret. The host checks the manifest's shape before it imports
+The browser receives the function's status, body and response headers.
+A function can set its own cookies. The gateway filters Session's own
+cookies both ways. Function code runs in the host process, so serve reviewed
+code. The Node host has read-only bundle files and an outbound relay to the
+gateway's functions door. Each binding gets that door's address and the
+secrets the function declared.
+
+The host checks the manifest's shape before it imports
 anything: a manifest of at most 1 MiB, distinct function names of 1 to 64 lowercase letters, digits, `-` or
 `_`, starting with a letter, exactly the page and Coordinator-only functions
 the preview selects, a relative `staticOutput` with no empty, `.` or `..`
@@ -174,19 +170,11 @@ Other reach is wider than the function needs:
   from any address on the database network.
 - The `ingress` network is not internal, so the Session and gateway namespace
   has outbound internet access.
-- The gateway check for the function route is the network path, not a shared
-  secret. The host's page listener binds private loopback inside the
-  function host's namespace. From outside that namespace, only Session's
-  Envoy reaches it, through the owner-only relay socket. The host serves
-  `POST /functions/<name>` for each page function the bundle declares, and
-  refuses every other path, query and method. It checks only the bearer's
-  shape: BReg verifies the token when the function calls it, after function
-  code has run. Any host process running as `REFERENCE_UID` can connect to the
-  relay sockets directly and make the host run a page function.
-  BReg still verifies every token, so such a caller gains no registry
-  authority. Session cannot yet add a secret header
-  on an upstream route, which would let the host tell Envoy's requests from
-  others.
+- The function listener trusts call headers set by the gateway. Its
+  owner-only socket is mounted by the gateway and the function relay. A host
+  process running as `REFERENCE_UID` with access to the socket can run a
+  function directly. Each product call still needs a live pass that Session
+  admits at the gateway's functions door.
 
 ## Run the browser smoke on a disposable host
 
@@ -360,7 +348,7 @@ use the same package and recorded digest.
 | `thunderid/secrets/` | `DB_CONFIG_PASSWORD`, `REGISTRAR_CLIENT_SECRET`, `REGISTRAR_PASSWORD`, and `SECOND_REGISTRAR_PASSWORD` for serving |
 | `thunderid/resources/`, `thunderid/front-gateway/`, `thunderid/identity-receipt.json` | Output of identity generation |
 | `gateway/envoy.json` | Reviewed complete Envoy configuration from the matching Session CLI |
-| `gateway-checked/`, `relay/`, `breg/audit/`, `session/audit/` | Empty private directories owned by the instance UID |
+| `gateway-checked/`, `relay/`, `products-relay/`, `functions/`, `doors/`, `breg/audit/`, `session/audit/` | Empty private directories owned by the instance UID |
 
 Make the three TLS pairs from one disposable CA. Keep the CA key in a private
 directory outside `REFERENCE_CONFIG`, set as `REFERENCE_CA`.
@@ -511,7 +499,7 @@ distinct private first hops.
 | Session route | Upstream | Rewrite |
 | --- | --- | --- |
 | `/registry/businesses/` | `registry=127.0.0.1:8100` | `/` |
-| `/api/functions/register-business` | `functions=127.0.0.1:8300` | `/functions/register-business` |
+| `/api/functions/register-business` | `gateway.functionHost.address` | Original path |
 | `/apply/` | `pages=127.0.0.1:8200` | `/` |
 
 ```bash
@@ -519,16 +507,15 @@ session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$RECIPE/sessi
 "${session[@]}" gateway envoy --posture production \
   --standalone-out "$REFERENCE_CONFIG/gateway/envoy.json" --listen 127.0.0.1:8443 \
   --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 \
-  --upstream functions=127.0.0.1:8300 \
   --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key
 "${session[@]}" gateway envoy --posture production \
   --verify-assembled "$REFERENCE_CONFIG/gateway/envoy.json" \
   --route-inventory-out "$REFERENCE_CONFIG/gateway/route-inventory.json" --checked-route businesses
 ```
 
-The gateway forwards only the browser function the preview declares: the
-`functions` module carries exactly `register-business`, the list in the
-preview's `dev.yaml` that the development gateway relays.
+Session's `functions.entries` declares the exact browser function
+`register-business`. The gateway uses that entry to preserve the public path
+and sends the call to `gateway.functionHost.address`.
 `tests/prepare-inputs.mjs` refuses to stage a `session.yaml` that forwards any
 other function, and `tests/routes.test.mjs` checks the two files against each
 other. An undeclared function path answers 404.
@@ -794,7 +781,7 @@ databases, the issuer's keys and the audit files describe the same moment.
 | Audit files | `audit/` directories under `REFERENCE_CONFIG` | Yes, from the same stop as the databases |
 | Inputs, packages, secrets, keys and TLS material | `REFERENCE_CONFIG` | Yes, as secret material |
 | Session sign-ins | Session's memory | No. Every restart of `session`, including through `edge`, signs people out |
-| Relay sockets and the checked gateway file | `relay/` and `gateway-checked/` | Recreated at start |
+| Relay sockets and the checked gateway file | `relay/`, `products-relay/`, `functions/`, `doors/` and `gateway-checked/` | Recreated at start |
 | The preview bundle and the executables | `BUSINESS_BUNDLE` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts both |
 | The Compose environment file | `REFERENCE_ENV` | Yes, as private material: it names where every secret lives, and the digests and paths the instance needs |
 
@@ -824,7 +811,7 @@ for volume in postgres-data issuer-certs issuer-secrets; do
     ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 \
     tar -C /from -cpzf "/to/$volume.tgz" .
 done
-sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
+sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
 sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${BUSINESS_BUNDLE#/}" \
   "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
 sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz

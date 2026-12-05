@@ -84,3 +84,8 @@ test('the reference session forwards exactly the preview declaration', async t =
   ))
   assert.equal(session.functions.declarationDigest, 'sha256:' + createHash('sha256').update(declarationBytes).digest('hex'))
 })
+
+test('the reference readiness probe uses the public function path', async () => {
+  const runner = await readFile(new URL('./run-reference.sh', import.meta.url), 'utf8')
+  assert.match(runner, /127\.0\.0\.1:8300\/api\/functions\/register-business/u)
+})
