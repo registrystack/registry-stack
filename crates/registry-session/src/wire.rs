@@ -560,6 +560,12 @@ mod tests {
                 "declaration-mismatch",
                 409,
             ),
+            (
+                ProblemKind::CoordinatorRunHeaders,
+                "coordinator-run-headers",
+                400,
+            ),
+            (ProblemKind::CoordinatorTimeout, "coordinator-timeout", 504),
         ] {
             assert_eq!(kind.code(), format!("session.{suffix}"));
             assert_eq!(kind.type_uri(), format!("{PROBLEM_TYPE_PREFIX}{suffix}"));
@@ -590,7 +596,7 @@ mod tests {
             assert!(kind.type_uri().starts_with(PROBLEM_TYPE_PREFIX));
             assert!(seen.insert(kind.type_uri()), "one URI per code");
         }
-        assert_eq!(seen.len(), 15);
+        assert_eq!(seen.len(), 17);
     }
 
     /// A busy answer, and a pass from before a restart, say when to try
