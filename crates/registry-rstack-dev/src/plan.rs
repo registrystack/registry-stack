@@ -88,11 +88,11 @@ pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
         },
         RemovedKey {
             pointer: "/preview/functions",
-            replacement: "Remove `preview.functions`. Declare each function in `service.yaml` under `functions.<id>`, with who may call it under `callers`. The preview serves every function with a page, machine or Coordinator caller.",
+            replacement: "Remove `preview.functions`. Declare who may call each function under `functions.<id>.callers` in `service.yaml`. The preview serves every function with a page, machine or Coordinator caller.",
         },
         RemovedKey {
             pointer: "/preview/coordinatorFunctions",
-            replacement: "Remove `preview.coordinatorFunctions`. In `service.yaml`, declare a function only Coordinator calls with `callers.coordinator: {}` and no page caller.",
+            replacement: "Remove `preview.coordinatorFunctions`. For a function only Coordinator calls, set `coordinator: {}` and no page caller under `functions.<id>.callers` in `service.yaml`.",
         },
         RemovedKey {
             pointer: "/people/*/caseworkContext",
@@ -2502,14 +2502,17 @@ mod tests {
                 .suggested_action
                 .clone()
         };
+        // Both name the new place: a function's callers in service.yaml.
         let functions = removed("/preview/functions");
         assert!(
-            functions.contains("service.yaml") && functions.contains("callers"),
+            functions.contains("`functions.<id>.callers` in `service.yaml`"),
             "{functions}"
         );
         let coordinator = removed("/preview/coordinatorFunctions");
         assert!(
-            coordinator.contains("callers.coordinator") && coordinator.contains("page"),
+            coordinator.contains("`functions.<id>.callers` in `service.yaml`")
+                && coordinator.contains("coordinator: {}")
+                && coordinator.contains("page"),
             "{coordinator}"
         );
     }
