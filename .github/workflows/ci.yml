@@ -4516,6 +4516,9 @@ jobs:
       - name: Check types
         run: npm --prefix clients/typescript run check:types
 
+      - name: Build
+        run: npm --prefix clients/typescript run build
+
       - name: Test
         run: npm --prefix clients/typescript test
 
@@ -4526,9 +4529,6 @@ jobs:
 
       - name: Test under Deno
         run: npm --prefix clients/typescript run test:deno
-
-      - name: Build
-        run: npm --prefix clients/typescript run build
 
       - name: Build the preview launcher and product tools
         if: needs.changes.outputs.service_previews == 'true'
