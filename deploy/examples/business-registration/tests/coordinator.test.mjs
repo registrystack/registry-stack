@@ -6,6 +6,9 @@ import { pathToFileURL } from 'node:url'
 import { proveCoordinator } from '../coordinator/prove.mjs'
 
 const yamlModule = process.env.REFERENCE_YAML_MODULE
+// A run that requires the staged workflow check sets REFERENCE_YAML_REQUIRED, so a missing
+// yaml package fails that check instead of skipping it.
+const yamlRequired = process.env.REFERENCE_YAML_REQUIRED === '1'
 
 const workflow = 'reference-coordinator'
 const workflowRevision = 'sha256:' + '1'.repeat(64)
@@ -105,7 +108,10 @@ test('names the step a run stopped or waits at, and the status the function answ
     { message: 'Coordinator did not return the expected completion.' })
 })
 
-test('the workflow calls the bundle function through the host relay with the prepared key', { skip: !yamlModule }, async () => {
+test('the workflow calls the bundle function through the host relay with the prepared key', {
+  skip: !yamlModule && !yamlRequired,
+}, async () => {
+  assert.ok(yamlModule, 'Set REFERENCE_YAML_MODULE to the staged yaml package: this run requires the workflow check.')
   const { parse } = await import(pathToFileURL(yamlModule))
   const read = path => parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
   const { connections } = read('coordinator/runtime.yaml')
