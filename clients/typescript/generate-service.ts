@@ -1103,16 +1103,29 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       answer = swapAnswer(failedSwap)
     } else if (error instanceof FunctionProblem) {
       try {
-        const { type, title, traceId: _traceId, status: _status, code: _code, outcomeUnknown: _outcome,
-          detail: _detail, toJSON: _toJSON, ...extras } = error.extras
+        // JSON hooks can start requests or register work. Run them in the handler's
+        // tracking context and finish encoding before choosing the outcome.
+        const encodeProblem = () => {
+          const { code, detail, status: requestedStatus } = error
+          if (!Number.isInteger(requestedStatus)) throw new TypeError("The function problem needs an HTTP status.")
+          const { type, title, traceId: _traceId, status: _status, code: _code, outcomeUnknown: _outcome,
+            detail: _detail, toJSON: _toJSON, ...extras } = error.extras
+          const body = JSON.stringify({
+            __proto__: null, ...extras, type: typeof type === "string" ? type : problemType + code.replace(/^function[.]/u, ""),
+            title: typeof title === "string" ? title : "Function refused", code,
+            ...(detail !== undefined && { detail }), traceId: callId,
+          })
+          return { body, requestedStatus }
+        }
+        const { body, requestedStatus } = outboundTracking === undefined
+          ? encodeProblem() : outboundTracking.context.run(dispatch, encodeProblem)
         const unknown = outcomeUnknown()
-        const status = error.status === 429 && unknown ? 503 : error.status
-        answer = new Response(JSON.stringify({
-          ...extras, type: typeof type === "string" ? type : problemType + error.code.replace(/^function[.]/u, ""),
-          title: typeof title === "string" ? title : "Function refused", status, code: error.code,
-          ...(error.detail !== undefined && { detail: error.detail }), traceId: callId, outcomeUnknown: unknown,
-        }), { status, headers: answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId) })
-        if (status !== error.status) log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
+        const status = requestedStatus === 429 && unknown ? 503 : requestedStatus
+        // Append the binding's fields without running the author's JSON hooks again.
+        const finalBody = body.slice(0, -1) + ',"status":' + status + ',"outcomeUnknown":' + unknown + "}"
+        answer = new Response(finalBody,
+          { status, headers: answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId) })
+        if (status !== requestedStatus) log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
       } catch {
         log.error("The function problem could not be encoded as JSON.")
         answer = failureAnswer(500, "failed", "Function failed", "The function failed.")

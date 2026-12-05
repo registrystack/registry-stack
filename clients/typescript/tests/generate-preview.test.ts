@@ -1259,6 +1259,85 @@ try {
 `, compile())
 })
 
+test('serializing author problem extras can make the answer uncertain', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, request } from 'node:http'
+import { pathToFileURL } from 'node:url'
+const nativeFetch = globalThis.fetch
+const sendFetch = Promise.withResolvers()
+globalThis.fetch = async (input, init) => {
+  if (new URL(input).pathname === '/registry-call-pass') return new Response(null, { status: 204 })
+  await sendFetch.promise
+  return nativeFetch(input, init)
+}
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const seen = []
+const peer = createServer((incoming, response) => {
+  seen.push(incoming.method)
+  incoming.resume()
+  incoming.on('end', () => response.writeHead(204).end())
+})
+peer.listen(0, '127.0.0.1')
+await once(peer, 'listening')
+const origin = 'http://127.0.0.1:' + peer.address().port
+let written
+let fetchWrite
+let ranWork = false
+const actions = [
+  ['plain', () => {}],
+  ['afterResponse', ctx => ctx.afterResponse(Promise.resolve().then(() => { ranWork = true }))],
+  ['write', () => {
+    written = new Promise((resolve, reject) => {
+      const outgoing = request(origin, { method: 'POST' }, response => response.resume().on('end', resolve))
+      outgoing.on('error', reject).end('fixture')
+    })
+  }],
+  ['fetch', () => { fetchWrite = fetch(origin, { method: 'POST' }) }],
+]
+try {
+  const answers = []
+  for (const [name, action] of actions) {
+    let serializations = 0
+    const handler = defineFunction('renew', async (_request, ctx) => {
+      throw new FunctionProblem(429, 'application.limited', 'Try again later', {
+        examples: [{ toJSON() {
+          serializations++
+          action(ctx)
+          return name
+        } }],
+      })
+    })
+    const answer = await handler.handle(new Request(origin + '/api/functions/renew', {
+      headers: platformHeaders(),
+    }), hostCall())
+    const body = await answer.json()
+    answers.push([name, answer.status, body.status, body.outcomeUnknown])
+    assert.equal(serializations, 1)
+    assert.deepEqual(body.examples, [name])
+  }
+  await written
+  assert.deepEqual(seen, ['POST'])
+  sendFetch.resolve()
+  assert.equal((await fetchWrite).status, 204)
+  assert.deepEqual(seen, ['POST', 'POST'])
+  assert.equal(ranWork, true)
+  assert.deepEqual(answers, [
+    ['plain', 429, 429, false], ['afterResponse', 503, 503, true], ['write', 503, 503, true],
+    ['fetch', 503, 503, true],
+  ])
+} finally {
+  sendFetch.resolve()
+  await Promise.allSettled([written, fetchWrite])
+  await new Promise(resolve => peer.close(resolve))
+}
+`, compile())
+})
+
 test('unserializable author problems return a typed failure and release the call', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
