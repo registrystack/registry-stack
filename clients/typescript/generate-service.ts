@@ -614,24 +614,27 @@ const AsyncLocalStorage = (node?.getBuiltinModule?.("node:async_hooks") as
 const dispatchContextKey = Symbol.for("@registrystack/client/functions/dispatch")
 const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: DispatchContext }
 
-function installFetchTracking(): DispatchContext | undefined {
-  if (AsyncLocalStorage === undefined) return undefined
+type RequestStarted = { request?: { method?: string } }
+
+function installOutboundTracking(): DispatchContext | undefined {
+  const diagnostics = node?.getBuiltinModule?.("node:diagnostics_channel") as {
+    subscribe(name: string, listener: (message: RequestStarted) => void): void
+  } | undefined
+  if (AsyncLocalStorage === undefined || diagnostics === undefined) return undefined
   const context = new AsyncLocalStorage()
-  const fetch = globalThis.fetch
-  globalThis.fetch = (input, init) => {
+  const trackWrite = (message: RequestStarted) => {
     const current = context.getStore()
-    if (current !== undefined) {
-      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
-      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-      if (method !== "GET" && !signal?.aborted) current.writes++
-    }
-    return fetch(input, init)
+    if (current === undefined) return
+    const method = message.request?.method?.toUpperCase()
+    if (method !== undefined && method !== "GET" && method !== "HEAD") current.writes++
   }
+  diagnostics.subscribe("undici:request:create", trackWrite)
+  diagnostics.subscribe("http.client.request.start", trackWrite)
   return context
 }
 
 // Each function bundle has a copy of the binding. They share the host's tracker.
-const dispatchContext = hostGlobal[dispatchContextKey] ??= installFetchTracking()
+const dispatchContext = hostGlobal[dispatchContextKey] ??= installOutboundTracking()
 
 function runHandler(dispatch: Dispatch, invoke: () => Response | Promise<Response>): Response | Promise<Response> {
   return dispatchContext === undefined ? invoke() : dispatchContext.run(dispatch, invoke)

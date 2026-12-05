@@ -233,8 +233,11 @@ error and stack shown in `rstack dev`.
 
 A call that runs out of time receives `function.timeout`. Machine and Coordinator callers
 receive 503 with `Retry-After` for timeout, upstream failure and busy problems. For binding
-problems, `outcomeUnknown` reflects whether a mutation or outbound non-GET request may have
-left the function. After such a write, a 429 answer becomes a 503 and the binding logs the change.
+problems, `outcomeUnknown` reflects whether a counted write may have left the function.
+The binding counts product mutations and outbound HTTP methods other than GET and HEAD
+sent through Node.js fetch, Undici, or Node.js HTTP and HTTPS clients.
+It cannot count traffic sent directly over sockets or through other transports.
+After a counted write, a 429 answer becomes a 503 and the binding logs the change.
 
 If the handler sets `Content-Length` above `limits.bodyBytes`, the binding answers 500
 `function.answer-too-large`.

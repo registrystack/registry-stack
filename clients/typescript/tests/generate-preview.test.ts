@@ -77,6 +77,9 @@ const platformHeaders = (overrides = {}) => Object.fromEntries(Object.entries({
   'registry-call-caller': encode(person), ...overrides,
 }).filter(([, value]) => value !== undefined))
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+// A synthetic peer publishes the same dispatch event as Node's real HTTP transport.
+const peerDispatch = method => process.getBuiltinModule('node:diagnostics_channel')
+  .channel('undici:request:create').publish({ request: { method } })
 `
 
 test('preview generation splits page and function bindings and keeps request credentials out of handlers', t => {
@@ -519,7 +522,9 @@ const nativeFetch = globalThis.fetch
 let marked = true
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input)
-  if (url.pathname === '/registry-call-pass' || url.hostname === 'outbound.example') {
+  if (url.pathname === '/registry-call-pass') return new Response(null, { status: 204 })
+  if (url.hostname === 'outbound.example') {
+    peerDispatch(init?.method ?? (input instanceof Request ? input.method : 'GET'))
     return new Response(null, { status: 204 })
   }
   const headers = new Headers(init.headers)
@@ -715,7 +720,10 @@ test('K2 maps door and product failures and preserves write uncertainty', t => {
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 let reply
-globalThis.fetch = async url => new URL(url).pathname === '/registry-call-pass' ? new Response(null, { status: 204 }) : reply()
+globalThis.fetch = async (url, init) => {
+  if (new URL(url).hostname === 'outbound.example') peerDispatch(init.method)
+  return new URL(url).pathname === '/registry-call-pass' ? new Response(null, { status: 204 }) : reply()
+}
 const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const door = (code, status) => () => Response.json({
   type: 'https://id.registrystack.org/problems/registry-platform/session/' + code, status, code: 'session.' + code,
@@ -818,6 +826,65 @@ assert.equal(reads, 1)
 `, compiled)
 })
 
+test('Node tracks writes from replacement fetch, imported Undici and node:http', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, request } from 'node:http'
+import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
+const { fetch: undiciFetch } = createRequire(process.argv[3] + '/package.json')('undici')
+const original = globalThis.fetch
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+globalThis.fetch = (...args) => original(...args)
+const trackerFetch = globalThis.fetch
+const seen = []
+const peer = createServer((incoming, response) => {
+  if (incoming.url !== '/registry-call-pass') seen.push(incoming.method)
+  response.writeHead(204).end()
+})
+peer.listen(0, '127.0.0.1')
+await once(peer, 'listening')
+const origin = 'http://127.0.0.1:' + peer.address().port
+const native = method => new Promise((resolve, reject) => {
+  const outgoing = request(origin, { method }, response => {
+    response.on('error', reject).on('end', resolve).resume()
+  })
+  outgoing.on('error', reject).end()
+})
+try {
+  const states = await Promise.all([
+    ['replacement', () => fetch(origin, { method: 'POST' })],
+    ['undici', () => undiciFetch(origin, { method: 'POST' })],
+    ['http', () => native('POST')],
+    ['read', () => native('HEAD')],
+  ].map(async ([name, write]) => {
+    const handler = defineFunction('renew', async () => {
+      await Promise.resolve()
+      await write()
+      return new Response(null, { status: 429 })
+    })
+    const answer = await handler.handle(new Request(origin + '/api/functions/renew', {
+      headers: platformHeaders(),
+    }), hostCall({ productsUrl: new URL(origin).host }))
+    return [name, answer.status, answer.status === 503 ? (await answer.json()).outcomeUnknown : null]
+  }))
+  assert.deepEqual(states, [
+    ['replacement', 503, true], ['undici', 503, true], ['http', 503, true], ['read', 429, null],
+  ])
+  assert.equal(globalThis.fetch, trackerFetch)
+  assert.deepEqual(seen.sort(), ['HEAD', 'POST', 'POST', 'POST'])
+} finally {
+  await settle()
+  await new Promise(resolve => peer.close(resolve))
+}
+`, compiled, root)
+})
+
 test('unserializable author problems return a typed failure and release the call', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
@@ -830,6 +897,7 @@ const releases = []
 const work = []
 globalThis.fetch = async (url, init) => {
   if (new URL(url).pathname === '/registry-call-pass') releases.push(init.headers['registry-function-status'])
+  else peerDispatch(init.method)
   return new Response(null, { status: 204 })
 }
 const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))

@@ -1381,7 +1381,7 @@ async function buildFunctionFixture(t, sources, shared) {
   }
 }
 
-test('bundles track outbound writes through an imported fetch alias with one wrapper', async t => {
+test('bundles track an imported fetch alias with one set of listeners', async t => {
   const entry = (name, method) => [
     'import { send } from "../http-client.js"',
     'import { defineFunction } from "@registrystack/client/functions"',
@@ -1396,16 +1396,26 @@ test('bundles track outbound writes through an imported fetch alias with one wra
   const script = String.raw`
     import assert from 'node:assert/strict'
     import { pathToFileURL } from 'node:url'
+    import { once } from 'node:events'
+    import { createServer } from 'node:http'
     const original = globalThis.fetch
     const seen = []
-    globalThis.fetch = async (_url, init) => {
-      seen.push(init.method)
-      return new Response(null, { status: 204 })
+    const peer = createServer((incoming, response) => {
+      if (incoming.url !== '/registry-call-pass') seen.push(incoming.method)
+      response.writeHead(204).end()
+    })
+    peer.listen(0, '127.0.0.1')
+    await once(peer, 'listening')
+    const target = '127.0.0.1:' + peer.address().port
+    const diagnostics = process.getBuiltinModule('node:diagnostics_channel')
+    const subscribe = diagnostics.subscribe
+    const listeners = []
+    diagnostics.subscribe = (name, listener) => {
+      listeners.push(name)
+      return subscribe(name, listener)
     }
-    const spy = globalThis.fetch
     const root = pathToFileURL(process.argv[1] + '/')
     const { default: write } = await import(new URL('functions/draft.mjs', root))
-    const wrapper = globalThis.fetch
     const { default: read } = await import(new URL('functions/publish.mjs', root))
     const caller = { kind: 'person', via: 'page', person: {
       subject: 'fixture-subject', issuer: 'https://issuer.example', signInKind: 'holder', claims: {},
@@ -1415,9 +1425,9 @@ test('bundles track outbound writes through an imported fetch alias with one wra
         'registry-call-id': 'a'.repeat(32), 'registry-call-timeout': '1000',
         'registry-call-caller': Buffer.from(JSON.stringify(caller)).toString('base64url'),
         'registry-call-pass': 'rsp1_abcdefgh_' + 'A'.repeat(43),
-        'x-fixture-outbound': 'https://outbound.example',
+        'x-fixture-outbound': 'http://' + target,
       },
-    }), { productsUrl: '127.0.0.1:1234', secrets: {}, bundleDigest: 'b'.repeat(64),
+    }), { productsUrl: target, secrets: {}, bundleDigest: 'b'.repeat(64),
       declarationDigest: 'd'.repeat(64), serviceId: 'licensing',
       limits: { timeoutSeconds: 1, bodyBytes: 1024 }, log() {} })
     for (let i = 0; i < 25; i++) {
@@ -1426,11 +1436,11 @@ test('bundles track outbound writes through an imported fetch alias with one wra
       assert.equal((await wrote.json()).outcomeUnknown, true)
       assert.equal(readOnly.status, 429)
     }
-    assert.notEqual(wrapper, spy)
-    assert.equal(globalThis.fetch, wrapper)
+    assert.deepEqual(listeners, ['undici:request:create', 'http.client.request.start'])
+    assert.equal(globalThis.fetch, original)
     assert.equal(seen.filter(method => method === 'POST').length, 25)
     assert.equal(seen.filter(method => method === 'GET').length, 25)
-    globalThis.fetch = original
+    await new Promise(resolve => peer.close(resolve))
   `
   const child = spawn(process.execPath, ['--input-type=module', '-e', script, artifact], { stdio: ['ignore', 'ignore', 'pipe'] })
   let stderr = ''
