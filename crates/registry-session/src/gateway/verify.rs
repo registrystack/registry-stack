@@ -3790,27 +3790,81 @@ mod tests {
     }
 
     #[test]
-    fn the_assembled_review_listener_must_keep_its_fixed_route_and_header_strip() {
+    fn the_assembled_review_listener_must_keep_its_fixed_route_filters_and_headers() {
+        const ROUTE: &str = "/route_config/virtual_hosts/0/routes/0";
         let runtime = include_str!("../../tests/gateway/runtime-review.yaml");
-        let mut document = assembled_from(runtime);
-        verified_against(runtime, &document).expect("the assembled review listener passes");
-        let review = listeners(&mut document)
-            .iter_mut()
-            .find(|listener| text(listener, "name") == Some(REVIEW_LISTENER))
-            .expect("review listener");
-        let route = review
-            .pointer_mut(
-                "/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes/0",
-            )
-            .expect("source route");
-        route["request_headers_to_remove"] = json!(["cookie"]);
+        let valid = assembled_from(runtime);
+        verified_against(runtime, &valid).expect("the assembled review listener passes");
+
+        fn review(document: &mut Value) -> &mut Value {
+            listeners(document)
+                .iter_mut()
+                .find(|listener| text(listener, "name") == Some(REVIEW_LISTENER))
+                .expect("review listener")
+        }
+
+        type Mutation = (&'static str, fn(&mut Value));
+        let cases: [Mutation; 5] = [
+            ("different cluster", |manager| {
+                manager.pointer_mut(ROUTE).unwrap()["route"]["cluster"] = json!("casework");
+            }),
+            ("missing head filter", |manager| {
+                manager["http_filters"].as_array_mut().unwrap().remove(0);
+            }),
+            ("missing check", |manager| {
+                let filters = manager["http_filters"].as_array_mut().unwrap();
+                let at = filters
+                    .iter()
+                    .position(|filter| filter["name"] == REVIEW_LISTENER)
+                    .unwrap();
+                filters.remove(at);
+            }),
+            ("wider upstream headers", |manager| {
+                let filter = manager["http_filters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|filter| filter["name"] == REVIEW_LISTENER)
+                    .unwrap();
+                filter.pointer_mut("/typed_config/http_service/authorization_response/allowed_upstream_headers/patterns")
+                    .unwrap().as_array_mut().unwrap().push(json!({"exact": "cookie"}));
+            }),
+            ("missing header strip", |manager| {
+                manager.pointer_mut(ROUTE).unwrap()["request_headers_to_remove"] =
+                    json!(["cookie"]);
+            }),
+        ];
+        for (case, mutate) in cases {
+            let mut document = valid.clone();
+            let manager = review(&mut document)
+                .pointer_mut("/filter_chains/0/filters/0/typed_config")
+                .expect("review connection manager");
+            mutate(manager);
+            match verified_against(runtime, &document) {
+                Err(GatewayError::Assembled(findings)) => assert!(
+                    findings.iter().any(|finding| finding
+                        .contains("registry-session.review differs from the generated one")),
+                    "{case}: {findings:?}"
+                ),
+                other => panic!("{case}: expected a refusal, got {other:?}"),
+            }
+        }
+
+        let mut document = valid;
+        let mut second = review(&mut document).clone();
+        second["name"] = json!("another-listener");
+        second["address"] = json!({"pipe": {"path": "/run/registry/other.sock"}});
+        listeners(&mut document).push(second);
         match verified_against(runtime, &document) {
             Err(GatewayError::Assembled(findings)) => assert!(
-                findings.iter().any(|finding| finding
-                    .contains("registry-session.review differs from the generated one")),
-                "{findings:?}"
+                findings
+                    .iter()
+                    .any(|finding| finding.contains("listener another-listener")
+                        && finding.contains("route registry-session.review.source")
+                        && finding.contains("which only the generated routes may reach")),
+                "review route on another listener: {findings:?}"
             ),
-            other => panic!("expected a refusal, got {other:?}"),
+            other => panic!("review route on another listener: expected a refusal, got {other:?}"),
         }
     }
 

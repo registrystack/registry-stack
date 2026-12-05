@@ -414,3 +414,83 @@ async fn verified_coordinator_run_refusals_are_audited_and_keep_their_problem() 
         }
     }
 }
+
+#[tokio::test]
+async fn a_machine_caller_may_use_a_single_element_audience_array() {
+    let harness = machine(None).await;
+    let mut claims = claims(&harness, "scheduler-client", "renew");
+    claims["aud"] = json!([AUDIENCE]);
+    let token = harness.issuer.machine_jwt("at+jwt", claims);
+    let answer = call(&harness, "renew", &token, &[]).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_caller_golden(&answer, "machineNamed");
+}
+
+#[tokio::test]
+async fn a_machine_caller_cannot_supply_run_context() {
+    let journal = AuditSink::default();
+    let harness = machine(Some(journal.clone())).await;
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    let run = [
+        ("registry-run-id", "untrusted-run"),
+        ("registry-run-step", "untrusted-step"),
+        ("registry-run-attempt", "7"),
+        ("registry-run-timeout", "1"),
+    ];
+    let answer = call(&harness, "renew", &token, &run).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_caller_golden(&answer, "machineNamed");
+    for name in [
+        "registry-call-run-id",
+        "registry-call-run-step",
+        "registry-call-run-attempt",
+    ] {
+        assert_eq!(answer.header(name), None);
+    }
+    let removed = answer.header("x-envoy-auth-headers-to-remove").unwrap();
+    for (name, _) in run {
+        assert!(removed.split(',').any(|header| header == name));
+    }
+    assert!(!journal.text().contains("untrusted-run"));
+}
+
+#[tokio::test]
+async fn a_machine_admission_without_a_pass_slot_is_rate_limited() {
+    let harness = Harness::start_with(Options {
+        functions: true,
+        machine: true,
+        edit: Box::new(|text| {
+            text.replace("  entries:\n", "  passes: {perFunction: 1}\n  entries:\n")
+        }),
+        ..Options::default()
+    })
+    .await;
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    let first = call(&harness, "renew", &token, &[]).await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert!(first.header("registry-call-pass").is_some());
+    let refused = call(&harness, "renew", &token, &[]).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(refused.body.contains("session.rate-limited"));
+    assert_eq!(refused.header("retry-after"), Some("1"));
+    assert_eq!(refused.header("registry-call-pass"), None);
+}
+
+#[tokio::test]
+async fn a_machine_admission_fails_closed_when_the_journal_cannot_record_it() {
+    let journal = AuditSink::default();
+    let harness = machine(Some(journal.clone())).await;
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    journal.fail_after(0);
+    let refused = call(&harness, "renew", &token, &[]).await;
+    assert_eq!(refused.status, StatusCode::FAILED_DEPENDENCY);
+    assert_eq!(refused.header("registry-session-status"), Some("503"));
+    assert!(refused.body.contains("session.unavailable"));
+    assert_eq!(refused.header("registry-call-pass"), None);
+}

@@ -47,12 +47,10 @@ pub const PASS_CHECK_PREFIX: &str = "/pass";
 /// listener: `/products/<product>` and the paths below it.
 pub const PRODUCTS_PREFIX: &str = "/products/";
 
-/// The one authority a swap may act under: the person who called the
-/// function. Acting as the service is not built.
+/// The authority of the person who called the function through a page.
 const CALLER_AUTHORITY: &str = "caller";
 
-/// The authority a binding may name that is not built. A swap that names it
-/// is refused, and its record says so.
+/// The function's declared service authority, limited to its named products.
 const SERVICE_AUTHORITY: &str = "service";
 
 /// The headers the gateway removes from a swapped call before it goes on.

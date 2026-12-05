@@ -107,3 +107,45 @@ async fn a_browser_session_binds_a_casework_read_to_its_breg_audience_until_sign
         6
     );
 }
+
+#[tokio::test]
+async fn a_service_identity_casework_token_does_not_open_the_review_door() {
+    let journal = AuditSink::default();
+    let harness = Harness::start_with(Options {
+        source_reads: true,
+        audit_sink: Some(journal.clone()),
+        ..Options::default()
+    })
+    .await;
+    let now = support::unix_now();
+    let bearer = harness.issuer.machine_jwt(
+        "at+jwt",
+        serde_json::json!({
+            "iss": harness.issuer.origin(),
+            "sub": support::SERVICE_CLIENT,
+            "client_id": support::SERVICE_CLIENT,
+            "aud": CASEWORK_AUDIENCE,
+            "registry_actor_kind": "service",
+            "iat": now,
+            "nbf": now,
+            "exp": now + 300,
+        }),
+    );
+    let review = harness.review.as_deref().expect("review listener");
+    let refused = support::page(
+        harness
+            .http
+            .get(format!(
+                "{review}/review/source/v1/registry?accessProfile=reviewer"
+            ))
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .expect("review check"),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert!(refused.body.contains("session.expired"));
+    assert_eq!(refused.header("authorization"), None);
+    assert!(!journal.text().contains("source-swap"));
+}

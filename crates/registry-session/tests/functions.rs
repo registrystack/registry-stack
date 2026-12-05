@@ -193,6 +193,12 @@ async fn service_swaps_charge_each_page_call_once_per_person_and_skip_machine_ca
         .expect("pass")
         .to_str()
         .expect("text");
+    let refused = harness
+        .door("GET", "/pass/products/casework/tasks", Some(machine_pass))
+        .await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert!(refused.body.contains("session.refused"));
+    assert_eq!(refused.header("authorization"), None);
     assert_eq!(
         harness
             .service_swap(machine_pass, "casework/tasks")
