@@ -398,7 +398,7 @@ impl<G: Grants> Checker<G> {
         // A function call has its id before anything is decided, so every
         // answer to it, a refusal included, can carry it.
         let call_id = match route {
-            Route::Function(_) => match random_hex(16) {
+            Route::Function(_) => match random_call_id() {
                 Ok(id) => Some(id),
                 Err(error) => {
                     tracing::error!(%error, "the operating system random source failed");
@@ -990,6 +990,23 @@ fn caller_header(
         },
     });
     URL_SAFE_NO_PAD.encode(caller.to_string())
+}
+
+/// The call id doubles as a W3C trace id, which cannot be all zero bytes.
+fn call_id_from_bytes(bytes: [u8; 16]) -> Option<String> {
+    (bytes != [0; 16]).then(|| bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn random_call_id() -> Result<String, registry_platform_crypto::RandomTokenError> {
+    loop {
+        let encoded = registry_platform_crypto::random_base64url(16)?;
+        let drawn = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .expect("the random bytes are base64url");
+        if let Some(id) = call_id_from_bytes(drawn.try_into().expect("16 random bytes")) {
+            return Ok(id);
+        }
+    }
 }
 
 /// `bytes` random bytes from the operating system, as lower-case hex.
@@ -3249,6 +3266,15 @@ pub(crate) mod tests {
         assert_eq!(harness.checker.passes().live(), 0);
     }
 
+    #[test]
+    fn a_call_id_needs_at_least_one_nonzero_byte() {
+        assert_eq!(super::call_id_from_bytes([0; 16]), None);
+        assert_eq!(
+            super::call_id_from_bytes([0x3a; 16]).as_deref(),
+            Some("3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a")
+        );
+    }
+
     /// Every answer to a function call carries a call id a page can report:
     /// the pass's on an allow, a fresh one on each refusal. Each refusal is
     /// the service's own marked problem.
@@ -3260,6 +3286,7 @@ pub(crate) mod tests {
             assert!(id
                 .bytes()
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+            assert!(id.bytes().any(|byte| byte != b'0'));
             id.to_owned()
         }
         let lines = AuditLines::default();

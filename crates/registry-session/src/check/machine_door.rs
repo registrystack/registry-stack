@@ -18,8 +18,8 @@ use serde_json::json;
 use tokio::time::{timeout_at, Instant};
 
 use super::{
-    clean_path, header_value, healthy, random_hex, readiness, single_header, CallHeaders, Checker,
-    Decision, MintedPass,
+    clean_path, header_value, healthy, random_call_id, random_hex, readiness, single_header,
+    CallHeaders, Checker, Decision, MintedPass,
 };
 use crate::config::{FunctionConfig, RuntimeConfig, MACHINE_FUNCTIONS_PREFIX};
 use crate::grants::Grants;
@@ -223,9 +223,11 @@ impl<G: Grants> Checker<G> {
             tracing::error!("machine admission has no audit journal");
             return Decision::Unavailable;
         };
-        let (Ok(call_id), Ok(span), Ok(client)) =
-            (random_hex(16), random_hex(8), journal.client(caller.client))
-        else {
+        let (Ok(call_id), Ok(span), Ok(client)) = (
+            random_call_id(),
+            random_hex(8),
+            journal.client(caller.client),
+        ) else {
             tracing::error!("machine admission could not derive its audit identifiers");
             return Decision::Unavailable;
         };
