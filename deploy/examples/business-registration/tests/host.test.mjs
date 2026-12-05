@@ -122,23 +122,27 @@ test('a page gets 502 for a function answer past 4 MiB, and the outcome says so'
 // content codings it supports before the 4 MiB limit applies.
 test('a page gets a function answer decoded from its content coding, and 502 once decoded past 4 MiB', async t => {
   const module = `
-    import { gzipSync } from 'node:zlib'
+    import { brotliCompressSync, gzipSync, zstdCompressSync } from 'node:zlib'
+    const encoders = { gzip: gzipSync, br: brotliCompressSync, zstd: zstdCompressSync }
     export default () => async request => {
-      const { size } = await request.json()
-      return new Response(gzipSync(Buffer.alloc(size, 'x')),
-        { headers: { 'content-type': 'text/plain', 'content-encoding': 'gzip' } })
+      const { size, coding } = await request.json()
+      return new Response(encoders[coding](Buffer.alloc(size, 'x')),
+        { headers: { 'content-type': 'text/plain', 'content-encoding': coding } })
     }
   `
   const { host, outcomes } = await start(t, await fixture(t, { module }))
   const limit = 4 * 1024 * 1024
-  const whole = await post(host.functionsOrigin, { body: { size: limit } })
+  const whole = await post(host.functionsOrigin, { body: { size: limit, coding: 'gzip' } })
   assert.equal(whole.status, 200)
   assert.equal(whole.headers.get('content-encoding'), null)
   assert.ok((await whole.text()) === 'x'.repeat(limit))
-  const past = await post(host.functionsOrigin, { body: { size: limit + 1 } })
+  const past = await post(host.functionsOrigin, { body: { size: limit + 1, coding: 'gzip' } })
   assert.equal(past.status, 502)
   assert.deepEqual(await past.json(), { message: 'Preview service unavailable' })
-  assert.deepEqual(outcomes.map(outcome => outcome.status), [200, 502])
+  for (const coding of ['br', 'zstd']) {
+    assert.equal(await (await post(host.functionsOrigin, { body: { size: 64, coding } })).text(), 'x'.repeat(64), coding)
+  }
+  assert.deepEqual(outcomes.map(outcome => outcome.status), [200, 502, 200, 200])
 })
 
 // A function's answer stream may take forever to stop. The host answers without waiting for it,
@@ -360,7 +364,8 @@ test('a page function redirect whose body fails answers 502, as any redirect doe
   assert.equal(response.status, 502)
   assert.deepEqual(await response.json(), { message: 'Preview service unavailable' })
   assert.deepEqual(outcomes, [{ function: 'register-business', caller: 'page', status: 502 }])
-  assert.deepEqual(faults, [])
+  // Stopping a failed stream fails too. The host reports that alone, without the error's text.
+  assert.deepEqual(faults, ['The reference host could not stop a function answer.'])
 })
 
 test('a failing outcome hook on the host leaves its own answer unchanged', async t => {

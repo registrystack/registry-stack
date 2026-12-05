@@ -56,8 +56,11 @@ guarantees: it is not a sandbox. A function holds Node's builtins, so reviewed
 code can still read a file, or build source, and run it by its own means. The
 host reads the whole request body before any function runs, and refuses one
 over 32 KiB with 413, as the `rstack dev` gateway refuses a page's upload. It reads a
-function's whole answer to a page too, and answers 502 to one over 4 MiB or to
-a redirect (301, 302, 303, 307 or 308), as that gateway does.
+function's whole answer to a page too, decoded from the content codings that
+gateway's HTTP client decodes (`gzip`, `deflate`, `br` and `zstd`). It answers
+502 to one over 4 MiB once decoded, to one it cannot read within 15 seconds, or
+to a redirect (301, 302, 303, 307 or 308), as that gateway does, and it does not
+wait for the function's answer stream to stop first.
 
 With the [Coordinator overlay](coordinator/compose.yaml), the host also opens a
 Coordinator listener on private loopback port 8301. It admits only
@@ -78,14 +81,16 @@ names no function in the bundle logs `"function":null`. The line carries no
 submitted value, Record value, header or token. A function that fails answers
 a generic 500 with no error text.
 
-Four answers at the private listeners differ from the `rstack dev` function
+Five answers at the private listeners differ from the `rstack dev` function
 host on purpose. A page function's path answers any method but `POST` with 405
 and `Allow: POST`, where `rstack dev` answers 404. The page listener answers
 404 to a Coordinator-only function before it checks the caller, where `rstack
 dev` answers 401 to a call without its key. The Coordinator listener answers
 404 to a function path with a query, where `rstack dev` serves the path, and
 413 to a body over 32 KiB before any function runs, where `rstack dev` hands
-that body to the function. A bare `?` is an empty query on both hosts. A page
+that body to the function. The page listener reads an encoded answer whole
+before it decodes it, so it answers 502 to one whose encoded bytes pass 4 MiB,
+where the `rstack dev` gateway decodes as it reads. A bare `?` is an empty query on both hosts. A page
 function also gets none of the headers that `rstack dev`'s HTTP client adds on
 the way to its function host: `Accept-Encoding`, `Accept-Language`,
 `Sec-Fetch-Mode` and `User-Agent`. The parity test pins all of these.

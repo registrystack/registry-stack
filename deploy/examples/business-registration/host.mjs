@@ -4,6 +4,8 @@ import { open, readdir, realpath } from 'node:fs/promises'
 import { isBuiltin, registerHooks } from 'node:module'
 import { dirname, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
+import { brotliDecompress, constants as zlibConstants, gunzip, inflate, inflateRaw, zstdDecompress } from 'node:zlib'
 import { serve } from 'srvx/node'
 
 // The Session gateway relays the browser's /api/functions/<name> to /functions/<name> on the
@@ -15,8 +17,10 @@ const maximumFunctions = 64
 const maximumManifestBytes = 1024 * 1024
 // The rstack dev function host's request body limit.
 const maxRequestBodySize = 32_768
-// The rstack dev gateway's limit on a function's answer to a page.
+// The rstack dev gateway's limit on a function's answer to a page, once decoded, and how long it
+// waits for one.
 const maxPageAnswerSize = 4 * 1024 * 1024
+const pageAnswerTimeoutMs = 15_000
 const bearer = /^Bearer [A-Za-z0-9._-]+$/u
 const hostKeyLine = /^([A-Za-z0-9_-]{32,256})\n?$/u
 // The host's own answers carry the rstack dev function host's bodies, never error text.
@@ -33,6 +37,21 @@ const relayedAnswerHeaders = ['content-type', 'etag', 'retry-after']
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
 // The statuses whose answer has no body.
 const emptyStatuses = new Set([204, 205, 304])
+// The content codings the rstack dev gateway's HTTP client, Node's fetch, decodes, as leniently
+// and to the same limits: an answer may name five at most, and one naming any other coding
+// passes as it is.
+const maxContentCodings = 5
+const decodeLimit = { maxOutputLength: maxPageAnswerSize }
+const zlibLenient = { ...decodeLimit, finishFlush: zlibConstants.Z_SYNC_FLUSH }
+const decodeGzip = bytes => promisify(gunzip)(bytes, zlibLenient)
+const answerDecoders = new Map([
+  ['gzip', decodeGzip],
+  ['x-gzip', decodeGzip],
+  // A deflate answer may come with or without its zlib wrapper.
+  ['deflate', bytes => bytes.length === 0 ? bytes : promisify((bytes[0] & 0x0f) === 8 ? inflate : inflateRaw)(bytes, zlibLenient)],
+  ['br', bytes => promisify(brotliDecompress)(bytes, { ...decodeLimit, finishFlush: zlibConstants.BROTLI_OPERATION_FLUSH })],
+  ['zstd', bytes => promisify(zstdDecompress)(bytes, { ...decodeLimit, finishFlush: zlibConstants.ZSTD_e_end })],
+])
 const traceContext = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u
 const pageAnswerSecurity = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
 // The static files the rstack dev preview gateway serves: every file of these types below the
@@ -448,29 +467,74 @@ function pageRequest(request, body) {
   return new Request(request.url, { method: 'POST', headers, body })
 }
 
-// The browser gets what the rstack dev gateway returns from a function: its status and body,
-// the headers it keeps, and its own. A function cannot set a cookie or any other header. A
-// redirect, an answer past the gateway's limit, or one that fails while it is read answers 502
-// as there.
-async function pageAnswer(response) {
-  const unavailable = () =>
-    Response.json({ message: 'Preview service unavailable' }, { status: 502, headers: pageAnswerSecurity })
+// Stops a function's answer stream without waiting for it, since its cancel callback may never
+// settle. A stream that fails to stop is reported apart from the answer, with no error text.
+function stopAnswer(stream) {
+  stream.cancel().catch(() => { console.error('The reference host could not stop a function answer.') })
+}
+
+// A function's whole answer stream, read as the rstack dev gateway reads it: at most 4 MiB,
+// before its deadline. Any other end stops the stream and refuses the answer.
+async function answerBytes(stream, timeout) {
+  if (stream === null) return Buffer.alloc(0)
+  const reader = stream.getReader()
   const chunks = []
   let length = 0
+  let failed = false
+  let timer
+  const expired = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new RangeError('The function answer passed its deadline.')), timeout)
+  })
   try {
-    if (redirectStatuses.has(response.status)) {
-      await response.body?.cancel()
+    for (;;) {
+      const read = reader.read().catch(error => {
+        failed = true
+        throw error
+      })
+      const { done, value } = await Promise.race([read, expired])
+      if (done) return Buffer.concat(chunks, length)
+      if (!(value instanceof Uint8Array)) throw new TypeError('A function answer streams bytes.')
+      length += value.byteLength
+      if (length > maxPageAnswerSize) throw new RangeError('The function answer exceeds 4 MiB.')
+      chunks.push(value)
+    }
+  } catch (error) {
+    // A stream that failed has stopped already.
+    if (!failed) stopAnswer(reader)
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// The answer bytes decoded from the content codings the answer names, outermost last.
+async function decodedAnswer(bytes, contentEncoding) {
+  const codings = contentEncoding ? contentEncoding.toLowerCase().split(',').map(coding => coding.trim()) : []
+  if (codings.length > maxContentCodings) throw new RangeError('The function answer names too many content codings.')
+  if (!codings.every(coding => answerDecoders.has(coding))) return bytes
+  let decoded = bytes
+  for (const coding of codings.toReversed()) decoded = await answerDecoders.get(coding)(decoded)
+  return decoded
+}
+
+// The browser gets what the rstack dev gateway returns from a function: its status and body,
+// decoded, the headers it keeps, and its own. A function cannot set a cookie or any other
+// header. A redirect, an answer past the gateway's limit once decoded or its deadline, or one
+// that fails while it is read or decoded answers 502 as there.
+async function pageAnswer(response, timeout) {
+  const unavailable = () =>
+    Response.json({ message: 'Preview service unavailable' }, { status: 502, headers: pageAnswerSecurity })
+  if (redirectStatuses.has(response.status)) {
+    if (response.body !== null) stopAnswer(response.body)
+    return unavailable()
+  }
+  let body = null
+  if (!emptyStatuses.has(response.status)) {
+    try {
+      body = await decodedAnswer(await answerBytes(response.body, timeout), response.headers.get('content-encoding'))
+    } catch {
       return unavailable()
     }
-    for await (const chunk of response.body ?? []) {
-      length += chunk.length
-      if (length > maxPageAnswerSize) throw new RangeError('The function answer exceeds 4 MiB.')
-      chunks.push(chunk)
-    }
-  } catch {
-    // Leaving the loop cancels the function's answer stream. A redirect whose body fails is
-    // still a redirect.
-    return unavailable()
   }
   const headers = new Headers(pageAnswerSecurity)
   for (const name of relayedAnswerHeaders) {
@@ -479,7 +543,6 @@ async function pageAnswer(response) {
   }
   const trace = response.headers.get('traceparent')
   if (trace !== null && traceContext.test(trace)) headers.set('traceparent', trace)
-  const body = emptyStatuses.has(response.status) ? null : Buffer.concat(chunks, length)
   return new Response(body, { status: response.status, headers })
 }
 
@@ -502,7 +565,7 @@ async function invoke(handler, request, caller, answer) {
 // This listener is private loopback inside the function host's namespace. Only Session's Envoy
 // reaches it, through the owner-only relay socket, and the gateway supplies the person's bearer,
 // which the defineFunction binding hands to the function's product client.
-async function pageCall(request, handlers, pageFunctions, outcome) {
+async function pageCall(request, handlers, pageFunctions, outcome, answerTimeout) {
   const name = requestedFunction(request, handlers)
   const refuse = (status, headers) => {
     outcome(name, 'page', status)
@@ -518,7 +581,8 @@ async function pageCall(request, handlers, pageFunctions, outcome) {
     outcome(name, 'page', 413)
     return Response.json({ message: 'Payload too large' }, { status: 413, headers: pageAnswerSecurity })
   }
-  const answered = await invoke(handlers.get(name), pageRequest(request, body), 'page', pageAnswer)
+  const answered = await invoke(handlers.get(name), pageRequest(request, body), 'page',
+    response => pageAnswer(response, answerTimeout))
   outcome(name, 'page', answered.status)
   return answered
 }
@@ -560,7 +624,7 @@ function requestPage(request, assets, page) {
 
 export async function startHost(directory, expectedDigest, {
   functionsPort = 8300, pagesPort = 8200, coordinatorPort = 8301, hostKeyFile,
-  bregOrigin = 'http://127.0.0.1:8100', report = logOutcome,
+  bregOrigin = 'http://127.0.0.1:8100', report = logOutcome, pageAnswerTimeout = pageAnswerTimeoutMs,
 } = {}) {
   const bundle = await readBundle(directory)
   if (bundle.digest !== expectedDigest) throw new HostError('The preview bundle digest differs from the deployment pin.')
@@ -588,7 +652,7 @@ export async function startHost(directory, expectedDigest, {
   const listeners = [
     serve({
       ...options, port: functionsPort, error: failed(pageAnswerSecurity),
-      fetch: request => pageCall(request, handlers, bundle.page, outcome),
+      fetch: request => pageCall(request, handlers, bundle.page, outcome, pageAnswerTimeout),
     }),
     serve({ ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets, bundle.pagePath) }),
   ]
