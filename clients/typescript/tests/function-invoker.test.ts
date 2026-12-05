@@ -64,7 +64,7 @@ test('a page attempt retains its uncertain key until a successful replay', async
   const first = await renew(options)
   assert.deepEqual([first.ok, first.status, first.callId, first.problem?.outcomeUnknown], [false, 500, traceId, true])
   assert.equal((await renew(options)).status, 422)
-  assert.deepEqual(await renew(options), { ok: true, status: 200, data: { ok: 'sample' }, callId: traceId })
+  assert.deepEqual(await renew(options), { ok: true, status: 200, data: { ok: 'sample' }, callId: traceId, outcomeUnknown: false })
   assert.equal((await renew(options)).status, 204)
   const keys = seen.map(call => call.headers.get('idempotency-key'))
   assert.match(keys[0] ?? '', uuid)
@@ -101,6 +101,8 @@ test('a success on another method or path cannot settle an unresolved request', 
   for (const [label, other] of [
     ['method', { method: 'GET', path: '/record' }],
     ['subpath', { ...write, path: '/other' }],
+    ['path case', { ...write, path: '/Record' }],
+    ['encoded path', { ...write, path: '/%72ecord' }],
     ['query', { ...write, query: { mode: 'dry-run' } }],
   ] as const) {
     await t.test(label, async t => {
@@ -120,6 +122,20 @@ test('a success on another method or path cannot settle an unresolved request', 
       assert.notEqual(keys[3], keys[0])
     })
   }
+})
+
+test('replay keys use the serialized function target', async t => {
+  const { functions, seen } = invoker(t, [
+    () => { throw new TypeError('The answer was lost.') },
+    () => new Response(null, { status: 204 }),
+  ])
+  const renew = functions.attempt('renew')
+  assert.equal((await renew({ path: '/record?' })).ok, false)
+  assert.equal((await renew({ path: '/record' })).ok, true)
+  assert.equal(seen[0]!.headers.get('idempotency-key'), seen[1]!.headers.get('idempotency-key'))
+  assert.equal((await renew({ path: '/record?a=1&b=2' })).ok, true)
+  assert.equal((await renew({ path: '/record?b=2&a=1' })).ok, true)
+  assert.notEqual(seen[2]!.headers.get('idempotency-key'), seen[3]!.headers.get('idempotency-key'))
 })
 
 test('a page attempt retries a network failure on GET and HEAD only', async t => {
@@ -385,7 +401,7 @@ test('both function invokers use the verified write outcome before the status he
   }
 })
 
-test('a binding-marked 4xx keeps the key even without a function problem', async t => {
+test('a binding-marked 4xx reports uncertainty and keeps the key even without a function problem', async t => {
   const response = () => new Response('Please check your inputs.', {
     status: 422, headers: { 'registry-function-outcome': 'unknown' },
   })
@@ -393,8 +409,10 @@ test('a binding-marked 4xx keeps the key even without a function problem', async
   const error = await failure(functions.invoke('renew'))
   assert.equal(error.outcomeUnknown, true)
   const renew = functions.attempt('renew')
-  assert.equal((await renew()).status, 422)
-  assert.equal((await renew()).ok, true)
+  const refused = await renew()
+  assert.equal(refused.status, 422)
+  assert.equal(refused.outcomeUnknown, true)
+  assert.equal((await renew()).outcomeUnknown, false)
   assert.equal(seen[1]!.headers.get('idempotency-key'), seen[2]!.headers.get('idempotency-key'))
 })
 
@@ -406,9 +424,62 @@ test('a problem cannot claim a known outcome when the binding marks the answer u
       return answer
     }])
     const error = await failure(functions.invoke('renew'))
+    assert.equal(error.kind, 'unreachable')
     assert.equal(error.outcomeUnknown, true)
     assert.equal(error.problem?.outcomeUnknown, true)
     assert.equal((await functions.attempt('renew')()).problem?.outcomeUnknown, true)
+  }
+})
+
+test('an uncertain function problem never probes whether the person signed out', async t => {
+  for (const marked of [false, true]) {
+    const { functions, seen } = invoker(t, [() => {
+      const answer = functionAnswer('sign-in-expired', 401, !marked)
+      if (marked) answer.headers.set('registry-function-outcome', 'unknown')
+      return answer
+    }])
+    const answer = await functions.attempt('renew')()
+    assert.equal(answer.signedOut, undefined)
+    assert.equal(seen.length, 1)
+    assert.equal(answer.outcomeUnknown, true)
+  }
+})
+
+test('an original redirect settles the same key before reading its body', async t => {
+  for (const hidden of [false, true]) {
+    const original = () => {
+      if (hidden) return Object.defineProperty(Response.error(), 'type', { value: 'opaqueredirect' })
+      return new Response(new ReadableStream({ pull() { throw new Error('Unreadable redirect body') } }), {
+        status: 303, headers: { location: '/receipt' },
+      })
+    }
+    const { functions, seen } = invoker(t, [
+      () => { throw new TypeError('The answer was lost.') }, original, () => new Response(null, { status: 204 }),
+    ])
+    const renew = functions.attempt('renew')
+    assert.equal((await renew()).ok, false)
+    const answer = await renew()
+    assert.deepEqual([answer.ok, answer.status, answer.redirect, answer.outcomeUnknown, answer.data],
+      [true, hidden ? 0 : 303, true, false, undefined])
+    assert.equal((await renew()).ok, true)
+    assert.equal(seen[0]!.headers.get('idempotency-key'), seen[1]!.headers.get('idempotency-key'))
+    assert.notEqual(seen[1]!.headers.get('idempotency-key'), seen[2]!.headers.get('idempotency-key'))
+    assert.ok(seen.every(call => call.redirect === 'manual'))
+  }
+})
+
+test('a destination response cannot settle the original keyed request', async t => {
+  for (const redirected of [false, true]) {
+    const { functions, seen } = invoker(t, [() => Object.defineProperties(Response.json({ saved: true }), {
+      redirected: { value: redirected },
+      url: { value: origin + (redirected ? '/api/functions/renew' : '/receipt') },
+    }), () => new Response(null, { status: 204 })])
+    const renew = functions.attempt('renew')
+    const answer = await renew()
+    assert.equal(answer.ok, false)
+    assert.equal(answer.outcomeUnknown, true)
+    assert.equal((await renew()).ok, true)
+    assert.equal(seen[0]!.headers.get('idempotency-key'), seen[1]!.headers.get('idempotency-key'))
   }
 })
 

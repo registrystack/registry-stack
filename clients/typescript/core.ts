@@ -1025,6 +1025,7 @@ export interface FunctionCallOptions {
 
 /** A function's successful answer. */
 export interface FunctionAnswer {
+  /** HTTP status, or zero for a browser-filtered redirect. */
   status: number
   headers: Headers
   /** A JSON answer's value, a text answer's text, any other answer's bytes, or undefined when it is empty. */
@@ -1033,6 +1034,8 @@ export interface FunctionAnswer {
   idempotencyKey?: string
   /** The call's ID, from its `Registry-Call-Id` answer header, for a page to show as a reference. */
   callId?: string
+  /** The original answer was a redirect. The invoker did not follow it. */
+  redirect?: true
 }
 
 export interface FunctionInvokerOptions {
@@ -1054,12 +1057,15 @@ export interface FunctionInvoker<Name extends string> {
 
 export interface FunctionAttemptResult {
   ok: boolean
-  /** HTTP status, or zero when no HTTP answer arrives. */
+  /** HTTP status, or zero when no HTTP status is visible. */
   status: number
   data: unknown
   problem?: Readonly<Record<string, unknown>>
   /** Empty when the service has not assigned a call ID. */
   callId: string
+  outcomeUnknown: boolean
+  /** The original answer was a redirect. A browser-filtered one has status zero. */
+  redirect?: true
   /** Present only when the session's own identity endpoint also returns 401. */
   signedOut?: true
 }
@@ -1100,20 +1106,22 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
   let response: Response | undefined
   let raw: Uint8Array | undefined
   let dispatched = false
+  let markedUnknown = false
   let stage: ErrorReason = 'network'
   const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false, problem?: Record<string, unknown>,
       functionOutcome?: boolean) => {
     const status = response?.status
-    const markedUnknown = status !== undefined && status >= 400 && response?.headers.get(functionOutcomeHeader) === 'unknown'
+    const outcomeUnknown = markedUnknown || (functionOutcome ?? (!notForwarded && mayWrite && dispatched && (
+      status === undefined || status === 0 || status >= 500 || status >= 200 && status < 300 ||
+      (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500))))
     // The binding's header takes precedence over an outcome claimed in an ordinary response body.
     if (markedUnknown && problem?.outcomeUnknown === false) problem = { ...problem, outcomeUnknown: true }
     return new RegistryError({
-      kind, reason, status: status === 0 ? undefined : status, raw, problem, idempotencyKey, callId: answerCallId(response?.headers),
+      kind: outcomeUnknown ? 'unreachable' : kind,
+      reason: outcomeUnknown && reason === 'sign-in-expired' ? 'status' : reason,
+      status: status === 0 ? undefined : status, raw, problem, idempotencyKey, callId: answerCallId(response?.headers),
       retryAfterSeconds: retryAfter(response?.headers.get('retry-after') ?? null),
-      // As for the page client's writes: a call that may write may have landed unless its answer says not.
-      outcomeUnknown: markedUnknown || (functionOutcome ?? (!notForwarded && mayWrite && dispatched && (
-        status === undefined || status === 0 || status >= 500 || status >= 200 && status < 300 ||
-        (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)))),
+      outcomeUnknown,
     })
   }
   try {
@@ -1122,12 +1130,23 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
     response = await abortable(fetcher(url, {
       method, headers, body, redirect: 'manual', credentials: 'same-origin', signal,
     }), signal)
+    markedUnknown = response.headers.get(functionOutcomeHeader) === 'unknown'
+    const { status } = response
+    const answeredUrl = response.url ? new URL(response.url) : undefined
+    if (response.redirected || (answeredUrl && (
+      answeredUrl.origin !== url.origin || answeredUrl.pathname !== url.pathname || answeredUrl.search !== url.search))) {
+      void response.body?.cancel().catch(() => undefined)
+      throw failure('unexpected', 'status', false, undefined, mayWrite)
+    }
+    if (!markedUnknown && (response.type === 'opaqueredirect' || status >= 300 && status < 400)) {
+      void response.body?.cancel().catch(() => undefined)
+      return { status, headers: response.headers, data: undefined, idempotencyKey, callId: answerCallId(response.headers), redirect: true }
+    }
     raw = await readBytes(response, limit, signal)
     const media = mediaType(response.headers.get('content-type'))
     const session = sessionFailure(raw, media, response.headers, response.status)
     if (session) throw failure(session.kind, session.reason, session.notForwarded, session.problem)
-    const { status } = response
-    if (status < 200 || status >= 300) {
+    if (markedUnknown || status < 200 || status >= 300) {
       let problem: Record<string, unknown> | undefined
       try {
         problem = parseProblem(raw, media)
@@ -1169,7 +1188,7 @@ function isFunctionProblem(error: RegistryError, code: string, status: number): 
     && error.callId !== undefined && error.problem.traceId === error.callId
 }
 
-async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: FunctionAttemptResult; outcomeUnknown: boolean }> {
+async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttemptResult> {
   const deadline = performance.now() + attempt.budget
   const send = async (budget: number) => {
     try {
@@ -1199,12 +1218,13 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: Funct
     }
   }
   if (!(answer instanceof RegistryError)) {
-    return { result: { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '' }, outcomeUnknown: false }
+    return { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '', outcomeUnknown: false,
+      ...(answer.redirect && { redirect: true as const }) }
   }
   const expired = answer.reason === 'sign-in-expired' || isFunctionProblem(answer, 'sign-in-expired', 401)
   let signedOut = false
   const left = Math.floor(deadline - performance.now())
-  if (expired && left > 0 && !attempt.signal?.aborted) {
+  if (!answer.outcomeUnknown && expired && left > 0 && !attempt.signal?.aborted) {
     try {
       const timeout = AbortSignal.timeout(left)
       const signal = attempt.signal ? AbortSignal.any([timeout, attempt.signal]) : timeout
@@ -1220,8 +1240,8 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: Funct
     }
   }
   return {
-    result: { ok: false, status: answer.status ?? 0, data: undefined, callId: answer.callId ?? '',
-      ...(answer.problem && { problem: answer.problem }), ...(signedOut && { signedOut: true as const }) },
+    ok: false, status: answer.status ?? 0, data: undefined, callId: answer.callId ?? '',
+    ...(answer.problem && { problem: answer.problem }), ...(signedOut && { signedOut: true as const }),
     outcomeUnknown: answer.outcomeUnknown,
   }
 }
@@ -1313,7 +1333,7 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
         const request = prepare(name, call, false)
         const upper = request.method.toUpperCase()
         const method = fetchNormalizedMethods.includes(upper) ? upper : request.method
-        const identity = JSON.stringify([method, request.url.href])
+        const identity = JSON.stringify([method, request.url.pathname + request.url.search])
         const state = attempts.get(identity) ?? {
           key: crypto.randomUUID(), active: 0, unresolved: false, uncertain: false, succeeded: false,
         }
@@ -1326,8 +1346,8 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
         try {
           const answer = await runPageAttempt(request)
           uncertain = answer.outcomeUnknown
-          succeeded = answer.result.ok
-          return answer.result
+          succeeded = answer.ok
+          return answer
         } finally {
           state.uncertain ||= uncertain
           state.succeeded ||= succeeded
