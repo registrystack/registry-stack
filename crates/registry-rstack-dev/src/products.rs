@@ -3553,8 +3553,8 @@ const CHECK_BIND: &str = "127.0.0.1:1";
 
 /// Renders the Casework runtime configuration the run writes and lets the
 /// selected `caseworkctl check` decide whether Casework would accept the
-/// context provider binding in it. A refusal lands on the plan field that
-/// produced the member Casework names.
+/// context provider binding in it or require task authority the run cannot
+/// supply. A refusal lands on the relevant authored plan field.
 fn check_casework_binding(
     tool: &Path,
     project: &SelectedProduct,
@@ -3608,6 +3608,12 @@ fn check_casework_binding(
     };
     match casework_binding_check(status.code(), &report, binding.deployment_ref()) {
         BindingCheck::Accepted => Ok(()),
+        BindingCheck::TaskAuthorityRequired => Err(plan::SemanticRefusal::new(
+            &project.field,
+            "Casework requires taskAuthority for this project, and the development runner cannot supply it.",
+            "Select a Casework project without taskTemplates for this run, or deploy Casework with its own configured task authority.",
+        )
+        .into()),
         BindingCheck::Refused { member, message } => Err(plan::SemanticRefusal::new(
             super::bindings::casework_binding_field(plan, binding, &member),
             format!(
@@ -3630,6 +3636,8 @@ fn check_casework_binding(
 #[derive(Debug, Eq, PartialEq)]
 enum BindingCheck {
     Accepted,
+    /// The project needs the task authority that the development run omits.
+    TaskAuthorityRequired,
     /// Casework refused `member`, a JSON pointer relative to the binding.
     Refused {
         member: String,
@@ -3641,10 +3649,10 @@ enum BindingCheck {
 
 /// What a `caseworkctl check` that exited with `code` and printed `report`
 /// decided about the context provider binding `id` in the configuration the
-/// run writes. Only refusals at the binding count: the rest of the file names
-/// stand-in paths and the project is not yet paired, and `start` checks both
-/// as they are. A refusal by the shared loader elsewhere in the file means
-/// Casework never read the binding.
+/// run writes. The overall file uses stand-in paths and the project has yet
+/// to be paired, so `start` checks those inputs when they are available.
+/// A required task authority stays absent at startup. A shared loader
+/// refusal elsewhere in the file means Casework never read the binding.
 fn casework_binding_check(code: Option<i32>, report: &Value, id: &str) -> BindingCheck {
     if code == Some(0)
         && report["apiVersion"] == CASEWORK_REPORT_API_VERSION
@@ -3663,6 +3671,7 @@ fn casework_binding_check(code: Option<i32>, report: &Value, id: &str) -> Bindin
         registry_platform_yaml::escape_pointer_segment(id)
     );
     let mut unread = false;
+    let mut task_authority_required = false;
     for diagnostic in report["diagnostics"].as_array().into_iter().flatten() {
         if diagnostic["severity"] != "error" || diagnostic["artifact"] != "CaseworkRuntimeConfig" {
             continue;
@@ -3682,9 +3691,13 @@ fn casework_binding_check(code: Option<i32>, report: &Value, id: &str) -> Bindin
                 };
             }
         }
+        task_authority_required |=
+            code == "casework.runtime.invalid-task-authority" && path == "/taskAuthority";
         unread |= !code.starts_with("casework.runtime.");
     }
-    if unread {
+    if task_authority_required {
+        BindingCheck::TaskAuthorityRequired
+    } else if unread {
         BindingCheck::Unchecked
     } else {
         BindingCheck::Accepted
@@ -6186,7 +6199,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_casework_refusal_at_the_binding_refuses_the_binding() {
+    fn casework_binding_check_distinguishes_task_authority_from_deferred_refusals() {
         let report = |status: &str, diagnostics: Value| {
             json!({
                 "apiVersion": "id.registrystack.org/formats/casework/report/v1",
@@ -6234,6 +6247,15 @@ mod tests {
                 )]),
                 refused(""),
             ),
+            (
+                Some(1),
+                json!([diagnostic(
+                    runtime,
+                    "casework.runtime.invalid-task-authority",
+                    "/taskAuthority"
+                )]),
+                BindingCheck::TaskAuthorityRequired,
+            ),
             // Another provider, Casework rules about the stand-in files or
             // the unpaired project, and project diagnostics are not this
             // binding's.
@@ -6250,6 +6272,7 @@ mod tests {
                         "casework.runtime.context-providers-mismatch",
                         "/contextProviders"
                     ),
+                    diagnostic(runtime, "casework.runtime.invalid-audit", "/audit/path"),
                     diagnostic(
                         "CaseworkProject",
                         "casework.project.invalid",

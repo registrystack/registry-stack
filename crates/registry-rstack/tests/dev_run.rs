@@ -2440,6 +2440,140 @@ fn dev_check_uses_service_review_wiring_for_abbreviated_bindings() {
 }
 
 #[test]
+fn dev_refuses_the_task_authority_casework_requires_before_provisioning() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let state = scratch.path().join("state");
+    copy_tree(
+        &example_project("breg/acceptance/reviewed-evidence-journey"),
+        &project,
+    );
+    let tool = scratch.path().join("caseworkctl");
+    symlink(
+        host("caseworkctl"),
+        scratch.path().join("caseworkctl-native"),
+    )
+    .unwrap();
+    fs::write(
+        &tool,
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -eq 6 && $3 == check && $5 == --runtime-config ]]; then
+	"${0%/*}/caseworkctl-native" "$@" | tee "${0%/*}/casework-check.json"
+else
+	exec "${0%/*}/caseworkctl-native" "$@"
+fi
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let accepted = check_with_casework_tool(&project, &state, &tool);
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert!(accepted.stderr.is_empty(), "{accepted:?}");
+    assert!(!state.exists());
+
+    let policy = project.join("casework/casework.yaml");
+    let authored = fs::read_to_string(&policy).unwrap();
+    fs::write(
+        &policy,
+        format!(
+            "{authored}{}",
+            r#"
+teams:
+  review-team:
+    label: Review team
+    serves: [reviews]
+    memberProfiles: [staff]
+    supervisorProfiles: [supervisor]
+taskTemplates:
+  synthetic-booking:
+    version: "1"
+    label: Book an appointment
+    eligibleTeams: [review-team]
+    eligibleProfiles: [staff]
+    source: registry
+    reviewPolicies: [status-review]
+    agent: {issuer: https://issuer.example.test, subject: synthetic-agent-marker}
+    client: producer
+    resource: urn:synthetic:booking-marker
+    scopes: [scheduling:read]
+    purpose: review
+    bounds:
+      type: scheduling
+      permissions:
+        - {service: status-review, location: review-desk, actions: [appointment.create]}
+    subjects: {}
+    lifetimeSeconds: 900
+"#
+        ),
+    )
+    .unwrap();
+    // The role facts reader can use an authored authority. The dev runtime
+    // renderer supplies neither its configuration nor its signing key.
+    fs::write(
+        project.join("casework/runtime.yaml"),
+        r#"taskAuthority:
+  issuer: https://synthetic-authority-marker.example.test
+  exchangeAudience: urn:synthetic:task-exchange
+  signingKeyRef: secret:file/synthetic-signing-key-marker
+  statusClients: {}
+"#,
+    )
+    .unwrap();
+
+    let checked = check_with_casework_tool(&project, &state, &tool);
+    let owner: serde_json::Value =
+        serde_json::from_slice(&fs::read(scratch.path().join("casework-check.json")).unwrap())
+            .unwrap();
+    assert_eq!(owner["status"], "domain-refusal", "{owner}");
+    assert!(
+        owner["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| {
+                finding["severity"] == "error"
+                    && finding["artifact"] == "CaseworkRuntimeConfig"
+                    && finding["code"] == "casework.runtime.invalid-task-authority"
+                    && finding["path"] == "/taskAuthority"
+            }),
+        "{owner}"
+    );
+
+    let message = "Casework requires taskAuthority for this project, and the development runner cannot supply it.";
+    let remedy = "Select a Casework project without taskTemplates for this run, or deploy Casework with its own configured task authority.";
+    assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+    assert!(checked.stderr.is_empty(), "{checked:?}");
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(report["status"], "domain-refusal", "{report}");
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "rstack.dev.invalid-plan", "{report}");
+    assert_eq!(diagnostic["path"], "/products/casework/path", "{report}");
+    assert_eq!(diagnostic["message"], message, "{report}");
+    assert_eq!(diagnostic["suggestedAction"], remedy, "{report}");
+
+    let started = start_with_casework_tool(&project, &state, &tool);
+    assert_eq!(started.status.code(), Some(1), "{started:?}");
+    assert!(started.stderr.is_empty(), "{started:?}");
+    let start_report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_error_envelope(&start_report, "domain");
+    let failure = start_report["error"]["message"].as_str().unwrap();
+    assert!(failure.contains(message), "{start_report}");
+    assert!(failure.contains(remedy), "{start_report}");
+    for canary in [
+        "synthetic-agent-marker",
+        "booking-marker",
+        "synthetic-authority-marker",
+        "synthetic-signing-key-marker",
+    ] {
+        assert!(!report.to_string().contains(canary), "{report}");
+        assert!(!start_report.to_string().contains(canary), "{start_report}");
+    }
+    assert!(!state.exists());
+}
+
+#[test]
 fn native_dev_review_wiring_pins_the_policy_and_respects_the_authored_producer() {
     let scratch = tempfile::tempdir().unwrap();
     let project = scratch.path().join("project");
