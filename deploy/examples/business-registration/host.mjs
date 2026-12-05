@@ -206,14 +206,37 @@ function requestedFunction(request, handlers) {
   return handlers.has(name) ? name : null
 }
 
+// The whole body, read before any function runs, or null past the limit. srvx refuses a
+// longer body with ERR_BODY_TOO_LARGE, and this read stops at the same size.
+async function readBody(request) {
+  const chunks = []
+  let length = 0
+  try {
+    for await (const chunk of request.body ?? []) {
+      length += chunk.length
+      if (length > maxRequestBodySize) return null
+      chunks.push(chunk)
+    }
+  } catch (error) {
+    if (error?.code === 'ERR_BODY_TOO_LARGE') return null
+    throw error
+  }
+  return Buffer.concat(chunks, length)
+}
+
+// The request a function receives: the body read above, never the stream again.
+function bufferedRequest(request, body) {
+  return new Request(request.url, { method: request.method, headers: request.headers, body })
+}
+
 async function invoke(handler, name, request, caller, outcome) {
   let response
   try {
     response = await handler(request, caller)
     if (!(response instanceof Response)) throw new TypeError('A function answers with a Response.')
-  } catch (error) {
+  } catch {
     // The status alone reports the failure: an error's text may hold a request value.
-    response = hostAnswer(error?.code === 'ERR_BODY_TOO_LARGE' ? 413 : 500)
+    response = hostAnswer(500)
   }
   outcome(name, caller, response.status)
   return response
@@ -222,7 +245,7 @@ async function invoke(handler, name, request, caller, outcome) {
 // This listener is private loopback inside the function host's namespace. Only Session's Envoy
 // reaches it, through the owner-only relay socket, and the gateway supplies the person's bearer,
 // which the defineFunction binding hands to the function's product client.
-function pageCall(request, handlers, pageFunctions, outcome) {
+async function pageCall(request, handlers, pageFunctions, outcome) {
   const name = requestedFunction(request, handlers)
   const refuse = (status, headers) => {
     outcome(name, 'page', status)
@@ -232,12 +255,18 @@ function pageCall(request, handlers, pageFunctions, outcome) {
   // Before a Request is built: the Fetch constructor refuses methods such as TRACE.
   if (request.method !== 'POST') return refuse(405, { allow: 'POST' })
   if (!bearer.test(request.headers.get('authorization') ?? '')) return refuse(401)
-  return invoke(handlers.get(name), name, request, 'page', outcome)
+  const body = await readBody(request)
+  if (body === null) {
+    // The rstack dev gateway's own refusal: it bounds a page's upload before it relays it.
+    outcome(name, 'page', 413)
+    return Response.json({ message: 'Payload too large' }, { status: 413, headers: { 'cache-control': 'no-store' } })
+  }
+  return invoke(handlers.get(name), name, bufferedRequest(request, body), 'page', outcome)
 }
 
 // This listener is private loopback too, and admits only the Coordinator's host key. The
 // function runs as a Coordinator call: its product client carries no registry authority.
-function coordinatorCall(request, handlers, admits, outcome) {
+async function coordinatorCall(request, handlers, admits, outcome) {
   const name = requestedFunction(request, handlers)
   const refuse = status => {
     outcome(name, 'coordinator', status)
@@ -245,8 +274,11 @@ function coordinatorCall(request, handlers, admits, outcome) {
   }
   if (request.method !== 'POST' || !name) return refuse(404)
   if (!admits(request.headers.get('authorization'))) return refuse(401)
-  request.headers.delete('authorization')
-  return invoke(handlers.get(name), name, request, 'coordinator', outcome)
+  const body = await readBody(request)
+  if (body === null) return refuse(413)
+  const called = bufferedRequest(request, body)
+  called.headers.delete('authorization')
+  return invoke(handlers.get(name), name, called, 'coordinator', outcome)
 }
 
 function requestPage(request, assets) {
