@@ -464,7 +464,6 @@ class CandidateHostSmokeTest(TestCase):
                                 "REFERENCE_ARTIFACTS": work,
                                 "REFERENCE_SESSION_DIGEST": DIGEST,
                                 "REFERENCE_HOST": work,
-                                "REFERENCE_HOST_CLIENT": work,
                                 "BUSINESS_BUNDLE": work,
                                 "BUSINESS_BUNDLE_SHA256": "1" * 64,
                                 "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
@@ -531,7 +530,7 @@ class CandidateHostSmokeTest(TestCase):
                 env={
                     **os.environ,
                     "REFERENCE_CONFIG": work, "REFERENCE_ARTIFACTS": work, "REFERENCE_SESSION_DIGEST": DIGEST,
-                    "REFERENCE_HOST": "/nonexistent/unused", "REFERENCE_HOST_CLIENT": "/nonexistent/unused",
+                    "REFERENCE_HOST": "/nonexistent/unused",
                     "BUSINESS_BUNDLE": "/nonexistent/unused", "BUSINESS_BUNDLE_SHA256": "unused",
                     "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
                     "CANDIDATE_SESSION_IMAGE": candidate_ref("registry-session"),
@@ -705,15 +704,18 @@ class CandidateHostSmokeTest(TestCase):
         browser = (RECIPE / "tests/browser.mjs").read_text()
         self.assertIn("'--no-deps', '--pull', 'never', 'casework-seed'", browser)
 
-    def test_candidate_uses_the_export_and_generated_holder_client(self):
+    def test_candidate_serves_the_export_from_the_staged_host(self):
         driver = RUNNER.read_text()
-        self.assertIn('export REFERENCE_HOST="$REFERENCE_HOST_CLIENT"', driver)
+        # The staged host is the recipe's host.mjs and its locked dependencies.
+        # Every function it serves comes from the exported bundle.
+        self.assertIn('export REFERENCE_HOST="$scratch/host"', driver)
+        self.assertIn('cp "$recipe/"{package.json,package-lock.json,host.mjs} "$REFERENCE_HOST/"', driver)
         self.assertNotIn('"$rstack" dev start', driver)
+        self.assertNotIn("host-client", driver)
         install = driver.index('npm ci --prefix "$preview"')
         export = driver.index('"$rstack" dev export-preview')
         digest = driver.index('.bundleDigest', export)
-        generate = driver.index('build-host-client.mjs" "$preview" "$REFERENCE_HOST_CLIENT"')
-        check = driver.index('build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"')
-        serve = driver.index('"${up[@]}"', check)
-        self.assertEqual([install, export, digest, generate, check, serve],
-                         sorted((install, export, digest, generate, check, serve)))
+        checked = driver.index('node /app/host.mjs --digest /run/bundle', digest)
+        serve = driver.index('"${up[@]}"', checked)
+        self.assertEqual([install, export, digest, checked, serve],
+                         sorted((install, export, digest, checked, serve)))

@@ -124,10 +124,10 @@ function outsideInputCommands(readme) {
   return { backup: command('c'), restore: command('x') }
 }
 
-// Each recipe's outside inputs: the base recipe mounts a bundle and builds the
-// application from a host client; reviewed-notice has neither.
+// Each recipe's outside inputs: the base recipe mounts a bundle; reviewed-notice
+// has none.
 const outsideInputs = {
-  'README.md': ['BUSINESS_BUNDLE', 'REFERENCE_HOST_CLIENT', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
+  'README.md': ['BUSINESS_BUNDLE', 'REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
   'reviewed-notice/README.md': ['REFERENCE_ARTIFACTS', 'REFERENCE_ENV'],
 }
 
@@ -170,6 +170,21 @@ for (const [readmePath, names] of Object.entries(outsideInputs)) {
     }
   })
 }
+
+// The host serves every function from the checked bundle through the function's
+// own defineFunction binding, so no guide, image or runner builds or passes a
+// separate client for it.
+test('no guide, image or runner builds or names a host client', () => {
+  const files = [
+    'README.md', 'reviewed-notice/README.md', 'reviewed-source/README.md', 'Dockerfile', 'compose.yaml',
+    'casework/compose.yaml', 'coordinator/compose.yaml', 'tests/run-reference.sh', 'tests/run-reviewed-notice.sh',
+    'tests/run-reviewed-source.sh', 'tests/backup-restore.sh', '../../README.md',
+    '../../helm/registry-stack/tests/cluster/run-one-host.sh',
+  ]
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(join(recipe, file), 'utf8'), /host-client|REFERENCE_HOST_CLIENT/, file)
+  }
+})
 
 // The restore's step that makes the missing parents of the outside inputs,
 // owned by the operator, before root's tar would make them root-owned.
@@ -219,7 +234,7 @@ test('the base restore makes the parents for owner 1000 when REFERENCE_UID and R
   const made = spawnSync('bash', ['-c', 'set -euo pipefail\n' + stub + step.replace(/sudo /g, '')], { env, encoding: 'utf8' })
   assert.equal(made.status, 0, made.stderr)
   const lines = readFileSync(calls, 'utf8').trim().split('\n')
-  assert.equal(lines.length, 4)
+  assert.equal(lines.length, outsideInputs['README.md'].length)
   for (const line of lines) assert.match(line, /^-d -m 0700 -o 1000 -g 1000 \//)
 })
 
@@ -227,11 +242,11 @@ test('reviewed-notice backs up and restores with its own commands, and the resto
   const readme = readFileSync(join(recipe, 'reviewed-notice/README.md'), 'utf8')
   const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
   assert.doesNotMatch(readme, /base recipe's\s+commands/i,
-    "The base recipe's backup archives a bundle and host client this overlay does not have.")
+    "The base recipe's backup archives a bundle this overlay does not have.")
   const section = readme.slice(readme.indexOf('### Back up and restore the instance'), readme.indexOf('## What the runner sets'))
   assert.match(section, /\nPROJECT=reviewed-notice\n/)
-  assert.doesNotMatch(section, /build-host-client|BUSINESS_BUNDLE|REFERENCE_HOST_CLIENT|--build/,
-    'The overlay has no host client to check and no application image to build.')
+  assert.doesNotMatch(section, /BUSINESS_BUNDLE|--build/,
+    'The overlay has no bundle and no application image to build.')
   const { backup, restore } = outsideInputCommands(section)
   for (const command of [backup, restore,
     'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .',
@@ -251,7 +266,7 @@ test('reviewed-notice backs up and restores with its own commands, and the resto
   const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/.exec(section.slice(section.indexOf('To restore')))
   assert.ok(create, 'The section restore creates the project.')
   assert.ok(script.includes('\n' + create[1] + '\n'), 'The restore check creates the project as the section does.')
-  assert.doesNotMatch(script, /build-host-client|create --build/)
+  assert.doesNotMatch(script, /create --build/)
   // The outside inputs are gone, link target included, before the restore.
   const removed = script.indexOf('mv "$outside" "$scratch/replaced-outside"')
   assert.ok(removed != -1 && removed < script.indexOf('\nas_root_' + restore + '\n'),
