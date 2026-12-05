@@ -16,6 +16,9 @@ import unittest
 RECIPE = Path(__file__).resolve().parents[1]
 CANDIDATE = RECIPE.parents[2] / "release" / "scripts"
 DOCKER = shutil.which("docker")
+# Without Docker Compose the check skips. The reference-host CI job sets
+# REFERENCE_COMPOSE_REQUIRED, and then a missing Compose fails it instead.
+REQUIRED = bool(os.environ.get("REFERENCE_COMPOSE_REQUIRED"))
 
 BASE = RECIPE / "compose.yaml"
 LOCAL = RECIPE / "compose.local.yaml"
@@ -55,12 +58,18 @@ RELAY_CONFIGS = {str(RECIPE / "function-relay.yaml"), "/reference/config/casewor
 RELAY_SOCKETS = Path("/reference/config/relay")
 
 
-@unittest.skipUnless(DOCKER, "Docker Compose is needed to render the reference")
 class FunctionHostNetwork(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
-            raise unittest.SkipTest("The Docker Compose plugin is unavailable")
+        missing = None
+        if not DOCKER:
+            missing = "Docker Compose is needed to render the reference"
+        elif subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
+            missing = "The Docker Compose plugin is unavailable"
+        if missing and REQUIRED:
+            raise AssertionError(missing + ", and REFERENCE_COMPOSE_REQUIRED is set")
+        if missing:
+            raise unittest.SkipTest(missing)
         cls.rendered = {name: cls.render(files) for name, files in COMPOSITIONS.items()}
 
     @staticmethod
