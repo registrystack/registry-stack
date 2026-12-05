@@ -138,6 +138,48 @@ test('replay keys use the serialized function target', async t => {
   assert.notEqual(seen[2]!.headers.get('idempotency-key'), seen[3]!.headers.get('idempotency-key'))
 })
 
+test('a changed body cannot settle an unresolved request without an explicit abandonment', async t => {
+  for (const abandon of [false, true]) {
+    const { functions, seen } = invoker(t, [
+      () => { throw new TypeError('The answer was lost.') },
+      () => new Response(null, { status: 204 }),
+    ])
+    const renew = functions.attempt('renew')
+    const original = { body: { name: 'Original' } }
+    const changed = { body: { name: 'Corrected' } }
+    assert.equal((await renew(original)).outcomeUnknown, true)
+    await assert.rejects(renew(changed), error => error instanceof RegistryError
+      && error.code === 'client.unresolved-function-attempt'
+      && error.outcomeUnknown && /earlier attempt may have gone through/u.test(error.message))
+    assert.equal(seen.length, 1)
+    assert.equal((await (abandon ? renew({ ...changed, abandonUnresolved: true }) : renew(original))).ok, true)
+    const key = (index: number) => seen[index]!.headers.get('idempotency-key')
+    assert.equal(key(0) === key(1), !abandon)
+    assert.equal((await renew(changed)).ok, true)
+    assert.notEqual(key(2), key(1))
+  }
+})
+
+test('multipart replay compares stable fields and file contents', async t => {
+  const { functions, seen } = invoker(t, [
+    () => { throw new TypeError('The answer was lost.') },
+    () => new Response(null, { status: 204 }),
+  ])
+  const renew = functions.attempt('renew')
+  const form = (content: string) => {
+    const data = new FormData()
+    data.append('name', 'Same')
+    data.append('name', 'Again')
+    data.append('document', new File([content], 'details.txt', { type: 'text/plain' }))
+    return data
+  }
+  assert.equal((await renew({ body: form('original') })).outcomeUnknown, true)
+  await assert.rejects(renew({ body: form('changed') }), { code: 'client.unresolved-function-attempt' })
+  assert.equal(seen.length, 1)
+  assert.equal((await renew({ body: form('original') })).ok, true)
+  assert.equal(seen[1]!.headers.get('idempotency-key'), seen[0]!.headers.get('idempotency-key'))
+})
+
 test('a page attempt retries a network failure on GET and HEAD only', async t => {
   const network = () => { throw new TypeError('offline') }
   for (const method of ['GET', 'HEAD', 'POST']) {
@@ -167,9 +209,11 @@ test('an admission refusal or an unclassified 4xx cannot settle an earlier write
   ] as const) {
     await t.test(label, async t => {
       if (label === 'busy') t.mock.timers.enable({ apis: ['setTimeout'] })
+      let markRefusal!: () => void
+      const reachedRefusal = new Promise<void>(resolve => { markRefusal = resolve })
       const { functions, seen } = invoker(t, [
         () => { throw new TypeError('The answer was lost.') },
-        ...Array.from({ length: sends }, () => refused),
+        ...Array.from({ length: sends }, () => () => { markRefusal(); return refused() }),
         finished, finished,
       ])
       const renew = functions.attempt('renew')
@@ -177,6 +221,7 @@ test('an admission refusal or an unclassified 4xx cannot settle an earlier write
       assert.equal((await renew(request)).status, 0)
       const pending = renew(request)
       if (label === 'busy') {
+        await reachedRefusal
         await new Promise<void>(setImmediate)
         assert.equal(seen.length, 2)
         t.mock.timers.tick(1000)

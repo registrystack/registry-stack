@@ -1050,9 +1050,25 @@ export interface FunctionInvokerOptions {
 }
 
 export interface FunctionInvoker<Name extends string> {
-  attempt(name: Name): (options?: Omit<FunctionCallOptions, 'idempotencyKey'>) => Promise<FunctionAttemptResult>
+  attempt(name: Name): (options?: FunctionAttemptOptions) => Promise<FunctionAttemptResult>
   /** @deprecated Use attempt to keep the same key across uncertain answers. */
   invoke(name: Name, options?: FunctionCallOptions): Promise<FunctionAnswer>
+}
+
+export interface FunctionAttemptOptions extends Omit<FunctionCallOptions, 'idempotencyKey'> {
+  /** Deliberately release a previous unresolved key and send this call under a new one. */
+  abandonUnresolved?: boolean
+}
+
+/** A request is still unresolved for this method and target. */
+export class UnresolvedFunctionAttemptError extends RegistryError {
+  constructor() {
+    const detail = 'The earlier attempt may have gone through. Retry unchanged or send a new request.'
+    super({ kind: 'unexpected', reason: 'input', raisedByClient: true, outcomeUnknown: true,
+      problem: { code: 'client.unresolved-function-attempt', detail } })
+    this.name = 'UnresolvedFunctionAttemptError'
+    this.message = detail
+  }
 }
 
 export interface FunctionAttemptResult {
@@ -1095,6 +1111,35 @@ interface FunctionAttempt {
   fetcher: typeof globalThis.fetch
   mayWrite: boolean
   idempotencyKey: string | undefined
+}
+
+async function digestFunctionBody(bytes: BufferSource): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  return btoa(String.fromCharCode(...digest))
+}
+
+async function functionBodyFingerprint(request: FunctionAttempt, body: NonNullable<FunctionAttempt['body']>): Promise<string> {
+  const { headers } = request
+  const utf8 = new TextEncoder()
+  if (body instanceof FormData) {
+    // Fetch chooses a multipart boundary on each send. Bind the ordered fields, file metadata
+    // and file contents instead, and send a snapshot that cannot change during hashing.
+    const snapshot = new FormData()
+    for (const [name, value] of body) snapshot.append(name, value)
+    request.body = snapshot
+    const fields = []
+    for (const [name, value] of snapshot) {
+      fields.push(typeof value === 'string' ? [name, value] :
+        [name, value.name, value.type, await digestFunctionBody(await value.arrayBuffer())])
+    }
+    return 'multipart:' + await digestFunctionBody(utf8.encode(JSON.stringify([headers.get('content-type'), fields])))
+  }
+  if (body instanceof URLSearchParams) request.body = new URLSearchParams(body)
+  const bytes = body instanceof Blob ? await body.arrayBuffer() :
+    body instanceof Uint8Array ? body : utf8.encode(body.toString())
+  const type = headers.get('content-type') ??
+    (body instanceof Blob ? body.type : body instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8' : '')
+  return JSON.stringify([type, await digestFunctionBody(bytes)])
 }
 
 /** One attempt of a page's function call, read as the page client reads its own calls. */
@@ -1325,6 +1370,7 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
       if (!known.has(name)) throw new TypeError('Unknown function: ' + name)
       const attempts = new Map<string, {
         key: string
+        bodyHash: string | undefined
         active: number
         unresolved: boolean
         uncertain: boolean
@@ -1335,8 +1381,13 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
         const upper = request.method.toUpperCase()
         const method = fetchNormalizedMethods.includes(upper) ? upper : request.method
         const identity = JSON.stringify([method, request.url.pathname + request.url.search])
-        const state = attempts.get(identity) ?? {
-          key: crypto.randomUUID(), active: 0, unresolved: false, uncertain: false, succeeded: false,
+        const bodyHash = request.body === undefined ? undefined : await functionBodyFingerprint(request, request.body)
+        const previous = attempts.get(identity)
+        if (previous && (call.abandonUnresolved ? previous.active > 0 : previous.bodyHash !== bodyHash)) {
+          throw new UnresolvedFunctionAttemptError()
+        }
+        const state = (call.abandonUnresolved ? undefined : previous) ?? {
+          key: crypto.randomUUID(), bodyHash, active: 0, unresolved: false, uncertain: false, succeeded: false,
         }
         attempts.set(identity, state)
         request.idempotencyKey = state.key
