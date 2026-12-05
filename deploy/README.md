@@ -4,7 +4,7 @@ This folder is a public reference. It is not a supported product and has not bee
 
 Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
-This guide targets Registry Stack v0.52.0. The example values pin every image by digest from that release manifest. Use `deploy/` from the release tag you install, or from the commit that carries this guide, and record that tag or commit with the installation. Install `bregctl` v0.52.0 to match the images.
+The example values pin the product images by digest from the Registry Stack v0.52.0 release manifest. That release predates this guide. Its tools refuse the stable-format (`v1`) project and runtime files this commit's examples declare, and it has no `one_host_config.py` or Session chart templates. To follow this guide, use `bregctl`, `registry-session`, `rstack` and the product images built from the commit that carries it, or from the first release that includes it, and pin each image you build by digest. Use `deploy/` from that same commit or release tag, and record it with the installation.
 
 The deployment commands use Python 3.11 or newer. Both supported Ubuntu releases provide a suitable Python version. Helm 4 is the only supported Helm version. The install section installs it.
 
@@ -22,7 +22,7 @@ The single-server preparation stores retained application volumes below `/var/li
 | Casework | Same-release image, sealed package, separate PostgreSQL database and audited producer and reviewer identities |
 | Evidence | Same-release image, sealed bundle, retained authority and audit, and an institution-operated Vault Transit signer reached through the chart's Transit proxy. Evidence in this chart cannot serve without it. |
 | App Kit | Partner-built OCI image with matching Stack client, host config, PostgreSQL state and its OIDC client |
-| Session and gateway | Same-release Session image from v0.52.0, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
+| Session and gateway | Session image from the same commit or release, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
 | Page and function host | Partner-built OCI image of the reference host and a frozen preview bundle claim |
 | Coordinator and Messaging | Same-release images, sealed packages, their own PostgreSQL databases and machine clients, and for Messaging the institution's mail relay |
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
@@ -51,7 +51,7 @@ Point the application DNS names at the ingress address. Permit inbound 80 and 44
 
 ### Prepare and start BReg
 
-Do this step on a build workstation, not the server. Install `bregctl` v0.52.0 with the [BReg installer](https://docs.registrystack.org/operate/breg/#obtain-the-runtime), and Docker, `jq`, `yq` (v4) and OpenSSL. The [BReg package and runtime instructions](https://docs.registrystack.org/operate/breg/#check-test-package) explain each command. Work in a private directory that holds your serving `runtime.yaml`, and set `PROJECT` to the absolute path of the registry project.
+Do this step on a build workstation, not the server. Install the `bregctl` built from the same commit or release, and Docker, `jq`, `yq` (v4) and OpenSSL. The [BReg package and runtime instructions](https://docs.registrystack.org/operate/breg/#check-test-package) explain each command. Work in a private directory that holds your serving `runtime.yaml`, and set `PROJECT` to the absolute path of the registry project.
 
 ```bash
 umask 077
@@ -156,7 +156,7 @@ rm breg-inputs.tar
 sudo sh -c 'cd /srv/registry-directory/inputs/package && sha256sum -c --quiet SHA256SUMS'
 ```
 
-Copy [the v0.52.0 example values](examples/local-breg/values.json) into that directory as `values.json`. Set the hostname, package digest, versioned input names and namespace selectors for your installation. `prepare_local.py` uses this layout.
+Copy [the example values](examples/local-breg/values.json) into that directory as `values.json`. Set the BReg image digest to the image you built or the matching release's, and the hostname, package digest, versioned input names and namespace selectors for your installation. `prepare_local.py` uses this layout.
 
 | Path inside the private input directory | Contents |
 | --- | --- |
@@ -285,7 +285,7 @@ This walkthrough adds the business-registration service project (the [Compose re
 
 Add the Session and application values below to `values.json` before the first `install`. `install` refuses changed inputs for an existing release. To add them to a running installation, run `upgrade` with the changed `values.json`, as [Upgrade a release](OPERATIONS.md#upgrade-a-release) describes; it keeps the active package and activates nothing.
 
-On the build workstation, work in a private directory. Set `RELEASE` to the absolute path of a checkout of the same release, and `PREVIEW` to a copy of its `products/platform/examples/service-previews/business-registration` with the client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the release's `bregctl`. Export the preview bundle, generate the host's client and build the host image. Push the image to a registry the server can pull from, and pin it by digest:
+On the build workstation, work in a private directory. Set `RELEASE` to the absolute path of a checkout of the same commit or release, and `PREVIEW` to a copy of its `products/platform/examples/service-previews/business-registration` with the client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the matching `bregctl`. Export the preview bundle, generate the host's client and build the host image. Push the image to a registry the server can pull from, and pin it by digest:
 
 ```bash
 umask 077
@@ -305,7 +305,7 @@ docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$HOS
 
 The `[[ ... ]]` line fails unless the host computes the bundle digest the export reported. The last command prints `registry.example.org/directory/business-host@sha256:...`. Record that digest and `BUNDLE_SHA256` for `values.json`.
 
-Generate the Session runtime file and its gateway from the Compose source with the release's `registry-session`. The ingress controller terminates TLS, so generate without TLS and with the public HTTPS origin:
+Generate the Session runtime file and its gateway from the Compose source with the matching `registry-session`. The ingress controller terminates TLS, so generate without TLS and with the public HTTPS origin:
 
 ```bash
 python3 "$RELEASE/deploy/one_host_config.py" --session-bin /path/to/registry-session \
@@ -384,7 +384,7 @@ sudo k3s kubectl -n "$NS" create secret generic directory-session-v1 \
 sudo k3s kubectl -n "$NS" create secret tls apply-tls --cert="$SESSION_IN/apply.crt" --key="$SESSION_IN/apply.key"
 ```
 
-Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already trust the issuer. Add these members to `values.json`. Take the `registry-session` digest from the release manifest and the Envoy digest from the [Compose reference host](examples/business-registration/compose.yaml). Session's `dependencyEgress` must admit the issuer, and an issuer in this cluster also needs `session.hostAliases`, as described above for BReg:
+Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already trust the issuer. Add these members to `values.json`. Take the `registry-session` digest from the image you built or the matching release manifest, and the Envoy digest from the [Compose reference host](examples/business-registration/compose.yaml). Session's `dependencyEgress` must admit the issuer, and an issuer in this cluster also needs `session.hostAliases`, as described above for BReg:
 
 ```json
 {
