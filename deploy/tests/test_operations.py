@@ -200,6 +200,7 @@ class InstallReferenceTest(unittest.TestCase):
         installation.releases = Mock(return_value=[{"revision": "2"}] if deployed is not None else [])
         installation.values = Mock(return_value=deployed)
         installation.require_no_upgrade_record = Mock()
+        installation.check_serving_render = Mock()
         installation.stop = Mock()
         installation.apply_release = Mock()
         pending = active_digest != DIGEST
@@ -1008,6 +1009,7 @@ class UpgradeRetryTest(unittest.TestCase):
         self.fail_helm = True
         self.record_helm_before_failure = False
         self.helm_labels = ("Apply Helm release",)
+        self.serving_renders = []
         helm = patch("stack_operator.command_output", side_effect=self.helm)
         helm.start()
         self.addCleanup(helm.stop)
@@ -1066,6 +1068,13 @@ class UpgradeRetryTest(unittest.TestCase):
         return {"ok": True}, digest
 
     def helm(self, args, label, data=None, timeout=60):
+        if label == "Render the serving release":
+            self.assertEqual(args[5], "template")
+            # Serving release values: no operation Job and nothing held.
+            values = json.loads(data)
+            self.assertEqual(values, release_values(values, serve=True))
+            self.serving_renders.append(Path(args[7]))
+            return ""
         self.assertIn(label, self.helm_labels)
         values = json.loads(data)
         chart = Path(args[args.index("--install") + 2])
@@ -1273,6 +1282,9 @@ class UpgradeRetryTest(unittest.TestCase):
         with self.assertRaisesRegex(OperationError, "Interrupted before Helm completed"):
             upgrade.apply()
         self.assertEqual(self.helm_inputs[0][0], b"reviewed chart")
+        # The serving render checked the staged copy, not the source directory.
+        self.assertEqual(len(self.serving_renders), 1)
+        self.assertNotEqual(self.serving_renders[0], directory)
         self.assert_changed_retry_refused()
 
 
@@ -1351,6 +1363,10 @@ class CommandLineTest(unittest.TestCase):
         if verb == "get":
             self.events.append("helm get values")
             return json.dumps(self.deployed)
+        if verb == "template" and "--show-only" not in args:
+            self.assertIs(json.loads(data)["breg"]["serve"], True)
+            self.events.append("helm template serving")
+            return ""
         if verb == "template":
             values = json.loads(data)
             operation = values["breg"]["operation"]
@@ -1424,7 +1440,7 @@ class CommandLineTest(unittest.TestCase):
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "job claim-status", "helm list", "job status", "job claim-adopt", "job status", "job doctor",
+            "lease acquire", "helm template serving", "job claim-status", "helm list", "job status", "job claim-adopt", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
         self.assertEqual(json.loads(stdout), self.report("status"))
@@ -1438,7 +1454,7 @@ class CommandLineTest(unittest.TestCase):
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "job claim-status", "helm list", "helm get values", "job status", "job status", "job doctor",
+            "lease acquire", "helm template serving", "job claim-status", "helm list", "helm get values", "job status", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
         self.assertEqual(json.loads(stdout)["activationId"], "restored-activation")

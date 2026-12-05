@@ -548,6 +548,21 @@ class Installation:
             time.sleep(min(2, max(0, deadline - time.monotonic())))
         raise OperationError(message)
 
+    def check_serving_render(self):
+        """Refuse serving values the chart rejects, before anything changes.
+
+        Job renders and a stopped release leave the front out, so the chart
+        would otherwise first judge the serving front at the final apply,
+        after a stop or a package activation.
+        """
+        try:
+            command_output(
+                [*self.helm, "template", self.args.release, str(self.chart), "-f", "-"],
+                "Render the serving release", data=json.dumps(release_values(self.target, serve=True)),
+            )
+        except OperationError as error:
+            raise OperationError(f"The chart refuses the serving values. Nothing was changed. {error}") from error
+
     def apply_values(self, values, label):
         command_output([
             *self.helm, "upgrade", "--install", self.args.release, str(self.chart),
@@ -622,6 +637,7 @@ class Installation:
     def upgrade(self):
         if not self.releases():
             raise OperationError("Helm has no existing release to upgrade.")
+        self.check_serving_render()
         deployed = self.values()["breg"]
         current = deployed["package"]["expectedDigest"]
         target = self.target["breg"]["package"]
@@ -705,6 +721,7 @@ class Installation:
                 finally:
                     self.chart = self.args.chart
         self.require_no_upgrade_record()
+        self.check_serving_render()
         existing = bool(self.releases())
         if existing:
             require_install_retry(self.target, self.values(all_values=False))
@@ -730,6 +747,7 @@ class Installation:
     def adopt(self):
         receipt = self.read_receipt()
         self.require_no_upgrade_record()
+        self.check_serving_render()
         report, digest = self.job("claim-status")
         claim = report.get("instanceClaim")
         if not isinstance(claim, dict) or not claim.get("claim") or type(claim.get("matches")) is not bool:

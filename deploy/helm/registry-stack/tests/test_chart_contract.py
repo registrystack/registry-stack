@@ -1655,6 +1655,7 @@ class OperatorCommandTest(OperatorValues):
         self.active = None  # The package digest the BReg ledger reports as active.
         self.jobs = {}  # Job name to operation kind, in creation order.
         self.applied = []  # The (BReg, Session, host) serve flags of each release apply.
+        self.checkpoints = []  # Upgrade checkpoints the operator created.
 
     def helm(self, args, data):
         command = args[5]
@@ -1704,6 +1705,8 @@ class OperatorCommandTest(OperatorValues):
             case ["create", "-f", "-", "-o", "json"]:
                 created = json.loads(data)
                 created["metadata"]["uid"] = f"uid-{len(self.jobs)}"
+                if created["kind"] == "ConfigMap":
+                    self.checkpoints.append(created)
                 if created["kind"] == "Job":
                     self.jobs[created["metadata"]["name"]] = created["metadata"]["labels"]["registry.stack/operation"]
                 return json.dumps(created)
@@ -1720,8 +1723,11 @@ class OperatorCommandTest(OperatorValues):
                 return ""
         self.fail(f"Unexpected kubectl call {args}")
 
-    def run_command(self, *command):
-        """Run stack_operator.main for one command and return its standard output."""
+    def run_command(self, *command, refused=None):
+        """Run stack_operator.main for one command and return its standard output.
+
+        With refused, the command must exit 1 with that message instead.
+        """
         import contextlib
         import io
         from unittest.mock import patch
@@ -1751,7 +1757,13 @@ class OperatorCommandTest(OperatorValues):
             try:
                 self.operator.main()
             except SystemExit as exit:
-                self.fail(f"{' '.join(command)} exited {exit.code}: {stderr.getvalue().strip()}")
+                if refused is None:
+                    self.fail(f"{' '.join(command)} exited {exit.code}: {stderr.getvalue().strip()}")
+                self.assertEqual(exit.code, 1)
+                self.assertIn(refused, stderr.getvalue())
+                return stdout.getvalue()
+        if refused is not None:
+            self.fail(f"{' '.join(command)} did not refuse: {refused}")
         return stdout.getvalue()
 
     def serving(self):
@@ -1780,6 +1792,56 @@ class OperatorCommandTest(OperatorValues):
         self.serving()
         self.assertIn("Serving workloads are stopped", self.run_command("stop"))
         self.assertEqual(self.applied, [(True, False, False), (False, False, False)])
+
+    def break_the_front(self):
+        """Give two Session upstreams one loopback port, which only the serving render refuses."""
+        self.target["session"]["upstreams"][1]["listenPort"] = self.target["session"]["upstreams"][0]["listenPort"]
+        self.args.values.write_text(json.dumps(self.target))
+
+    def assert_nothing_changed(self, release, active):
+        self.assertEqual(self.jobs, {})
+        self.assertEqual(self.applied, [])
+        self.assertEqual(self.release, release)
+        self.assertEqual(self.active, active)
+        self.assertEqual(self.checkpoints, [])
+
+    def test_install_refuses_a_front_the_chart_refuses_before_any_change(self):
+        self.break_the_front()
+        self.run_command("install", "--operator-reference", "CHANGE-1", refused="reuses loopback port 8100")
+        self.assert_nothing_changed(None, None)
+
+    def test_reopen_refuses_a_front_the_chart_refuses_before_any_change(self):
+        # A stopped release renders no front, so Helm recorded the broken one.
+        self.break_the_front()
+        self.serving()
+        self.release = stopped = self.operator.release_values(self.target, serve=False)
+        self.run_command("install", refused="reuses loopback port 8100")
+        self.assert_nothing_changed(stopped, self.digest)
+
+    def test_upgrade_refuses_a_front_the_chart_refuses_before_any_change(self):
+        self.serving()
+        serving = self.release
+        self.target["breg"]["package"] = {
+            **self.target["breg"]["package"], "existingClaim": "candidate-package", "expectedDigest": "sha256:" + "c" * 64,
+        }
+        self.break_the_front()
+        receipt = self.args.values.with_name("receipt.json")
+        receipt.write_text("{}")
+        self.run_command(
+            "upgrade", "--backup-receipt", str(receipt), "--operator-reference", "CHANGE-2",
+            refused="reuses loopback port 8100",
+        )
+        self.assert_nothing_changed(serving, self.digest)
+
+    def test_adopt_restored_refuses_a_front_the_chart_refuses_before_any_change(self):
+        self.break_the_front()
+        receipt = self.args.values.with_name("receipt.json")
+        receipt.write_text("{}")
+        self.run_command(
+            "adopt-restored", "--backup-receipt", str(receipt), "--confirm-original-fenced",
+            refused="reuses loopback port 8100",
+        )
+        self.assert_nothing_changed(None, None)
 
     def test_reopen_after_stop(self):
         # OPERATIONS.md reopens a stopped release by running install again.
