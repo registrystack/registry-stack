@@ -41,6 +41,8 @@ use crate::version::ThunderIdPin;
 use crate::{local, ToolingError};
 
 mod functions;
+#[cfg(any(feature = "function-call", test))]
+mod key_custody;
 
 pub const RECEIPT_API_VERSION: &str = "id.registrystack.org/formats/platform/identity-receipt/v1";
 pub const RECEIPT_KIND: &str = "PlatformIdentityReceipt";
@@ -1092,6 +1094,13 @@ fn project_token_attributes(
 /// The issuer, the merged facts, and the operator file, turned into
 /// ThunderID configuration. Pure: see the module documentation.
 pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
+    generate_with_function_keys(inputs, None)
+}
+
+fn generate_with_function_keys(
+    inputs: &Inputs<'_>,
+    key_output: Option<(&Path, &FunctionKeys)>,
+) -> Result<Generated, ToolingError> {
     let pin = ThunderIdPin::load()?;
     let documents = inputs
         .facts
@@ -1613,7 +1622,9 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         }
         if is_default || function_bindings.roles.contains_key(&client.id) {
             identity["publicJwksFile"] = json!(client.public_jwks_file);
-            identity["signingKeyRef"] = json!(functions::signing_ref(&client.id));
+            if let Some((_, keys)) = key_output {
+                identity["signingKeyRef"] = json!(keys.references[&client.id]);
+            }
         }
         if holds_exchange {
             // Only a client declaring `side: registry` reaches here.
@@ -2141,11 +2152,13 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         let key = &inputs.public_jwks[&path];
         files.insert(path, key.clone());
     }
-    if let (Some(client), Some(origin), Some(audience)) = (
+    if let (Some(client), Some(origin), Some(audience), Some((output, keys))) = (
         &function_bindings.caller,
         &deployment.public_origin,
         &function_bindings.audience,
+        key_output,
     ) {
+        let directory = functions::signing_directory(&function_bindings, client);
         let caller = crate::function_caller::FunctionCaller {
             api_version: crate::function_caller::API_VERSION.to_owned(),
             kind: crate::function_caller::KIND.to_owned(),
@@ -2157,20 +2170,29 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
             .map_err(|_| ToolingError::InvalidRender {
                 reason: "the issuer has no usable function caller token endpoint",
             })?,
+            client_assertion_audience: registry_platform_yaml::ExternalId::new(
+                facts.issuer.as_str(),
+            )
+            .map_err(|_| ToolingError::InvalidRender {
+                reason: "the function caller's assertion issuer is invalid",
+            })?,
             client_id: registry_platform_yaml::LocalId::new(client.as_str())
                 .expect("generated client was checked"),
             audience: audience.clone(),
-            signing_key_ref: registry_platform_config::SecretReference::parse(
-                functions::signing_ref(client),
-            )
-            .expect("the generated secret reference has a fixed prefix and a checked client id"),
+            signing_key_ref: keys.references[client].clone(),
+            secret_providers: registry_platform_config::StrictSecretProvidersConfig {
+                file: Some(registry_platform_config::StrictFileSecretProviderConfig {
+                    root: output.join(directory),
+                }),
+                environment: None,
+            },
             ca_file: None,
         };
         let bytes = serde_norway::to_string(&caller).map_err(|_| ToolingError::InvalidRender {
             reason: "the function caller file did not serialize",
         })?;
         files.insert(
-            format!("secrets/{}", crate::function_caller::FILE),
+            format!("{directory}/{}", crate::function_caller::FILE),
             bytes.into_bytes(),
         );
     }
@@ -2327,14 +2349,43 @@ pub(crate) fn check_function_keys(
     Ok(())
 }
 
+#[derive(Default)]
+struct FunctionKeys {
+    private: functions::PrivateFiles,
+    references: BTreeMap<String, registry_platform_config::SecretReference>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct FunctionKeyOptions<'a> {
+    /// Complete output bundle from the previous generation of this issuer.
+    pub previous: Option<&'a Path>,
+    pub change: Option<FunctionKeyChange<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub enum FunctionKeyChange<'a> {
+    Rotate { client: &'a str },
+    Retire { client: &'a str, kid: &'a str },
+}
+
+impl FunctionKeyChange<'_> {
+    #[cfg(any(feature = "function-call", test))]
+    fn client(&self) -> &str {
+        match self {
+            Self::Rotate { client } | Self::Retire { client, .. } => client,
+        }
+    }
+}
+
 fn without_function_keys(
     bindings: &functions::FunctionBindings,
     _: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<functions::PrivateFiles, ToolingError> {
+    _: Option<&str>,
+) -> Result<FunctionKeys, ToolingError> {
     if bindings.generated_clients().next().is_some() {
         return Err(ToolingError::FunctionKeyHostRequired);
     }
-    Ok(BTreeMap::new())
+    Ok(FunctionKeys::default())
 }
 
 /// Read the deployment file, the facts files and the public key files the
@@ -2365,33 +2416,33 @@ pub fn generate_to_directory_with_expected_issuer(
 }
 
 /// Generate the identity tree and its private function keys inside a product CLI.
-#[cfg(feature = "function-call")]
+#[cfg(any(feature = "function-call", test))]
 pub fn generate_on_host(
     deployment: &Path,
     facts: &[PathBuf],
     output: &Path,
     expected_issuer: Option<&str>,
+    keys: FunctionKeyOptions<'_>,
 ) -> Result<Summary, ToolingError> {
     generate_to_directory_with_keys(
         deployment,
         facts,
         output,
         expected_issuer,
-        functions::prepare_keys,
+        |bindings, jwks, issuer| key_custody::prepare(bindings, jwks, issuer, keys),
     )
 }
-
-type FunctionKeySource = fn(
-    &functions::FunctionBindings,
-    &mut BTreeMap<String, Vec<u8>>,
-) -> Result<functions::PrivateFiles, ToolingError>;
 
 fn generate_to_directory_with_keys(
     deployment: &Path,
     facts: &[PathBuf],
     output: &Path,
     expected_issuer: Option<&str>,
-    generate_keys: FunctionKeySource,
+    generate_keys: impl FnOnce(
+        &functions::FunctionBindings,
+        &mut BTreeMap<String, Vec<u8>>,
+        Option<&str>,
+    ) -> Result<FunctionKeys, ToolingError>,
 ) -> Result<Summary, ToolingError> {
     if fs::symlink_metadata(output).is_ok() {
         return Err(ToolingError::OutputExists);
@@ -2415,7 +2466,6 @@ fn generate_to_directory_with_keys(
         bytes: &service_bytes,
     };
     let bindings = function_bindings(service, &parsed, &document)?;
-    let private_files = generate_keys(&bindings, &mut public_jwks)?;
     let labels: Vec<String> = facts
         .iter()
         .map(|path| path.display().to_string())
@@ -2429,15 +2479,41 @@ fn generate_to_directory_with_keys(
         .zip(&fact_bytes)
         .map(|(label, bytes)| Source { label, bytes })
         .collect();
-    let mut generated = generate(&Inputs {
-        deployment: Source {
-            label: &deployment_label,
-            bytes: &deployment_bytes,
+    let first_facts = sources
+        .first()
+        .map(|source| facts_file::read(source.label, source.bytes))
+        .transpose()?;
+    let issuer = first_facts.as_ref().map(|facts| facts.issuer.as_str());
+    let keys = generate_keys(&bindings, &mut public_jwks, issuer)?;
+    let absolute_output = if keys.references.is_empty() {
+        None
+    } else {
+        let parent = output
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let root = parent
+            .canonicalize()
+            .ok()
+            .zip(output.file_name())
+            .map(|(parent, name)| parent.join(name))
+            .ok_or(ToolingError::Filesystem {
+                reason: "the output directory's parent must exist",
+            })?;
+        Some(root)
+    };
+    let mut generated = generate_with_function_keys(
+        &Inputs {
+            deployment: Source {
+                label: &deployment_label,
+                bytes: &deployment_bytes,
+            },
+            service,
+            facts: &sources,
+            public_jwks: &public_jwks,
         },
-        service,
-        facts: &sources,
-        public_jwks: &public_jwks,
-    })?;
+        absolute_output.as_deref().map(|root| (root, &keys)),
+    )?;
     if expected_issuer.is_some_and(|expected| expected != generated.summary.issuer) {
         return Err(ToolingError::IdentityRefused {
             code: "identity.facts.issuer-mismatch",
@@ -2445,8 +2521,8 @@ fn generate_to_directory_with_keys(
             location: "facts".to_owned(),
         });
     }
-    write_private_tree(output, &generated.files, &private_files)?;
-    generated.summary.files.extend(private_files.into_keys());
+    write_private_tree(output, &generated.files, &keys.private)?;
+    generated.summary.files.extend(keys.private.into_keys());
     generated.summary.files.sort();
     Ok(generated.summary)
 }

@@ -1,5 +1,17 @@
 {
   "$defs": {
+    "EnvironmentSecretProviderConfig": {
+      "additionalProperties": false,
+      "description": "The environment secret provider. It takes no settings.",
+      "type": "object"
+    },
+    "ExternalId": {
+      "description": "An identifier another system issues, written exactly as its issuer gives it.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+      "type": "string"
+    },
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -9,6 +21,58 @@
       "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
       "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
       "type": "string"
+    },
+    "StrictFileSecretProviderConfig": {
+      "additionalProperties": false,
+      "description": "The file secret provider without the Compose mount policy.",
+      "properties": {
+        "root": {
+          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe user running the process with mode 0400 or 0600, or owned by root\nwith no access beyond group read (0440 or 0640) when that user is not\nroot. A process that declared development loads a file with looser read\nor mode bits and logs a warning. A public document, such as a static\nJWKS or a CA bundle, may also be readable by group and others.",
+          "pattern": "^/",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "type": "object"
+    },
+    "StrictSecretProvidersConfig": {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "file": {
+              "$ref": "#/$defs/StrictFileSecretProviderConfig"
+            }
+          },
+          "required": [
+            "file"
+          ]
+        },
+        {
+          "properties": {
+            "environment": {
+              "$ref": "#/$defs/EnvironmentSecretProviderConfig"
+            }
+          },
+          "required": [
+            "environment"
+          ]
+        }
+      ],
+      "description": "The secret providers without the Compose mount policy, so the strict file\nrule always applies. An operator-local file read outside any runtime, such\nas a saved CLI connection or a task connection, uses it because nothing\nreports an explicit production setting for that file. A runtime whose keys\nkeep the strict rule publishes it as the shape of its `secretProviders`.",
+      "properties": {
+        "environment": {
+          "$ref": "#/$defs/EnvironmentSecretProviderConfig",
+          "description": "Enables `secret:env/NAME` references, read from the process\nenvironment. Declared as an empty mapping: `environment: {}`."
+        },
+        "file": {
+          "$ref": "#/$defs/StrictFileSecretProviderConfig",
+          "description": "Enables `secret:file/name` references, read from files under `root`."
+        }
+      },
+      "type": "object"
     },
     "Url": {
       "description": "An absolute http or https URL with a host preserved as written, no user information, and no backslash, whitespace or control character. DNS case and equivalent IPv6 literals are permitted.",
@@ -40,12 +104,23 @@
         "null"
       ]
     },
+    "clientAssertionAudience": {
+      "$ref": "#/$defs/ExternalId",
+      "description": "Exact issuer identifier used as the client assertion audience.",
+      "not": {
+        "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*@"
+      },
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:(?:[A-Za-z0-9._~:/?\\[\\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*$"
+    },
     "clientId": {
       "$ref": "#/$defs/LocalId"
     },
     "kind": {
       "const": "RStackFunctionCaller",
       "type": "string"
+    },
+    "secretProviders": {
+      "$ref": "#/$defs/StrictSecretProvidersConfig"
     },
     "signingKeyRef": {
       "$ref": "#/$defs/SecretReference"
@@ -60,9 +135,11 @@
     "kind",
     "baseUrl",
     "tokenEndpoint",
+    "clientAssertionAudience",
     "clientId",
     "audience",
-    "signingKeyRef"
+    "signingKeyRef",
+    "secretProviders"
   ],
   "title": "Registry Stack function caller",
   "type": "object"

@@ -451,6 +451,15 @@ struct ThunderidArguments {
     /// Refuse before writing when the selected issuer does not match this URL.
     #[arg(long, value_name = "HTTPS_URL", value_parser = expected_identity_issuer)]
     expected_issuer: Option<String>,
+    /// Reuse function keys from the previous complete identity bundle.
+    #[arg(long, value_name = "DIR")]
+    reuse_keys_from: Option<PathBuf>,
+    /// Publish a new function signing key alongside this client's existing public keys.
+    #[arg(long, value_name = "CLIENT", requires = "reuse_keys_from")]
+    rotate_function_key: Option<String>,
+    /// Remove a retired public key from this client, after its callers have switched.
+    #[arg(long, value_names = ["CLIENT", "KID"], num_args = 2, action = ArgAction::Set, requires = "reuse_keys_from", conflicts_with = "rotate_function_key")]
+    retire_function_key: Vec<String>,
     /// Base Registry Engine project directory.
     #[arg(long, value_name = "DIR", requires = "breg_runtime_config")]
     breg_project: Option<PathBuf>,
@@ -1280,6 +1289,9 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     output: arguments.output.clone(),
                     inputs,
                     expected_issuer: arguments.expected_issuer.clone(),
+                    reuse_keys_from: arguments.reuse_keys_from.clone(),
+                    rotate_function_key: arguments.rotate_function_key.clone(),
+                    retire_function_key: arguments.retire_function_key.clone(),
                 };
                 let summary = identity::generate_thunderid(
                     &options,
@@ -2375,6 +2387,17 @@ fn hosted_identity(
     }
     if let Some(issuer) = &options.expected_issuer {
         command.arg("--expected-issuer").arg(issuer);
+    }
+    if let Some(previous) = &options.reuse_keys_from {
+        command.arg("--reuse-keys-from").arg(previous);
+    }
+    if let Some(client) = &options.rotate_function_key {
+        command.arg("--rotate-function-key").arg(client);
+    }
+    if !options.retire_function_key.is_empty() {
+        command
+            .arg("--retire-function-key")
+            .args(&options.retire_function_key);
     }
     let result = command.output().map_err(|error| {
         Failure::Operational(format!("cannot run the function identity host: {error}"))

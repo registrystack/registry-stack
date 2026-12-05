@@ -265,13 +265,55 @@ For a service with machine or Coordinator callable functions, set
 same origin. Set `coordinatorProject` on the client that each Coordinator
 project uses to call the machine door.
 
-Run `rstack function call --caller /absolute/private/identity-out/secrets/function-caller.yaml <functionId>`
-with the default caller file and its signing key in the same directory.
+Run `rstack function call --caller /absolute/private/identity-out/secrets/caller/function-caller.yaml <functionId>`.
 The launcher uses a product CLI from the selected installation to generate
 function keys and make authenticated calls.
-Deliver each generated service role's signing key only to the Session
-deployment that uses it. The issuer material is prepared from the public
+Copy only `secrets/caller/` to the cron host and set the file provider root
+to its absolute directory there. The caller file uses an explicit provider
+and an issuer identifier copied from the product facts. Its key reference
+matches the filename generated for that client's active key.
+
+```yaml
+apiVersion: id.registrystack.org/formats/rstack/function-caller/v1alpha1
+kind: RStackFunctionCaller
+baseUrl: https://permits.example.org/
+tokenEndpoint: https://id.example.org/oauth2/token
+clientAssertionAudience: https://id.example.org
+clientId: permits-functions-caller
+audience: urn:registry:service:permits:functions
+signingKeyRef: secret:file/caller-key.jwk
+secretProviders:
+  file:
+    root: /run/secrets/registry-functions
+```
+
+Deliver the service-role keys under `secrets/session/` only to Session.
+Set Session's file provider root to its mounted key directory and take each
+`serviceIdentities[].signingKeyRef` from the matching client in
+`identity-receipt.json`. The issuer material is prepared from the public
 agent documents in `registry-schema/agents/`.
+
+### Regenerate and rotate function keys
+
+Keep the current private output bundle. On every regeneration, give the
+identity command a fresh `--output` and pass the current bundle with
+`--reuse-keys-from /absolute/private/identity-current`. The generator
+preserves the existing pairs and generates keys only for new function
+clients. A missing or mismatched key in a previous client entry blocks
+generation. Keep the previous bundle until the rollout succeeds.
+
+1. Generate a new bundle from the current one using
+   `--rotate-function-key <clientId>`. Apply its issuer material first.
+   The client's public JWKS includes both the old and new key.
+2. Copy the new active private file and switch to the new `signingKeyRef`.
+   For a Session identity, restart Session to load the reference. For a
+   cron caller, deploy the new caller directory and set its file provider
+   root on the cron host. Confirm the caller can fetch a token with the new
+   key before retiring the old one.
+3. Generate from the rotated bundle with
+   `--retire-function-key <clientId> <oldKid>` and a fresh `--output`.
+   Apply the resulting issuer material. The active key is preserved.
+   The generator refuses to retire it or remove the final public key.
 
 ## Issuer front gateway
 

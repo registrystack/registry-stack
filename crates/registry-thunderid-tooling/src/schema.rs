@@ -62,6 +62,14 @@ pub fn function_caller_schema() -> Result<String, serde_json::Error> {
     );
     install_bounds(
         &mut schema,
+        "/properties/clientAssertionAudience",
+        json!({
+            "pattern": RESOURCE_PATTERN,
+            "not": {"pattern": USERINFO_PATTERN}
+        }),
+    );
+    install_bounds(
+        &mut schema,
         "/properties/audience",
         json!({
             "pattern": "^urn:registry:service:[a-z][a-z0-9_-]{0,63}:functions$"

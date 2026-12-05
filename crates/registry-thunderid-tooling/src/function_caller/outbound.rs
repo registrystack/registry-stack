@@ -4,7 +4,6 @@ use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
-use registry_platform_config::{SecretProvider, SecretResolver};
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
 use registry_platform_httputil::select::select_credential_destination;
@@ -109,11 +108,10 @@ fn invoke_on_thread(caller_file: &Path, call: &Call<'_>) -> Result<Answer, CallE
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()
         .map_err(|_| Operational("cannot resolve the caller file directory"))?;
-    let resolver = SecretResolver::new(
-        [SecretProvider::File, SecretProvider::Environment],
-        root.clone(),
-    )
-    .map_err(|_| Operational("cannot configure the signing key provider"))?;
+    let resolver = caller
+        .secret_providers
+        .resolver(None)
+        .map_err(|_| Operational("cannot configure the signing key provider"))?;
     let key_bytes = resolver
         .resolve_reference(&caller.signing_key_ref)
         .map_err(|_| Operational("cannot load the signing key named by signingKeyRef"))?;
@@ -137,13 +135,8 @@ fn invoke_on_thread(caller_file: &Path, call: &Call<'_>) -> Result<Answer, CallE
         .transpose()?;
     let endpoint = Url::parse(caller.token_endpoint.as_str())
         .map_err(|_| Usage("tokenEndpoint must name an issuer endpoint"))?;
-    // The hosted generator derives the token endpoint from the ThunderID issuer.
-    let issuer = endpoint
-        .as_str()
-        .strip_suffix("/oauth2/token")
-        .map_or_else(|| endpoint.origin().ascii_serialization(), str::to_owned);
     let config = PrivateKeyJwtConfig::new(endpoint, caller.client_id.as_str(), signing_key)
-        .with_audience(issuer)
+        .with_audience(caller.client_assertion_audience.as_str())
         .with_resource(caller.audience)
         .with_scopes([super::scope(call.function)])
         .with_attempt_timeout(TOKEN_TIMEOUT)

@@ -8,7 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use registry_platform_yaml::LocalId;
 use registry_thunderid_tooling::function_caller::{invoke, Call, CallError};
-use registry_thunderid_tooling::identity_generate::generate_on_host;
+use registry_thunderid_tooling::identity_generate::{
+    generate_on_host, FunctionKeyChange, FunctionKeyOptions,
+};
 use registry_thunderid_tooling::ToolingError;
 
 #[derive(clap::Args, Debug)]
@@ -34,6 +36,18 @@ pub(super) struct FunctionIdentity {
     output: PathBuf,
     #[arg(long)]
     expected_issuer: Option<String>,
+    #[arg(long)]
+    reuse_keys_from: Option<PathBuf>,
+    #[arg(long, requires = "reuse_keys_from")]
+    rotate_function_key: Option<String>,
+    #[arg(
+        long,
+        num_args = 2,
+        action = clap::ArgAction::Set,
+        requires = "reuse_keys_from",
+        conflicts_with = "rotate_function_key"
+    )]
+    retire_function_key: Vec<String>,
     #[arg(long, required = true)]
     facts: Vec<PathBuf>,
 }
@@ -90,11 +104,24 @@ pub(super) fn identity(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> ExitCode {
+    let change = match (
+        &args.rotate_function_key,
+        args.retire_function_key.as_slice(),
+    ) {
+        (Some(client), []) => Some(FunctionKeyChange::Rotate { client }),
+        (None, [client, kid]) => Some(FunctionKeyChange::Retire { client, kid }),
+        (None, []) => None,
+        _ => return diagnostic(stderr, &"choose one function key rotation step", 2),
+    };
     match generate_on_host(
         &args.deployment,
         &args.facts,
         &args.output,
         args.expected_issuer.as_deref(),
+        FunctionKeyOptions {
+            previous: args.reuse_keys_from.as_deref(),
+            change,
+        },
     ) {
         Ok(summary) => {
             if serde_json::to_writer(&mut *stdout, &summary).is_ok() && stdout.flush().is_ok() {

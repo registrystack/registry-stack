@@ -11,6 +11,14 @@
 - Session requires tokens for a configured Casework source audience to carry
   exactly that audience at sign-in and renewal.
 
+- Preserve hosted function signing keys across identity generations with
+  `--reuse-keys-from`. Rotate with `--rotate-function-key` and retire a
+  previous public key with `--retire-function-key`.
+- Generated function caller files declare their secret providers and exact
+  client assertion audience. The default caller and Session role keys are
+  written to separate directories. Regenerate caller files and set the
+  declared file root when deploying them to another host.
+
 - Hosted identity generation reads `publicOrigin` and client
   `coordinatorProject` bindings from `identity-deployment.yaml`. It renders the
   functions audience and scoped machine clients, creates a signing key for

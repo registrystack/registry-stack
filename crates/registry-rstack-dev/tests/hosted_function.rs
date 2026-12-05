@@ -4,8 +4,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clap::Parser;
+use serde_json::Value;
 
 #[derive(Parser)]
 struct Host {
@@ -13,11 +16,9 @@ struct Host {
     hosted: registry_rstack_dev::Args,
 }
 
-use std::time::Duration;
-
 const BEARER: &str = "synthetic-function-token-canary";
 
-fn caller_file(root: &Path, origin: &str) -> std::path::PathBuf {
+fn caller_file(root: &Path, origin: &str) -> (std::path::PathBuf, String) {
     let deployment = root.join("identity-deployment.yaml");
     std::fs::write(
         &deployment,
@@ -46,7 +47,10 @@ functions:
     let facts = root.join("facts.yaml");
     std::fs::write(
         &facts,
-        include_bytes!("../../registry-thunderid-tooling/fixtures/identity/facts-breg.yaml"),
+        include_str!("../../registry-thunderid-tooling/fixtures/identity/facts-breg.yaml").replace(
+            "https://id.registry.example",
+            "https://id.registry.example/",
+        ),
     )
     .unwrap();
     let generated = root.join("identity");
@@ -67,13 +71,17 @@ functions:
         "{}",
         String::from_utf8_lossy(&stderr)
     );
-    let file = generated.join("secrets/function-caller.yaml");
+    let file = generated.join("secrets/caller/function-caller.yaml");
     let caller = std::fs::read_to_string(&file)
         .unwrap()
         .replace("https://service.example.test", origin)
         .replace("https://id.registry.example", origin);
     std::fs::write(&file, caller).unwrap();
-    file
+    let public: Value = serde_json::from_slice(
+        &std::fs::read(generated.join("keys/permits-functions-caller.jwks.json")).unwrap(),
+    )
+    .unwrap();
+    (file, public["keys"][0]["kid"].as_str().unwrap().to_owned())
 }
 
 fn next_request(listener: &TcpListener) -> (std::net::TcpStream, String, Vec<u8>) {
@@ -118,7 +126,7 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let scratch = tempfile::tempdir().unwrap();
-        let file = caller_file(scratch.path(), &origin);
+        let (file, kid) = caller_file(scratch.path(), &origin);
         let input = scratch.path().join("request.json");
         std::fs::write(&input, r#"{"reference":"example"}"#).unwrap();
         let server = std::thread::spawn(move || {
@@ -129,6 +137,30 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
             assert!(form.contains("client_id=permits-functions-caller"));
             assert!(form.contains("resource=urn%3Aregistry%3Aservice%3Apermits%3Afunctions"));
             assert!(form.contains("scope=function%3Adraft-notice"));
+            let assertion = url::form_urlencoded::parse(&body)
+                .find_map(|(name, value)| (name == "client_assertion").then_some(value))
+                .expect("client assertion");
+            let mut jwt = assertion.split('.');
+            let decode = |part: &str| -> Value {
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(part).unwrap()).unwrap()
+            };
+            let header = decode(jwt.next().unwrap());
+            let claims = decode(jwt.next().unwrap());
+            assert_eq!(header["kid"], kid);
+            assert_eq!(claims["iss"], "permits-functions-caller");
+            assert_eq!(claims["sub"], "permits-functions-caller");
+            assert_eq!(claims["aud"], format!("{origin}/"));
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let expiry = claims["exp"].as_u64().unwrap();
+            assert_eq!(expiry - claims["iat"].as_u64().unwrap(), 60);
+            assert!((now + 1..=now + 60).contains(&expiry));
+            assert!(claims["jti"].as_str().is_some_and(|jti| jti.len() == 26
+                && jti
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())));
             reply(
                 socket,
                 "200 OK",

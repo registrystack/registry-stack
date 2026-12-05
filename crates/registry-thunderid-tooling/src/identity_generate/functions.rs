@@ -5,12 +5,8 @@
 use super::*;
 use crate::function_caller;
 use registry_platform_config::service_roles::{ServiceRoles, FORMAT};
-#[cfg(any(feature = "function-call", test))]
-use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_yaml::{Expect, LocalId, Reader, UniqueList};
 use serde::Deserialize;
-#[cfg(any(feature = "function-call", test))]
-use serde::Serialize;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -385,56 +381,12 @@ pub(super) fn jwks_file(client: &str) -> String {
     format!("keys/{client}.jwks.json")
 }
 
-pub(super) fn signing_file(client: &str) -> String {
-    format!("signing-{client}.jwk")
-}
-
-pub(super) fn signing_ref(client: &str) -> String {
-    format!("secret:file/{}", signing_file(client))
+pub(super) fn signing_directory(bindings: &FunctionBindings, client: &str) -> &'static str {
+    if bindings.caller.as_deref() == Some(client) {
+        "secrets/caller"
+    } else {
+        "secrets/session"
+    }
 }
 
 pub(super) type PrivateFiles = BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>;
-
-#[cfg(any(feature = "function-call", test))]
-pub(super) fn prepare_keys(
-    bindings: &FunctionBindings,
-    jwks: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<PrivateFiles, ToolingError> {
-    #[derive(Serialize)]
-    struct Jwks {
-        keys: [registry_platform_crypto::PublicJwk; 1],
-    }
-    #[derive(Serialize)]
-    struct SigningKeyFile<'a> {
-        #[serde(flatten)]
-        public: registry_platform_crypto::PublicJwk,
-        d: &'a str,
-    }
-    let failure = || ToolingError::InvalidRender {
-        reason: "the function identity key could not be generated",
-    };
-    let mut private = BTreeMap::new();
-    for client in bindings.generated_clients() {
-        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).map_err(|_| failure())?;
-        let public = serde_json::to_vec(&Jwks {
-            keys: [key.public()],
-        })
-        .map_err(|_| failure())?;
-        let path = jwks_file(client);
-        if jwks.insert(path, public).is_some() {
-            return Err(ToolingError::InvalidDescription {
-                reason: "an authored JWKS uses a generated function key path",
-            });
-        }
-        // PrivateJwk's ordinary serializer exposes only the public key.
-        // Write the generated P-256 scalar directly into an erased buffer.
-        let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(512));
-        let signing_key = SigningKeyFile {
-            public: key.public(),
-            d: key.d.as_deref().ok_or_else(failure)?,
-        };
-        serde_json::to_writer(&mut *secret, &signing_key).map_err(|_| failure())?;
-        private.insert(format!("secrets/{}", signing_file(client)), secret);
-    }
-    Ok(private)
-}

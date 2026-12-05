@@ -5096,7 +5096,7 @@ formats:
       integer: none
       boolean: none
     securityMembers: []
-    restrictingMembers: [/baseUrl, /tokenEndpoint, /clientId, /audience, /signingKeyRef, /caFile]
+    restrictingMembers: [/baseUrl, /tokenEndpoint, /clientAssertionAudience, /clientId, /audience, /signingKeyRef, /secretProviders, /caFile]
 
 outOfScope:
   - files: products/breg/generated/event-schemas/proposal-lifecycle.schema.json

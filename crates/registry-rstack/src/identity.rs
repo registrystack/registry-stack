@@ -247,6 +247,9 @@ pub(crate) struct GenerateOptions {
     pub(crate) output: PathBuf,
     pub(crate) inputs: Vec<Input>,
     pub(crate) expected_issuer: Option<String>,
+    pub(crate) reuse_keys_from: Option<PathBuf>,
+    pub(crate) rotate_function_key: Option<String>,
+    pub(crate) retire_function_key: Vec<String>,
 }
 
 fn refused(error: ToolingError) -> Failure {
@@ -315,6 +318,9 @@ pub(crate) fn generate_thunderid(
             .join(format!("{}-identity-facts.yaml", input.product.name));
         write_facts(input, &tool.path, &file)?;
         facts.push(file);
+    }
+    if options.reuse_keys_from.is_some() {
+        return hosted(&facts);
     }
     match generate_to_directory_with_expected_issuer(
         &options.deployment,
