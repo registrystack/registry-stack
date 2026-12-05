@@ -867,6 +867,14 @@ console.log(JSON.stringify(results))
                 "grpc_service": {"envoy_grpc": {"cluster_name": "casework"}}}}
             http_manager(relay, listener, {"cluster": "registry_socket"}, [ext_authz, router])
 
+        # The function relay forwards connections only. An HTTP connection manager anywhere in it
+        # adds behaviour the host's one route does not need.
+        def http_to_registry(relay, listener):
+            http_manager(relay, listener, {"cluster": "registry_socket"}, [router])
+
+        def http_from_pages(relay, listener):
+            http_manager(relay, relay["listeners"][0], {"cluster": "pages"}, [router])
+
         bad = {label: change(edit) for label, edit in (
             ("a second filter chain", second_chain),
             ("a default filter chain", default_chain),
@@ -889,6 +897,8 @@ console.log(JSON.stringify(results))
             ("an extension cluster type", extension_cluster),
             ("a mirrored HTTP route", mirrored),
             ("an HTTP filter beside the router", authorized_by_casework),
+            ("an HTTP connection manager on the host's route", http_to_registry),
+            ("an HTTP connection manager on an inbound socket", http_from_pages),
         )}
         for label, result in self.routes(bad).items():
             with self.subTest(label):
@@ -942,6 +952,15 @@ console.log(JSON.stringify(results))
             relay["listeners"][0]["filter_chains"][0]["filters"] = [
                 http_manager("from_function_host", "registry", http_filters=[router])]
 
+        # The function relay refuses HTTP outright, so the products' side holds the HTTP route checks.
+        def http_route(route):
+            def edit(relay):
+                manager = http_manager("from_function_host", "registry")
+                manager["typed_config"]["route_config"]["virtual_hosts"][0]["routes"].insert(
+                    0, {"match": {"prefix": "/a"}, "route": route})
+                relay["listeners"][0]["filter_chains"][0]["filters"] = [manager]
+            return edit
+
         # Virtual hosts served over VHDS add routes the static configuration does not list.
         def discovered_virtual_hosts(relay):
             manager = http_manager("from_function_host", "registry")
@@ -959,6 +978,12 @@ console.log(JSON.stringify(results))
             ("a filter named as the HTTP connection manager", "function host", manager_named_otherwise_typed),
             ("an HTTP filter named as the router", "function host", router_named_otherwise_typed),
             ("virtual hosts discovered over VHDS", "function host", discovered_virtual_hosts),
+            ("an HTTP route to Casework", "function host", http_route({"cluster": "casework"})),
+            ("an HTTP route weighted onto Casework", "function host", http_route({"weighted_clusters": {
+                "clusters": [{"name": "registry", "weight": 1}, {"name": "casework", "weight": 1}]}})),
+            ("an HTTP route mirrored to Casework", "function host", http_route({
+                "cluster": "registry", "request_mirror_policies": [{"cluster": "casework"}]})),
+            ("an HTTP route chosen by header", "function host", http_route({"cluster_header": "x-target"})),
         ):
             relay = copy.deepcopy(GOOD_PRODUCTS)
             edit(relay)

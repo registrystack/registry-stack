@@ -68,6 +68,10 @@ function clusterEndpoints(clusters, name) {
   ].map(place)))
 }
 
+// Every filter chain of a listener, its default chain included.
+const chainsOf = listener => [...(listener.filter_chains ?? []),
+  ...(listener.default_filter_chain ? [listener.default_filter_chain] : [])]
+
 // Each route as [listener name, where it listens, where it forwards], through
 // every address, filter chain, filter, route and endpoint of the listeners of
 // a relay's static_resources that `listens` selects, in listener order.
@@ -77,8 +81,7 @@ function routesFrom({ listeners, clusters }, listens) {
     const addresses = [listener.address, ...(listener.additional_addresses ?? []).map(item => item.address)]
     const selected = addresses.map(place).filter(listens)
     if (selected.length === 0) continue
-    const chains = [...(listener.filter_chains ?? []), ...(listener.default_filter_chain ? [listener.default_filter_chain] : [])]
-    for (const chain of chains) {
+    for (const chain of chainsOf(listener)) {
       for (const filter of chain.filters ?? []) {
         for (const name of filterClusters(listener, filter)) {
           for (const target of clusterEndpoints(clusters, name)) {
@@ -98,10 +101,24 @@ const pairs = routes => [...new Set(routes.map(([, listen, target]) => JSON.stri
 // Every route of every listener of a relay.
 export const relayRoutes = resources => routesFrom(resources, () => true)
 
+// The function relay forwards connections only: every filter of every listener is a TCP proxy.
+function assertTcpOnly({ listeners }) {
+  for (const listener of listeners) {
+    for (const chain of chainsOf(listener)) {
+      for (const filter of chain.filters ?? []) {
+        assert.equal(filterType(filter), TCP_PROXY, `${listener.name} only proxies TCP connections`)
+      }
+    }
+  }
+}
+
 // Each route through every address of a function relay the host's namespace can reach: every
 // address but a socket file in the relay directory.
-export const functionHostRoutes = resources => pairs(routesFrom(resources,
-  listen => !(listen.startsWith('pipe:') && relaySocket.test(listen.slice('pipe:'.length)))))
+export const functionHostRoutes = resources => {
+  assertTcpOnly(resources)
+  return pairs(routesFrom(resources,
+    listen => !(listen.startsWith('pipe:') && relaySocket.test(listen.slice('pipe:'.length)))))
+}
 
 // Each route through every listener bound on the socket at `path`.
 export const socketRoutes = (resources, path) => pairs(routesFrom(resources, listen => listen === `pipe:${path}`))
