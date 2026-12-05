@@ -27,8 +27,8 @@ use crate::{
     wire::{
         FunctionProblem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_HEADERS,
         CALL_HEADER_PREFIX, CALL_ID_HEADER, CARRIER_STATUS, CHECK_REQUEST_HEADERS,
-        PASS_CHECK_REQUEST_HEADERS, SESSION_STATUS_HEADER, SOURCE_AUTHORIZATION_HEADER,
-        TRACEPARENT_HEADER,
+        FUNCTION_OUTCOME_HEADER, PASS_CHECK_REQUEST_HEADERS, SESSION_STATUS_HEADER,
+        SOURCE_AUTHORIZATION_HEADER, TRACEPARENT_HEADER,
     },
 };
 
@@ -627,6 +627,8 @@ function envoy_on_request(handle)
     metadata:set(log_namespace, "route", route_value(rest))
   end
   strip(headers)
+  -- Only the binding's answer may carry the function outcome.
+  headers:remove(function_outcome_header)
 end
 function envoy_on_response(handle)
   local headers = handle:headers()
@@ -679,6 +681,7 @@ fn call_strip_source(door_pattern: &str, machine: bool) -> String {
         "local call_prefix = {}\nlocal source_header = {}\nlocal call_id_header = {}\n\
          local answer_marker = {}\nlocal session_status_header = {}\nlocal call_namespace = {}\n\
          local log_namespace = {}\nlocal check_namespace = {}\nlocal door_pattern = {}\n\
+         local function_outcome_header = {}\n\
          local function after_door(path, metadata)\n{machine_match}  return string.match(path, door_pattern) or path\nend\n\
          {CALL_STRIP_LUA}",
         quoted(CALL_HEADER_PREFIX),
@@ -689,7 +692,8 @@ fn call_strip_source(door_pattern: &str, machine: bool) -> String {
         quoted(CALL_NAMESPACE),
         quoted(LOG_NAMESPACE),
         quoted(CHECK_METADATA_NAMESPACE),
-        quoted(door_pattern)
+        quoted(door_pattern),
+        quoted(FUNCTION_OUTCOME_HEADER)
     )
 }
 
@@ -713,12 +717,14 @@ fn head_filter(out: &mut String, door_pattern: Option<&str>, machine: bool) {
         out.push_str(&format!(
             "\x20       function envoy_on_request(handle)\n\
              \x20         handle:headers():remove({source_header})\n\
+             \x20         handle:headers():remove({function_outcome_header})\n\
              \x20       end\n\
              \x20       function envoy_on_response(handle)\n\
              \x20         handle:headers():remove({source_header})\n\
              \x20         handle:headers():remove({session_status_header})\n\
              \x20       end\n",
             source_header = quoted(SOURCE_AUTHORIZATION_HEADER),
+            function_outcome_header = quoted(FUNCTION_OUTCOME_HEADER),
             session_status_header = quoted(SESSION_STATUS_HEADER),
         ));
     }

@@ -1712,6 +1712,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         ("x-seen-cookie", "%REQ(cookie)%"),
         ("x-seen-source-profile", "%REQ(registry-source-profile)%"),
         ("x-seen-access-reason", "%REQ(registry-access-reason)%"),
+        ("x-seen-outcome", "%REQ(registry-function-outcome)%"),
     ];
     // The pass door allows every swap but two, so only the internal
     // listener's own routes decide where a call goes: a pass from before a
@@ -1740,10 +1741,15 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             )
         ]),
     ));
+    let mut unknown_outcome = upstream.to_vec();
+    unknown_outcome.push(("registry-function-outcome", "unknown"));
     listeners.push(stub_listener(
         "stub-functions",
         8300,
-        json!([stub_route("/", 200, &upstream)]),
+        json!([
+            stub_route("/api/functions/renew/outcome", 409, &unknown_outcome),
+            stub_route("/", 200, &upstream),
+        ]),
     ));
     listeners.push(stub_listener(
         "stub-registry",
@@ -1910,6 +1916,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             )
             .header("registry-call-pass", "rcp_browser")
             .header("registry-call-id", forged.as_str())
+            .header("registry-function-outcome", "forged")
             .header("authorization", "Bearer browser")
             .header("traceparent", format!("00-{forged}-0000000000000001-01"))
             .send()
@@ -1957,6 +1964,26 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     assert_eq!(header(&answer, "set-cookie"), ["kept=1; Path=/"]);
     assert_eq!(header(&answer, "x-seen-cookie"), ["kept=1"]);
     assert_eq!(header(&answer, "x-content-type-options"), ["nosniff"]);
+
+    // The binding's outcome survives the response path. The request's
+    // value reaches neither the page nor the machine route's upstream.
+    let page_outcome = get("/api/functions/renew/outcome").await.expect("answer");
+    let machine_outcome = http
+        .post(format!(
+            "http://{address}/api/machine/functions/renew/outcome"
+        ))
+        .header("host", "app.example")
+        .header("registry-function-outcome", "forged")
+        .bearer_auth("fixture")
+        .send()
+        .await
+        .expect("machine answer");
+    for reply in [page_outcome, machine_outcome] {
+        assert_eq!(reply.status(), 409);
+        assert!(header(&reply, "x-seen-outcome").is_empty());
+        assert_eq!(header(&reply, "registry-function-outcome"), ["unknown"]);
+    }
+    assert!(header(&answer, "registry-function-outcome").is_empty());
 
     // The service's refusal reaches the browser marked, with its call id.
     let refused = get("/api/functions/renew/refuse").await.expect("answer");
@@ -2108,6 +2135,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         assert_eq!(header(&product, name), Vec::<String>::new(), "{name}");
     }
     assert_eq!(header(&product, "x-seen-path"), ["/records"]);
+    assert!(header(&product, "x-seen-outcome").is_empty());
 
     // On the internal listener a host names the product, and the module
     // sees the path its public route gives it, with the swapped token.
@@ -2115,12 +2143,14 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         http.get(format!("http://{internal}{path}"))
             .header("authorization", "Bearer rsp1_stub")
             .header("registry-function-authority", "caller")
+            .header("registry-function-outcome", "forged")
             .send()
     };
     let swapped = host("/products/permits/records?q=1").await.expect("answer");
     assert_eq!(swapped.status(), 200);
     assert_eq!(header(&swapped, "x-seen-path"), ["/records?q=1"]);
     assert_eq!(header(&swapped, "x-seen-authorization"), ["Bearer swapped"]);
+    assert!(header(&swapped, "x-seen-outcome").is_empty());
     // The door's own 503, carried as 424, reaches the host as the door gave
     // it, and never the product.
     let restarted = host("/products/permits/restarted").await.expect("answer");
@@ -2164,6 +2194,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         .get(format!("http://{review}{source_path}"))
         .header("authorization", "Bearer casework-stub")
         .header("registry-access-reason", "review")
+        .header("registry-function-outcome", "forged")
         .header("cookie", "review-test=1")
         .header("registry-source-profile", "reviewer")
         .send()
@@ -2179,6 +2210,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         ["Bearer review-source"]
     );
     assert_eq!(header(&through_review, "x-seen-access-reason"), ["review"]);
+    assert!(header(&through_review, "x-seen-outcome").is_empty());
     for name in [
         "x-seen-cookie",
         "x-seen-source-profile",

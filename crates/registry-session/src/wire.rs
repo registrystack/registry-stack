@@ -97,6 +97,9 @@ pub const BUNDLE_DIGEST_HEADER: &str = "registry-bundle-digest";
 /// The status the function answered, sent by the binding on release.
 pub const FUNCTION_STATUS_HEADER: &str = "registry-function-status";
 
+/// The binding's response marker for a handler failure after a possible write.
+pub(crate) const FUNCTION_OUTCOME_HEADER: &str = "registry-function-outcome";
+
 /// The request headers the internal listener forwards to the pass door: the
 /// pass, what the binding sends, and the cookie and source selector, which
 /// the door reads only to refuse them.

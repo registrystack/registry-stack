@@ -2377,6 +2377,14 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
                 "local reply mapper {index} references a {CALL_HEADER_PREFIX}* header"
             ));
         }
+        if added_headers(mapper, "headers_to_add")
+            .iter()
+            .any(|header| header == FUNCTION_OUTCOME_HEADER)
+        {
+            findings.push(format!(
+                "local reply mapper {index} adds {FUNCTION_OUTCOME_HEADER}, which the function binding sets"
+            ));
+        }
         // A local reply skips the cookie strip: a filter ahead of it, such as
         // the cross-site refusal, answers before the strip runs.
         if added_headers(mapper, "headers_to_add")
@@ -2794,12 +2802,17 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
                 ));
             }
         }
-        if expected.kept.iter().any(|kept| kept == name)
-            && (mentions(typed, AUTHORIZATION_HEADER) || mentions(typed, SOURCE_PROFILE_HEADER))
-        {
-            findings.push(format!(
-                "the host filter {name}, which a generated route keeps, names authorization or the source profile"
-            ));
+        if expected.kept.iter().any(|kept| kept == name) {
+            if mentions(typed, AUTHORIZATION_HEADER) || mentions(typed, SOURCE_PROFILE_HEADER) {
+                findings.push(format!(
+                    "the host filter {name}, which a generated route keeps, names authorization or the source profile"
+                ));
+            }
+            if mentions(typed, FUNCTION_OUTCOME_HEADER) {
+                findings.push(format!(
+                    "the host filter {name}, which a generated route keeps, names {FUNCTION_OUTCOME_HEADER}"
+                ));
+            }
         }
     }
     for name in &expected.host_filters {
@@ -2866,13 +2879,18 @@ fn level_rules(
                  a format file)",
             );
         }
-        if (above_generated || kept.iter().any(|kept| kept == name))
-            && (mentions(config, AUTHORIZATION_HEADER) || mentions(config, SOURCE_PROFILE_HEADER))
-        {
-            refuse(
-                "names authorization or the source profile, where it applies to a generated \
-                 route",
-            );
+        if above_generated || kept.iter().any(|kept| kept == name) {
+            if mentions(config, AUTHORIZATION_HEADER) || mentions(config, SOURCE_PROFILE_HEADER) {
+                refuse(
+                    "names authorization or the source profile, where it applies to a generated \
+                     route",
+                );
+            }
+            if mentions(config, FUNCTION_OUTCOME_HEADER) {
+                refuse(&format!(
+                    "references {FUNCTION_OUTCOME_HEADER}, where it applies to a generated route"
+                ));
+            }
         }
     }
     if adds_marker(value) {
@@ -2907,6 +2925,11 @@ fn level_rules(
                 findings.push(format!(
                     "{place} adds the {header} request header above the generated routes, \
                      which would replace or add a credential on them"
+                ));
+            }
+            if header == FUNCTION_OUTCOME_HEADER {
+                findings.push(format!(
+                    "{place} adds the {header} request header above the generated routes"
                 ));
             }
         }
@@ -3038,6 +3061,11 @@ fn answer_rules(value: &Value, place: &str, functions: bool, findings: &mut Vec<
         for entry in array(value, "response_headers_to_add") {
             let header = entry.get("header").unwrap_or(&Value::Null);
             let key = text(header, "key").unwrap_or("").to_ascii_lowercase();
+            if key == FUNCTION_OUTCOME_HEADER {
+                findings.push(format!(
+                    "{place} adds the response header {key}, which the function binding sets"
+                ));
+            }
             if !FUNCTION_SEALED_HEADERS.contains(&key.as_str()) {
                 continue;
             }
@@ -3053,6 +3081,14 @@ fn answer_rules(value: &Value, place: &str, functions: bool, findings: &mut Vec<
                      nosniff for x-content-type-options) or add it with ADD_IF_ABSENT"
                 ));
             }
+        }
+        if names_header(
+            value.get("response_headers_to_remove"),
+            FUNCTION_OUTCOME_HEADER,
+        ) {
+            findings.push(format!(
+                "{place} removes the response header {FUNCTION_OUTCOME_HEADER}, which the function binding sets"
+            ));
         }
         for name in array(value, "response_headers_to_remove")
             .iter()
@@ -3915,6 +3951,62 @@ end
              "append_action": "ADD_IF_ABSENT"},
         ]);
         verified_against(&functions_fixture_text(), &document).expect("a stricter header passes");
+    }
+
+    #[test]
+    fn the_assembly_cannot_change_the_function_outcome_header() {
+        let header = "Registry-Function-Outcome";
+        for (member, value) in [
+            ("response_headers_to_remove", json!([header])),
+            (
+                "response_headers_to_add",
+                json!([{"header": {"key": header, "value": "unknown"}}]),
+            ),
+            (
+                "request_headers_to_add",
+                json!([{"header": {"key": header, "value": "unknown"}}]),
+            ),
+        ] {
+            let mut document = assembled_from(&functions_fixture_text());
+            manager(&mut document)["route_config"][member] = value.clone();
+            function_refuses(&document, "registry-function-outcome");
+            let mut document = assembled_from(&functions_fixture_text());
+            virtual_hosts_of(&mut document)[0][member] = value;
+            function_refuses(&document, "registry-function-outcome");
+        }
+
+        let mut document = assembled_from(&functions_fixture_text());
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("local reply mappers")
+            .push(json!({
+                "filter": {"status_code_filter": {"comparison": {"op": "EQ", "value": {"default_value": 409}}}},
+                "headers_to_add": [{"header": {"key": header, "value": "unknown"}}],
+            }));
+        function_refuses(&document, "registry-function-outcome");
+    }
+
+    #[test]
+    fn the_verifier_pins_the_direction_of_function_outcome_stripping() {
+        for (from, to) in [
+            ("  headers:remove(function_outcome_header)\n", ""),
+            (
+                "function envoy_on_response(handle)\n",
+                "function envoy_on_response(handle)\n  handle:headers():remove(function_outcome_header)\n",
+            ),
+        ] {
+            let mut document = assembled_from(&functions_fixture_text());
+            let head = chain(&mut document)
+                .iter_mut()
+                .find(|filter| name_of(filter) == SOURCE_STRIP_FILTER)
+                .expect("the generated head filter");
+            let script = &mut head["typed_config"]["default_source_code"]["inline_string"];
+            let original = script.as_str().expect("the generated Lua");
+            let tampered = original.replacen(from, to, 1);
+            assert_ne!(tampered, original);
+            *script = json!(tampered);
+            function_refuses(&document, SOURCE_STRIP_FILTER);
+        }
     }
 
     #[test]

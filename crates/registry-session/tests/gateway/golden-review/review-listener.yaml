@@ -139,6 +139,7 @@ filter_chains:
                     local log_namespace = "registry-session.log"
                     local check_namespace = "envoy.filters.http.ext_authz"
                     local door_pattern = "^/source(/.*)$"
+                    local function_outcome_header = "registry-function-outcome"
                     local function after_door(path, metadata)
                       return string.match(path, door_pattern) or path
                     end
@@ -202,6 +203,8 @@ filter_chains:
                         metadata:set(log_namespace, "route", route_value(rest))
                       end
                       strip(headers)
+                      -- Only the binding's answer may carry the function outcome.
+                      headers:remove(function_outcome_header)
                     end
                     function envoy_on_response(handle)
                       local headers = handle:headers()

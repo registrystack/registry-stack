@@ -8,6 +8,7 @@
       inline_string: |
         function envoy_on_request(handle)
           handle:headers():remove("registry-source-authorization")
+          handle:headers():remove("registry-function-outcome")
         end
         function envoy_on_response(handle)
           handle:headers():remove("registry-source-authorization")
