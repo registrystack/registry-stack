@@ -253,6 +253,17 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn("      thunder_id:\n        issuer: https://id.example.org\n", written)
         self.assertNotIn("identity.reference.test", written)
 
+    def test_a_path_scoped_issuer_keeps_its_path(self):
+        breg = self.scratch / "breg.yaml"
+        breg.write_text(COMPOSE_BREG.read_text().replace(
+            "issuer: https://identity.reference.test:9443\n", "issuer: https://identity.reference.test:9443/realms/main\n"))
+        unchanged = self.generate("--breg-runtime", str(breg), target=self.scratch / "unchanged")
+        self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
+        result = self.generate("--breg-runtime", str(breg), "--issuer-origin", "https://id.example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.scratch / "out" / "breg-runtime.yaml").read_text()
+        self.assertIn("        issuer: https://id.example.org/realms/main\n", written)
+
     def test_an_issuer_entry_without_an_issuer_is_refused(self):
         breg = COMPOSE_BREG.read_text()
         second = "    issuers:\n      spare:\n        audience: urn:example:business-register\n"

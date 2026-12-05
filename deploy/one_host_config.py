@@ -267,7 +267,7 @@ def companion_files(args, source):
         text = Path(args.breg_runtime).read_text(encoding="utf-8")
         text = rewrite_members(text, [
             (("listener", "publicOrigin"), public, args.public_origin, True),
-            (("authentication", "oidc", "issuers", "*", "issuer"), issuer, args.issuer_origin, False),
+            (("authentication", "oidc", "issuers", "*", "issuer"), issuer, args.issuer_origin, True),
         ], name)
         files[BREG_OUTPUT] = set_members(text, BREG_CHART_PATHS, name)
     if args.identity_deployment:
