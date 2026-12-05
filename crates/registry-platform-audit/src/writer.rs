@@ -68,8 +68,8 @@ const LOCK_SUFFIX: &str = ".lock";
 /// The suffix of the companion that records the next sealed-segment
 /// sequence, so retention deleting every sealed segment cannot reset it.
 const SEQUENCE_SUFFIX: &str = ".seq";
-/// The suffix the sequence companion is written under before it is renamed
-/// into place.
+/// The suffix of a UUID-named sequence temporary. The old fixed name with
+/// this suffix is still reserved.
 const SEQUENCE_TEMPORARY_SUFFIX: &str = ".seq.tmp";
 /// The suffix of the owner-only side file a torn final line is moved to when
 /// the writer opens, so the active file ends in a complete entry again.
@@ -91,6 +91,7 @@ const MAX_FILE_NAME_BYTES: usize = 255;
 /// writer names after it. The torn-line stage has the longest suffix.
 const MAX_AUDIT_FILE_NAME_BYTES: usize =
     MAX_FILE_NAME_BYTES - TORN_STAGING_SUFFIX.len() - UUID_NAME_BYTES;
+const _: () = assert!(SEQUENCE_TEMPORARY_SUFFIX.len() < TORN_STAGING_SUFFIX.len());
 const DETACHED_LOCK_ATTEMPTS: usize = 1024;
 /// How long a stream destination may hold one line. Past it the destination
 /// is stalled: the caller waiting on a line is refused, and so is every later
@@ -2579,6 +2580,10 @@ fn reserved_by(path: &Path, candidate: &Path) -> bool {
         return false;
     };
     torn_stage_owner(name.as_bytes()) == Some(active.as_bytes())
+        || suffix
+            .strip_prefix(b".")
+            .and_then(|suffix| suffix.strip_suffix(SEQUENCE_TEMPORARY_SUFFIX.as_bytes()))
+            .is_some_and(is_staging_uuid)
         || segment_sequence(path, candidate).is_some()
         || COMPANION_SUFFIXES
             .iter()
@@ -2619,16 +2624,43 @@ fn read_next_sequence(path: &Path) -> Result<Option<u64>, AuditError> {
 
 /// Record `next` in the sequence companion, replacing it atomically.
 fn write_next_sequence(path: &Path, next: u64) -> Result<(), AuditError> {
-    let temporary = companion_path(path, SEQUENCE_TEMPORARY_SUFFIX);
-    let file = open_owned(&temporary, OpenOptions::new().write(true))?;
-    validate_active_file(&file)?;
-    file.set_len(0).map_err(AuditError::Io)?;
-    (&file)
-        .write_all(format!("{next}\n").as_bytes())
+    write_next_sequence_with(path, |mut file| writeln!(file, "{next}"))
+}
+
+fn write_next_sequence_with(
+    path: &Path,
+    write: impl FnOnce(&File) -> io::Result<()>,
+) -> Result<(), AuditError> {
+    let directory = parent(path)?;
+    let temporary = companion_path(
+        path,
+        &format!(".{}{SEQUENCE_TEMPORARY_SUFFIX}", Uuid::new_v4()),
+    );
+    // An older journal can occupy a reserved name on disk. Use exclusive
+    // creation so this update never opens that file for writing.
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(open_flags())
+        .open(&temporary)
         .map_err(AuditError::Io)?;
-    file.sync_all().map_err(AuditError::Io)?;
-    fs::rename(&temporary, sequence_path(path)).map_err(AuditError::Io)?;
-    sync_directory(parent(path)?)
+    let publication = file
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .and_then(|()| write(&file))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&temporary, sequence_path(path)));
+    if let Err(error) = publication {
+        if let Err(cleanup) = fs::remove_file(&temporary) {
+            tracing::error!(
+                temporary_file = %temporary.display(),
+                reason = %cleanup.kind(),
+                "could not remove the unpublished audit sequence temporary"
+            );
+        }
+        return Err(AuditError::Io(error));
+    }
+    sync_directory(directory)
 }
 
 /// The bytes an interrupted write left after the active file's last complete
@@ -5676,6 +5708,68 @@ mod tests {
         segment
     }
 
+    #[test]
+    fn sequence_update_preserves_a_file_at_the_old_temporary_name() {
+        let directory = directory();
+        let path = directory.path().join("journal");
+        let destination = FileDestination::new(&path).expect("file destination");
+        let old_temp = companion_path(&path, SEQUENCE_TEMPORARY_SUFFIX);
+        let old_journal = current_format_line("restored journal");
+        owner_only_fixture(&old_temp, old_journal.as_bytes());
+        owner_only_fixture(&sequence_path(&path), b"7\n");
+        seed_segment(&path, 7, 0);
+
+        let _writer = SegmentedFile::open(destination).expect("advance the sequence on open");
+
+        assert_eq!(read_next_sequence(&path).expect("next sequence"), Some(8));
+        assert_eq!(
+            fs::read(&old_temp).expect("old journal remains"),
+            old_journal.as_bytes()
+        );
+    }
+
+    #[test]
+    fn sequence_write_failure_only_removes_its_exclusive_temporary_file() {
+        let directory = directory();
+        let path = directory.path().join("journal");
+        let old_temp = companion_path(&path, SEQUENCE_TEMPORARY_SUFFIX);
+        let sequence = sequence_path(&path);
+        let unrelated_temp = companion_path(&path, ".00000000-0000-4000-8000-000000000001.seq.tmp");
+        let fixtures: [(&Path, &[u8]); 3] = [
+            (&old_temp, b"restored journal"),
+            (&sequence, b"4\n"),
+            (&unrelated_temp, b"previous copy"),
+        ];
+        for (file, bytes) in fixtures {
+            owner_only_fixture(file, bytes);
+        }
+        let mut created = 0;
+        let error = write_next_sequence_with(&path, |mut file| {
+            file.write_all(b"5")?;
+            created = fs::read_dir(directory.path())?.count();
+            Err(io::Error::from(ErrorKind::StorageFull))
+        })
+        .expect_err("injected failure after a partial sequence write");
+
+        assert!(matches!(error, AuditError::Io(error) if error.kind() == ErrorKind::StorageFull));
+        for (file, bytes) in fixtures {
+            assert_eq!(
+                fs::read(file).expect("pre-existing file remains"),
+                bytes,
+                "{file:?}"
+            );
+        }
+        assert_eq!(
+            created,
+            fixtures.len() + 1,
+            "write used a newly created file"
+        );
+        assert_eq!(
+            fs::read_dir(directory.path()).expect("audit files").count(),
+            fixtures.len()
+        );
+    }
+
     #[tokio::test]
     async fn retention_deletes_only_the_oldest_run_of_expired_segments() {
         let directory = directory();
@@ -6157,6 +6251,7 @@ mod tests {
             "/var/audit/events.jsonl.lock",
             "/var/audit/events.jsonl.seq",
             "/var/audit/events.jsonl.seq.tmp",
+            "/var/audit/events.jsonl.00000000-0000-4000-8000-000000000001.seq.tmp",
             "/var/audit/events.jsonl.torn",
             "/var/audit/events.jsonl.00000001",
         ] {

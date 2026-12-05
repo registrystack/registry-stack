@@ -101,12 +101,12 @@ async fn write_audit_entries() -> Result<(), Box<dyn std::error::Error>> {
   writers and inspect the named files alongside the active journal and
   archive. Preserve any unique or uncertain bytes with the audit records.
   Remove a staging file only after confirming it is a redundant copy.
-- `AuditSegments` names the files a stream owns beside its active file (sealed
-  segments, `.lock`, `.seq`, `.seq.tmp`, `.torn`) and lists sealed segments
-  oldest first, read-only, so inspection tooling reads the namespace the writer
-  manages. Active file names are limited to 207 bytes and use ASCII letters,
-  digits, dots, underscores, and hyphens. They cannot start with a hyphen or
-  two dots or use the reserved companion or staging names.
+- `AuditSegments` names the files a stream owns beside its active file, including
+  sealed segments, `.lock`, `.seq`, `.<uuid>.seq.tmp`, and `.torn`. It lists sealed
+  segments oldest first, read-only, so inspection tooling reads the namespace
+  the writer manages. Active file names are limited to 207 bytes and use ASCII
+  letters, digits, dots, underscores, and hyphens. They cannot start with a
+  hyphen or two dots or use the reserved companion or staging names.
 - `stdout` is best-effort by nature: a flush does not prove the entry reached
   durable storage.
 
