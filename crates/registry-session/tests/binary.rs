@@ -1576,6 +1576,11 @@ fn a_standalone_review_door_uses_the_runtime_bind_policy() {
 #[tokio::test]
 #[ignore = "requires Docker and the pinned Envoy image"]
 async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
+    let parity: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/function-problem-markers.json"))
+            .expect("shared function problem markers");
+    let outcome_header = parity["header"].as_str().expect("function outcome header");
+    let outcome_row = |case: &str| parity["cases"].get(case).expect("function outcome case");
     let ok_id = "0".repeat(31) + "a";
     let refused_id = "0".repeat(31) + "b";
     let forged = "0".repeat(31) + "f";
@@ -2114,113 +2119,113 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     let problem: serde_json::Value = failed.json().await.expect("a problem");
     assert_eq!(problem["code"], "session.unavailable");
 
-    // A function host that is down: the gateway answers itself, in the
-    // binding's problem shape, with the call id the check set.
-    for (name, status, code, unknown) in [
-        ("down", 503, "function.not-started", false),
-        ("reset", 502, "function.upstream-failed", true),
-        ("slow", 502, "function.upstream-failed", true),
-        ("protocol", 502, "function.upstream-failed", true),
-        ("idle", 502, "function.upstream-failed", true),
-        ("deadline", 502, "function.upstream-failed", true),
-        ("upstream-duration", 502, "function.upstream-failed", true),
-        ("overflow", 502, "function.upstream-failed", true),
+    // The gateway's own function problems use the same outcome signal as
+    // the other hosts. Both doors carry the check's call id.
+    for (name, case) in [
+        ("down", "notStarted"),
+        ("reset", "upstreamFailure"),
+        ("slow", "deadlineAfterDispatch"),
+        ("protocol", "upstreamFailure"),
+        ("idle", "deadlineAfterDispatch"),
+        ("deadline", "deadlineAfterDispatch"),
+        ("upstream-duration", "deadlineAfterDispatch"),
+        ("overflow", "answerReadFailure"),
     ] {
-        let answer = get(&format!("/api/functions/renew/{name}"))
-            .await
-            .expect("answer");
-        assert_eq!(answer.status(), status, "{name}");
-        assert_eq!(
-            header(&answer, "registry-call-id"),
-            [ok_id.as_str()],
-            "{name}"
-        );
-        assert_eq!(
-            header(&answer, "registry-session-answer"),
-            Vec::<String>::new(),
-            "{name}"
-        );
-        assert_eq!(
-            header(&answer, "content-type"),
-            ["application/problem+json"],
-            "{name}"
-        );
-        assert_eq!(
-            header(&answer, "cache-control"),
-            ["private, no-store"],
-            "{name}"
-        );
-        assert_eq!(
-            header(&answer, "x-content-type-options"),
-            ["nosniff"],
-            "{name}"
-        );
-        let retry: &[&str] = if unknown { &[] } else { &["1"] };
-        assert_eq!(header(&answer, "retry-after"), retry, "{name}");
-        let marker: &[&str] = if unknown { &["unknown"] } else { &[] };
-        assert_eq!(
-            header(&answer, "registry-function-outcome"),
-            marker,
-            "{name}"
-        );
-        let problem: serde_json::Value = answer.json().await.expect("a problem");
-        assert_eq!(problem["code"], code, "{name}");
-        assert_eq!(problem["status"], status, "{name}");
-        assert_eq!(problem["outcomeUnknown"], unknown, "{name}");
-        assert_eq!(problem["traceId"], ok_id.as_str(), "{name}");
-        assert_eq!(
-            problem["type"],
-            format!(
-                "https://id.registrystack.org/problems/registry-platform/{}",
-                code.replace('.', "/")
-            ),
-            "{name}"
-        );
+        let row = outcome_row(case);
+        let code = if name == "down" {
+            "function.not-started"
+        } else {
+            "function.upstream-failed"
+        };
+        for machine in [false, true] {
+            let answer = if machine {
+                http.post(format!(
+                    "http://{address}/api/machine/functions/renew/{name}"
+                ))
+                .header("host", "app.example")
+                .bearer_auth("fixture")
+                .send()
+                .await
+            } else {
+                get(&format!("/api/functions/renew/{name}")).await
+            }
+            .expect("a gateway answer");
+            let retry: &[&str] = if machine || name == "down" {
+                &["1"]
+            } else {
+                &[]
+            };
+            let status = if machine || name == "down" { 503 } else { 502 };
+            assert_eq!(answer.status(), status, "{name}");
+            assert_eq!(
+                header(&answer, "registry-call-id"),
+                [ok_id.as_str()],
+                "{name}"
+            );
+            assert!(
+                header(&answer, "registry-session-answer").is_empty(),
+                "{name}"
+            );
+            assert_eq!(
+                header(&answer, "content-type"),
+                ["application/problem+json"],
+                "{name}"
+            );
+            assert_eq!(
+                header(&answer, "cache-control"),
+                ["private, no-store"],
+                "{name}"
+            );
+            assert_eq!(
+                header(&answer, "x-content-type-options"),
+                ["nosniff"],
+                "{name}"
+            );
+            assert_eq!(header(&answer, "retry-after"), retry, "{name}");
+            assert_eq!(
+                header(&answer, outcome_header),
+                row["marker"].as_str().as_slice(),
+                "{name}"
+            );
+            let problem: serde_json::Value = answer.json().await.expect("a problem");
+            assert_eq!(problem["code"], code, "{name}");
+            assert_eq!(problem["status"], status, "{name}");
+            assert_eq!(problem["outcomeUnknown"], row["outcomeUnknown"], "{name}");
+            assert_eq!(problem["traceId"], ok_id.as_str(), "{name}");
+            assert_eq!(
+                problem["type"],
+                format!(
+                    "https://id.registrystack.org/problems/registry-platform/{}",
+                    code.replace('.', "/")
+                ),
+                "{name}"
+            );
+        }
     }
 
-    for (name, code, unknown) in [
-        ("down", "function.not-started", Some(false)),
-        ("reset", "function.upstream-failed", Some(true)),
-        ("slow", "function.upstream-failed", Some(true)),
-        ("protocol", "function.upstream-failed", Some(true)),
-        ("idle", "function.upstream-failed", Some(true)),
-        ("deadline", "function.upstream-failed", Some(true)),
-        ("upstream-duration", "function.upstream-failed", Some(true)),
-        ("overflow", "function.upstream-failed", Some(true)),
-        ("busy", "session.busy", None),
-    ] {
-        let answer = http
-            .post(format!(
-                "http://{address}/api/machine/functions/renew/{name}"
-            ))
-            .header("host", "app.example")
-            .bearer_auth("fixture")
-            .send()
-            .await
-            .expect("machine function answer");
-        assert_eq!(answer.status(), 503, "{name}");
-        assert_eq!(header(&answer, "retry-after"), ["1"], "{name}");
-        let marker: &[&str] = if unknown == Some(true) {
-            &["unknown"]
-        } else {
-            &[]
-        };
-        assert_eq!(
-            header(&answer, "registry-function-outcome"),
-            marker,
-            "{name}"
-        );
-        let problem: serde_json::Value = answer.json().await.expect("a problem");
-        assert_eq!(problem["code"], code, "{name}");
-        assert_eq!(problem["status"], 503, "{name}");
-        assert_eq!(problem["outcomeUnknown"].as_bool(), unknown, "{name}");
-    }
+    let busy = http
+        .post(format!("http://{address}/api/machine/functions/renew/busy"))
+        .header("host", "app.example")
+        .bearer_auth("fixture")
+        .send()
+        .await
+        .expect("machine admission refusal");
+    assert_eq!(busy.status(), 503);
+    assert_eq!(header(&busy, "retry-after"), ["1"]);
+    assert!(header(&busy, outcome_header).is_empty());
+    let problem: serde_json::Value = busy.json().await.expect("a problem");
+    assert_eq!(problem["code"], "session.busy");
+    assert_eq!(problem["status"], 503);
+    assert!(problem.get("outcomeUnknown").is_none());
 
     // Sending a partial body while the host stalls gives Envoy a 408. The
     // buffering route has the same idle timer and has admitted the call,
     // but is still holding the request.
     for (door, status) in [("/api/functions", 502), ("/api/machine/functions", 503)] {
-        for (name, expected, marked) in [("idle", status, true), ("before", 408, false)] {
+        for (name, expected, case) in [
+            ("idle", status, "deadlineAfterDispatch"),
+            ("before", 408, "deadlineBeforeDispatch"),
+        ] {
             use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
             let mut socket = tokio::net::TcpStream::connect(&address)
                 .await
@@ -2244,7 +2249,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
                     }
                     if let Some((_, value)) = line
                         .split_once(':')
-                        .filter(|(name, _)| name.eq_ignore_ascii_case("registry-function-outcome"))
+                        .filter(|(name, _)| name.eq_ignore_ascii_case(outcome_header))
                     {
                         marker = Some(value.trim().to_owned());
                     }
@@ -2260,7 +2265,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             );
             assert_eq!(
                 marker.as_deref(),
-                marked.then_some("unknown"),
+                outcome_row(case)["marker"].as_str(),
                 "{door}/{name}"
             );
         }
