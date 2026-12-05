@@ -2113,6 +2113,9 @@ def classify(
         "adapter_contracts": adapter_contracts,
         "adapter_openbao": adapter_openbao,
         "coordinator": "registry-coordinator" in affected,
+        # The session crate's ignored tests run the generated Lua and Envoy
+        # configuration. They are light, so every tier runs them.
+        "session_gateway": "registry-session" in affected,
         "release_tool": release_tool,
         "release_source_proof": release_source_proof,
         "docs": docs,

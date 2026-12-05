@@ -785,6 +785,7 @@ class CiChangesTest(unittest.TestCase):
                 "needs.changes.outputs.messaging_postgres == 'true'"
             ),
             "coordinator-postgres": "needs.changes.outputs.coordinator == 'true'",
+            "session-gateway": "needs.changes.outputs.session_gateway == 'true'",
             "documents-contracts": (
                 "needs.changes.outputs.documents_contracts == 'true'"
             ),
@@ -958,6 +959,7 @@ class CiChangesTest(unittest.TestCase):
             "adapter-live-postgres",
             "adapter-openbao",
             "coordinator-postgres",
+            "session-gateway",
             "release-tool",
             "release-tool-required",
             "release-source-proof",
@@ -1053,6 +1055,7 @@ class CiChangesTest(unittest.TestCase):
                 "adapter-live-postgres",
                 "adapter-openbao",
                 "coordinator-postgres",
+                "session-gateway",
                 "config-conformance",
                 "release-tool",
                 "release-source-proof",
@@ -1129,7 +1132,8 @@ class CiChangesTest(unittest.TestCase):
         self.assertEqual(
             final_needs,
             previous_final_needs.difference({"rust-result"}).union(
-                rust_needs, {"typescript-live", "reference-host-smoke", "chart-cluster"}
+                rust_needs,
+                {"typescript-live", "reference-host-smoke", "chart-cluster", "session-gateway"},
             ),
         )
         # Platform line coverage publishes from main and the nightly sweep;
@@ -1527,6 +1531,7 @@ class CiChangesTest(unittest.TestCase):
             "breg-evidence-composition": "breg_evidence_composition",
             "acceptance-journeys": "acceptance_journeys",
             "adapter-openbao": "adapter_openbao",
+            "session-gateway": "session_gateway",
             "deployment": "deployment",
             "reference-host-smoke": "reference_host_smoke",
             "chart-cluster": "chart_cluster",
@@ -2223,6 +2228,61 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn("--test process_restart", script)
         self.assertIn("--test deployment_postgres", script)
         self.assertIn("cargo build --locked -p registry-messaging -p registry-messagingctl", script)
+
+    def test_registry_session_and_its_dependencies_select_the_gateway_filter_job(
+        self,
+    ) -> None:
+        # The job is light, so review runs it too: it is the only place the
+        # generated Lua and Envoy configuration actually execute.
+        for path in (
+            "crates/registry-session/src/gateway.rs",
+            "crates/registry-session/tests/binary.rs",
+            "crates/registry-platform-oidc/src/lib.rs",
+        ):
+            for pull_request in (False, True):
+                with self.subTest(path=path, pull_request=pull_request):
+                    outputs = classify(
+                        self.workspace, (path,), pull_request=pull_request
+                    )
+                    self.assertTrue(outputs["session_gateway"])
+        for path in ("crates/registry-messaging/src/lib.rs", "README.md"):
+            with self.subTest(path=path):
+                self.assertFalse(classify(self.workspace, (path,))["session_gateway"])
+        self.assertTrue(classify(self.workspace, (), run_all=True)["session_gateway"])
+
+    def test_session_gateway_job_runs_the_ignored_lua_and_envoy_tests(self) -> None:
+        steps = self.workflow_jobs["session-gateway"]["steps"]
+
+        def index_of(predicate: Callable[[dict[str, Any]], bool]) -> int:
+            return next(index for index, step in enumerate(steps) if predicate(step))
+
+        # The tests' lua() helper looks for lua5.4 first, and Ubuntu's lua5.4
+        # package installs exactly that name.
+        lua = index_of(lambda step: "apt-get install" in step.get("run", ""))
+        self.assertIn("lua5.4", steps[lua]["run"].split())
+        self.assertIn("lua5.4 -v", steps[lua]["run"])
+        helper = Path("crates/registry-session/src/gateway.rs").read_text()
+        self.assertIn('["lua5.4", "lua5.3", "lua5.2", "lua"]', helper)
+
+        # The Envoy tests run with --pull=never, so the job pulls the one
+        # image every test names, by digest, before it runs them.
+        binary = Path("crates/registry-session/tests/binary.rs").read_text()
+        self.assertIn('"--pull=never"', binary)
+        images = set(re.findall(r'let image = "([^"]+)";', binary))
+        self.assertEqual(1, len(images))
+        image = images.pop()
+        self.assertRegex(image, r"^envoyproxy/envoy:v[0-9.]+@sha256:[0-9a-f]{64}$")
+        pull = index_of(lambda step: step.get("run", "").startswith("docker pull "))
+        self.assertEqual(f"docker pull {image}", steps[pull]["run"])
+
+        run = index_of(lambda step: "cargo test" in step.get("run", ""))
+        self.assertEqual(
+            "cargo test --locked -p registry-session --all-features -- --include-ignored",
+            steps[run]["run"],
+        )
+        self.assertNotIn("if", steps[run])
+        self.assertLess(lua, run)
+        self.assertLess(pull, run)
 
     def test_shared_review_protocol_selects_casework_and_breg_consumers(self) -> None:
         outputs = classify(

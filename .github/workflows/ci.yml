@@ -61,6 +61,7 @@ env:
     adapter_contracts
     adapter_openbao
     coordinator
+    session_gateway
     release_tool
     release_source_proof
     docs
@@ -140,6 +141,7 @@ jobs:
       adapter_contracts: ${{ steps.filter.outputs.adapter_contracts }}
       adapter_openbao: ${{ steps.filter.outputs.adapter_openbao }}
       coordinator: ${{ steps.filter.outputs.coordinator }}
+      session_gateway: ${{ steps.filter.outputs.session_gateway }}
       release_tool: ${{ steps.filter.outputs.release_tool }}
       release_source_proof: ${{ steps.filter.outputs.release_source_proof }}
       docs: ${{ steps.filter.outputs.docs }}
@@ -1913,6 +1915,51 @@ jobs:
           COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
           COORDINATOR_SCHEDULING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_scheduling
         run: products/coordinator/scripts/test-postgres.sh
+
+  session-gateway:
+    name: Registry Session gateway filters
+    needs: [changes, rust-policy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.session_gateway == 'true' }}
+    runs-on: ubuntu-24.04
+    # The session crate's ignored tests: the generated cookie strip and head
+    # filter under a real Lua interpreter, and the generated configuration
+    # under the pinned Envoy validator and proxy.
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install Lua 5.4
+        # The tests look for lua5.4 first, the name Ubuntu's package installs.
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use the Ubuntu archive if the runner's Azure mirror cannot resolve.
+          if [[ -f /etc/apt/apt-mirrors.txt ]] && ! timeout 10 getent ahosts azure.archive.ubuntu.com >/dev/null; then
+            mirror="$(bash .github/scripts/select-ubuntu-archive.sh)"
+            printf '%s\n' "$mirror" | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          fi
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends lua5.4
+          lua5.4 -v
+
+      # The digest crates/registry-session/tests/binary.rs names. The tests run
+      # it with --pull=never, so the image must be here first.
+      - name: Pull the pinned Envoy image
+        run: docker pull envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed
+
+      - name: Registry Session tests, ignored Lua and Envoy tests included
+        run: cargo test --locked -p registry-session --all-features -- --include-ignored
 
   messaging-smtp:
     name: Messaging SMTP provider
@@ -4794,6 +4841,7 @@ jobs:
       - adapter-live-postgres
       - adapter-openbao
       - coordinator-postgres
+      - session-gateway
       - config-conformance
       - release-tool
       - release-source-proof
@@ -4867,6 +4915,7 @@ jobs:
               "breg-evidence-composition": "breg_evidence_composition",
               "acceptance-journeys": "acceptance_journeys",
               "adapter-openbao": "adapter_openbao",
+              "session-gateway": "session_gateway",
               "deployment": "deployment",
               "reference-host-smoke": "reference_host_smoke",
               "chart-cluster": "chart_cluster",
