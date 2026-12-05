@@ -629,7 +629,13 @@ test('a function answer cut at the call deadline reaches the page as the gateway
   assert.equal(answer.status, 504)
   assert.ok(elapsed >= 290 && elapsed < 3000, String(elapsed))
   assert.match(callId ?? '', callIdShape)
-  assert.deepEqual(await answer.json(), { message: 'The function did not answer in time' })
+  assert.equal(answer.headers.get('content-type'), 'application/problem+json')
+  assert.equal(answer.headers.get('cache-control'), 'no-store')
+  assert.equal(answer.headers.get('x-content-type-options'), 'nosniff')
+  assert.deepEqual(await answer.json(), {
+    type: functionProblem + 'timeout', title: 'Function timed out', status: 504, code: 'function.timeout',
+    detail: 'The function did not answer in time.', traceId: callId, outcomeUnknown: true,
+  })
   assert.deepEqual(logs, ['Function endless call ' + callId + ' did not answer in time.'])
 })
 

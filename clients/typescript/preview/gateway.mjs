@@ -277,6 +277,7 @@ const sessionProblems = new Map([
 // own. The function ran, so whether its work took effect is unknown.
 const functionProblemType = 'https://id.registrystack.org/problems/registry-platform/function/'
 const bodyTooLarge = ['body-too-large', 'Function body too large', 'The request body exceeds the function limit.']
+const functionTimeout = ['timeout', 'Function timed out', 'The function did not answer in time.']
 const answerTooLarge = ['answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB."]
 const answerUndecodable = ['failed', 'Function failed', "The function's answer could not be decoded."]
 
@@ -764,7 +765,11 @@ export async function startPreviewGateway({
         return
       }
       log('Function ' + name + ' call ' + callId + (late ? ' did not answer in time.' : ' could not complete.'))
-      throw new RequestError(late ? 504 : 502, late ? 'The function did not answer in time' : 'Preview service unavailable')
+      if (late) {
+        sendFunctionProblem(response, 504, callId, functionTimeout)
+        return
+      }
+      throw new RequestError(502, 'Preview service unavailable')
     }
     if (upstream.headers.get(previewNotStartedHeader) === '1') passes.end(pass)
     response.writeHead(upstream.status, functionAnswerHeaders(upstream.headers)).end(answer)
