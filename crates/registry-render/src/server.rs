@@ -414,10 +414,17 @@ where
     })
 }
 
+fn default_operational_filter() -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::new(format!(
+        "registry_render=info,{}=warn",
+        registry_platform_audit::AUDIT_WRITER_LOG_TARGET
+    ))
+}
+
 fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("registry_render=info"))
+        .unwrap_or_else(|_| default_operational_filter())
         .add_directive(
             "registry_platform_config::posture=info"
                 .parse()
@@ -4061,5 +4068,20 @@ pub(crate) mod tests {
             );
             assert!(response.extensions().get::<RefusalNote>().is_some());
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_logging_tests {
+    #[test]
+    fn the_default_filter_reports_audit_warnings() {
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(super::default_operational_filter())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(
+                tracing::enabled!(target: "registry_platform_audit::writer", tracing::Level::WARN)
+            );
+        });
     }
 }

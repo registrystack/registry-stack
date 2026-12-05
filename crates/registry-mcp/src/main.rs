@@ -5,6 +5,7 @@ use registry_mcp::{
     config::RuntimeConfig,
     runtime,
 };
+use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
 use std::process::ExitCode;
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
@@ -15,6 +16,7 @@ fn operational_targets(level: Level) -> Targets {
         .with_target("registry_mcp_edge", level)
         .with_target("registry_platform_config::posture", Level::INFO)
         .with_target("registry_breg_mcp", level)
+        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
 }
 
 #[tokio::main]
@@ -193,7 +195,7 @@ async fn main() -> ExitCode {
         }
     };
     // Restrict logging to the gateway's operational namespace.
-    use tracing_subscriber::prelude::*;
+    use tracing_subscriber::{fmt::writer::MakeWriterExt, prelude::*};
     let config = &loaded.config;
     let level = match config.log_level {
         registry_mcp_edge::config::LogLevel::Error => Level::ERROR,
@@ -202,7 +204,13 @@ async fn main() -> ExitCode {
     };
     tracing_subscriber::registry()
         .with(operational_targets(level))
-        .with(tracing_subscriber::fmt::layer().json())
+        .with(
+            tracing_subscriber::fmt::layer().json().with_writer(
+                std::io::stderr
+                    .with_filter(|meta| meta.target() == AUDIT_WRITER_LOG_TARGET)
+                    .or_else(std::io::stdout),
+            ),
+        )
         .init();
     loaded.posture.log_startup();
     let shutdown = match shutdown_after(registry_platform_httpsec::shutdown_signal) {
@@ -298,5 +306,14 @@ mod tests {
         assert!(insecure.allow_http_non_loopback);
         assert!(insecure.deny_cloud_metadata);
         assert!(!insecure.allow_http_private_network);
+    }
+}
+
+#[cfg(test)]
+mod audit_logging_tests {
+    #[test]
+    fn the_default_filter_reports_audit_warnings() {
+        let filter = super::operational_targets(tracing::Level::INFO);
+        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
     }
 }

@@ -2541,6 +2541,149 @@ fn standalone_generation_refuses_missing_or_undeclared_clusters_and_public_binds
     }
 }
 
+#[tokio::test]
+async fn serving_reports_interrupted_audit_publication_to_operators() {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::process::{Child, Stdio};
+    use std::time::Duration;
+
+    struct Running(Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            self.0.wait().expect("reap Session");
+        }
+    }
+
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let root = directory
+        .path()
+        .canonicalize()
+        .expect("canonical directory");
+    let [public, check] = std::array::from_fn(|_| {
+        std::net::TcpListener::bind("127.0.0.1:0").expect("reserve a loopback socket")
+    });
+    let public_address = public.local_addr().expect("public socket");
+    let check_address = check.local_addr().expect("check socket");
+    let active = root.join("audit.jsonl");
+    let archive = root.join("audit.jsonl.torn");
+    let staging = root.join(".audit-torn-00000000-0000-4000-8000-000000000001");
+    let unmatched = root.join("audit.jsonl.torn-stage-00000000-0000-4000-8000-000000000002");
+    let tail = b"{\"schema\":\"registry-session-audit/v1\",\"eventId\":";
+    let owner_only = |path: &std::path::Path, bytes: &[u8]| {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .expect("create fixture")
+            .write_all(bytes)
+            .expect("write fixture");
+    };
+    use registry_platform_audit::{AuditDestination, AuditEntry, AuditWriter, FileDestination};
+    let writer = AuditWriter::open_without_posture(AuditDestination::File(
+        FileDestination::new(&active).expect("audit destination"),
+    ))
+    .await
+    .expect("create a journal in the released format");
+    writer
+        .append(AuditEntry::request(
+            "registry-session-audit/v1",
+            "fixture",
+            json!({}),
+        ))
+        .await
+        .expect("write a complete line");
+    drop(writer);
+    let complete = fs::read(&active).expect("complete journal");
+    OpenOptions::new()
+        .append(true)
+        .open(&active)
+        .expect("active file")
+        .write_all(tail)
+        .expect("append torn line");
+    owner_only(&archive, tail);
+    owner_only(&unmatched, b"unmatched tail");
+    fs::hard_link(&archive, &staging).expect("interrupted publication link");
+    owner_only(&root.join("citizen-secret"), b"fixture-client-secret");
+
+    let text = include_str!("../../../products/platform/examples/session/runtime.yaml")
+        .replace("10.0.0.5:8120", &public_address.to_string())
+        .replace("10.0.0.5:8121", &check_address.to_string())
+        .replace("/run/secrets", root.to_str().expect("fixture directory"))
+        .replace(
+            "/var/lib/session/audit.jsonl",
+            active.to_str().expect("audit path"),
+        );
+    let runtime = root.join("runtime.yaml");
+    fs::write(&runtime, text).expect("runtime file");
+    let stderr = root.join("stderr.log");
+    let stdout = root.join("stdout.log");
+    drop((public, check));
+    let _session = Running(
+        runtime_command(&runtime)
+            .env_remove("REGISTRY_SESSION_LOG")
+            .env(
+                "SESSION_AUDIT_KEY",
+                "fixture-key-long-enough-for-a-production-audit-profile",
+            )
+            .stderr(Stdio::from(File::create(&stderr).expect("stderr log")))
+            .stdout(Stdio::from(File::create(&stdout).expect("stdout log")))
+            .spawn()
+            .expect("start Session"),
+    );
+
+    let http = support::browser();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let ready = format!("http://{check_address}/readyz");
+        loop {
+            if http
+                .get(&ready)
+                .send()
+                .await
+                .is_ok_and(|reply| reply.status() == 200)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "Session did not become ready: {}",
+            fs::read_to_string(&stderr).unwrap()
+        )
+    });
+
+    assert!(!staging.exists());
+    assert_eq!(
+        fs::read(&unmatched).expect("preserved stage"),
+        b"unmatched tail"
+    );
+    assert_eq!(fs::metadata(&archive).expect("archive").nlink(), 1);
+    assert_eq!(fs::read(&archive).expect("archive bytes"), tail);
+    assert_eq!(fs::read(&active).expect("active bytes"), complete);
+    let log = fs::read_to_string(&stderr).expect("operational log");
+    let repair = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|line| {
+            line["fields"]["message"]
+                == "reclaimed legacy audit tail staging link to the canonical archive"
+        })
+        .expect("the staging repair reached the operational log");
+    assert_eq!(repair["fields"]["archive_file"].as_str(), archive.to_str());
+    assert_eq!(repair["fields"]["bytes"], tail.len());
+    assert!(log.contains("audit file ended in a torn final line"));
+    assert!(log.contains("preserved audit tail staging file"));
+    assert!(!fs::read_to_string(stdout)
+        .expect("stdout log")
+        .contains("audit tail staging"));
+}
+
 fn standalone_runtime() -> String {
     include_str!("../../../products/platform/examples/session/runtime.yaml")
         .replace("10.0.0.5", "127.0.0.1")

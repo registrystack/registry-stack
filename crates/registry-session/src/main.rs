@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
 use registry_platform_config::{has_repeated_posture_flag, LoadedRuntimeConfig};
 use registry_platform_posture::{declared, POSTURE_FLAG};
 use registry_platform_yaml::Report;
@@ -14,6 +15,7 @@ use registry_session::offline::{self, CheckRequest, OutputFormat};
 use registry_session::runtime::{serve, Service};
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::prelude::*;
 
 const LOG_VARIABLE: &str = "REGISTRY_SESSION_LOG";
@@ -42,6 +44,15 @@ fn operational_log_level(
             "{LOG_VARIABLE} must be one of error, warn, or info"
         )),
     }
+}
+
+fn operational_targets(level: Level) -> Targets {
+    Targets::new()
+        .with_target("registry_session", level)
+        .with_target("registry_session_bin", level)
+        .with_target("registry_platform_config::posture", Level::INFO)
+        .with_target("registry_platform_config::secrets", Level::WARN)
+        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
 }
 
 #[tokio::main]
@@ -186,15 +197,14 @@ async fn main() -> ExitCode {
                 .json()
                 .with_target(false)
                 .with_current_span(false)
-                .with_span_list(false),
+                .with_span_list(false)
+                .with_writer(
+                    std::io::stderr
+                        .with_filter(|meta| meta.target() == AUDIT_WRITER_LOG_TARGET)
+                        .or_else(std::io::stdout),
+                ),
         )
-        .with(
-            Targets::new()
-                .with_target("registry_session", level)
-                .with_target("registry_session_bin", level)
-                .with_target("registry_platform_config::posture", Level::INFO)
-                .with_target("registry_platform_config::secrets", Level::WARN),
-        )
+        .with(operational_targets(level))
         .init();
 
     loaded.posture.log_startup_with_files(path, &[]);
@@ -290,5 +300,14 @@ mod tests {
             Ok(Level::ERROR)
         );
         assert!(operational_log_level(Ok("debug".to_owned()), LogLevel::Info).is_err());
+    }
+}
+
+#[cfg(test)]
+mod audit_logging_tests {
+    #[test]
+    fn the_default_filter_reports_audit_warnings() {
+        let filter = super::operational_targets(tracing::Level::INFO);
+        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
     }
 }

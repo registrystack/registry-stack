@@ -11,8 +11,9 @@ use registry_breg_mcp::{
     config::{LogLevel, RuntimeConfig},
     runtime,
 };
+use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
 use tracing::Level;
-use tracing_subscriber::{filter::Targets, prelude::*};
+use tracing_subscriber::{filter::Targets, fmt::writer::MakeWriterExt, prelude::*};
 
 /// The environment variable holding the operational log level.
 const LOG_VARIABLE: &str = "BREG_MCP_LOG";
@@ -48,6 +49,7 @@ fn operational_targets(level: Level) -> Targets {
         .with_target("registry_breg_mcp", level)
         .with_target("registry_mcp_edge", level)
         .with_target("registry_platform_config::posture", Level::INFO)
+        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
 }
 
 fn main() -> ExitCode {
@@ -182,15 +184,19 @@ fn main() -> ExitCode {
         operational_log_level(Err(std::env::VarError::NotPresent), config.log_level)
             .expect("the runtime log level was validated")
     });
-    // JSON lines on standard output, from the BReg facade and its shared MCP
-    // edge only. Dependency targets remain disabled.
+    // The facade and MCP edge log on stdout. Audit writer notices go to stderr.
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
                 .json()
                 .with_target(false)
                 .with_current_span(false)
-                .with_span_list(false),
+                .with_span_list(false)
+                .with_writer(
+                    std::io::stderr
+                        .with_filter(|meta| meta.target() == AUDIT_WRITER_LOG_TARGET)
+                        .or_else(std::io::stdout),
+                ),
         )
         .with(operational_targets(level))
         .init();
@@ -317,5 +323,14 @@ mod tests {
         assert!(targets.would_enable("registry_mcp_edge::core", &Level::INFO));
         assert!(!targets.would_enable("registry_mcp_edge::core", &Level::DEBUG));
         assert!(!targets.would_enable("reqwest", &Level::ERROR));
+    }
+}
+
+#[cfg(test)]
+mod audit_logging_tests {
+    #[test]
+    fn the_default_filter_reports_audit_warnings() {
+        let filter = super::operational_targets(tracing::Level::INFO);
+        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
     }
 }

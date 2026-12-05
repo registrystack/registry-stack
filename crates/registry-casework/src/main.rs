@@ -1,5 +1,7 @@
 use registry_casework::operational_log_level;
+use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
 use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::prelude::*;
 
 #[tokio::main]
@@ -41,11 +43,16 @@ async fn main() {
     }
 }
 
-fn initialize_logging(level: LevelFilter) {
-    let filter = Targets::new()
+fn operational_targets(level: LevelFilter) -> Targets {
+    Targets::new()
         .with_target("registry_casework", level)
         .with_target("registry_casework_breg", level)
-        .with_target("registry_platform_config::posture", level);
+        .with_target("registry_platform_config::posture", level)
+        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
+}
+
+fn initialize_logging(level: LevelFilter) {
+    let filter = operational_targets(level);
     tracing_subscriber::registry()
         .with(filter)
         .with(
@@ -53,7 +60,21 @@ fn initialize_logging(level: LevelFilter) {
                 .json()
                 .with_target(false)
                 .with_current_span(false)
-                .with_span_list(false),
+                .with_span_list(false)
+                .with_writer(
+                    std::io::stderr
+                        .with_filter(|meta| meta.target() == AUDIT_WRITER_LOG_TARGET)
+                        .or_else(std::io::stdout),
+                ),
         )
         .init();
+}
+
+#[cfg(test)]
+mod audit_logging_tests {
+    #[test]
+    fn the_default_filter_reports_audit_warnings() {
+        let filter = super::operational_targets(tracing_subscriber::filter::LevelFilter::INFO);
+        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
+    }
 }

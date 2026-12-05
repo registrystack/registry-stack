@@ -2905,9 +2905,10 @@ fn inspect_torn_staging(
                 } else {
                     "repaired audit tail staging link to the canonical archive"
                 };
-                tracing::info!(
+                tracing::warn!(
                     staging_file = %path.display(),
                     archive_file = %side.display(),
+                    bytes = staged.len(),
                     "{message}"
                 );
             }
@@ -4178,7 +4179,7 @@ mod tests {
             fs::metadata(&other_alias).expect("preserved alias").nlink(),
             2
         );
-        assert!(logs.contains(tracing::Level::INFO, &alias, "reclaimed legacy"));
+        assert!(logs.contains(tracing::Level::WARN, &alias, "reclaimed legacy"));
         assert!(logs.contains(tracing::Level::WARN, &other_alias, "preserved legacy"));
     }
 

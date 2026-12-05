@@ -375,6 +375,7 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
                                     AuditInitializationFault::File(error.to_string()),
                                 )
                             })?;
+                        install_logging(activation_log_filter());
                         let audit = registry_evidence::audit::EvidenceAuditLog::initialize(
                             destination,
                             secret.expose_secret().to_vec(),
@@ -1589,11 +1590,22 @@ fn compile_bundle_source_plans(
 /// without a parsing convention of its own, and so a `stdout` audit
 /// destination carries audit entries alone, whatever the destination is.
 /// `EVIDENCE_LOG` selects verbosity and defaults to `info`, which is the level
-/// the request boundary emits at. Offline commands print their own result and
-/// install nothing, so no command gains log output it did not have.
+/// the request boundary emits at. Authority activation logs audit writer
+/// notices on stderr and keeps its report separate.
 fn install_operational_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("EVIDENCE_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    install_logging(filter);
+}
+
+fn activation_log_filter() -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::new(format!(
+        "{}=warn",
+        registry_platform_audit::AUDIT_WRITER_LOG_TARGET
+    ))
+}
+
+fn install_logging(filter: tracing_subscriber::EnvFilter) {
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(filter)
@@ -5324,6 +5336,18 @@ mod tests {
     use registry_evidence::config::SubjectBindingMode;
     use registry_evidence::verifier::{ExpectedListItemForm, ExpectedValueForm};
     use std::fs;
+
+    #[test]
+    fn activation_reports_audit_warnings() {
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(super::activation_log_filter())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(
+                tracing::enabled!(target: "registry_platform_audit::writer", tracing::Level::WARN)
+            );
+        });
+    }
 
     /// A stop signal handler that cannot be installed refuses startup with
     /// the operating system's cause, rather than a service no signal can stop.

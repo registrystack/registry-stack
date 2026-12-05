@@ -23,6 +23,10 @@ mod persistent_root;
 pub use authorization::{AuthorizationAuditError, AuthorizationAuditEvent, AuthorizationOutcome};
 pub use persistent_root::{require_audit_under, PersistentRootFault};
 
+/// Add this tracing target at warning level to operational log filters so
+/// operators see audit writer recovery and failure notices.
+pub const AUDIT_WRITER_LOG_TARGET: &str = "registry_platform_audit::writer";
+
 #[cfg(unix)]
 mod writer;
 #[cfg(unix)]
