@@ -873,7 +873,7 @@ fn http_filters(
 }
 
 fn machine_filter(out: &mut String, timeout: u64) {
-    use crate::wire::{CALL_RUN_HEADERS, RUN_HEADERS};
+    use crate::wire::{CALL_RUN_HEADERS, IDEMPOTENCY_KEY_HEADER, RUN_HEADERS};
     out.push_str(&format!(
         "- name: {name}\n  disabled: true\n  typed_config:\n    \"@type\": type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz\n    failure_mode_allow: false\n    status_on_error:\n      code: ServiceUnavailable\n    http_service:\n      server_uri:\n        uri: {uri}\n        cluster: {cluster}\n        timeout: {timeout}\n      path_prefix: {prefix}\n      authorization_response:\n        allowed_upstream_headers:\n          patterns:\n",
         name = quoted(MACHINE_FILTER),
@@ -898,7 +898,10 @@ fn machine_filter(out: &mut String, timeout: u64) {
         out.push_str(&format!("            - exact: {}\n", quoted(name)));
     }
     out.push_str("    allowed_headers:\n      patterns:\n");
-    for name in [AUTHORIZATION_HEADER].into_iter().chain(RUN_HEADERS) {
+    for name in [AUTHORIZATION_HEADER, IDEMPOTENCY_KEY_HEADER]
+        .into_iter()
+        .chain(RUN_HEADERS)
+    {
         out.push_str(&format!("        - exact: {}\n", quoted(name)));
     }
     out.push_str("    disallowed_headers:\n      patterns:\n        - exact: \"cookie\"\n");
@@ -3677,6 +3680,10 @@ end
             filter["typed_config"]["disallowed_headers"]["patterns"],
             json!([{"exact": "cookie"}])
         );
+        assert!(filter["typed_config"]["allowed_headers"]["patterns"]
+            .as_array()
+            .expect("header rules")
+            .contains(&json!({"exact": "idempotency-key"})));
         assert!(file(&generated, "clusters.yaml").contains("registry-session-machine"));
     }
 

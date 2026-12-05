@@ -22,7 +22,7 @@ async fn service_started_with_rate(sink: &AuditSink, bounded: bool) -> Harness {
         machine: bounded,
         service_identity: true,
         edit: Box::new(move |text| {
-            let text = text.replace(
+            let text = text.replace("  serviceId: permits\n", "").replace(
                 "functions:\n",
                 "functions:\n  serviceId: permits\n  serviceIdentities:\n    - {role: lookup, clientId: permits-functions-lookup, signingKeyRef: secret:file/lookup-key}\n",
             ).replacen(
@@ -182,6 +182,7 @@ async fn service_swaps_charge_each_page_call_once_per_person_and_skip_machine_ca
         .http
         .post(format!("{base}/machine/api/machine/functions/renew"))
         .bearer_auth(token)
+        .header("idempotency-key", "machine-test-key")
         .send()
         .await
         .expect("machine check answers");

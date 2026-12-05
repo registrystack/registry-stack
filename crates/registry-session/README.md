@@ -344,6 +344,8 @@ The gateway checks their bearer on the separate loopback
 The bearer needs the dedicated `functions.machineAudience` and the scope
 `function:<id>`. Session selects the caller from the addressed function's
 client list and records the admission before forwarding the call.
+Machine callers must supply `idempotency-key` for methods other than GET and
+HEAD. The default machine client can reach entries with no named machine role.
 
 An entry can declare an `asService` role and the products it reaches with that
 role. Each role names a `functions.serviceIdentities` entry whose

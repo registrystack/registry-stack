@@ -64,6 +64,8 @@ pub enum Decision {
     Expired,
     /// A machine bearer failed an admission rule.
     MachineRefused,
+    /// A machine write did not carry its caller's idempotency key.
+    MissingMachineKey,
     /// A function call exceeded its available capacity or service call budget.
     RateLimited { retry_after: u64 },
     /// 503 `session.unavailable`.
@@ -163,6 +165,13 @@ impl Decision {
                     .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
                 return answer;
             }
+            Self::MissingMachineKey => {
+                return crate::wire::problem_detail(
+                    ProblemKind::Refused,
+                    StatusCode::BAD_REQUEST,
+                    Some("Machine requests other than GET or HEAD require one idempotency-key header."),
+                );
+            }
             Self::RateLimited { retry_after } => {
                 let mut answer = problem(ProblemKind::RateLimited, StatusCode::TOO_MANY_REQUESTS);
                 answer
@@ -241,7 +250,7 @@ impl Decision {
             Self::SignIn(_) => "sign-in",
             Self::Refused => "refused",
             Self::Expired => "expired",
-            Self::MachineRefused => "refused",
+            Self::MachineRefused | Self::MissingMachineKey => "refused",
             Self::RateLimited { .. } => "rate-limited",
             Self::Unavailable => "unavailable",
             Self::Call(_) => "call",
@@ -3978,6 +3987,7 @@ pub(crate) mod tests {
             Decision::Refused,
             Decision::Expired,
             Decision::MachineRefused,
+            Decision::MissingMachineKey,
             Decision::RateLimited { retry_after: 1 },
             Decision::Unavailable,
             Decision::Call(CallHeaders {
@@ -4006,6 +4016,7 @@ pub(crate) mod tests {
                 | Decision::SignIn(_)
                 | Decision::Refused
                 | Decision::MachineRefused
+                | Decision::MissingMachineKey
                 | Decision::RateLimited { .. }
                 | Decision::Expired
                 | Decision::Unavailable

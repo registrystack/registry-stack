@@ -74,6 +74,7 @@ pub const CALL_RUN_HEADERS: [&str; 3] = [
     "registry-call-run-step",
     "registry-call-run-attempt",
 ];
+pub(crate) const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 pub(crate) const MACHINE_REMOVES: &str =
     "authorization,cookie,registry-source-authorization,registry-run-id,registry-run-step,registry-run-attempt,registry-run-timeout";
 
@@ -468,11 +469,21 @@ impl FunctionProblem {
 /// restart, say to retry after one second.
 #[must_use]
 pub fn problem(kind: ProblemKind, status: axum::http::StatusCode) -> axum::response::Response {
+    problem_detail(kind, status, None)
+}
+
+pub(crate) fn problem_detail(
+    kind: ProblemKind,
+    status: axum::http::StatusCode,
+    detail: Option<&str>,
+) -> axum::response::Response {
     use axum::http::{header, HeaderName, HeaderValue};
-    let mut response =
-        registry_platform_httpsec::Problem::new(&kind.type_uri(), kind.title(), status)
-            .with_extra("code", serde_json::Value::from(kind.code()))
-            .into_response();
+    let mut body = registry_platform_httpsec::Problem::new(&kind.type_uri(), kind.title(), status)
+        .with_extra("code", serde_json::Value::from(kind.code()));
+    if let Some(detail) = detail {
+        body = body.detail(detail);
+    }
+    let mut response = body.into_response();
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(

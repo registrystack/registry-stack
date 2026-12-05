@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     extract::{Request, State},
-    http::{header, HeaderMap},
+    http::{header, HeaderMap, Method},
     response::Response,
     routing::get,
     Router,
@@ -26,7 +26,7 @@ use crate::grants::Grants;
 use crate::issuer::{jwt_claims, ID_TOKEN_ALGORITHMS};
 use crate::journal::{Action, CallFacts, Outcome};
 use crate::pass::{MintError, PassGrant, PassHolder};
-use crate::wire::{CALL_RUN_HEADERS, RUN_HEADERS};
+use crate::wire::{CALL_RUN_HEADERS, IDEMPOTENCY_KEY_HEADER, RUN_HEADERS};
 
 pub(crate) const MACHINE_CHECK_PREFIX: &str = "/machine";
 
@@ -126,6 +126,28 @@ impl MachineVerifier {
             .iter()
             .find(|entry| entry.client_id.as_str() == client)
         {
+            let default = client
+                .strip_suffix("-functions-caller")
+                .is_some_and(|service| {
+                    config
+                        .functions
+                        .as_ref()
+                        .and_then(|block| block.service_id.as_ref())
+                        .is_some_and(|id| id.as_str() == service)
+                });
+            let named = function
+                .callers
+                .machine
+                .iter()
+                .any(|caller| caller.role.is_some());
+            let admitted = if named {
+                !default && entry.role.is_some()
+            } else {
+                default
+            };
+            if !admitted {
+                return None;
+            }
             return Some(Caller {
                 client: entry.client_id.as_str(),
                 role: entry.role.as_ref().map(|role| role.as_str()),
@@ -311,7 +333,7 @@ struct Door<G: Grants> {
 }
 
 impl<G: Grants> Door<G> {
-    async fn decide(&self, path: &str, headers: &HeaderMap) -> Decision {
+    async fn decide(&self, method: &Method, path: &str, headers: &HeaderMap) -> Decision {
         let config = &self.checker.inner.config;
         let started = self.checker.inner.passes.now();
         let verify_deadline = Instant::now() + config.check_timeout();
@@ -354,6 +376,12 @@ impl<G: Grants> Door<G> {
         else {
             return Decision::MachineRefused;
         };
+        if !matches!(*method, Method::GET | Method::HEAD)
+            && !single_header(headers, IDEMPOTENCY_KEY_HEADER)
+                .is_ok_and(|key| key.is_some_and(|key| !key.trim().is_empty()))
+        {
+            return Decision::MissingMachineKey;
+        }
         let machine = if caller.via == "coordinator" {
             let Some(run) = RunHeaders::read(headers) else {
                 return Decision::MachineRefused;
@@ -370,7 +398,9 @@ impl<G: Grants> Door<G> {
 
 async fn check<G: Grants + Clone>(State(door): State<Door<G>>, request: Request) -> Response {
     let (request, _) = request.into_parts();
-    let decision = door.decide(request.uri.path(), &request.headers).await;
+    let decision = door
+        .decide(&request.method, request.uri.path(), &request.headers)
+        .await;
     tracing::info!(outcome = decision.outcome(), "machine check");
     decision.into_response()
 }

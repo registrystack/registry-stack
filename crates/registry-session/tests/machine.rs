@@ -35,15 +35,93 @@ fn claims(harness: &Harness, client: &str, function: &str) -> Value {
 }
 
 async fn call(harness: &Harness, function: &str, token: &str, headers: &[(&str, &str)]) -> Page {
+    let mut with_key = vec![("idempotency-key", "function-test-key")];
+    with_key.extend_from_slice(headers);
+    call_method(harness, "POST", function, token, &with_key).await
+}
+
+async fn call_method(
+    harness: &Harness,
+    method: &str,
+    function: &str,
+    token: &str,
+    headers: &[(&str, &str)],
+) -> Page {
     let base = harness.machine.as_ref().expect("a machine listener");
     let mut call = harness
         .http
-        .post(format!("{base}/machine/api/machine/functions/{function}"))
+        .request(
+            method.parse().expect("method"),
+            format!("{base}/machine/api/machine/functions/{function}"),
+        )
         .bearer_auth(token);
     for (name, value) in headers {
         call = call.header(*name, *value);
     }
     page(call.send().await.expect("machine check")).await
+}
+
+#[tokio::test]
+async fn machine_writes_need_an_idempotency_key_and_reads_do_not() {
+    let journal = AuditSink::default();
+    let harness = machine(Some(journal.clone())).await;
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    for (method, headers) in [
+        ("POST", &[][..]),
+        ("PATCH", &[("idempotency-key", "")][..]),
+        (
+            "DELETE",
+            &[("idempotency-key", "one"), ("idempotency-key", "two")][..],
+        ),
+    ] {
+        let answer = call_method(&harness, method, "renew", &token, headers).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert_eq!(answer.header("registry-session-answer"), Some("1"));
+        let problem: Value = serde_json::from_str(&answer.body).expect("problem");
+        assert_eq!(problem["code"], "session.refused");
+        assert!(problem["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("idempotency-key")));
+    }
+    assert!(!journal.text().contains("function-admit"));
+    for method in ["GET", "HEAD"] {
+        assert_eq!(
+            call_method(&harness, method, "renew", &token, &[])
+                .await
+                .status,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        call(&harness, "renew", &token, &[]).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn the_default_machine_client_is_admitted_only_without_named_roles() {
+    let harness = machine(None).await;
+    let default_client = "permits-functions-caller";
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, default_client, "renew"));
+    assert_refused(&call(&harness, "renew", &token, &[]).await);
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, default_client, "preview"));
+    assert_eq!(
+        call(&harness, "preview", &token, &[]).await.status,
+        StatusCode::OK
+    );
+    let named = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    assert_eq!(
+        call(&harness, "renew", &named, &[]).await.status,
+        StatusCode::OK
+    );
 }
 
 fn assert_refused(reply: &Page) {
