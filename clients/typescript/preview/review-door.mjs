@@ -2,6 +2,7 @@
 
 import { createHash } from 'node:crypto'
 import { createServer, request as httpRequest, ServerResponse } from 'node:http'
+import { callTraceparent, newCallId } from './call-pass.mjs'
 
 const sourcePrefix = '/source'
 const registry = '/v1/registry'
@@ -71,20 +72,27 @@ function forwardedHeaders(headers, removed, stripCall = false) {
 
 // The peer address is supplied by the run. Keep the admitted request target
 // byte-for-byte after prefix removal. Do not follow upstream redirects.
-function relay(request, response, target, path, authorization, unavailable) {
-  const outgoing = httpRequest(target, {
-    method: request.method,
-    path,
-    headers: { ...forwardedHeaders(request.headers, requestHeadersToRemove, true), authorization },
-    signal: AbortSignal.timeout(10_000),
-  }, upstream => {
-    response.writeHead(upstream.statusCode, forwardedHeaders(upstream.headers, responseHeadersToRemove))
-    upstream.on('error', unavailable)
-    upstream.pipe(response)
-  })
-  response.on('close', () => outgoing.destroy())
-  outgoing.on('error', unavailable)
-  outgoing.end()
+async function relay(request, response, target, path, authorization, unavailable) {
+  const headers = { ...forwardedHeaders(request.headers, requestHeadersToRemove, true), authorization }
+  const send = async () => {
+    const outgoing = httpRequest(target, {
+      method: request.method, path, headers, signal: AbortSignal.timeout(10_000),
+    }, upstream => {
+      response.writeHead(upstream.statusCode, forwardedHeaders(upstream.headers, responseHeadersToRemove))
+      upstream.on('error', unavailable)
+      upstream.pipe(response)
+    })
+    response.on('close', () => outgoing.destroy())
+    outgoing.on('error', unavailable)
+    outgoing.end()
+  }
+  const tracker = globalThis[Symbol.for('@registrystack/client/functions/dispatch')]
+  if (tracker === undefined) return send()
+  // This private relay belongs to the host. A fresh span identifies only
+  // this hop to the binding's native HTTP diagnostics.
+  const [, traceId] = /^00-((?!0{32})[0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}$/u.exec(headers.traceparent ?? '') ?? []
+  headers.traceparent = callTraceparent(traceId ?? newCallId())
+  return tracker.sendOwned(headers.traceparent, send)
 }
 
 // Inspect expiry only on the exact bearers from the run's own file.
@@ -168,7 +176,7 @@ export async function startReviewDoor({ port, fd, source, profile, actors, log =
       if (!await actor.casework(authorization)) return problem(response, 401)
       if (!swapped) return unavailable()
       log('Preview review source-swap for ' + actor.name + ' ' + route + '.')
-      relay(request, response, source, target.slice(sourcePrefix.length), swapped, unavailable)
+      await relay(request, response, source, target.slice(sourcePrefix.length), swapped, unavailable)
     } catch {
       unavailable()
     }

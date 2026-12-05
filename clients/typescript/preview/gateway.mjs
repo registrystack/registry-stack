@@ -394,10 +394,14 @@ export async function startPreviewGateway({
   const passOwner = Symbol('gateway')
 
   function fetchRelay(target, init, traceparent) {
-    // Mark private function traffic as owned when the binding shares this process.
-    const tracker = traceparent === undefined ? undefined : globalThis[Symbol.for('@registrystack/client/functions/dispatch')]
-    return tracker === undefined ? fetch(target, init)
-      : tracker.sendOwned(traceparent, () => tracker.capturedFetch(target, init))
+    // A gateway relay is host traffic even while another handler is active.
+    const tracker = globalThis[Symbol.for('@registrystack/client/functions/dispatch')]
+    if (tracker === undefined) return fetch(target, init)
+    if (traceparent === undefined) {
+      traceparent = callTraceparent(newCallId())
+      init.headers.set('traceparent', traceparent)
+    }
+    return tracker.sendOwned(traceparent, () => tracker.capturedFetch(target, init))
   }
 
   async function relay(request, response, target, authorization, {
