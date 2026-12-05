@@ -182,7 +182,7 @@ test('no guide, image or runner builds or names a host client', () => {
     '../../helm/registry-stack/tests/cluster/run-one-host.sh',
   ]
   for (const file of files) {
-    assert.doesNotMatch(readFileSync(join(recipe, file), 'utf8'), /host-client|REFERENCE_HOST_CLIENT/, file)
+    assert.doesNotMatch(readFileSync(join(recipe, file), 'utf8'), /host[- ]client|REFERENCE_HOST_CLIENT/iu, file)
   }
 })
 
