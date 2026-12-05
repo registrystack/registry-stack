@@ -48,7 +48,7 @@ test('the Casework profile relays pages and seeding through the function host', 
   const read = await stage(t, 'casework')
   const names = file => read(file).static_resources.listeners.map(item => item.name).sort()
   assert.deepEqual(names('casework/function-relay.yaml'),
-    ['admin-pages', 'from_functions', 'from_pages', 'to_casework', 'to_registry'])
+    ['admin-pages', 'from_coordinator', 'from_functions', 'from_pages', 'to_casework', 'to_registry'])
   assert.deepEqual(names('casework/upstreams.yaml'),
-    ['from_function_casework', 'from_function_host', 'from_registry', 'reviewer-tasks'])
+    ['from_function_casework', 'from_function_host', 'from_registry', 'reviewer-tasks', 'to_function_host'])
 })
