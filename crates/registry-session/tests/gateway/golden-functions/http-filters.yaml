@@ -15,7 +15,7 @@
         local log_namespace = "registry-session.log"
         local check_namespace = "envoy.filters.http.ext_authz"
         local door_pattern = "^/api/functions(/.*)$"
-        local function after_door(path)
+        local function after_door(path, metadata)
           return string.match(path, door_pattern) or path
         end
         -- Removes the source authorization and every call header.
@@ -70,11 +70,12 @@
           local path = headers:get(":path")
           if path ~= nil then
             path = string.match(path, "^[^?]*")
-            local rest = after_door(path)
+            local metadata = handle:streamInfo():dynamicMetadata()
+            local rest = after_door(path, metadata)
             if rest == "" then
               rest = "/"
             end
-            handle:streamInfo():dynamicMetadata():set(log_namespace, "route", route_value(rest))
+            metadata:set(log_namespace, "route", route_value(rest))
           end
           strip(headers)
         end

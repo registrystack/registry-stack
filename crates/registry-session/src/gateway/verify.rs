@@ -4837,6 +4837,35 @@ end
     }
 
     #[test]
+    fn an_assembly_must_keep_the_machine_retry_header() {
+        let runtime = include_str!("../../tests/gateway/runtime-machine.yaml");
+        let mut document = assembled_from(runtime);
+        verified_against(runtime, &document).expect("the generated assembly passes");
+
+        let mappers = manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers");
+        let machine_failure = mappers
+            .iter_mut()
+            .find(|mapper| {
+                mapper["body_format_override"]["json_format"]["code"] == "function.upstream-failed"
+                    && mapper["body_format_override"]["json_format"]["status"] == 503
+            })
+            .expect("machine upstream failure mapper");
+        machine_failure["headers_to_add"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|header| header["header"]["key"] != "retry-after");
+
+        let Err(GatewayError::Assembled(findings)) = verified_against(runtime, &document) else {
+            panic!("the assembly must keep the retry header");
+        };
+        assert!(findings
+            .iter()
+            .any(|finding| finding.contains("is not the generated one")));
+    }
+
+    #[test]
     fn a_host_mapper_ahead_of_the_generated_one_fails() {
         let mut document = assembled();
         manager(&mut document)["local_reply_config"]["mappers"]

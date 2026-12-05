@@ -382,6 +382,9 @@ service's own.
 | `function.not-started` | 503 | The call never reached the host: the connection failed or was refused, no host was healthy, the cluster was full, or the host's name did not resolve. `outcomeUnknown: false`. Carries `Retry-After: 1`. |
 | `function.upstream-failed` | 502 | The connection was reset or ended after the call was sent, the call ran out of time, or the host answered something that is not HTTP. `outcomeUnknown: true`: the call may have acted. |
 
+For machine and Coordinator calls, the gateway serves `function.upstream-failed`
+as 503 with `Retry-After: 1` and `outcomeUnknown: true`.
+
 These answers match only the gateway's own flags for an unreachable or
 failed upstream, never the check's, so the service's refusals keep their
 status, code, `Retry-After` and call id. That holds for the check's own 503s

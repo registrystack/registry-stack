@@ -1583,7 +1583,20 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     let pass_id = "0".repeat(31) + "c";
     let pass_traceparent = format!("00-{pass_id}-00f067aa0ba902b7-01");
     let root = tempfile::tempdir().expect("directory");
-    let runtime = review_standalone_runtime("unix:/tmp/registry-review.sock");
+    let runtime = review_standalone_runtime("unix:/tmp/registry-review.sock")
+        .replace(
+            "passCheckListener:",
+            "machineCheckListener: 127.0.0.1:8123\npassCheckListener:",
+        )
+        .replace("passCheckPort: 8124,", "passCheckPort: 8124, machineCheckPort: 8123,")
+        .replace(
+            "functions:\n  declarationDigest:",
+            "functions:\n  serviceId: permits\n  machineAudience: urn:registry:service:permits:functions\n  declarationDigest:",
+        )
+        .replace(
+            "callers: {page: {signIns: [citizen]}}",
+            "callers: {page: {signIns: [citizen]}, machine: [{clientId: permits-functions-caller}]}",
+        );
     let (config, mut document) = functions_standalone_from(root.path(), &runtime);
     let listeners = document
         .pointer_mut("/static_resources/listeners")
@@ -1656,6 +1669,30 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
                 "/check/api/registry/",
                 200,
                 &[("authorization", "Bearer stub")]
+            ),
+        ]),
+    ));
+    listeners.push(stub_listener(
+        "stub-machine-check",
+        8123,
+        json!([
+            stub_answer(
+                "/machine/api/machine/functions/renew/busy",
+                424,
+                &busy,
+                &session_problem("busy", "Busy"),
+            ),
+            stub_route(
+                "/machine/api/machine/functions/renew",
+                200,
+                &[
+                    ("registry-call-pass", "rcp_stub"),
+                    ("registry-call-id", &ok_id),
+                    ("registry-call-caller", "e30"),
+                    ("registry-call-timeout", "10000"),
+                    ("traceparent", &traceparent),
+                    ("x-envoy-auth-headers-to-remove", "authorization"),
+                ],
             ),
         ]),
     ));
@@ -1793,17 +1830,19 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         )
         .and_then(serde_json::Value::as_array_mut)
         .expect("routes");
-    let at = routes
-        .iter()
-        .position(|route| route["name"] == "function-renew")
-        .expect("the function route");
-    for (name, _, timeout) in down {
-        let mut route = routes[at].clone();
-        route["name"] = json!(format!("function-renew-{name}"));
-        route["match"] = json!({"path_separated_prefix": format!("/api/functions/renew/{name}")});
-        route["route"]["cluster"] = json!(format!("stub-{name}"));
-        route["route"]["timeout"] = json!(timeout);
-        routes.insert(at, route);
+    for prefix in ["/api/functions/renew", "/api/machine/functions/renew"] {
+        let at = routes
+            .iter()
+            .position(|route| route["match"]["path_separated_prefix"] == prefix)
+            .expect("the function route");
+        for (name, _, timeout) in down {
+            let mut route = routes[at].clone();
+            route["name"] = json!(format!("{prefix}/{name}"));
+            route["match"] = json!({"path_separated_prefix": format!("{prefix}/{name}")});
+            route["route"]["cluster"] = json!(format!("stub-{name}"));
+            route["route"]["timeout"] = json!(timeout);
+            routes.insert(at, route);
+        }
     }
     std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
 
@@ -2013,6 +2052,29 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             ),
             "{name}"
         );
+    }
+
+    for (name, code, unknown) in [
+        ("down", "function.not-started", Some(false)),
+        ("reset", "function.upstream-failed", Some(true)),
+        ("slow", "function.upstream-failed", Some(true)),
+        ("busy", "session.busy", None),
+    ] {
+        let answer = http
+            .post(format!(
+                "http://{address}/api/machine/functions/renew/{name}"
+            ))
+            .header("host", "app.example")
+            .bearer_auth("fixture")
+            .send()
+            .await
+            .expect("machine function answer");
+        assert_eq!(answer.status(), 503, "{name}");
+        assert_eq!(header(&answer, "retry-after"), ["1"], "{name}");
+        let problem: serde_json::Value = answer.json().await.expect("a problem");
+        assert_eq!(problem["code"], code, "{name}");
+        assert_eq!(problem["status"], 503, "{name}");
+        assert_eq!(problem["outcomeUnknown"].as_bool(), unknown, "{name}");
     }
 
     // A path no function holds reaches the check, never the function host

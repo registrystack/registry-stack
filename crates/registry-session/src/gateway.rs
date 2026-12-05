@@ -619,11 +619,12 @@ function envoy_on_request(handle)
   local path = headers:get(":path")
   if path ~= nil then
     path = string.match(path, "^[^?]*")
-    local rest = after_door(path)
+    local metadata = handle:streamInfo():dynamicMetadata()
+    local rest = after_door(path, metadata)
     if rest == "" then
       rest = "/"
     end
-    handle:streamInfo():dynamicMetadata():set(log_namespace, "route", route_value(rest))
+    metadata:set(log_namespace, "route", route_value(rest))
   end
   strip(headers)
 end
@@ -661,8 +662,16 @@ end
 /// The head filter's Lua with functions, for the listener whose door's
 /// prefix `door_pattern` takes off a path.
 fn call_strip_source(door_pattern: &str, machine: bool) -> String {
+    // Remember the machine door before the router rewrites its path.
     let machine_match = if machine {
-        format!(" or string.match(path, {})", quoted(MACHINE_DOOR_PATTERN))
+        format!(
+            "  local machine_path = string.match(path, {})\n\
+             \x20 if machine_path ~= nil then\n\
+             \x20   metadata:set(call_namespace, \"machine\", true)\n\
+             \x20   return machine_path\n\
+             \x20 end\n",
+            quoted(MACHINE_DOOR_PATTERN)
+        )
     } else {
         String::new()
     };
@@ -670,7 +679,7 @@ fn call_strip_source(door_pattern: &str, machine: bool) -> String {
         "local call_prefix = {}\nlocal source_header = {}\nlocal call_id_header = {}\n\
          local answer_marker = {}\nlocal session_status_header = {}\nlocal call_namespace = {}\n\
          local log_namespace = {}\nlocal check_namespace = {}\nlocal door_pattern = {}\n\
-         local function after_door(path)\n  return string.match(path, door_pattern){machine_match} or path\nend\n\
+         local function after_door(path, metadata)\n{machine_match}  return string.match(path, door_pattern) or path\nend\n\
          {CALL_STRIP_LUA}",
         quoted(CALL_HEADER_PREFIX),
         quoted(SOURCE_AUTHORIZATION_HEADER),
@@ -1934,11 +1943,11 @@ fn local_reply(functions: bool, machine: bool) -> String {
         Some(&path_prefix_filter(SESSION_PREFIX)),
         &[],
     );
-    if functions {
-        function_mappers(&mut out, FUNCTIONS_PREFIX);
-    }
     if machine {
-        function_mappers(&mut out, MACHINE_FUNCTIONS_PREFIX);
+        function_mappers(&mut out, true);
+    }
+    if functions {
+        function_mappers(&mut out, false);
     }
     out
 }
@@ -1951,8 +1960,22 @@ fn local_reply(functions: bool, machine: bool) -> String {
 /// a function call or the check's 404 for a function that does not exist.
 /// The call id the check set reaches the body from the strip's metadata, and
 /// the answer header from the head filter, as on every answer to a call.
-fn function_mappers(out: &mut String, prefix: &str) {
-    let filter = path_prefix_filter(prefix);
+fn function_mappers(out: &mut String, machine: bool) {
+    // Match the original machine door before the page mapper can match the
+    // rewritten upstream path. The generated head filter records the door.
+    let filter = if machine {
+        format!(
+            "\x20           - metadata_filter:\n\
+             \x20               matcher:\n\
+             \x20                 filter: {}\n\
+             \x20                 path: [{{key: machine}}]\n\
+             \x20                 value: {{bool_match: true}}\n\
+             \x20               match_if_key_not_found: false\n",
+            quoted(CALL_NAMESPACE)
+        )
+    } else {
+        path_prefix_filter(FUNCTIONS_PREFIX)
+    };
     for (problem, status, flags) in [
         (FunctionProblem::NotStarted, 503, &FUNCTION_UNSENT_FLAGS[..]),
         (
@@ -1973,7 +1996,7 @@ fn function_mappers(out: &mut String, prefix: &str) {
             ("cache-control", "private, no-store"),
             ("x-content-type-options", "nosniff"),
         ];
-        if problem == FunctionProblem::NotStarted {
+        if machine || problem == FunctionProblem::NotStarted {
             headers.push(("retry-after", "1"));
         }
         out.push_str("      headers_to_add:\n");
@@ -1986,7 +2009,7 @@ fn function_mappers(out: &mut String, prefix: &str) {
                 quoted(value)
             ));
         }
-        let answer = problem.http_status();
+        let answer = if machine { 503 } else { problem.http_status() };
         if answer != status {
             out.push_str(&format!("      status_code: {answer}\n"));
         }
@@ -3259,6 +3282,45 @@ end
     }
 
     #[test]
+    fn machine_gateway_transport_failures_are_retryable() {
+        let document = parse_fragment(&GeneratedFile {
+            name: "local-reply.yaml",
+            content: local_reply(true, true),
+        })
+        .expect("valid YAML");
+        let mappers = document["local_reply_config"]["mappers"]
+            .as_array()
+            .unwrap();
+        let mut count = 0;
+        for mapper in mappers.iter().filter(|mapper| {
+            mapper.pointer("/filter/and_filter/filters/2/metadata_filter/matcher")
+                == Some(&json!({
+                    "filter": CALL_NAMESPACE,
+                    "path": [{"key": "machine"}],
+                    "value": {"bool_match": true},
+                }))
+        }) {
+            count += 1;
+            let problem = &mapper["body_format_override"]["json_format"];
+            assert_eq!(problem["status"], 503);
+            let status = mapper.get("status_code").or_else(|| {
+                mapper.pointer("/filter/and_filter/filters/0/status_code_filter/comparison/value/default_value")
+            });
+            assert_eq!(status, Some(&json!(503)));
+            assert!(mapper["headers_to_add"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|header| { header["header"] == json!({"key": "retry-after", "value": "1"}) }));
+            assert_eq!(
+                problem["outcomeUnknown"],
+                problem["code"] == "function.upstream-failed"
+            );
+        }
+        assert_eq!(count, 4, "unreachable, reset, timeout and malformed HTTP");
+    }
+
+    #[test]
     fn the_machine_gateway_restores_the_coordinators_504() {
         let machine = GeneratedFile {
             name: "local-reply.yaml",
@@ -3300,7 +3362,7 @@ end
         let lines = run_lua(&lua(), &script);
         assert_eq!(
             lines[0].rsplit_once(" | ").expect("log metadata").1,
-            format!("{LOG_NAMESPACE}.route=/renew/{{id}}")
+            format!("{CALL_NAMESPACE}.machine=true; {LOG_NAMESPACE}.route=/renew/{{id}}")
         );
     }
 
@@ -4515,7 +4577,7 @@ function run(phase, list, metadata)
   local kept = {}
   for namespace, values in pairs(metadata) do
     for key, value in pairs(values) do
-      table.insert(kept, namespace .. "." .. key .. "=" .. value)
+      table.insert(kept, namespace .. "." .. key .. "=" .. tostring(value))
     end
   end
   table.sort(kept)
