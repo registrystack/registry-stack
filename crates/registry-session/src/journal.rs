@@ -51,7 +51,7 @@ pub enum JournalError {
     UnknownKind,
     #[error("the audit journal is not ready")]
     NotReady,
-    #[error("the time a fault began could not be written")]
+    #[error("a journal timestamp could not be written")]
     Time,
 }
 
@@ -513,8 +513,11 @@ impl Journal {
         &self,
         role: &str,
         audience: &str,
-        expires_at: i64,
+        expires_at: OffsetDateTime,
     ) -> Result<(), JournalError> {
+        let expires_at = expires_at
+            .format(ENTRY_TIME)
+            .map_err(|_| JournalError::Time)?;
         let facts = CallFacts(Map::new())
             .with("serviceRole", role)
             .with("audience", audience)

@@ -283,6 +283,14 @@ async fn service_token_audit_records_new_values_with_only_role_audience_and_expi
             .expect("base64url"),
     )
     .expect("JWT claims");
+    let timestamp = |claims: &Value| {
+        time::OffsetDateTime::from_unix_timestamp(claims["exp"].as_i64().expect("expiry seconds"))
+            .unwrap()
+            .format(time::macros::format_description!(
+                "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+            ))
+            .unwrap()
+    };
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let audit = journal.text();
@@ -294,11 +302,11 @@ async fn service_token_audit_records_new_values_with_only_role_audience_and_expi
                 assert_eq!(service.len(), 2);
                 assert!(service.contains(&&json!({
                     "event": "session", "action": "service-token", "outcome": "ok",
-                    "serviceRole": "lookup", "audience": PERSON_AUDIENCE, "expiresAt": claims["exp"]
+                    "serviceRole": "lookup", "audience": PERSON_AUDIENCE, "expiresAt": timestamp(&claims)
                 })));
                 assert!(service.contains(&&json!({
                     "event": "session", "action": "service-token", "outcome": "ok",
-                    "serviceRole": "lookup", "audience": support::CASEWORK_AUDIENCE, "expiresAt": other_claims["exp"]
+                    "serviceRole": "lookup", "audience": support::CASEWORK_AUDIENCE, "expiresAt": timestamp(&other_claims)
                 })));
                 assert_eq!(records.iter().filter(|record| record["action"] == "function-swap" && record["authority"] == "service").count(), 3);
                 assert!(!audit.contains(bearer(&first)));

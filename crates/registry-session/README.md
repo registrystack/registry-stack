@@ -550,14 +550,15 @@ a response entry with one correlation for each of these actions:
 | `function-admit` | For a function call of a signed-in caller, admitted (`ok`) or refused (`refused`, `busy`), before the check answers. |
 | `function-swap` | For each swap presented with a live pass to a product path, allowed (`ok`) or refused (`refused`, `unavailable`), before the pass door answers. |
 | `function-end` | Once per pass, when the service lets the pass go: at its deadline, found by a swap or by the sweep every 15 seconds, or when the service stops. Not awaited: one the journal refuses is logged. |
+| `service-token` | When Session first uses a distinct token for a service role and audience. Not awaited. The record carries `serviceRole`, `audience` and `expiresAt`, a UTC RFC 3339 timestamp like the journal's `time`. |
 | `journal-resumed` | Once after a fault, the first entry the reopened journal writes, with `faultBegan`. Awaited: a reopened writer that cannot take it is not used. |
 
 A refusal that needs no signed-in caller writes nothing: an entry-rule
 failure, a missing session, a path no function holds, or a swap presented
 with an unknown, given-back or expired pass, or none. So an anonymous flood
-cannot fill the audit disk. Every record names `event`, `action`,
-`outcome`, `signIn`, `clientPseudonym` and, with a person, its
-`principalPseudonym`. A function call record adds:
+cannot fill the audit disk. Records for a signed-in person name the
+`signIn`, `clientPseudonym` and `principalPseudonym` alongside
+`event`, `action` and `outcome`. A function call record adds:
 
 | Field | In | Value |
 | --- | --- | --- |

@@ -149,7 +149,8 @@ impl ServiceTokens {
             .and_then(|header| header.strip_prefix("Bearer "))
             .and_then(jwt_claims)
             .and_then(|claims| claims.get("exp").and_then(serde_json::Value::as_i64))
-            .filter(|expiry| *expiry > 0);
+            .filter(|expiry| *expiry > 0)
+            .and_then(|expiry| time::OffsetDateTime::from_unix_timestamp(expiry).ok());
         let Some(expires_at) = expires_at else {
             tracing::warn!(service_role = %role, %audience, "the service identity received a token without a usable expiry");
             return None;
