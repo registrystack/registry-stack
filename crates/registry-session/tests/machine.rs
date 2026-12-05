@@ -525,7 +525,16 @@ async fn a_machine_admission_fails_closed_when_the_journal_cannot_record_it() {
 }
 
 #[tokio::test]
-async fn coordinator_admission_written_before_the_deadline_has_one_terminal_outcome() {
+async fn coordinator_admission_subtracts_time_spent_auditing() {
+    coordinator_admission_with_audit_delay(300, Some("700")).await;
+}
+
+#[tokio::test]
+async fn coordinator_admission_ends_the_pass_when_auditing_spends_its_budget() {
+    coordinator_admission_with_audit_delay(2000, None).await;
+}
+
+async fn coordinator_admission_with_audit_delay(audit_time: u64, remaining: Option<&str>) {
     let journal = AuditSink::default();
     let clock = TestClock::new();
     let harness = Harness::start_with(Options {
@@ -545,23 +554,50 @@ async fn coordinator_admission_written_before_the_deadline_has_one_terminal_outc
         ("registry-run-attempt", "2"),
         ("registry-run-timeout", "1200"),
     ];
-    journal.advance_clock_on_next_write(clock, Duration::from_secs(2));
+    journal.advance_clock_on_next_write(clock, Duration::from_millis(audit_time));
     let answer = call(&harness, "renew", &token, &run).await;
     let call_id = answer.header("registry-call-id").expect("call id");
-    let terminal: Vec<_> = journal
+    assert_eq!(
+        answer.header("registry-call-timeout"),
+        remaining,
+        "{audit_time} ms"
+    );
+    if remaining.is_some() {
+        assert_eq!(answer.status, StatusCode::OK);
+        assert!(answer.header("registry-call-pass").is_some());
+    } else {
+        assert_eq!(answer.status, StatusCode::FAILED_DEPENDENCY);
+        assert_eq!(answer.header("registry-session-status"), Some("504"));
+        assert_eq!(answer.header("registry-call-pass"), None);
+        let problem: Value = serde_json::from_str(&answer.body).unwrap();
+        assert_eq!(problem["code"], "session.coordinator-timeout");
+        journal
+            .wait_for(|audit| {
+                audit.lines().any(|line| {
+                    let entry: Value = serde_json::from_str(line).unwrap();
+                    entry["phase"] == "response"
+                        && entry["record"]["action"] == "function-end"
+                        && entry["record"]["callId"] == call_id
+                })
+            })
+            .await;
+    }
+    let records: Vec<_> = journal
         .text()
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|line| {
-            line["phase"] == "response"
-                && line["record"]["action"] == "function-admit"
-                && line["record"]["callId"] == call_id
-        })
-        .map(|line| line["record"]["outcome"].clone())
+        .filter(|line| line["phase"] == "response" && line["record"]["callId"] == call_id)
+        .map(|line| line["record"].clone())
         .collect();
-    assert_eq!(terminal, [json!("ok")], "one completed admission");
-    assert_eq!(answer.status, StatusCode::OK);
-    assert!(answer.header("registry-call-pass").is_some());
+    assert_eq!(records[0]["action"], "function-admit");
+    assert_eq!(records[0]["outcome"], "ok");
+    if remaining.is_some() {
+        assert_eq!(records.len(), 1);
+    } else {
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1]["action"], "function-end");
+        assert_eq!(records[1]["ended"], "deadline");
+    }
 }
 
 #[tokio::test]

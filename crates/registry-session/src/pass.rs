@@ -757,6 +757,12 @@ impl PassTable {
         self.inner().remove(&digest(pass));
     }
 
+    /// End an audited call whose budget ran out before its pass was sent.
+    pub(crate) fn end_at_deadline(&self, pass: &Pass) {
+        let ended = self.inner().end(&digest(pass.expose()), Ended::Deadline);
+        self.emit(ended.into_iter().collect());
+    }
+
     /// Let go every pass past its deadline.
     pub fn reap(&self) {
         let ended = self.inner().reap(self.clock.now());

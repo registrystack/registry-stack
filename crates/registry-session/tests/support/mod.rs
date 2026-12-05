@@ -828,6 +828,7 @@ pub struct AuditSink {
     lines: Arc<Mutex<Vec<u8>>>,
     budget: Arc<Mutex<Option<u64>>>,
     advance: Arc<Mutex<PendingClockAdvance>>,
+    written: Arc<tokio::sync::Notify>,
 }
 
 impl AuditSink {
@@ -838,6 +839,22 @@ impl AuditSink {
 
     pub fn advance_clock_on_next_write(&self, clock: Arc<TestClock>, by: std::time::Duration) {
         *self.advance.lock().expect("lock") = Some((clock, by));
+    }
+
+    pub async fn wait_for(&self, predicate: impl Fn(&str) -> bool) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let notified = self.written.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if predicate(&self.text()) {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("audit record was written");
     }
 
     pub fn text(&self) -> String {
@@ -857,6 +874,7 @@ impl std::io::Write for AuditSink {
         if let Some((clock, by)) = self.advance.lock().expect("lock").take() {
             clock.advance(by);
         }
+        self.written.notify_waiters();
         Ok(buffer.len())
     }
 

@@ -315,6 +315,16 @@ impl<G: Grants> Checker<G> {
                 answer: Box::new(Decision::RateLimited { retry_after: 1 }),
             };
         };
+        let remaining = deadline
+            .saturating_duration_since(destination.passes.now())
+            .as_millis();
+        if remaining == 0 {
+            destination.passes.end_at_deadline(&pass.keep());
+            return Decision::CallRefused {
+                call_id,
+                answer: Box::new(Decision::CoordinatorTimeout),
+            };
+        }
         Decision::Call(Box::new(CallHeaders {
             pass: pass.keep(),
             traceparent: format!("00-{call_id}-{span}-01"),
