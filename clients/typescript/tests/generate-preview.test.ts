@@ -740,6 +740,82 @@ try {
 `, compiled, join(root, 'preview'))
 })
 
+test('preview can relay a second browser POST while a read-only handler stays retryable', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'read-only',
+    '--preview-function', 'other')
+  assert.equal(result.status, 0, result.stderr)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
+const preview = pathToFileURL(process.argv[3] + '/')
+const directory = pathToFileURL(process.argv[2] + '/')
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', directory))
+const { createCallPasses, startCallListener } = await import(new URL('call-pass.mjs', preview))
+const { startPreviewGateway } = await import(new URL('gateway.mjs', preview))
+const { startFunctionHost, functionHostAuthorizer } = await import(new URL('host.mjs', preview))
+await writeFile(new URL('index.html', directory), '<p>Preview</p>')
+const passes = createCallPasses()
+const listener = await startCallListener({ passes, log() {} })
+const functionKey = crypto.randomUUID()
+const firstStarted = Promise.withResolvers()
+const secondStarted = Promise.withResolvers()
+const secondMayFinish = Promise.withResolvers()
+const handlers = [
+  defineFunction('read-only', async () => {
+    firstStarted.resolve()
+    await secondStarted.promise
+    throw new FunctionProblem(429, 'application.limited', 'Try again later')
+  }),
+  defineFunction('other', async () => {
+    secondStarted.resolve()
+    await secondMayFinish.promise
+    return new Response(null, { status: 204 })
+  }),
+]
+const host = await startFunctionHost(new Map(handlers.map(handler => [handler.name, request =>
+  handler.handle(request, hostCall({ productsUrl: new URL(listener.origin).host })),
+])), { authorize: functionHostAuthorizer(functionKey, {}), coordinatorOnly: new Set(), machineFunctions: new Set() })
+const gateway = await startPreviewGateway({
+  origin: null, port: 0, application: host.origin, publicDirectory: process.argv[2],
+  preview: { page: '/', functions: handlers.map(handler => handler.name), breg: {} },
+  person: { subject: person.person.subject, issuer: person.person.issuer, signInKind: person.person.signInKind },
+  products: { unused: { origin: listener.origin, profile: null, allows: () => false,
+    authorization: () => assert.fail('neither handler calls a product') } },
+  passes, functionKey, declarationDigest: 'd'.repeat(64),
+})
+// Keep browser traffic outside the preview process, just like a real page.
+const browser = async name => {
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', [
+    'const [origin, name] = process.argv.slice(1)',
+    'const answer = await fetch(origin + "/api/functions/" + name, { method: "POST", headers: { origin, "registry-client": "page" } })',
+    'console.log(JSON.stringify([answer.status, answer.status === 204 ? null : await answer.json()]))',
+  ].join('\n'), gateway.origin, name], { timeout: 15_000 })
+  return JSON.parse(stdout)
+}
+try {
+  const first = browser('read-only')
+  await Promise.race([firstStarted.promise, first.then(([status]) => assert.fail('First handler did not start: ' + status))])
+  const second = browser('other')
+  let firstAnswer
+  try {
+    firstAnswer = await Promise.race([first, second.then(([status]) => assert.fail('Second handler answered early: ' + status))])
+  } finally {
+    secondMayFinish.resolve()
+    assert.deepEqual(await second, [204, null])
+  }
+  assert.deepEqual([firstAnswer[0], firstAnswer[1].status, firstAnswer[1].outcomeUnknown], [429, 429, false])
+} finally {
+  await gateway.close()
+  await host.close()
+  await listener.close()
+}
+`, compile(), join(root, 'preview'))
+})
+
 test('a door-refused generated write does not count against another live handler', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',

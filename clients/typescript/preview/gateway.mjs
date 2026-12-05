@@ -595,6 +595,13 @@ export async function startPreviewGateway({
   // The gateway owns the passes it mints, and holds a bounded number at once.
   const passOwner = Symbol('gateway')
 
+  function fetchRelay(target, init, traceparent) {
+    // Mark private function traffic as owned when the binding shares this process.
+    const tracker = traceparent === undefined ? undefined : globalThis[Symbol.for('@registrystack/client/functions/dispatch')]
+    return tracker === undefined ? fetch(target, init)
+      : tracker.sendOwned(traceparent, () => tracker.capturedFetch(target, init))
+  }
+
   async function relay(request, response, target, authorization, {
     bodyLimit = maxProductBodySize, timeoutMs = timeout, traceparent,
   } = {}) {
@@ -604,18 +611,13 @@ export async function startPreviewGateway({
       if (typeof value === 'string') headers.set(name, value)
     }
     if (traceparent !== undefined) headers.set('traceparent', traceparent)
-    const init = {
+    const upstream = await fetchRelay(target, {
       method: request.method,
       body: ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readRequestBody(request, bodyLimit) : undefined,
       headers,
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
-    }
-    // In the shared preview process the binding already accounts for this
-    // function product call. Page relays have no function-owned trace.
-    const tracker = traceparent === undefined ? undefined : globalThis[Symbol.for('@registrystack/client/functions/dispatch')]
-    const upstream = await (tracker === undefined ? fetch(target, init)
-      : tracker.sendOwned(traceparent, () => tracker.capturedFetch(target, init)))
+    }, traceparent)
     const body = await readResponseBody(upstream)
     const result = { ...responseSecurity }
     for (const name of ['content-type', 'etag', 'retry-after']) {
@@ -793,7 +795,8 @@ export async function startPreviewGateway({
     if (!machineCall) headers.set(previewCallerHeader, callerKey)
     headers.set(functionCallHeaders.pass, pass)
     headers.set(functionCallHeaders.id, callId)
-    headers.set('traceparent', callTraceparent(callId))
+    const traceparent = callTraceparent(callId)
+    headers.set('traceparent', traceparent)
     headers.set(functionCallHeaders.timeout, String(Math.max(0, Math.floor(deadline - performance.now()))))
     headers.set(functionCallHeaders.caller, machineCall
       ? callerHeader({ kind: 'service', via: machineCall.kind, role: machineCall.role, clientId: machineCall.client })
@@ -806,10 +809,10 @@ export async function startPreviewGateway({
     let upstream
     let answer
     try {
-      upstream = await fetch(applicationOrigin + '/functions/' + name + below + query, {
+      upstream = await fetchRelay(applicationOrigin + '/functions/' + name + below + query, {
         method: request.method, body, headers, redirect: 'manual',
         signal,
-      })
+      }, traceparent)
       answer = await readResponseBody(upstream)
       checkDeadline()
     } catch (error) {
