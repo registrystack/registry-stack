@@ -1208,6 +1208,11 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 Ok(plan) => plan,
                 Err(report) => return refuse_service(report, format),
             };
+            if terminate.load(Ordering::Relaxed) {
+                return Err(CliFailure::operational(
+                    "service planning interrupted".into(),
+                ));
+            }
             match format {
                 ReportFormat::Human => {
                     reportln!("Resolved service declaration {}", file.display());

@@ -846,11 +846,14 @@ rstack service plan service.yaml --format json
 
 The `reviewWiring` output names the BReg Action, the Casework policy and provider, and their exact context contract.
 The planner matches Actions to policies declared by the service's Casework project.
+Use `bregctl` and `caseworkctl` from the same build.
 Use a separate service per local review pair. The development runner has one authority and one provider slot.
 Choose a provider with `human-display` and `service-status` for this pair. If it declares a `description`, use a path under `context-providers/`.
+If the Casework project has other providers, give each a description by [pairing its export](../casework/#pair-and-verify-the-export).
 Set deployment URLs and credential references in each product's runtime configuration.
 In `casework.yaml`, `trustedProducers` pins each producer's issuer, access profile and subject.
 Set any initiator trust and requester-read rules in the same Casework policy.
+If a selected review stage excludes the initiator, the BReg Action must grant Proposal Submit to a profile that can admit a human.
 
 In `dev.yaml`, keep the issuer, audiences, test people and journey file. The two bindings choose the Casework producer and the local identities:
 
@@ -891,7 +894,7 @@ Authored journey steps that call Casework with `Registry-Source-Profile` automat
 The retired `caseworkContext` key on a person is refused with migration guidance.
 The native review example at `products/breg/acceptance/reviewed-evidence-journey/dev.yaml` shows this layout.
 
-{/* Evidence: crates/registry-rstack-service/src/review.rs inspect_review;
+{/* Evidence: crates/registry-platform-config/src/service_authoring.rs inspect_review;
     crates/registry-platform-config/src/service_compiler.rs connect_review;
     crates/registry-breg/src/runtime_config.rs ReviewAuthorityConfig;
     crates/registry-casework-breg/src/config.rs BregBinding;

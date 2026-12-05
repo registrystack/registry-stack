@@ -24,6 +24,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -48,6 +49,7 @@ pub enum ReviewToolFailure {
     Unavailable,
     Refused,
     Failed,
+    Interrupted,
 }
 
 pub struct ReviewToolOutput {
@@ -67,15 +69,20 @@ pub fn review_tool_failure(report: &Report) -> Option<&Diagnostic> {
 pub fn run_review_tool(
     tool: &Path,
     args: &[&OsStr],
+    terminate: &AtomicBool,
 ) -> Result<ReviewToolOutput, ReviewToolFailure> {
-    run_review_tool_with_timeout(tool, args, TOOL_TIMEOUT)
+    run_review_tool_with_timeout(tool, args, TOOL_TIMEOUT, terminate)
 }
 
 fn run_review_tool_with_timeout(
     tool: &Path,
     args: &[&OsStr],
     timeout: Duration,
+    terminate: &AtomicBool,
 ) -> Result<ReviewToolOutput, ReviewToolFailure> {
+    if terminate.load(Ordering::Relaxed) {
+        return Err(ReviewToolFailure::Interrupted);
+    }
     let mut child = Command::new(tool)
         .args(["--format", "json"])
         .args(args)
@@ -89,10 +96,12 @@ fn run_review_tool_with_timeout(
             ErrorKind::NotFound => ReviewToolFailure::Unavailable,
             _ => ReviewToolFailure::Failed,
         })?;
-    let captured = collect_review_stdout(&mut child, Instant::now() + timeout);
-    let settled = reap_review_tool(&mut child);
+    let captured = collect_review_stdout(&mut child, Instant::now() + timeout, terminate);
+    let status = reap_review_tool(&mut child).map_err(|_| ReviewToolFailure::Failed)?;
+    if terminate.load(Ordering::Relaxed) {
+        return Err(ReviewToolFailure::Interrupted);
+    }
     let bytes = captured.map_err(|_| ReviewToolFailure::Failed)?;
-    let status = settled.map_err(|_| ReviewToolFailure::Failed)?;
     let report = parse_json_preserving_integers(&bytes).map_err(|_| ReviewToolFailure::Failed)?;
     Ok(ReviewToolOutput {
         exit: status.code(),
@@ -100,7 +109,11 @@ fn run_review_tool_with_timeout(
     })
 }
 
-fn collect_review_stdout(child: &mut Child, deadline: Instant) -> io::Result<Vec<u8>> {
+fn collect_review_stdout(
+    child: &mut Child,
+    deadline: Instant,
+    terminate: &AtomicBool,
+) -> io::Result<Vec<u8>> {
     let stdout = child.stdout.take().expect("piped authoring report");
     fcntl_setfl(&stdout, fcntl_getfl(&stdout)? | OFlags::NONBLOCK)?;
     let mut stdout = Some(stdout);
@@ -108,6 +121,9 @@ fn collect_review_stdout(child: &mut Child, deadline: Instant) -> io::Result<Vec
     let mut chunk = [0; 8192];
     let pid = Pid::from_child(child);
     while Instant::now() < deadline {
+        if terminate.load(Ordering::Relaxed) {
+            return Err(ErrorKind::Interrupted.into());
+        }
         if let Some(pipe) = &mut stdout {
             match pipe.read(&mut chunk) {
                 Ok(0) => stdout = None,
@@ -358,20 +374,22 @@ pub fn inspect_review(
             });
         }
     }
-    if let (Some(cases), Some(pair)) = (&casework_facts, &wiring) {
-        // Pairing supplies only the selected description. Casework's production
-        // package check requires one for every provider in the project.
-        if cases
-            .context_providers
-            .iter()
-            .any(|provider| provider.id != pair.context_provider && provider.description.is_none())
-        {
-            return Err(problem(
-                service, "rstack.service.review-retained-provider-unpaired", casework.source_pointer(),
-                "A retained Casework context provider has no paired description required by the production package check.",
-                "Run caseworkctl provider pair for the remaining providers before planning this local pair.",
-            ));
-        }
+    // Pairing supplies only the selected description. Casework's production
+    // package check requires one for every provider in the project.
+    if casework_facts
+        .as_ref()
+        .zip(wiring.as_ref())
+        .is_some_and(|(cases, pair)| {
+            cases.context_providers.iter().any(|provider| {
+                provider.id != pair.context_provider && provider.description.is_none()
+            })
+        })
+    {
+        return Err(problem(
+            service, "rstack.service.review-retained-provider-unpaired", casework.source_pointer(),
+            "A retained Casework context provider has no paired description required by the production package check.",
+            "Run caseworkctl provider pair for the remaining providers before planning this local pair.",
+        ));
     }
     Ok(wiring)
 }
@@ -634,6 +652,11 @@ fn inspection_error(service: &Document, product: &Product, failure: ReviewToolFa
             "The owning authoring tool did not complete with compatible review metadata.",
             "Check that bregctl and caseworkctl are from the same build, then run the owning tool's check on the referenced project.",
         ),
+        ReviewToolFailure::Interrupted => (
+            "rstack.service.review-interrupted",
+            "Review inspection was interrupted.",
+            "Run the command again when ready to complete review inspection.",
+        ),
     };
     problem(service, code, product.source_pointer(), message, action)
 }
@@ -878,6 +901,58 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn interrupted_review_does_not_launch_owner() {
+        let scratch = tempfile::tempdir().unwrap();
+        let missing = scratch.path().join("owner");
+        assert!(matches!(
+            run_review_tool(&missing, &[], &AtomicBool::new(true)),
+            Err(ReviewToolFailure::Interrupted)
+        ));
+    }
+
+    #[test]
+    fn interrupted_review_reaps_running_owner() {
+        let scratch = tempfile::tempdir().unwrap();
+        let tool = scratch.path().join("owner");
+        let ready = scratch.path().join("ready");
+        fs::write(
+            &tool,
+            "#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' \"$$\" > \"$3\"\nexec sleep 30\n",
+        )
+        .unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        let terminate = AtomicBool::new(false);
+
+        thread::scope(|scope| {
+            let owner = scope.spawn(|| run_review_tool(&tool, &[ready.as_os_str()], &terminate));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let pid = loop {
+                if let Some(pid) = fs::read_to_string(&ready).ok().and_then(|value| {
+                    value
+                        .strip_suffix('\n')
+                        .and_then(|value| value.parse().ok())
+                        .and_then(Pid::from_raw)
+                }) {
+                    break Some(pid);
+                }
+                if Instant::now() >= deadline {
+                    break None;
+                }
+                thread::sleep(TOOL_POLL);
+            };
+            terminate.store(true, Ordering::Relaxed);
+            assert!(matches!(
+                owner.join().unwrap(),
+                Err(ReviewToolFailure::Interrupted)
+            ));
+            assert_eq!(
+                rustix::process::getpgid(Some(pid.expect("owner started"))),
+                Err(rustix::io::Errno::SRCH)
+            );
+        });
+    }
+
+    #[test]
     fn timeout_reaps_the_owner_and_closes_its_descendants_pipes() {
         let scratch = tempfile::tempdir().unwrap();
         let tool = scratch.path().join("owner");
@@ -918,6 +993,7 @@ fi
                 &tool,
                 &[retained_pipe.as_os_str(), action.as_ref()],
                 timeout,
+                &AtomicBool::new(false),
             );
             assert!(matches!(result, Err(ReviewToolFailure::Failed)));
             assert!((timeout..Duration::from_secs(4)).contains(&started.elapsed()));
