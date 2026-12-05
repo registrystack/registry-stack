@@ -2545,6 +2545,63 @@ pub(crate) mod tests {
         reply.header("registry-call-pass").expect("a call pass")
     }
 
+    /// A flood of anonymous or malformed function calls adds nothing to the
+    /// audit journal, so it cannot fill the audit disk: only a known
+    /// caller's call is journaled.
+    #[tokio::test]
+    async fn refused_anonymous_function_calls_write_no_journal_entry() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let unknown = harness.cookie_header(&random_token().expect("random"));
+        let page = [
+            ("registry-client", "page"),
+            ("origin", "https://app.example"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let with_cookie = [
+            ("cookie", unknown.as_str()),
+            ("registry-client", "page"),
+            ("origin", "https://app.example"),
+        ];
+        let cases: [(&str, &[(&str, &str)]); 5] = [
+            // No session at all.
+            ("/check/api/functions/renew", &page),
+            // A session the service does not hold.
+            ("/check/api/functions/renew", &with_cookie),
+            // The entry rule fails: no page header, or another origin.
+            (
+                "/check/api/functions/renew",
+                &[("cookie", unknown.as_str())],
+            ),
+            (
+                "/check/api/functions/renew",
+                &[
+                    ("cookie", unknown.as_str()),
+                    ("registry-client", "page"),
+                    ("origin", "https://evil.example"),
+                ],
+            ),
+            // No such function.
+            ("/check/api/functions/missing", &page),
+        ];
+        for _ in 0..20 {
+            for (target, headers) in cases {
+                let reply = harness.call("POST", target, headers).await;
+                assert_ne!(reply.status, StatusCode::OK, "{target}");
+                assert!(reply.header("registry-call-pass").is_none(), "{target}");
+            }
+        }
+        assert_eq!(lines.text(), "");
+        // A known caller's call is journaled, so the capture above sees what
+        // the journal writes.
+        let cookie = harness.sign_in("citizen");
+        assert_eq!(
+            harness.function(&cookie, "POST").await.status,
+            StatusCode::OK
+        );
+        assert!(lines.text().contains("\"action\":\"function-admit\""));
+    }
+
     #[tokio::test]
     async fn a_page_call_to_a_function_gets_a_pass_and_never_a_token() {
         let lines = AuditLines::default();

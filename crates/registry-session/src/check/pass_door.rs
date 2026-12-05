@@ -23,6 +23,7 @@ use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
+use registry_platform_httputil::BearerToken;
 use tokio::time::Instant;
 
 use super::{clean_path, healthy, single_header, Checker, Decision};
@@ -54,8 +55,9 @@ enum Answer {
     /// Refuse, or report the session: the check's own decisions.
     Decided(Decision),
     /// The person's token for the module, with the call's trace context.
+    /// It holds the token itself, so no allow leaves the door without one.
     Swapped {
-        allowed: Decision,
+        token: BearerToken,
         traceparent: String,
     },
     /// 204: the pass was given back.
@@ -66,11 +68,11 @@ impl Answer {
     fn into_response(self) -> Response {
         match self {
             Self::Decided(decision) => decision.into_response(),
-            Self::Swapped {
-                allowed,
-                traceparent,
-            } => {
-                let mut response = allowed.into_response();
+            Self::Swapped { token, traceparent } => {
+                let mut response = Decision::Allow {
+                    authorization: Some(token),
+                }
+                .into_response();
                 let headers = response.headers_mut();
                 // What the binding sent is for the door alone.
                 headers.insert(
@@ -104,7 +106,7 @@ impl Answer {
     fn outcome(&self) -> &'static str {
         match self {
             Self::Decided(decision) => decision.outcome(),
-            Self::Swapped { allowed, .. } => allowed.outcome(),
+            Self::Swapped { .. } => "allow",
             Self::Released => "released",
         }
     }
@@ -129,6 +131,32 @@ fn public_path(module: &ModuleConfig, rest: &str) -> String {
         "/".to_owned()
     } else {
         path
+    }
+}
+
+/// The door's answer to a swap the check allowed, with a fresh span of the
+/// call's trace. An allow without the person's token would send the pass on
+/// to the product, so it is the service's own unavailable answer instead.
+fn swapped(allowed: Decision, call_id: &str) -> Answer {
+    let Decision::Allow {
+        authorization: Some(token),
+    } = allowed
+    else {
+        if matches!(allowed, Decision::Allow { .. }) {
+            tracing::error!("a pass swap was refused: the allow carried no token");
+            return Answer::Decided(Decision::Unavailable);
+        }
+        return Answer::Decided(allowed);
+    };
+    match super::random_hex(8) {
+        Ok(span) => Answer::Swapped {
+            token,
+            traceparent: format!("00-{call_id}-{span}-01"),
+        },
+        Err(error) => {
+            tracing::error!(%error, "the operating system random source failed");
+            Answer::Decided(Decision::Unavailable)
+        }
     }
 }
 
@@ -241,16 +269,7 @@ impl<G: Grants> Checker<G> {
         if !matches!(allowed, Decision::Allow { .. }) {
             return Answer::Decided(allowed);
         }
-        match super::random_hex(8) {
-            Ok(span) => Answer::Swapped {
-                allowed,
-                traceparent: format!("00-{}-{span}-01", grant.call_id),
-            },
-            Err(error) => {
-                tracing::error!(%error, "the operating system random source failed");
-                Answer::Decided(Decision::Unavailable)
-            }
-        }
+        swapped(allowed, &grant.call_id)
     }
 
     /// Record the swap, then let `allowed` out; a swap the journal cannot
@@ -320,6 +339,64 @@ mod tests {
 
     const CASEWORK: &str = "https://casework.example/api";
 
+    /// No allow leaves the pass door without the person's token: an allow
+    /// without one would send the pass itself on to the product.
+    #[test]
+    fn every_allow_on_the_pass_door_carries_authorization() {
+        let token = registry_platform_httputil::BearerToken::new("token-value").expect("token");
+        let allowed = swapped(
+            Decision::Allow {
+                authorization: Some(token),
+            },
+            "0123456789abcdef0123456789abcdef",
+        );
+        let response = allowed.into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::AUTHORIZATION)
+                .map(|value| value.to_str().expect("ascii")),
+            Some("Bearer token-value")
+        );
+        let removed = response
+            .headers()
+            .get("x-envoy-auth-headers-to-remove")
+            .expect("removal list")
+            .to_str()
+            .expect("ascii");
+        assert!(
+            !removed.split(',').any(|name| name == "authorization"),
+            "{removed}"
+        );
+        // An allow without a token is the service's own unavailable answer,
+        // never an allow.
+        let response = swapped(
+            Decision::Allow {
+                authorization: None,
+            },
+            "0123456789abcdef0123456789abcdef",
+        )
+        .into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(response.headers().get(header::AUTHORIZATION).is_none());
+        assert!(response
+            .headers()
+            .get("x-envoy-auth-headers-to-remove")
+            .is_none());
+        assert_eq!(
+            response
+                .headers()
+                .get(ANSWER_MARKER_HEADER)
+                .map(|value| value.to_str().expect("ascii")),
+            Some(ANSWER_MARKER_VALUE)
+        );
+        // Any other decision passes through as it is.
+        let response =
+            swapped(Decision::Expired, "0123456789abcdef0123456789abcdef").into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
     /// The runtime file of [`harness`]: one function the citizen and staff
     /// may call, reaching the `permits` product through the BReg module and
     /// the `casework` product through the Casework module.
@@ -373,6 +450,43 @@ mod tests {
             )
             .await
         }
+    }
+
+    /// A swap presented with a pass that is not live, or with no pass at
+    /// all, writes nothing to the audit journal.
+    #[tokio::test]
+    async fn a_swap_without_a_live_pass_writes_no_journal_entry() {
+        let lines = AuditLines::default();
+        let harness = harness(&lines);
+        let (pass, _) = harness.pass_for("citizen").await;
+        let admitted = lines.text();
+        assert_eq!(admitted.lines().count(), 2, "{admitted}");
+        let unknown = format!("{}{}", &pass[..pass.len() - 43], "A".repeat(43));
+        let other_boot = format!("rsp1_zzzzzzzz_{}", &pass[pass.len() - 43..]);
+        assert_eq!(
+            harness
+                .door(
+                    "DELETE",
+                    "/pass/registry-call-pass",
+                    &[("authorization", &format!("Bearer {pass}"))]
+                )
+                .await
+                .status,
+            StatusCode::NO_CONTENT
+        );
+        for _ in 0..20 {
+            for bearer in [
+                pass.as_str(),
+                unknown.as_str(),
+                other_boot.as_str(),
+                "not-a-pass",
+            ] {
+                let reply = harness.swap(bearer, "/pass/products/permits/records").await;
+                assert_ne!(reply.status, StatusCode::OK, "{bearer}");
+            }
+        }
+        // The release itself is not a swap, and wrote nothing either.
+        assert_eq!(lines.text(), admitted);
     }
 
     #[tokio::test]
