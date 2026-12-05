@@ -624,6 +624,10 @@ class FunctionRelayConfig(unittest.TestCase):
              bind(FUNCTION_REGISTRY, "pages")),
             ("a listener binds BReg's products socket", "casework", bind("/run/relay/registry.sock", "functions")),
             ("a listener binds another relay socket", "reviewed-notice", bind("/run/relay/other.sock", "pages")),
+            ("a listener binds the function host's products socket through a dot", "casework candidate",
+             bind("/run/relay/./function-registry.sock", "pages")),
+            ("a listener binds BReg's products socket through a double slash", "breg candidate",
+             bind("/run/relay//registry.sock", "pages")),
             ("the admin pages reach the host's pages in place of the desk", "reviewed-source",
              retarget("/run/relay/admin-pages.sock", 8200)),
             ("the page socket reaches the function port", "coordinator", retarget("/run/relay/pages.sock", 8300)),
@@ -688,6 +692,14 @@ class FunctionRelayConfig(unittest.TestCase):
                                            "filter_chains": [{"filters": [tcp("also", "casework_private")]}]})
             resources["clusters"].append(cluster("casework_private", loopback(8500)))
 
+        def second_listener_through_a_dot(upstreams, backend):
+            resources = upstreams["static_resources"]
+            resources["listeners"].append({"name": "also_from_function_host",
+                                           "address": {"pipe": {"path": "/run/relay/./function-registry.sock",
+                                                                "mode": 384}},
+                                           "filter_chains": [{"filters": [tcp("also", "casework_private")]}]})
+            resources["clusters"].append(cluster("casework_private", loopback(8500)))
+
         def logged_to_casework(upstreams, backend):
             resources = upstreams["static_resources"]
             listener = next(item for item in resources["listeners"]
@@ -718,6 +730,8 @@ class FunctionRelayConfig(unittest.TestCase):
         for label, name, edit in (
             ("Casework behind the function host's socket", "casework", casework_behind_function_host),
             ("a second listener on the function host's socket", "breg", second_listener_on_function_host),
+            ("a second listener on the function host's socket through a dot", "breg",
+             second_listener_through_a_dot),
             ("the function host's socket logs to Casework over gRPC", "breg", logged_to_casework),
             ("the machine clients' relay logs to BReg over gRPC", "casework", backend_logged_to_registry),
             ("BReg behind the seeding client's socket", "casework", registry_behind_seeding_client),
@@ -1045,6 +1059,13 @@ console.log(JSON.stringify(results))
         def additional_address(relay):
             relay["listeners"][1]["additional_addresses"] = [{"address": pipe(FUNCTION_REGISTRY)}]
 
+        # Envoy binds the path as the kernel resolves it, so each spelling of the socket counts.
+        def second_listener_spelled(path):
+            def edit(relay):
+                relay["listeners"].append({"name": "also", "address": {"pipe": {"path": path, "mode": 384}},
+                                           "filter_chains": [{"filters": [tcp("also", "casework")]}]})
+            return edit
+
         # Envoy picks each filter by its type, not its name.
         def http_filter_named_router(relay):
             ext_authz = {"name": "envoy.filters.http.router", "typed_config": {
@@ -1120,6 +1141,10 @@ console.log(JSON.stringify(results))
             ("a default chain on the function host's socket", "function host", default_chain),
             ("a second listener on the function host's socket", "function host", second_listener),
             ("the function host's socket as another listener's address", "function host", additional_address),
+            ("a second listener on the function host's socket through a dot", "function host",
+             second_listener_spelled("/run/relay/./function-registry.sock")),
+            ("a second listener on the function host's socket through a double slash", "function host",
+             second_listener_spelled("/run/relay//function-registry.sock")),
             ("an authorization filter named as the router", "function host", http_filter_named_router),
             ("a filter named as the HTTP connection manager", "function host", manager_named_otherwise_typed),
             ("an HTTP filter named as the router", "function host", router_named_otherwise_typed),

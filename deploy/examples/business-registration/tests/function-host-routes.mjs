@@ -3,6 +3,7 @@
 // adopter code: a route to a product is listed here on purpose, or not at all,
 // and so is where the products' relay forwards each one.
 import assert from 'node:assert/strict'
+import { posix } from 'node:path'
 
 // Each route as [where the host connects, where its relay forwards].
 export const allowedFunctionHostRoutes = [['127.0.0.1:8100', 'pipe:/run/relay/function-registry.sock']]
@@ -21,8 +22,12 @@ const filterType = filter => filter.typed_config?.['@type']
 // a null byte, belongs to the network namespace the host shares with its relay.
 const relaySocket = /^\/run\/relay\/[a-z0-9][a-z0-9-]*\.sock$/u
 
+// A pipe path as the kernel resolves it, so `/run/relay/./x.sock` and `/run/relay//x.sock` are
+// `/run/relay/x.sock`. Every pipe is compared in this form.
+const pipePath = path => posix.normalize(path)
+
 const place = address => {
-  if (address?.pipe) return `pipe:${address.pipe.path}`
+  if (address?.pipe) return `pipe:${pipePath(address.pipe.path)}`
   assert.ok(address?.socket_address, 'every address is a pipe or a socket address')
   return `${address.socket_address.address}:${address.socket_address.port_value}`
 }
@@ -141,4 +146,5 @@ export const relaySocketRoutes = resources => {
 }
 
 // Each route through every listener bound on the socket at `path`.
-export const socketRoutes = (resources, path) => pairs(routesFrom(resources, listen => listen === `pipe:${path}`))
+export const socketRoutes = (resources, path) => pairs(routesFrom(resources,
+  listen => listen === `pipe:${pipePath(path)}`))
