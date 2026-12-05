@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
 import { editAfterBuild, editBeforeCapture, failedStart } from './service-preview-supervisor-probes.mjs'
 
+import { currentSourceReview, stageCurrentSourcePreview } from './service-preview-current-source.mjs'
+
 const execute = promisify(execFile)
 const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
 const referenceHost = fileURLToPath(new URL('../../../deploy/examples/business-registration/', import.meta.url))
@@ -845,6 +847,15 @@ async function main() {
 
   try {
     await mkdir(state, { mode: 0o700 })
+    let currentSource
+    if (!managed) {
+      const review = await installProject('business-registration', 'current-source-review')
+      await stageCurrentSourcePreview(review)
+      const { result } = await runProject(review, null, null, undefined, currentSourceReview)
+      const { privateListener, ...proof } = result
+      await assert.rejects(fetch(privateListener, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
+      currentSource = { name: 'current-source-review', ...proof }
+    }
     let pageOnlyResult
     if (!managed) {
       const pageOnly = await installProject('business-registration', 'function-free-business-registration')
@@ -922,6 +933,7 @@ async function main() {
     ]
 
     if (pageOnlyResult) results.push(pageOnlyResult)
+    if (currentSource) results.push(currentSource)
 
     if (!managed) {
       const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
