@@ -104,7 +104,7 @@ T="$T" yq '.identity.databaseId = "directory-schema-test"
   runtime.yaml > "$T/runtime.yaml"
 ```
 
-Make the synthetic signing key, its JWKS and one test token. The token's claims must pass the serving file's issuer rules and the package's authorisation bindings: `iss` is the issuer, `aud` the audience, `client_id` one of `allowedClients`, `scope` the scope the journeys need, `sub` the principal the project's test fixtures act as (otherwise `test` refuses the fixture authority reference), and any claim the package reads, as [What a token must carry](https://docs.registrystack.org/operate/breg/#what-a-token-must-carry) lists. The values below are examples. This sketch signs RS256, so it needs `allowedAlgorithm: RS256`:
+Make the synthetic signing key, its JWKS and one test token. The token's claims must pass the serving file's issuer rules and the package's authorisation bindings: `iss` is the issuer, `aud` the audience, `client_id` one of `allowedClients`, `scope` the scope the journeys need, `sub` the principal the project's test fixtures act as (otherwise `test` refuses the fixture authority reference), and any claim the package reads, as [What a token must carry](https://docs.registrystack.org/operate/breg/#what-a-token-must-carry) lists. The block reads the issuer, audience and client from `runtime.yaml`, and takes the principal, scope and claims from the business-registration project's `tests/journeys.yaml`: its steps act as `sub` `00000000-0000-4000-8000-000000000201` with scope `registry:business:register`, actor kind `human` and the direct claim `registry_office: central`. For another project, use its journeys' values. This sketch signs RS256, so it needs `allowedAlgorithm: RS256`:
 
 ```bash
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
@@ -112,12 +112,15 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$T/signing.ke
 N=$(openssl rsa -in "$T/signing.key" -noout -modulus | cut -d= -f2 | xxd -r -p | b64url)
 printf '{"keys":[{"kty":"RSA","alg":"RS256","use":"sig","kid":"schema-test","n":"%s","e":"AQAB"}]}' "$N" \
   > "$T/secrets/oidc-jwks"
+ISSUER=$(yq -e '.authentication.oidc.issuers[].issuer' runtime.yaml)
+AUDIENCE=$(yq -e '.authentication.oidc.issuers[].audience' runtime.yaml)
+CLIENT=$(yq -e '.authentication.oidc.issuers[].allowedClients[0]' runtime.yaml)
 NOW=$(date +%s)
 HEADER=$(printf '{"alg":"RS256","kid":"schema-test","typ":"at+jwt"}' | b64url)
-CLAIMS=$(jq -cn --argjson now "$NOW" '{
-  iss: "https://identity.example.org", aud: "urn:example:directory",
-  sub: "00000000-0000-4000-8000-000000000001", client_id: "directory-registrar",
-  azp: "directory-registrar", scope: "registry:directory:write",
+CLAIMS=$(jq -cn --argjson now "$NOW" --arg iss "$ISSUER" --arg aud "$AUDIENCE" --arg client "$CLIENT" '{
+  iss: $iss, aud: $aud, client_id: $client, azp: $client,
+  sub: "00000000-0000-4000-8000-000000000201", scope: "registry:business:register",
+  registry_actor_kind: "human", registry_office: "central",
   iat: $now, exp: ($now + 1800), jti: "schema-test-1"}' | b64url)
 SIGNATURE=$(printf '%s.%s' "$HEADER" "$CLAIMS" | openssl dgst -sha256 -sign "$T/signing.key" -binary | b64url)
 printf '%s.%s.%s' "$HEADER" "$CLAIMS" "$SIGNATURE" > "$T/secrets/test-token"
