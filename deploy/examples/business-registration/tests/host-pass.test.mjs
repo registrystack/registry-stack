@@ -129,7 +129,14 @@ test('a function gets the request as the gateway sent it, with any method, its p
     assert.equal(handled.url, publicOrigin + path)
     assert.equal(handled.body, body ?? '')
     const seen = new Map(handled.headers)
-    for (const [name, value] of Object.entries({ ...platform, ...sent })) assert.equal(seen.get(name), value, `${method} ${name}`)
+    for (const [name, value] of Object.entries({ ...platform, ...sent })) {
+      if (name === 'registry-call-timeout') {
+        const left = Number(seen.get(name))
+        assert.ok(Number.isInteger(left) && left > 0 && left <= Number(value), `${method} ${name}`)
+      } else {
+        assert.equal(seen.get(name), value, `${method} ${name}`)
+      }
+    }
   }
 })
 
@@ -225,23 +232,6 @@ test('a draining host answers a new call with the module\'s notStarted, and clos
   assert.equal((await held).status, 201)
   await closing
   assert.equal(closed, true)
-})
-
-test('a body past the manifest limit is 413 function.body-too-large before a page or machine call runs', async t => {
-  const host = await start(t, await fixture(t))
-  const full = 'x'.repeat(65_536)
-  assert.equal((await call(host, '/api/functions/register-business', { body: full })).status, 201)
-  const page = await call(host, '/api/functions/register-business', { body: full + 'x' })
-  const coordinator = await call(host, '/api/functions/register-business', {
-    body: full + 'x', headers: { 'registry-call-caller': coordinatorHeader },
-  })
-  for (const refused of [page, coordinator]) {
-    assert.equal(refused.status, 413)
-    assert.equal(refused.headers.get('content-type'), 'application/problem+json')
-    const problem = await refused.json()
-    assert.deepEqual([problem.code, problem.outcomeUnknown], ['function.body-too-large', false])
-  }
-  assert.equal(globalThis.referenceHandled.length, 1)
 })
 
 test('the host serves only the public path of a function and what lies below it', async t => {

@@ -19,8 +19,8 @@ const callIdHex = /^[0-9a-f]{32}$/u
 const maximumFunctions = 64
 // The manifest size rstack dev export-preview accepts.
 const maximumManifestBytes = 1024 * 1024
-// The transport accepts up to the largest request a manifest can declare.
-const maxRequestBodySize = 8 * 1024 * 1024
+// The largest request limit a manifest can declare. The binding enforces it on the live body.
+const maxFunctionBodySize = 8 * 1024 * 1024
 // The limit on a function's answer, once decoded, that the dev gateway and this host collect.
 const maxAnswerSize = 4 * 1024 * 1024
 const defaultSecretsDir = '/run/secrets/functions'
@@ -91,7 +91,7 @@ function functionItems(functions) {
     const valid = typeof id === 'string' && localId.test(id) && entry === `functions/${id}.mjs`
       && Array.isArray(secrets) && secrets.every(name => typeof name === 'string' && secretName.test(name))
       && new Set(secrets).size === secrets.length
-      && counted(timeoutSeconds, 900) && counted(bodyBytes, maxRequestBodySize)
+      && counted(timeoutSeconds, 900) && counted(bodyBytes, maxFunctionBodySize)
       && counted(concurrency?.perCaller, 64) && counted(concurrency?.total, 256)
       && concurrency.perCaller <= concurrency.total
     return valid ? { id, secrets, timeoutSeconds, bodyBytes, concurrency } : undefined
@@ -514,21 +514,10 @@ function requestedFunction(request, modules) {
   return modules.has(name) ? name : null
 }
 
-// The whole body within the function's limit, or null if the read or the transport exceeds its cap.
-async function readBody(request, limit) {
-  const chunks = []
-  let length = 0
-  try {
-    for await (const chunk of request.body ?? []) {
-      length += chunk.length
-      if (length > limit) return null
-      chunks.push(chunk)
-    }
-  } catch (error) {
-    if (error?.code === 'ERR_BODY_TOO_LARGE') return null
-    throw error
-  }
-  return Buffer.concat(chunks, length)
+function timeoutAnswer(caller, callId, outcomeUnknown) {
+  const retryable = caller !== 'page'
+  return problem(retryable ? 503 : 504, 'timeout', 'Function timed out',
+    'The function did not answer in time.', callId, { outcomeUnknown, headers: retryable ? { 'retry-after': '1' } : {} })
 }
 
 const bodyless = method => method === 'GET' || method === 'HEAD'
@@ -640,9 +629,7 @@ async function functionAnswer(response, method, requestCallId, caller, secrets) 
       }
       if (bytes === undefined) {
         if (error?.name === 'TimeoutError') {
-          const retryable = caller !== 'page'
-          return problem(retryable ? 503 : 504, 'timeout', 'Function timed out',
-            'The function did not answer in time.', callId, { headers: retryable ? { 'retry-after': '1' } : {} })
+          return timeoutAnswer(caller, callId, true)
         }
         throw error
       }
@@ -703,11 +690,13 @@ function functionCaller(headers) {
 
 // One call at its public URL, with the headers the listener hands on. A slot covers reading
 // the request body and collecting the answer, including an answer that reaches its deadline.
-async function runFunction(host, name, request, { via: caller, key }) {
+async function runFunction(host, name, request, { via: caller, key }, arrivedAt) {
   const { headers } = request
   const callId = headers.get('registry-call-id')
   const url = new URL(request.url)
-  const forwarded = body => new Request(host.publicOrigin + url.pathname + url.search, { method: request.method, headers, body })
+  const forwarded = body => new Request(host.publicOrigin + url.pathname + url.search, {
+    method: request.method, headers, body, signal: request.signal, duplex: 'half',
+  })
   const module = host.modules.get(name)
   const state = host.concurrency.get(name)
   const callerInFlight = state.callers.get(key) ?? 0
@@ -721,19 +710,21 @@ async function runFunction(host, name, request, { via: caller, key }) {
   state.inFlight += 1
   host.inFlight += 1
   try {
-    let body = null
-    if (!bodyless(request.method)) {
-      body = await readBody(request, call.limits.bodyBytes)
-      if (body === null) {
-        host.outcome(name, caller, 413)
-        return problem(413, 'body-too-large', 'Function body too large',
-          'The request body exceeds the function limit.', callId,
-          { outcomeUnknown: false })
-      }
-    }
     let answered
     try {
-      answered = await functionAnswer(await module.handle(forwarded(body), call), request.method, callId, caller, call.secrets)
+      const live = forwarded(bodyless(request.method) ? null : request.body)
+      const timeout = live.headers.get('registry-call-timeout')
+      // The binding validates platform headers. For a valid budget, account for time already
+      // spent here and let the binding time and bound the upload from its first read.
+      if (/^[0-9]{1,7}$/u.test(timeout ?? '')) {
+        const left = Math.ceil(arrivedAt + Number(timeout) - performance.now())
+        if (left <= 0) {
+          answered = timeoutAnswer(caller, callId, false)
+        } else {
+          live.headers.set('registry-call-timeout', String(left))
+        }
+      }
+      answered ??= await functionAnswer(await module.handle(live, call), request.method, callId, caller, call.secrets)
     } catch {
       // The status alone reports the failure: an error's text may hold a request value.
       answered = problem(500, 'failed', 'Function failed', 'The function failed before it answered.', callId)
@@ -754,6 +745,7 @@ async function runFunction(host, name, request, { via: caller, key }) {
 // it, and only after its check has given the call a pass and its platform headers. The host
 // hands them on as they came: the function's binding reads them.
 async function gatewayCall(request, host) {
+  const arrivedAt = performance.now()
   const caller = functionCaller(request.headers)
   const name = requestedFunction(request, host.modules)
   if (!name || forbiddenMethods.has(request.method)) {
@@ -761,7 +753,7 @@ async function gatewayCall(request, host) {
     host.outcome(name, caller.via, status)
     return hostAnswer(status)
   }
-  return runFunction(host, name, request, caller)
+  return runFunction(host, name, request, caller, arrivedAt)
 }
 
 function requestPage(request, assets, page) {
@@ -883,7 +875,7 @@ export async function startHost(directory, expectedDigest, {
     idle,
   }
 
-  const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false, maxRequestBodySize }
+  const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false }
   // Each call reports its own failure. This answers only a fault in the host itself.
   const error = () => {
     console.error('The reference host could not answer a request.')

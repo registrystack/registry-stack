@@ -176,23 +176,56 @@ test('a handler whose answer body never ends is cut at its deadline', { skip }, 
   assert.equal((await page('assess-permit')).status, 200)
 })
 
-test('the reference host returns 413 function.body-too-large past the manifest bodyBytes', { skip }, async () => {
+test('the deployed host charges a slow upload to the function deadline before invoking the handler', { skip }, async t => {
+  let finished = false
+  let finish
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from('{'))
+      finish = setTimeout(() => {
+        finished = true
+        controller.enqueue(Buffer.from('}'))
+        controller.close()
+      }, 1_500)
+    },
+    cancel() { clearTimeout(finish) },
+  })
+  t.after(() => {
+    clearTimeout(finish)
+    globalThis.referenceEndAnswer?.()
+  })
+  const response = await session.call(host.functionsOrigin + path('endless-answer'), 'endless-answer', {
+    body, signal: AbortSignal.timeout(4_000),
+  })
+  const problem = await response.json()
+  assert.equal(response.status, 504)
+  assert.match(response.headers.get('registry-call-id'), callIdShape)
+  assert.deepEqual([problem.code, problem.traceId, problem.outcomeUnknown, finished, globalThis.referenceEndAnswer], [
+    'function.timeout', response.headers.get('registry-call-id'), false, false, undefined,
+  ])
+  assert.equal((await page('assess-permit')).status, 200)
+})
+
+test('a body past the manifest limit is 413 function.body-too-large before a page or Coordinator handler runs', { skip }, async () => {
   const { bodyBytes } = service.manifest.functions.find(item => item.id === 'list-records')
   const before = breg.calls.length
   const body = { pad: 'x'.repeat(bodyBytes - JSON.stringify({ pad: '' }).length) }
   assert.equal((await page('list-records', { body })).status, 200)
-  const response = await page('list-records', { body: { pad: body.pad.replace('x', 'é') } })
-  const callId = response.headers.get('registry-call-id')
-  assert.match(callId, callIdShape)
-  assert.equal(response.status, 413)
-  assert.deepEqual(await response.json(), {
-    type: 'https://id.registrystack.org/problems/registry-platform/function/body-too-large',
-    title: 'Function body too large',
-    status: 413,
-    code: 'function.body-too-large',
-    detail: 'The request body exceeds the function limit.',
-    traceId: callId,
-    outcomeUnknown: false,
-  })
+  const oversized = { pad: body.pad.replace('x', 'é') }
+  for (const response of [await page('list-records', { body: oversized }), await coordinator('list-records', oversized)]) {
+    const callId = response.headers.get('registry-call-id')
+    assert.match(callId, callIdShape)
+    assert.equal(response.status, 413)
+    assert.equal(response.headers.get('content-type'), 'application/problem+json')
+    assert.deepEqual(await response.json(), {
+      type: 'https://id.registrystack.org/problems/registry-platform/function/body-too-large',
+      title: 'Function body too large',
+      status: 413,
+      code: 'function.body-too-large',
+      detail: 'The request body exceeds the function limit.',
+      traceId: callId,
+      outcomeUnknown: false,
+    })
+  }
   assert.equal(breg.calls.length, before + 1)
 })

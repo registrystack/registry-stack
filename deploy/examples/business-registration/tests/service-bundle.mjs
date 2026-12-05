@@ -318,6 +318,7 @@ export async function startSession({ manifest, breg, credential, person, passes 
     sent.set('traceparent', wire.callTraceparent(callId))
     return fetch(url, {
       method, headers: sent, body: typeof body === 'string' ? Buffer.from(body) : body, signal, redirect: 'manual',
+      ...(body instanceof ReadableStream && { duplex: 'half' }),
     })
   }
 

@@ -295,26 +295,54 @@ test('each binding receives its manifest limits and bodies up to its byte limit'
   assert.deepEqual(await large.json(), {
     limits: { timeoutSeconds: 19, bodyBytes: 8 * 1024 * 1024 }, length: 8 * 1024 * 1024,
   })
-  await assertProblem(await post(host.functionsOrigin, { body: 'ééé' }), 413, 'function.body-too-large')
 })
 
 test('the host frees the function slots after a refused body and a handler error', async t => {
   const manifest = manifestFor(['register-business'])
   Object.assign(manifest.functions[0], { bodyBytes: 4, concurrency: { perCaller: 1, total: 1 } })
-  const { host } = await start(t, await fixture(t, { manifest }))
+  const module = functionModule(`async (request, { limits }) => {
+    const body = await request.text()
+    if (Buffer.byteLength(body) > limits.bodyBytes) {
+      return Response.json({ code: 'function.body-too-large' }, { status: 413, headers: {
+        'content-type': 'application/problem+json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+      } })
+    }
+    if (body === 'fail') throw new Error('synthetic handler error')
+    return new Response(null, { status: 200 })
+  }`)
+  const { host } = await start(t, await fixture(t, { manifest, module }))
   await assertProblem(await post(host.functionsOrigin, { body: 'ééé' }), 413, 'function.body-too-large')
   assert.equal((await post(host.functionsOrigin, { body: '{}' })).status, 200)
   await assertProblem(await post(host.functionsOrigin, { body: 'fail' }), 500, 'function.failed')
   assert.equal((await post(host.functionsOrigin, { body: '{}' })).status, 200)
 })
 
+test('the host declines a call whose platform budget is gone before entering the binding', async t => {
+  const { host, outcomes } = await start(t, await fixture(t))
+  const response = await post(host.functionsOrigin, { platform: {
+    'registry-call-id': 'a'.repeat(32), 'registry-call-timeout': '0',
+  } })
+  await assertProblem(response, 504, 'function.timeout')
+  assert.equal(globalThis.referenceCalls.length, 0)
+  assert.deepEqual(outcomes.map(outcome => outcome.status), [504])
+})
+
 test('the host frees the function slots when the client aborts a partial request body', { timeout: 5_000 }, async t => {
   const manifest = manifestFor(['register-business'])
   manifest.functions[0].concurrency = { perCaller: 1, total: 1 }
-  const { host } = await start(t, await fixture(t, { manifest }))
+  const module = functionModule(`async request => {
+    if (request.headers.has('x-test-partial')) globalThis.referencePartialSignal = request.signal
+    await request.text()
+    return new Response(null, { status: 200 })
+  }`)
+  const { host } = await start(t, await fixture(t, { manifest, module }))
   const faults = t.mock.method(console, 'error', () => {})
-  const request = httpRequest(host.functionsOrigin + route, { method: 'POST', headers: { 'content-length': '2' } })
-  t.after(() => request.destroy())
+  const headers = { 'content-length': '2', 'x-test-partial': '1' }
+  const request = httpRequest(host.functionsOrigin + route, { method: 'POST', headers })
+  t.after(() => {
+    request.destroy()
+    delete globalThis.referencePartialSignal
+  })
   request.on('error', error => assert.equal(error.code, 'ECONNRESET'))
   request.write('{')
 
@@ -329,10 +357,12 @@ test('the host frees the function slots when the client aborts a partial request
     assert.fail('The function did not answer ' + status)
   }
   await until(503)
+  assert.equal(globalThis.referencePartialSignal?.aborted, false)
   const closed = new Promise(resolve => request.once('close', resolve))
   request.destroy()
   await closed
   await until(200)
+  assert.equal(globalThis.referencePartialSignal.aborted, true)
   assert.ok(faults.mock.calls.every(({ arguments: args }) =>
     args[0] === 'The reference host could not answer a request.'))
 })
