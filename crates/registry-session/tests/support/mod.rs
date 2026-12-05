@@ -982,7 +982,7 @@ fn with_function(text: &str, check: std::net::SocketAddr, pass: std::net::Socket
     )
     .replace(
         "pages:\n",
-        "functions:\n  entries:\n    - id: renew\n      prefix: /api/functions/renew\n      \
+        "functions:\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
          asCaller: [{product: permits, module: breg}, {product: casework, module: casework}]\n      \
          callers:\n        page:\n          \
          signIns: [citizen, staff]\npages:\n",

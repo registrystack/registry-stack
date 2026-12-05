@@ -15,7 +15,7 @@
 //! function host is and where its internal door listens.
 
 use registry_platform_config::{ListenerBind, ListenerNetworkExposure, PrivateListenerConfig};
-use registry_platform_yaml::{BoundedU32, Identified, LocalId, UniqueIdList, UniqueList};
+use registry_platform_yaml::{BoundedU32, Identified, LocalId, UniqueList};
 use serde::{Deserialize, Serialize};
 
 use super::{clean_prefix, prefix_holds, Finding, GatewayAddress, RuntimeConfig, SESSION_PREFIX};
@@ -72,9 +72,20 @@ pub struct FunctionsConfig {
     /// How many call passes may be live at once.
     #[serde(default)]
     pub passes: PassesConfig,
-    /// The functions, each with its id.
-    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
-    pub entries: UniqueIdList<FunctionConfig>,
+    /// The functions, keyed by id. Their order carries no meaning: they are
+    /// held sorted by id.
+    #[serde(deserialize_with = "registry_platform_yaml::id_keyed_by_local_id")]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "entries_schema"))]
+    pub entries: Vec<FunctionConfig>,
+}
+
+/// The schema of `entries`: a mapping keyed by each function's id, with at
+/// least one.
+#[cfg(feature = "schema")]
+fn entries_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = registry_platform_yaml::id_keyed_schema::<FunctionConfig>(generator);
+    schema.insert("minProperties".to_owned(), 1.into());
+    schema
 }
 
 /// How many call passes may be live at once. A call over any bound is
@@ -111,7 +122,8 @@ impl Default for PassesConfig {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FunctionConfig {
-    /// The function's id. It is reached at `/api/functions/<id>` and below.
+    /// The function's id, the key it is written under. It is reached at
+    /// `/api/functions/<id>` and below.
     pub id: LocalId,
     /// The path the function is reached at: `/api/functions/<id>`, without a
     /// closing `/`. It holds that path and the paths below it.
@@ -328,8 +340,8 @@ pub(super) fn function_findings(
     }
     // The internal door has one route per product, to one module.
     let mut routed: Vec<&ProductModule> = Vec::new();
-    for (index, function) in config.functions().iter().enumerate() {
-        let base = entry_pointer(index);
+    for function in config.functions() {
+        let base = entry_pointer(function.id.as_str());
         one_function(config, function, &base, findings);
         let earlier = routed.len();
         for (position, pair) in function.as_caller.iter().enumerate() {
@@ -478,8 +490,8 @@ fn reserved_prefix(pointer: &str, prefix: &str, findings: &mut Vec<Finding>) {
 }
 
 /// The JSON pointer of the function at `index`.
-fn entry_pointer(index: usize) -> String {
-    format!("/functions/entries/{index}")
+fn entry_pointer(id: &str) -> String {
+    format!("/functions/entries/{id}")
 }
 
 fn one_function(
@@ -727,7 +739,7 @@ pub(crate) mod tests {
             )
             .replace(
                 "pages:\n",
-                "functions:\n  entries:\n    - id: renew\n      prefix: /api/functions/renew\n      \
+                "functions:\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
                  asCaller: [{product: permits, module: breg}, {product: documents, \
                  module: documents}]\n      callers:\n        page:\n          \
                  signIns: [citizen]\npages:\n",
@@ -784,39 +796,39 @@ pub(crate) mod tests {
             (
                 with_function().replace("module: documents}", "module: missing}"),
                 "function-module-unknown",
-                "/functions/entries/0/asCaller/1/module",
+                "/functions/entries/renew/asCaller/1/module",
             ),
             (
                 with_function().replace("{product: documents,", "{product: permits,"),
                 "function-product-repeated",
-                "/functions/entries/0/asCaller/1/product",
+                "/functions/entries/renew/asCaller/1/product",
             ),
             // Casework admits staff only, and only a citizen may call.
             (
                 with_function().replace("module: documents}", "module: casework}"),
                 "function-module-not-admitted",
-                "/functions/entries/0/asCaller/1/module",
+                "/functions/entries/renew/asCaller/1/module",
             ),
             // The internal door has one route per product.
             (
                 with_function().replace(
                     "pages:\n",
-                    "    - id: status\n      prefix: /api/functions/status\n      \
+                    "    status:\n      prefix: /api/functions/status\n      \
                      asCaller: [{product: permits, module: documents}]\n      callers:\n        \
                      page:\n          signIns: [citizen]\npages:\n",
                 ),
                 "function-product-two-modules",
-                "/functions/entries/1/asCaller/0/module",
+                "/functions/entries/status/asCaller/0/module",
             ),
             (
                 with_function().replace(callers, "      callers: {}\n"),
                 "function-without-caller",
-                "/functions/entries/0/callers",
+                "/functions/entries/renew/callers",
             ),
             (
                 with_function().replace("signIns: [citizen]\npages", "signIns: [nobody]\npages"),
                 "undeclared-sign-in-kind",
-                "/functions/entries/0/callers/page/signIns/0",
+                "/functions/entries/renew/callers/page/signIns/0",
             ),
             (
                 with_function().replace("passCheckListener: 127.0.0.1:8124\n", ""),
@@ -845,7 +857,7 @@ pub(crate) mod tests {
                     "prefix: /api/functions/renew/\n",
                 ),
                 "function-prefix-not-its-own",
-                "/functions/entries/0/prefix",
+                "/functions/entries/renew/prefix",
             ),
             (
                 with_function().replace(
@@ -853,7 +865,7 @@ pub(crate) mod tests {
                     "prefix: /api/functions/other\n",
                 ),
                 "function-prefix-not-its-own",
-                "/functions/entries/0/prefix",
+                "/functions/entries/renew/prefix",
             ),
             (
                 with_function().replace("prefix: /apply/", "prefix: /api/functions/apply/"),
@@ -877,11 +889,11 @@ pub(crate) mod tests {
         for (text, pointer) in [
             (
                 with_function().replace("asCaller:", "modules:"),
-                "/functions/entries/0/modules",
+                "/functions/entries/renew/modules",
             ),
             (
                 with_function().replace("module: breg}", "module: breg, audience: person}"),
-                "/functions/entries/0/asCaller/0/audience",
+                "/functions/entries/renew/asCaller/0/audience",
             ),
         ] {
             refused(&text, "config.unknown-key", pointer);
@@ -900,7 +912,7 @@ pub(crate) mod tests {
         assert_eq!(findings_of(&text), Vec::<(String, String)>::new());
         let text = with_function().replace(
             "pages:\n",
-            "    - id: status\n      prefix: /api/functions/status\n      \
+            "    status:\n      prefix: /api/functions/status\n      \
              asCaller: [{product: permits, module: breg}]\n      callers:\n        \
              page:\n          signIns: [citizen]\npages:\n",
         );
@@ -1095,7 +1107,7 @@ pub(crate) mod tests {
                 "      timeoutSeconds: 20\n      upstream:\n        cluster: function-host\n",
             ),
             "config.unknown-key",
-            "/functions/entries/0/upstream",
+            "/functions/entries/renew/upstream",
         );
     }
 
@@ -1130,7 +1142,7 @@ pub(crate) mod tests {
         refused(
             &text,
             &code("function-module-without-product"),
-            "/functions/entries/0/asCaller/1/module",
+            "/functions/entries/renew/asCaller/1/module",
         );
     }
 
@@ -1161,6 +1173,31 @@ pub(crate) mod tests {
             );
             assert_eq!(findings_of(&text), Vec::<(String, String)>::new(), "{bind}");
         }
+    }
+
+    /// Entries are written as a mapping from each function's id to the rest
+    /// of the entry: their order carries no meaning, and the reader refuses
+    /// a list and a repeated id.
+    #[test]
+    fn entries_are_a_mapping_keyed_by_each_functions_id() {
+        let config = load(&with_function()).expect("loads");
+        assert_eq!(config.functions()[0].id.as_str(), "renew");
+        refused(
+            &with_function().replace("  entries:\n    renew:\n", "  entries:\n    - id: renew\n"),
+            "config.invalid-type",
+            "/functions/entries",
+        );
+        let repeated = with_function().replace(
+            "pages:\n",
+            "    renew:\n      prefix: /api/functions/renew\n      callers:\n        page:\n          \
+             signIns: [citizen]\npages:\n",
+        );
+        refused(&repeated, "yaml.duplicate-key", "/functions/entries/renew");
+        refused(
+            &with_function().replace("  entries:\n    renew:\n", "  entries:\n    Renew:\n"),
+            "config.invalid-value",
+            "/functions/entries/Renew",
+        );
     }
 
     #[test]
@@ -1204,7 +1241,7 @@ pub(crate) mod tests {
         refused(
             &at(61),
             "config.out-of-range",
-            "/functions/entries/0/timeoutSeconds",
+            "/functions/entries/renew/timeoutSeconds",
         );
         assert_eq!(
             load(&at(60)).expect("loads").functions()[0]

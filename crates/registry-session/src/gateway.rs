@@ -3694,7 +3694,7 @@ end
         // Two functions share the cluster, each at its own public path.
         let two = functions_fixture_text().replace(
             "pages:\n",
-            "    - id: status\n      prefix: /api/functions/status\n      callers:\n        \
+            "    status:\n      prefix: /api/functions/status\n      callers:\n        \
              page:\n          signIns: [citizen]\npages:\n",
         );
         let generated = files(&crate::config::tests::load(&two).expect("loads"));
@@ -3779,7 +3779,7 @@ end
         // reaching two products gives each its own.
         let text = functions_fixture_text().replace(
             "pages:\n",
-            "    - id: status\n      prefix: /api/functions/status\n      asCaller:\n        \
+            "    status:\n      prefix: /api/functions/status\n      asCaller:\n        \
              - {product: permits, module: registry}\n        \
              - {product: licences, module: registry}\n      callers:\n        page:\n          \
              signIns: [citizen]\npages:\n",

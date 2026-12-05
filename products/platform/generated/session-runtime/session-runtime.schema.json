@@ -180,49 +180,6 @@
       },
       "type": "object"
     },
-    "FunctionConfig": {
-      "additionalProperties": false,
-      "description": "One service function.",
-      "properties": {
-        "asCaller": {
-          "default": [],
-          "description": "The products the function reaches as the person who called it, each\nwith the module of this file that reaches it. A product is named once\nper function, and with one module across the functions. Declaring a\nproduct never widens what the person may do: a call reaches it only\nwhen its module admits the caller's sign-in kind.",
-          "items": {
-            "$ref": "#/$defs/ProductModule"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "callers": {
-          "$ref": "#/$defs/FunctionCallersConfig",
-          "description": "Who may call the function."
-        },
-        "id": {
-          "$ref": "#/$defs/LocalId",
-          "description": "The function's id. It is reached at `/api/functions/<id>` and below."
-        },
-        "prefix": {
-          "description": "The path the function is reached at: /api/functions/ followed by its id, without a closing /. It holds that path and the paths below it.",
-          "maxLength": 256,
-          "pattern": "^/api/functions/[^/]+$",
-          "type": "string"
-        },
-        "timeoutSeconds": {
-          "default": 10,
-          "description": "How long one call may last: the pass's deadline. The gateway's route\nwaits two seconds more. Default: 10.",
-          "format": "uint32",
-          "maximum": 60,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "id",
-        "prefix",
-        "callers"
-      ],
-      "type": "object"
-    },
     "FunctionHostConfig": {
       "additionalProperties": false,
       "description": "Where the gateway reaches the function host, which serves every function\nat its public path.",
@@ -242,12 +199,51 @@
       "description": "The service's functions and the bounds on their call passes.",
       "properties": {
         "entries": {
-          "description": "The functions, each with its id.",
-          "items": {
-            "$ref": "#/$defs/FunctionConfig"
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "One service function.",
+            "properties": {
+              "asCaller": {
+                "default": [],
+                "description": "The products the function reaches as the person who called it, each\nwith the module of this file that reaches it. A product is named once\nper function, and with one module across the functions. Declaring a\nproduct never widens what the person may do: a call reaches it only\nwhen its module admits the caller's sign-in kind.",
+                "items": {
+                  "$ref": "#/$defs/ProductModule"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "callers": {
+                "$ref": "#/$defs/FunctionCallersConfig",
+                "description": "Who may call the function."
+              },
+              "prefix": {
+                "description": "The path the function is reached at: /api/functions/ followed by its id, without a closing /. It holds that path and the paths below it.",
+                "maxLength": 256,
+                "pattern": "^/api/functions/[^/]+$",
+                "type": "string"
+              },
+              "timeoutSeconds": {
+                "default": 10,
+                "description": "How long one call may last: the pass's deadline. The gateway's route\nwaits two seconds more. Default: 10.",
+                "format": "uint32",
+                "maximum": 60,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "prefix",
+              "callers"
+            ],
+            "type": "object"
           },
-          "minItems": 1,
-          "type": "array"
+          "description": "The functions, keyed by id. Their order carries no meaning: they are\nheld sorted by id.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId",
+            "description": "The function's id, the key it is written under. It is reached at\n`/api/functions/<id>` and below."
+          },
+          "type": "object"
         },
         "passes": {
           "$ref": "#/$defs/PassesConfig",

@@ -88,7 +88,7 @@ functions:
     perFunction: 64
     total: 1024
   entries:
-    - id: renew
+    renew:
       prefix: /api/functions/renew
       asCaller:
         - {product: permits, module: registry}

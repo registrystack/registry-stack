@@ -649,7 +649,7 @@ fn functions_standalone_runtime() -> String {
         )
         .replace(
             "pages:\n",
-            "functions:\n  entries:\n    - id: renew\n      prefix: /api/functions/renew\n      \
+            "functions:\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
              asCaller: [{product: permits, module: breg}]\n      \
              callers: {page: {signIns: [citizen]}}\npages:\n",
         )

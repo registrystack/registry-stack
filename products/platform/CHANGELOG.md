@@ -137,8 +137,9 @@
 - `registry-session` gives a page's call to a service function a call pass
   instead of a token. A runtime file declares a `functions` block with an
   optional `serviceId`, `passes` (live passes per session, default 16, per
-  function, default 64, and in total, default 1024) and `entries`, each with
-  its `id`, its `prefix` `/api/functions/<id>`, `callers.page.signIns`,
+  function, default 64, and in total, default 1024) and `entries`, a mapping
+  keyed by each function's id, each with its `prefix` `/api/functions/<id>`,
+  `callers.page.signIns`,
   `timeoutSeconds` (1 to 60, default 10) and `asCaller`, the
   `{product, module}` pairs it reaches as the caller. A function needs a
   loopback `passCheckListener`, `gateway.service.passCheckPort`,

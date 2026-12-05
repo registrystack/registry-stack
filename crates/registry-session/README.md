@@ -311,7 +311,7 @@ functions:
     perFunction: 64
     total: 1024
   entries:
-    - id: renew
+    renew:
       prefix: /api/functions/renew
       asCaller: [{product: permits, module: registry}, {product: casework, module: casework}]
       callers:
@@ -333,7 +333,7 @@ block, and `tests/gateway/golden-functions/` holds what it generates.
 | --- | --- |
 | `functions.serviceId` | The id of the service the functions belong to. Optional. |
 | `functions.passes` | How many passes may be live: `perSession` (1 to 64, default 16), `perFunction` (default 64) and `total` (default 1024). A call over any of them is answered `session.busy` at once. A pass holds its slot until it is given back or its deadline passes. |
-| `functions.entries` | The functions, each with its `id`, a local id. No module or page prefix may sit at or under `/api/functions`, or hold `/registry-call-pass`. |
+| `functions.entries` | The functions, a mapping keyed by each function's id, a local id. A repeated id is refused. No module or page prefix may sit at or under `/api/functions`, or hold `/registry-call-pass`. |
 | `prefix` | The function's path, `/api/functions/<id>` with no closing `/`. |
 | `asCaller` | The products the function reaches as the caller. Each is a `product`, the name the service's author gave it, and a `module`, the id of the module of this file that reaches it, which declares a `product` of its own. A product is named once per function, and with the same module in every function: the internal door has one route per product. Two projects of one product kind are two products. The module must admit one of the function's `callers.page.signIns` kinds, and a call reaches a product only when its module admits the caller's sign-in kind. May be empty. |
 | `callers.page.signIns` | The sign-in kinds that may call the function from a page of the service. |

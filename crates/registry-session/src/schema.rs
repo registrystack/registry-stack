@@ -112,7 +112,8 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         }
     ]);
     // A function's prefix is its own path, which has no closing /.
-    runtime["$defs"]["FunctionConfig"]["properties"]["prefix"] = json!({
+    runtime["$defs"]["FunctionsConfig"]["properties"]["entries"]["additionalProperties"]
+        ["properties"]["prefix"] = json!({
         "description": "The path the function is reached at: /api/functions/ followed by its id, without a closing /. It holds that path and the paths below it.",
         "type": "string",
         "maxLength": 256,
@@ -638,7 +639,7 @@ mod tests {
                 "          signIns: []\n",
                 false,
             ),
-            ("- id: renew", "- id: Renew", false),
+            ("\n    renew:\n", "\n    Renew:\n", false),
             (
                 "{product: documents, module: documents}]",
                 "{product: documents, module: documents}, {product: documents, module: documents}]",
@@ -668,8 +669,8 @@ mod tests {
             ("  entries:\n", "  serviceId: permits\n  entries:\n", true),
             ("  entries:\n", "  serviceId: Permits\n  entries:\n", false),
             (
-                "functions:\n  entries:\n    - id: renew\n",
-                "functions:\n  entries: []\nunused:\n    - id: renew\n",
+                "functions:\n  entries:\n    renew:\n",
+                "functions:\n  entries: {}\nunused:\n    renew:\n",
                 false,
             ),
         ] {
