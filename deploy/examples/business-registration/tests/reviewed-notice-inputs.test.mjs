@@ -17,6 +17,19 @@ const recipe = fileURLToPath(new URL('../', import.meta.url))
 const service = fileURLToPath(new URL('../../../../products/coordinator/examples/reviewed-notice-service', import.meta.url))
 const yamlModule = process.env.REFERENCE_YAML_MODULE
 
+test('the mailbox probe waits for delivery after Messaging accepts a notice', () => {
+  const probe = readFileSync(new URL('./reviewed-notice-mailbox.mjs', import.meta.url), 'utf8')
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    let reads = 0
+    globalThis.fetch = async () => Response.json({ messages: ++reads === 1 ? [] : [{
+      To: [{ Address: 'amina@example.invalid' }], Subject: 'Application approved',
+    }] })
+    ${probe}
+  `], { encoding: 'utf8', timeout: 5000 })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(JSON.parse(run.stdout), [{ to: ['amina@example.invalid'], subject: 'Application approved' }])
+})
+
 test('reviewed-notice inputs keep secrets private and relays exact', { skip: !yamlModule }, async t => {
   const { parse } = await import(pathToFileURL(yamlModule))
   const root = mkdtempSync(join(tmpdir(), 'reviewed-notice-inputs-'))
