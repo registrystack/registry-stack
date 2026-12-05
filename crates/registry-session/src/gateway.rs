@@ -597,6 +597,7 @@ pub(super) const CHECK_METADATA_NAMESPACE: &str = "envoy.filters.http.ext_authz"
 /// access log names nowhere else. It matches no other path, whose route
 /// value is then the whole path's.
 pub(super) const PUBLIC_DOOR_PATTERN: &str = "^/api/functions(/.*)$";
+const MACHINE_DOOR_PATTERN: &str = "^/api/machine/functions(/.*)$";
 
 /// The Lua pattern that takes the internal door's prefix off a product path:
 /// `/products/<product>`, so the route value is the product's own path. The
@@ -679,7 +680,7 @@ function envoy_on_request(handle)
   local path = headers:get(":path")
   if path ~= nil then
     path = string.match(path, "^[^?]*")
-    local rest = string.match(path, door_pattern) or path
+    local rest = after_door(path)
     if rest == "" then
       rest = "/"
     end
@@ -720,11 +721,17 @@ end
 
 /// The head filter's Lua with functions, for the listener whose door's
 /// prefix `door_pattern` takes off a path.
-fn call_strip_source(door_pattern: &str) -> String {
+fn call_strip_source(door_pattern: &str, machine: bool) -> String {
+    let machine_match = if machine {
+        format!(" or string.match(path, {})", quoted(MACHINE_DOOR_PATTERN))
+    } else {
+        String::new()
+    };
     format!(
         "local call_prefix = {}\nlocal source_header = {}\nlocal call_id_header = {}\n\
          local answer_marker = {}\nlocal session_status_header = {}\nlocal call_namespace = {}\n\
          local log_namespace = {}\nlocal check_namespace = {}\nlocal door_pattern = {}\n\
+         local function after_door(path)\n  return string.match(path, door_pattern){machine_match} or path\nend\n\
          {CALL_STRIP_LUA}",
         quoted(CALL_HEADER_PREFIX),
         quoted(SOURCE_AUTHORIZATION_HEADER),
@@ -742,7 +749,7 @@ fn call_strip_source(door_pattern: &str) -> String {
 /// functions every call header too, on the listener whose door's prefix
 /// `door_pattern` takes off a path, and the check's carried status from every
 /// answer.
-fn head_filter(out: &mut String, door_pattern: Option<&str>) {
+fn head_filter(out: &mut String, door_pattern: Option<&str>, machine: bool) {
     out.push_str(&format!(
         "- name: {}\n\
          \x20 typed_config:\n\
@@ -753,7 +760,7 @@ fn head_filter(out: &mut String, door_pattern: Option<&str>) {
         quoted(SOURCE_STRIP_FILTER)
     ));
     if let Some(door_pattern) = door_pattern {
-        lua_lines(out, &call_strip_source(door_pattern));
+        lua_lines(out, &call_strip_source(door_pattern, machine));
     } else {
         out.push_str(&format!(
             "\x20       function envoy_on_request(handle)\n\
@@ -792,6 +799,7 @@ fn http_filters(
     head_filter(
         &mut out,
         (functions || review).then_some(PUBLIC_DOOR_PATTERN),
+        machine,
     );
     out.push_str(&format!(
         "- name: {csrf}\n\
@@ -1895,7 +1903,7 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
     }
     out.push_str("          http_filters:\n");
     let mut filters = String::new();
-    head_filter(&mut filters, Some(INTERNAL_DOOR_PATTERN));
+    head_filter(&mut filters, Some(INTERNAL_DOOR_PATTERN), false);
     filters.push_str(&format!(
         "- name: {pass}\n\
          \x20 typed_config:\n\
@@ -2004,7 +2012,7 @@ fn review_listener(review: &Review<'_>, check_timeout_milliseconds: u64) -> Stri
     }
     out.push_str("          http_filters:\n");
     let mut filters = String::new();
-    head_filter(&mut filters, Some("^/source(/.*)$"));
+    head_filter(&mut filters, Some("^/source(/.*)$"), false);
     filters.push_str(&format!(
         "- name: {name}\n\
          \x20 typed_config:\n\
@@ -3688,6 +3696,28 @@ end
     }
 
     #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
+    fn machine_access_logs_use_the_route_below_the_door_prefix() {
+        let config =
+            crate::config::tests::load(include_str!("../tests/gateway/runtime-machine.yaml"))
+                .expect("the machine fixture loads");
+        let filters = fragment_of(&files(&config), "http-filters.yaml");
+        let mut script = filters[0]["typed_config"]["default_source_code"]["inline_string"]
+            .as_str()
+            .expect("Lua")
+            .to_owned();
+        script.push_str(HEADERS_DRIVER);
+        script.push_str(
+            "run('request', {{':path', '/api/machine/functions/renew/item123?omit=yes'}})\n",
+        );
+        let lines = run_lua(&lua(), &script);
+        assert_eq!(
+            lines[0].rsplit_once(" | ").expect("log metadata").1,
+            format!("{LOG_NAMESPACE}.route=/renew/{{id}}")
+        );
+    }
+
+    #[test]
     fn review_listener_only_routes_source_reads_to_the_fixed_breg_cluster() {
         let config =
             crate::config::tests::load(include_str!("../tests/gateway/runtime-review.yaml"))
@@ -4360,7 +4390,7 @@ end
     #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_head_filter_removes_every_call_header_and_the_source_authorization_when_run() {
         let lua = lua();
-        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN);
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(
             "run('request', {{'registry-call-pass', 'rcp_x'}, {'Registry-Call-Id', 'c'}, \
@@ -4388,7 +4418,7 @@ end
         let lua = lua();
         let id = "0123456789abcdef".repeat(2);
         let other = "fedcba9876543210".repeat(2);
-        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN);
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
             "local id = '{id}'\nlocal other = '{other}'\nlocal call = {{['{CALL_NAMESPACE}'] = {{id = id}}}}\n\
@@ -4506,7 +4536,7 @@ end
             }
         }
         for door in [PUBLIC_DOOR_PATTERN, INTERNAL_DOOR_PATTERN] {
-            let mut script = call_strip_source(door);
+            let mut script = call_strip_source(door, false);
             for path in &paths {
                 script.push_str(&format!("print(route_value([==[{path}]==]))\n"));
             }
@@ -4532,7 +4562,7 @@ end
         let lua = lua();
         let id = "0123456789abcdef".repeat(2);
         let log = LOG_NAMESPACE;
-        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN);
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
             "run('request', {{{{':path', '/api/functions/renew/bn-20261/step?q=a1b2'}}}})\n\
@@ -4566,7 +4596,7 @@ end
                 "response :status=200".to_owned(),
             ]
         );
-        let mut script = call_strip_source(INTERNAL_DOOR_PATTERN);
+        let mut script = call_strip_source(INTERNAL_DOOR_PATTERN, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
             "run('request', {{{{':path', '/products/permits/v1/records/bn-20261?x=1'}}}})\n\

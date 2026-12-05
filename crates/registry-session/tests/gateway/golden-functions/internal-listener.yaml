@@ -153,6 +153,9 @@ filter_chains:
                     local log_namespace = "registry-session.log"
                     local check_namespace = "envoy.filters.http.ext_authz"
                     local door_pattern = "^/products/[^/]+(.*)$"
+                    local function after_door(path)
+                      return string.match(path, door_pattern) or path
+                    end
                     -- Removes the source authorization and every call header.
                     local function strip(headers)
                       local found = {}
@@ -205,7 +208,7 @@ filter_chains:
                       local path = headers:get(":path")
                       if path ~= nil then
                         path = string.match(path, "^[^?]*")
-                        local rest = string.match(path, door_pattern) or path
+                        local rest = after_door(path)
                         if rest == "" then
                           rest = "/"
                         end

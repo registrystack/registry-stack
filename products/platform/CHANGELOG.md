@@ -5,6 +5,14 @@
 - Session admits declared machine and Coordinator callers on a dedicated
   function route. It verifies the function audience, scope, client and token
   claims, then audits the admission before giving the host a call pass.
+  Machine writes require an idempotency key.
+- Session swaps function passes for the declared service identity's token
+  for each destination audience. It audits service swaps before returning
+  the token and limits a person's page calls once per call that uses
+  service authority.
+- The functions and review listeners refuse loopback binds. They accept a
+  Unix socket or a private network address. The gateway strips all case
+  variants of the reserved Session cookies.
 
 - Session can use `sourceReads` on a Casework module. A private gateway
   listener checks the person's Casework bearer against live sessions, then

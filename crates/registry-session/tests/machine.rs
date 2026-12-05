@@ -232,6 +232,18 @@ async fn machine_verifies_issuer_expiry_and_not_before() {
 }
 
 #[tokio::test]
+async fn machine_refuses_an_invalid_signature() {
+    let harness = machine(None).await;
+    let signed = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "scheduler-client", "renew"));
+    let (message, _) = signed
+        .rsplit_once('.')
+        .expect("the fixture has a JWT signature");
+    assert_refused(&call(&harness, "renew", &format!("{message}.AA"), &[]).await);
+}
+
+#[tokio::test]
 async fn coordinator_needs_an_explicit_caller_slot_on_the_function() {
     let harness = machine(None).await;
     let token = harness

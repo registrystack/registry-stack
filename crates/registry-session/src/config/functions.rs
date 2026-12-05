@@ -283,7 +283,7 @@ pub struct FunctionCallersConfig {
     pub coordinator: Vec<CoordinatorCallerConfig>,
 }
 
-/// A listed bearer client and its role. The default caller uses null.
+/// A listed bearer client and its role. Omit the role for the default client.
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

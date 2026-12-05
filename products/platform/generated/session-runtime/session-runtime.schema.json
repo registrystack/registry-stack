@@ -538,7 +538,7 @@
     },
     "MachineCallerConfig": {
       "additionalProperties": false,
-      "description": "A listed bearer client and its role. The default caller uses null.",
+      "description": "A listed bearer client and its role. Omit the role for the default client.",
       "properties": {
         "clientId": {
           "$ref": "#/$defs/ExternalId"
