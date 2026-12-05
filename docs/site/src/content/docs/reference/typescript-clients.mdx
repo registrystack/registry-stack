@@ -503,7 +503,7 @@ if (task) {
 
 - Lists return `items`, `nextCursor` and Casework's page `status`. Pass `nextCursor` back unchanged for the next page. `next` sends no sort, page size or cursor, because Casework ignores them there.
 - Each write sends the revision of the task copy you pass as `If-Match`, and an `Idempotency-Key`. Without your own `idempotencyKey`, the key is derived from the command, the task, that revision and the body. The commands keep no state, so a retry on the same copy, also after a reload, sends the same request under the same key.
-- If the first attempt landed and Casework still has its answer, Casework replays that answer. Otherwise Casework answers the retry as it would any request, so it may refuse it, for example on access, retention, the holder or the revision (see [Policy pins and retries](../apis/registry-casework/#policy-pins-and-retries)). A page that gets a refusal reads the task again.
+- Once a retry passes the command's current checks, such as access, Casework replays the answer it kept for a first attempt that landed. Otherwise Casework answers it as any request and may refuse it, so a page that gets a refusal reads the task again.
 - To chain writes, pass the task the last write returned. Writes on one task run one at a time, in call order.
 - A command takes a task or a supervision row: it needs only `taskId` and `revision`.
 - Saving or deleting the draft moves the task's revision on, so the command reads the task again and returns it. If that read fails, the error has the code `client.read-after-write` and carries the write's key. Read the task again to go on. Retrying the same save or deletion on the same copy sends the same request, so it is not saved twice.

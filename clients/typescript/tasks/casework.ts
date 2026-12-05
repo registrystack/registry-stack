@@ -119,10 +119,9 @@ function pageOf<T>(data: { items: T[]; nextCursor?: string | null; status: Schem
  * Writes are safe to retry, and the commands keep no state between calls. Every write sends the revision of the
  * task copy the caller passes as `If-Match`, and an `Idempotency-Key`: the caller's, or one derived from the
  * command, the task, that revision and the body. Retrying a call on the same copy therefore sends the same request
- * under the same key. If the first attempt landed and Casework still has its answer, Casework replays that answer.
- * Otherwise Casework answers the retry as it would any request, so it may refuse it, for example on access,
- * retention, the holder or the revision (see the Casework reference). A page that gets a refusal reads the task
- * again.
+ * under the same key. Once the retry passes the command's current checks, such as access, Casework replays the
+ * answer it kept for a first attempt that landed. Otherwise Casework answers it as any request and may refuse it, so
+ * a page that gets a refusal reads the task again.
  *
  * To chain writes, pass the task the last write returned. Writes on one task run one at a time, in the order they
  * were called.
