@@ -401,6 +401,12 @@ pub(super) fn prepare_keys(
     struct Jwks {
         keys: [registry_platform_crypto::PublicJwk; 1],
     }
+    #[derive(Serialize)]
+    struct SigningKeyFile<'a> {
+        #[serde(flatten)]
+        public: registry_platform_crypto::PublicJwk,
+        d: &'a str,
+    }
     let failure = || ToolingError::InvalidRender {
         reason: "the function identity key could not be generated",
     };
@@ -418,8 +424,14 @@ pub(super) fn prepare_keys(
             });
         }
         if retain_private {
-            let mut secret = zeroize::Zeroizing::new(Vec::new());
-            serde_json::to_writer(&mut *secret, &key).map_err(|_| failure())?;
+            // PrivateJwk's ordinary serializer exposes only the public key.
+            // Write the generated P-256 scalar directly into an erased buffer.
+            let mut secret = zeroize::Zeroizing::new(Vec::with_capacity(512));
+            let signing_key = SigningKeyFile {
+                public: key.public(),
+                d: key.d.as_deref().ok_or_else(failure)?,
+            };
+            serde_json::to_writer(&mut *secret, &signing_key).map_err(|_| failure())?;
             private.insert(format!("secrets/{}", signing_file(client)), secret);
         }
     }
