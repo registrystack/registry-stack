@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
@@ -6,14 +7,13 @@ import {
   callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
 } from './call-pass.mjs'
 import {
-  functionActors, healthPath, localId, loopbackOrigin, maxPageFunctionTimeoutSeconds, readAuthorization,
+  defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxPageFunctionTimeoutSeconds, readAuthorization,
 } from './config.mjs'
-import { maxRequestBodySize as maxFunctionBodySize } from './host.mjs'
+import { previewCallerHeader, previewNotStartedHeader } from './host.mjs'
 import { sourcePairShapes } from './source-pair.mjs'
 
 const maxResponseSize = 4 * 1024 * 1024
-// A page's own product call. A function's calls, and its product calls, take
-// up to the function body size.
+// A page's own product call.
 const maxProductBodySize = 32_768
 const maxStaticSize = 32 * 1024 * 1024
 const timeout = 15_000
@@ -269,13 +269,15 @@ const sessionProblems = new Map([
 // A function problem the gateway answers itself, in the shape of the binding's
 // own. The function ran, so whether its work took effect is unknown.
 const functionProblemType = 'https://id.registrystack.org/problems/registry-platform/function/'
+const bodyTooLarge = ['body-too-large', 'Function body too large', 'The request body exceeds the function limit.']
 const answerTooLarge = ['answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB."]
 const answerUndecodable = ['failed', 'Function failed', "The function's answer could not be decoded."]
 
-function sendFunctionProblem(response, status, callId, [suffix, title, detail]) {
-  response.writeHead(status, { ...responseSecurity, connection: 'close', 'content-type': 'application/problem+json' })
+function sendFunctionProblem(response, status, callId, [suffix, title, detail], outcomeUnknown = true) {
+  response.writeHead(status, { ...responseSecurity, connection: 'close', 'content-type': 'application/problem+json',
+    [functionCallHeaders.id]: callId })
   response.end(JSON.stringify({
-    type: functionProblemType + suffix, title, status, code: 'function.' + suffix, detail, traceId: callId, outcomeUnknown: true,
+    type: functionProblemType + suffix, title, status, code: 'function.' + suffix, detail, traceId: callId, outcomeUnknown,
   }))
 }
 
@@ -533,6 +535,7 @@ export async function startPreviewGateway({
   functionProducts = {},
   // Each function's timeout in milliseconds, by function name.
   functionTimeouts,
+  functionLimits = {},
   // The person behind this gateway as the run names them: a subject, an
   // issuer and the sign-in kind. A gateway that serves a page function needs one.
   person = null,
@@ -555,6 +558,8 @@ export async function startPreviewGateway({
     throw new Error('A page function acts for the person the preview signs in as. Name preview.actor in dev.yaml.')
   }
   const caller = applicationOrigin && policy.functions.size ? callerHeader(pageCaller(person)) : undefined
+  const callerKey = caller === undefined ? undefined
+    : createHash('sha256').update(JSON.stringify([person.issuer, person.subject])).digest('hex')
   const files = await collectStaticFiles(publicDirectory)
   if (!files.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
   let origin = initialOrigin
@@ -703,7 +708,15 @@ export async function startPreviewGateway({
   // that, as the session service does.
   async function relayFunction(request, response, name, callId, below, query) {
     const deadline = performance.now() + timeoutFor(name)
-    const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await readRequestBody(request, maxFunctionBodySize)
+    const limit = Object.hasOwn(functionLimits, name) ? functionLimits[name].bodyBytes : defaultFunctionBodyBytes
+    let body
+    try {
+      if (!['GET', 'HEAD'].includes(request.method)) body = await readRequestBody(request, limit)
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.status !== 413) throw error
+      sendFunctionProblem(response, 413, callId, bodyTooLarge, false)
+      return
+    }
     const pass = passes.mint({
       owner: passOwner, functionName: name, callId, deadline,
       products: Object.hasOwn(functionProducts, name) ? functionProducts[name] : [],
@@ -716,6 +729,7 @@ export async function startPreviewGateway({
     const headers = functionRequestHeaders(request)
     if (functionKey) headers.set('x-registry-preview-function', functionKey)
     headers.set('x-registry-preview-origin', origin)
+    headers.set(previewCallerHeader, callerKey)
     headers.set(functionCallHeaders.pass, pass)
     headers.set(functionCallHeaders.id, callId)
     headers.set('traceparent', callTraceparent(callId))
@@ -744,6 +758,7 @@ export async function startPreviewGateway({
       log('Function ' + name + ' call ' + callId + (late ? ' did not answer in time.' : ' could not complete.'))
       throw new RequestError(late ? 504 : 502, late ? 'The function did not answer in time' : 'Preview service unavailable')
     }
+    if (upstream.headers.get(previewNotStartedHeader) === '1') passes.end(pass)
     response.writeHead(upstream.status, functionAnswerHeaders(upstream.headers)).end(answer)
   }
 
@@ -778,7 +793,7 @@ export async function startPreviewGateway({
         url.searchParams.set('accessProfile', product.profile)
       }
       await relay(request, response, product.origin + path + url.search, product.authorization, {
-        bodyLimit: maxFunctionBodySize, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
+        bodyLimit: defaultFunctionBodyBytes, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
         traceparent: callTraceparent(callId),
       })
     } catch (error) {

@@ -137,9 +137,6 @@ pub(super) struct BuildPlan {
     /// The service products each served function reaches as the person
     /// who calls it.
     function_products: BTreeMap<LocalId, Vec<LocalId>>,
-    /// Each served function's timeout in seconds, from service.yaml.
-    #[serde(default)]
-    function_timeouts: BTreeMap<LocalId, u32>,
     /// The gateway policy: the authored preview, with each function's
     /// callers and actors from service.yaml.
     pub preview: Value,
@@ -253,7 +250,6 @@ struct ServedFunctions {
     coordinator_only: Vec<LocalId>,
     machine: BTreeSet<LocalId>,
     actors: BTreeMap<LocalId, Vec<String>>,
-    timeouts: BTreeMap<LocalId, u32>,
     products: BTreeMap<LocalId, Vec<LocalId>>,
     secrets: BTreeMap<LocalId, Vec<LocalId>>,
     manifest: Vec<ManifestFunction>,
@@ -286,7 +282,6 @@ fn serve_functions(
         coordinator_only: Vec::new(),
         machine: BTreeSet::new(),
         actors: BTreeMap::new(),
-        timeouts: BTreeMap::new(),
         products: BTreeMap::new(),
         secrets: BTreeMap::new(),
         manifest: Vec::new(),
@@ -358,9 +353,6 @@ fn serve_functions(
         if function.callers.machine.is_some() || function.callers.coordinator {
             served.machine.insert(id.clone());
         }
-        served
-            .timeouts
-            .insert(id.clone(), function.limits.timeout_seconds);
         // The plan names each product by its route ID: the project ID for
         // BReg and the Coordinator, and the kind for any other product.
         served.products.insert(
@@ -683,7 +675,6 @@ impl Preview {
             ui,
             functions: served.entries,
             function_products: served.products,
-            function_timeouts: served.timeouts,
             preview: gateway,
             machine_functions: served.machine,
             declared_secrets: served.secrets,
@@ -1303,13 +1294,7 @@ functions:
             })
         );
         let input = serde_json::to_value(&built).unwrap();
-        // Each served function's timeout sits beside its products. A
-        // function only Coordinator calls may run longer than a page
-        // function.
-        assert_eq!(
-            input["functionTimeouts"],
-            json!({"assess-permit": 10, "digest": 10, "lookup": 10, "notify-applicant": 120, "review-and-notify": 45})
-        );
+        assert!(input.get("functionTimeouts").is_none());
         assert!(built.preview.get("functionTimeoutSeconds").is_none());
         assert_eq!(
             input["functionProducts"],
@@ -1527,10 +1512,7 @@ functions:
         assert_eq!(built.preview["functions"], json!([]));
         assert_eq!(built.preview["coordinatorFunctions"], json!([]));
         assert_eq!(built.preview["functionActors"], json!({}));
-        assert_eq!(
-            serde_json::to_value(&built).unwrap()["functionTimeouts"],
-            json!({})
-        );
+        assert!(built.manifest_functions.is_empty());
     }
 
     #[test]

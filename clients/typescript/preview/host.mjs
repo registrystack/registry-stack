@@ -1,10 +1,13 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { serve } from 'srvx/node'
+import { defaultFunctionBodyBytes } from './config.mjs'
 import {
   callTraceparent, callerHeader, coordinatorCaller, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId,
 } from './call-pass.mjs'
 
-export const maxRequestBodySize = 1024 * 1024
+export const maxRequestBodySize = defaultFunctionBodyBytes
+export const previewCallerHeader = 'x-registry-preview-caller'
+export const previewNotStartedHeader = 'registry-call-preview-not-started'
 
 const hostKeyPattern = /^[A-Za-z0-9_-]{32,256}$/u
 
@@ -58,8 +61,37 @@ function publicOrigin(value) {
 // The gateway reaches every function but those in `coordinatorOnly`, which no
 // page calls. Coordinator reaches only those in `machineFunctions`, which
 // declare a machine caller.
+function releaseAfterAnswer(answer, release) {
+  if (answer.body === null) {
+    release()
+    return answer
+  }
+  const reader = answer.body.getReader()
+  const body = new ReadableStream({
+    async pull(controller) {
+      try {
+        const next = await reader.read()
+        if (next.done) {
+          release()
+          controller.close()
+        } else {
+          controller.enqueue(next.value)
+        }
+      } catch (error) {
+        release()
+        controller.error(error)
+      }
+    },
+    cancel(reason) {
+      release()
+      return reader.cancel(reason)
+    },
+  })
+  return new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers })
+}
+
 export async function startFunctionHost(handlers, {
-  authorize, coordinatorOnly, machineFunctions, port = 0, functionTimeouts, log = message => console.error(message),
+  authorize, coordinatorOnly, machineFunctions, port = 0, functionTimeouts, functionLimits, log = message => console.error(message),
 }) {
   const timeoutFor = functionTimeoutFor(functionTimeouts)
   if (typeof authorize !== 'function') throw new TypeError('The private function host requires an authorization check.')
@@ -67,12 +99,13 @@ export async function startFunctionHost(handlers, {
   if (!(machineFunctions instanceof Set)) {
     throw new TypeError('The private function host requires the set of functions Coordinator may call.')
   }
+  const active = new Map()
   const server = serve({
     hostname: '127.0.0.1',
     port,
     silent: true,
     gracefulShutdown: false,
-    maxRequestBodySize,
+    ...(functionLimits === undefined ? { maxRequestBodySize } : {}),
     error(error) {
       if (error?.code === 'ERR_BODY_TOO_LARGE') return new Response('Payload Too Large', { status: 413 })
       log('A preview function could not complete its request.')
@@ -95,6 +128,8 @@ export async function startFunctionHost(handlers, {
       const origin = caller === 'gateway' ? publicOrigin(headers.get('x-registry-preview-origin')) : undefined
       headers.delete('x-registry-preview-function')
       headers.delete('x-registry-preview-origin')
+      const callerKey = caller === 'coordinator' ? 'coordinator' : headers.get(previewCallerHeader)
+      headers.delete(previewCallerHeader)
       headers.delete('authorization')
       // Coordinator reaches the host directly with the run key, not through a
       // gateway, so it carries no pass. Its call headers are the host's own.
@@ -114,6 +149,33 @@ export async function startFunctionHost(handlers, {
         method: request.method, headers, body: request.body, duplex: 'half', signal: request.signal,
       })
       const call = 'Function ' + name + ' call ' + headers.get(functionCallHeaders.id)
+      if (typeof handler !== 'function') {
+        const { concurrency } = functionLimits[name]
+        const scope = active.get(name) ?? { total: 0, callers: new Map() }
+        const count = scope.callers.get(callerKey) ?? 0
+        if (count >= concurrency.perCaller || scope.total >= concurrency.total) {
+          const answer = handler.notStarted(publicRequest)
+          const headers = new Headers(answer.headers)
+          headers.set(previewNotStartedHeader, '1')
+          return new Response(answer.body, { status: answer.status, headers })
+        }
+        active.set(name, scope)
+        scope.total++
+        scope.callers.set(callerKey, count + 1)
+        const release = () => {
+          const remaining = scope.callers.get(callerKey) - 1
+          if (remaining === 0) scope.callers.delete(callerKey)
+          else scope.callers.set(callerKey, remaining)
+          if (--scope.total === 0) active.delete(name)
+        }
+        try {
+          return releaseAfterAnswer(await handler.handle(publicRequest), release)
+        } catch {
+          release()
+          log(call + ' failed.')
+          return new Response('Function unavailable', { status: 500 })
+        }
+      }
       try {
         return await answerInTime(Promise.resolve().then(() => handler(publicRequest)), timeoutFor(name),
           () => log(call + ' did not answer in time.'))

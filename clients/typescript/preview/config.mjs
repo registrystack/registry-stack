@@ -53,22 +53,24 @@ export const maxFunctionTimeoutSeconds = 900
 // machines call.
 const servedFunctions = preview => [...preview.functions, ...(preview.coordinatorFunctions ?? [])]
 
-// Each served function's timeout in whole seconds, by function name: what the
-// build plan's `functionTimeouts` declares, or the default. A function a page
-// calls runs at most 60 seconds, and any other at most 900. The build writes
-// the result into the bundle manifest and the run reads it back through here.
-// A value out of range is refused, never clamped.
-export function functionTimeouts(plan) {
-  const { preview } = plan
+export const defaultFunctionBodyBytes = 1024 * 1024
+export const maxFunctionBodyBytes = 8 * defaultFunctionBodyBytes
+
+// Validate the manifest items at build and run time. These are the only
+// source of the function's limits on either path.
+export function manifestFunctionLimits(preview, items) {
   const served = servedFunctions(preview)
-  const declared = plan.functionTimeouts ?? {}
-  if (!plainObject(declared) || Object.entries(declared).some(([name, seconds]) => !served.includes(name)
-    || !Number.isInteger(seconds) || seconds < 1
-    || seconds > (preview.functions.includes(name) ? maxPageFunctionTimeoutSeconds : maxFunctionTimeoutSeconds))) {
-    throw new Error("Expected each preview function's timeout in whole seconds, up to 60 for a page function and 900 for any other.")
+  const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max
+  if (!Array.isArray(items) || items.length !== served.length || new Set(items.map(item => item?.id)).size !== served.length
+    || items.some(item => !served.includes(item?.id)
+      || !integer(item.timeoutSeconds, 1, preview.functions.includes(item.id) ? maxPageFunctionTimeoutSeconds : maxFunctionTimeoutSeconds)
+      || !integer(item.bodyBytes, 1, maxFunctionBodyBytes)
+      || !integer(item.concurrency?.perCaller, 1, 64)
+      || !integer(item.concurrency?.total, item.concurrency.perCaller, 256))) {
+    throw new Error('Expected one manifest item with valid timeout, body size and concurrency limits for each preview function.')
   }
-  return Object.fromEntries(served.map(name =>
-    [name, Object.hasOwn(declared, name) ? declared[name] : defaultFunctionTimeoutSeconds]))
+  return Object.fromEntries(items.map(({ id, timeoutSeconds, bodyBytes, concurrency }) =>
+    [id, { timeoutSeconds, bodyBytes, concurrency }]))
 }
 
 // The served functions Coordinator may call, from the plan's

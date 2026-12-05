@@ -2,11 +2,11 @@ import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createCallPasses, startCallListener } from './call-pass.mjs'
 import {
-  artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionTimeouts, localId,
+  artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, localId, manifestFunctionLimits,
   machineFunctions, readArtifact, readAuthorization, readFunctionSecrets, readHostKey,
 } from './config.mjs'
 import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
-import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from './host.mjs'
+import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
 
 // One line of a function's log, as rstack dev shows it. A line never shows a
 // call's credential.
@@ -37,16 +37,19 @@ async function run() {
     if (host) {
       // A function reaches its declared products only on the run's internal
       // listener, with the pass the gateway mints for each call.
-      const passes = createCallPasses()
+      const functionLimits = manifestFunctionLimits(artifact.preview, artifact.functions)
+      // Leave room above the host's admission limits for a call to reach
+      // the host and receive its notStarted answer.
+      const limit = 16 + Object.values(functionLimits).reduce((sum, limits) => sum + limits.concurrency.perCaller, 0)
+      const passes = createCallPasses({ limit })
       const internal = await startCallListener({ passes })
       listeners.push(internal)
       const declared = functionProducts(artifact)
-      const seconds = functionTimeouts(artifact)
       const handlers = new Map()
       if (artifact.functions.length && !localId.test(artifact.serviceId ?? '')) {
         throw new Error('The preview bundle names no service ID for its functions.')
       }
-      for (const { id: name } of artifact.functions) {
+      for (const { id: name, timeoutSeconds, bodyBytes } of artifact.functions) {
         // What a host gives the binding: the internal listener, the function's
         // own secrets and limits, the digests the build names and the service
         // ID its manifest names. A preview build has no bundle digest.
@@ -56,7 +59,7 @@ async function run() {
           bundleDigest: '',
           declarationDigest: artifact.declarationDigest,
           serviceId: artifact.serviceId,
-          limits: Object.freeze({ timeoutSeconds: seconds[name], bodyBytes: maxRequestBodySize }),
+          limits: Object.freeze({ timeoutSeconds, bodyBytes }),
           log: line => console.error(functionLogLine(line)),
           dev: Object.freeze({ showErrors: true }),
         })
@@ -73,15 +76,16 @@ async function run() {
           throw new Error('functions/' + name + '/index.ts defines ' + JSON.stringify(module.name)
             + '. The name given to defineFunction must be its folder name.')
         }
-        handlers.set(name, request => module.handle(request, hostCall))
+        handlers.set(name, { handle: request => module.handle(request, hostCall), notStarted: module.notStarted })
       }
       const functionKey = await readHostKey(host.keyFile)
-      const timeouts = Object.fromEntries(Object.entries(seconds).map(([name, value]) => [name, value * 1000]))
+      const timeouts = Object.fromEntries(Object.entries(functionLimits).map(([name, limits]) => [name, limits.timeoutSeconds * 1000]))
       const privateHost = await startFunctionHost(handlers, {
         authorize: functionHostAuthorizer(functionKey),
         coordinatorOnly: coordinatorFunctions,
         machineFunctions: new Set(machineFunctions(artifact)),
         port: host.port,
+        functionLimits,
         functionTimeouts: timeouts,
       })
       listeners.push(privateHost)
@@ -91,6 +95,7 @@ async function run() {
       shared.functionKey = functionKey
       shared.passes = passes
       shared.functionProducts = declared
+      shared.functionLimits = functionLimits
       shared.functionTimeouts = timeouts
     }
     if (actors === undefined) {

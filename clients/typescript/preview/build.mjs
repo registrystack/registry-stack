@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import ts from 'typescript'
 import {
-  artifactDirectory, digest, functionProducts, functionTimeouts, localId, machineFunctions, productKinds, versionLine,
+  artifactDirectory, digest, functionProducts, manifestFunctionLimits, localId, machineFunctions, productKinds, versionLine,
 } from './config.mjs'
 import { collectStaticFiles, previewPolicy } from './gateway.mjs'
 
@@ -150,7 +150,7 @@ async function stagePreview(plan, directory) {
     throw new Error('The service declaration changed after it was checked. Start again.')
   }
   functionProducts(plan)
-  functionTimeouts(plan)
+  manifestFunctionLimits(plan.preview, plan.manifestFunctions ?? [])
   machineFunctions(plan)
 
   await mkdir(directory, { mode: 0o700 })
@@ -191,7 +191,6 @@ async function stagePreview(plan, directory) {
 export function previewManifest(plan, functions, staticOutput) {
   const { project: _project, ...product } = plan.product
   const declared = functionProducts(plan)
-  const timeouts = functionTimeouts(plan)
   const items = plan.manifestFunctions ?? []
   if (items.length !== functions.length || items.some((item, index) => item?.id !== functions[index])) {
     throw new Error('The plan lists other manifest functions than the preview builds.')
@@ -205,7 +204,6 @@ export function previewManifest(plan, functions, staticOutput) {
     preview: plan.preview,
     functions: items,
     functionProducts: Object.fromEntries(functions.map(name => [name, declared[name]])),
-    functionTimeouts: Object.fromEntries(functions.map(name => [name, timeouts[name]])),
     machineFunctions: machineFunctions(plan),
     staticOutput,
   }) + '\n'

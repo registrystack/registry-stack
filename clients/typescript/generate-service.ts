@@ -687,6 +687,32 @@ function cutAtDeadline(body: ReadableStream<Uint8Array>, ended: Promise<unknown>
   })
 }
 
+// Read at most the configured bytes before handing the handler a body. This
+// also rejects an oversized request when the handler would ignore its body.
+async function readBody(body: ReadableStream<Uint8Array>, limit: number, ended: Promise<unknown>): Promise<Blob | null> {
+  const reader = body.getReader()
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let length = 0
+  let open = true
+  const stop = () => { if (open) void reader.cancel().catch(() => undefined) }
+  void ended.then(stop)
+  try {
+    for (;;) {
+      const next = await reader.read()
+      if (next.done) return new Blob(chunks)
+      length += next.value.byteLength
+      if (length > limit) {
+        stop()
+        return null
+      }
+      chunks.push(Uint8Array.from(next.value))
+    }
+  } finally {
+    open = false
+    reader.releaseLock()
+  }
+}
+
 async function serveCall(name: string, declared: DeclaredFunction, handler: Handler, request: Request, host: HostCall): Promise<Response> {
   const read = (header: string) => request.headers.get(header)
   const id = read(functionCallHeaders.id)
@@ -756,15 +782,23 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   })
   // The handler gets a fresh request: none of the call's credentials or the platform's headers,
   // and none of a host's own request object.
-  const copy = new Request(request.url, {
-    method: request.method, headers: handlerHeaders(request.headers), body: request.body, duplex: "half", signal: request.signal,
-  } as RequestInit)
   let answer: Response
   try {
-    const result = await Promise.race([Promise.resolve().then(() => handler(copy, ctx)), ended])
+    const invoke = async () => {
+      const body = request.body === null ? undefined : await readBody(request.body, host.limits.bodyBytes, ended)
+      if (body === null) return "body-too-large" as const
+      if (Date.now() >= deadline.getTime()) return "ended" as const
+      const copy = new Request(request.url, {
+        method: request.method, headers: handlerHeaders(request.headers), body: body?.stream(), duplex: "half", signal: request.signal,
+      } as RequestInit)
+      return handler(copy, ctx)
+    }
+    const result = await Promise.race([invoke(), ended])
     if (result === "ended") {
       log.error("The function did not answer by the call's deadline.")
       answer = problem(504, "timeout", "Function timed out", "The function did not answer in time.", callId, true)
+    } else if (result === "body-too-large") {
+      answer = problem(413, "body-too-large", "Function body too large", "The request body exceeds the function limit.", callId, false)
     } else {
       if (!(result instanceof Response)) throw new TypeError("The handler did not return a Response.")
       answer = new Response(result.body === null ? null : cutAtDeadline(result.body, ended, log),

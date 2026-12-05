@@ -23,6 +23,10 @@
   file selected by `--caller` or `RSTACK_FUNCTION_CALLER`. It prints the
   function response body and maps the HTTP result to the launcher exit codes.
 
+- The local preview enforces each function's declared request size, timeout,
+  and concurrency limits from the bundle manifest. Overlapping calls above
+  either concurrency limit receive `function.not-started` with `Retry-After: 1`.
+
 - BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
   their declarations. The list form is refused with
   `rstack.service.function-list-form`, which shows the mapping. A declaration
@@ -2156,7 +2160,7 @@
   Casework, Messaging, and Scheduling clients share:
   `client::retry_keyed_mutation`,
   `DEFAULT_MUTATION_RETRIES` and `MAXIMUM_MUTATION_RETRIES` (both 2),
-  `MAXIMUM_MUTATION_RETRY_AFTER_SECONDS` (5), the `KeyedMutationAttempt`
+  `MAXIMUM_MUTATION_`Retry-After: 1`_SECONDS` (5), the `KeyedMutationAttempt`
   outcome, `RetryAfter`, which reads one delta-seconds `Retry-After` field,
   and `classify_keyed_attempt`, the one rule that resends an unknown outcome
   on a 5xx answer and never after a 4xx status line. Waits are 250 ms, then

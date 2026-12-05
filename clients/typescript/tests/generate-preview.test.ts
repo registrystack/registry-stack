@@ -431,6 +431,27 @@ const other = defineFunction('other', (_request, ctx) => Response.json({ members
 assert.deepEqual(await (await other.handle(request('other'), hostCall({ secrets: { token: 'other-secret' } }))).json(),
   { members: ['casework'], secrets: { token: 'other-secret' } })
 
+// Count actual chunks, including when the handler would leave the request unread.
+let handled = 0
+const limited = defineFunction('review-queue', async request => {
+  handled++
+  return new Response(await request.text())
+})
+const input = chunks => new Request('http://127.0.0.1:8080/api/functions/review-queue', {
+  method: 'POST', headers: platformHeaders(), duplex: 'half',
+  body: new ReadableStream({ start(controller) {
+    for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk))
+    controller.close()
+  } }),
+})
+const small = hostCall({ limits: { timeoutSeconds: 10, bodyBytes: 4 } })
+assert.equal(await (await limited.handle(input(['é', 'ab']), small)).text(), 'éab')
+const tooLarge = await limited.handle(input(['é', 'abc']), small)
+assert.deepEqual([tooLarge.status, (await tooLarge.json()).code, handled], [413, 'function.body-too-large', 1])
+await settle()
+calls.length = 0
+logs.length = 0
+
 // The signal aborts a margin before the deadline, every product call still running stops then, and
 // a handler that has not answered by the deadline gets a 504 in its place.
 let aborted
@@ -440,7 +461,7 @@ const slow = defineFunction('review-queue', async (_request, ctx) => {
   return new Promise(() => {})
 })
 const startedAt = performance.now()
-const late = await slow.handle(request('review-queue', { 'registry-call-timeout': '300' }), hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 1 } }))
+const late = await slow.handle(request('review-queue', { 'registry-call-timeout': '300' }), hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 2 } }))
 assert.ok(performance.now() - startedAt >= 290 && performance.now() - startedAt < 5_000)
 assert.ok(aborted > 0 && aborted <= 110, String(aborted))
 assert.equal(late.status, 504)
@@ -458,7 +479,7 @@ const endless = defineFunction('review-queue', () => new Response(new ReadableSt
 }), { headers: { 'content-type': 'text/plain' } }))
 const cutStartedAt = performance.now()
 const cut = await endless.handle(request('review-queue', { 'registry-call-timeout': '300' }),
-  hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 1 } }))
+  hostCall({ limits: { timeoutSeconds: 1, bodyBytes: 2 } }))
 assert.equal(cut.status, 200)
 const cutReader = cut.body.getReader()
 assert.equal(new TextDecoder().decode((await cutReader.read()).value), 'first')

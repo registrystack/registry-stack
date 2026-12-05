@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from '../host.mjs'
 import { actorGatewayOptions, collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import {
-  configEnvironment, configure, functionPerson, functionProducts, functionTimeouts, healthPath, machineFunctions,
+  configEnvironment, configure, functionPerson, functionProducts, healthPath, machineFunctions, manifestFunctionLimits,
   prepareRuntimeConfig, readHostKey,
 } from '../config.mjs'
 import { buildPreview, generationError, generatorArguments, previewManifest } from '../build.mjs'
@@ -90,6 +90,7 @@ test('preview build forwards the generator diagnostic', async (t) => {
       functions: { renew: entry },
       preview: { page: '/', breg: {}, functions: ['renew'] },
       functionProducts: { renew: ['licenses'] },
+      manifestFunctions: [manifestItem('renew')],
     }, join(root, 'artifact')), { message: diagnostic })
   } finally {
     process.execPath = execPath
@@ -348,7 +349,7 @@ test('preview build and run serve a page only page functions, and Coordinator on
     await mkdir(directory, { recursive: true })
     functions[name] = join(directory, 'index.ts')
     await writeFile(functions[name], 'export default { name: ' + JSON.stringify(name)
-      + ', handle: async () => new Response(null), notStarted: () => new Response(null, { status: 503 }) }')
+      + ', handle: async () => new Response(null), notStarted: () => Response.json({ code: "function.not-started" }, { status: 503, headers: { "retry-after": "1" } }) }')
   }
   const plan = {
     file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
@@ -492,13 +493,13 @@ test('a run gives each function only its own secrets and the products it declare
     // Each function answers with what the run's host gives it, the call's caller and time left, the
     // path it sees, and the scheme of its own module URL: the run loads each function from its file.
     await writeFile(functions[name], 'export default { name: ' + JSON.stringify(name) + ','
-      + ' notStarted: () => new Response(null, { status: 503 }),'
+      + ' notStarted: () => Response.json({ code: "function.not-started" }, { status: 503, headers: { "retry-after": "1" } }),'
       + ' handle: (request: Request, host: { secrets: object; productsUrl: string; limits: object; declarationDigest: string;'
-      + ' bundleDigest: string; serviceId: string; dev?: object }) => Response.json({ secrets: host.secrets,'
+      + ' bundleDigest: string; serviceId: string; dev?: object }) => new Promise(resolve => setTimeout(() => resolve(Response.json({ secrets: host.secrets,'
       + ' productsUrl: host.productsUrl, limits: host.limits, digests: [host.declarationDigest, host.bundleDigest, host.serviceId],'
       + ' dev: host.dev, caller: request.headers.get("registry-call-caller"),'
       + ' timeout: Number(request.headers.get("registry-call-timeout")), path: new URL(request.url).pathname,'
-      + ' module: new URL(import.meta.url).protocol }) }')
+      + ' module: new URL(import.meta.url).protocol })), Number(request.headers.get("x-fixture-hold") ?? 0))) }')
   }
   const plan = {
     file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
@@ -510,21 +511,23 @@ test('a run gives each function only its own secrets and the products it declare
       functionActors: { draft: ['officer'] },
     },
     functionProducts: { draft: ['permits', 'review'], publish: [] },
-    // A function only machines call may run longer than a page caller waits.
-    functionTimeouts: { draft: 20, publish: 120 },
     machineFunctions: ['draft', 'publish'],
     serviceId: 'permit-service',
     manifestFunctions: [
-      { ...manifestItem('draft'), secrets: ['sms-api-key'], timeoutSeconds: 20 },
+      { ...manifestItem('draft'), secrets: ['sms-api-key'], timeoutSeconds: 20, bodyBytes: 2 * 1024 * 1024, concurrency: { perCaller: 1, total: 2 } },
       { ...manifestItem('publish'), secrets: ['signing_key'], timeoutSeconds: 120 },
     ],
   }
-  for (const functionTimeouts of [
-    [], { draft: 0 }, { draft: 61 }, { publish: 901 }, { publish: 1.5 }, { publish: '10' }, { unlisted: 10 },
+  for (const [name, limits] of [
+    ['draft', { timeoutSeconds: 0 }], ['draft', { timeoutSeconds: 61 }],
+    ['publish', { timeoutSeconds: 901 }], ['publish', { timeoutSeconds: 1.5 }],
+    ['publish', { timeoutSeconds: '10' }], ['draft', { bodyBytes: 0 }], ['draft', { bodyBytes: 8_388_609 }],
+    ['draft', { concurrency: { perCaller: 2, total: 1 } }], ['draft', { concurrency: { perCaller: 65, total: 70 } }],
+    ['draft', { concurrency: { perCaller: 8, total: 257 } }],
   ]) {
-    await assert.rejects(buildPreview({ ...plan, functionTimeouts }, join(root, 'refused')),
-      /Expected each preview function's timeout in whole seconds, up to 60 for a page function and 900 for any other\./u,
-      JSON.stringify(functionTimeouts))
+    const manifestFunctions = plan.manifestFunctions.map(item => item.id === name ? { ...item, ...limits } : item)
+    await assert.rejects(buildPreview({ ...plan, manifestFunctions }, join(root, 'refused')),
+      /Expected one manifest item with valid timeout, body size and concurrency limits/u)
   }
   for (const machineFunctions of ['publish', [], ['draft'], ['publish', 'publish'], ['publish', 'unlisted'], [7]]) {
     await assert.rejects(buildPreview({ ...plan, machineFunctions }, join(root, 'refused')),
@@ -555,7 +558,7 @@ test('a run gives each function only its own secrets and the products it declare
   assert.deepEqual(manifest.functionProducts, { draft: ['permits', 'review'], publish: [] })
   assert.deepEqual(manifest.machineFunctions, ['draft', 'publish'])
   // Each served function's timeout, as the plan declares it.
-  assert.deepEqual(manifest.functionTimeouts, { draft: 20, publish: 120 })
+  assert.equal(Object.hasOwn(manifest, 'functionTimeouts'), false)
   // The generated client includes a typed client for each product kind a function declares.
   const generatorArgs = (await readFile(join(root, 'generator-arguments'), 'utf8')).trim().split('\n')
   assert.deepEqual(generatorArgs.slice(generatorArgs.indexOf('--products'), generatorArgs.indexOf('--products') + 2), ['--products', 'casework'])
@@ -659,7 +662,7 @@ test('a run gives each function only its own secrets and the products it declare
       return rest
     }
     const host = (name, seconds) => ({
-      limits: { timeoutSeconds: seconds, bodyBytes: 1024 * 1024 }, digests: [plan.declarationDigest, '', 'permit-service'],
+      limits: { timeoutSeconds: seconds, bodyBytes: name === 'draft' ? 2 * 1024 * 1024 : 1024 * 1024 }, digests: [plan.declarationDigest, '', 'permit-service'],
       dev: { showErrors: true }, path: '/api/functions/' + name, module: 'file:',
     })
     assert.deepEqual(await coordinator('draft'), { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' }, timeout: 20_000 })
@@ -675,6 +678,29 @@ test('a run gives each function only its own secrets and the products it declare
       subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer', claims: {},
     } })
     assert.deepEqual(rest, { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' } })
+    const call = (body, headers) => fetch(origin + '/api/functions/draft', {
+      method: 'POST', headers: { origin, 'registry-client': 'page', ...headers }, body,
+    })
+    assert.equal((await call('a'.repeat(2 * 1024 * 1024))).status, 200)
+    const oversized = await call('a'.repeat(2 * 1024 * 1024 + 1))
+    assert.deepEqual([oversized.status, (await oversized.json()).code], [413, 'function.body-too-large'])
+
+    const wait = { 'x-fixture-hold': '400' }
+    const first = call('', wait)
+    await delay(80)
+    const busy = await call('', { 'x-registry-preview-caller': 'spoofed' })
+    assert.deepEqual([busy.status, busy.headers.get('retry-after'), (await busy.json()).code],
+      [503, '1', 'function.not-started'])
+    const machine = fetch('http://127.0.0.1:' + hostPort + '/functions/draft', {
+      method: 'POST', headers: { authorization: 'Bearer ' + key, ...wait },
+    })
+    await delay(80)
+    // A different function has its own slots.
+    assert.equal((await coordinator('publish')).timeout, 120_000)
+    assert.equal((await first).status, 200)
+    assert.equal((await machine).status, 200)
+    assert.equal((await call('')).status, 200)
+
   } finally {
     runner.kill()
     await finished
@@ -753,6 +779,37 @@ test('a Coordinator-only function refuses the page gateway, and Coordinator reac
   assert.deepEqual(admitted, [['page', null], ['coordinator', null]])
 })
 
+test('the manifest concurrency caps span callers and hold until the response body ends', async t => {
+  const streams = []
+  const module = {
+    handle: () => new Response(new ReadableStream({ start: controller => {
+      streams.push(controller)
+      controller.enqueue(new TextEncoder().encode('started'))
+    } })),
+    notStarted: () => Response.json({ code: 'function.not-started' }, { status: 503, headers: { 'retry-after': '1' } }),
+  }
+  const host = await startFunctionHost(new Map([['draft', module]]), {
+    authorize: () => 'gateway', coordinatorOnly: new Set(), machineFunctions: new Set(),
+    functionLimits: { draft: { timeoutSeconds: 10, bodyBytes: 4, concurrency: { perCaller: 1, total: 2 } } },
+  })
+  t.after(() => {
+    for (const controller of streams.slice(1)) controller.close()
+    return host.close()
+  })
+  const call = caller => fetch(host.origin + '/functions/draft', { headers: { 'x-registry-preview-caller': caller } })
+  const first = await call('one')
+  const second = await call('two')
+  assert.deepEqual([first.status, second.status], [200, 200])
+  for (const caller of ['one', 'three']) {
+    const refusal = await call(caller)
+    assert.deepEqual([refusal.status, refusal.headers.get('retry-after'), (await refusal.json()).code],
+      [503, '1', 'function.not-started'])
+  }
+  streams[0].close()
+  assert.equal(await first.text(), 'started')
+  assert.equal((await call('three')).status, 200)
+})
+
 test('the function host requires explicit Coordinator-only and machine function sets', async () => {
   for (const [coordinatorOnly, machineFunctions, message] of [
     [undefined, new Set(), /requires a Coordinator-only function set/u],
@@ -765,18 +822,16 @@ test('the function host requires explicit Coordinator-only and machine function 
   }
 })
 
-test('the plan readers default a timeout, allow a function no products, and read no machine functions as none', () => {
+test('the plan readers allow a function no products and read no machine functions as none', () => {
   const plan = {
     product: { id: 'permits' }, routeProducts: [],
     preview: { page: '/', functions: ['draft', 'notify'], breg: {} },
     functionProducts: { draft: ['permits'], notify: [] },
-    functionTimeouts: { draft: 60 },
   }
-  assert.deepEqual(functionTimeouts(plan), { draft: 60, notify: 10 })
   assert.deepEqual(functionProducts(plan), { draft: ['permits'], notify: [] })
   assert.deepEqual(machineFunctions(plan), [])
   const none = { product: { id: 'permits' }, preview: { page: '/', functions: [], breg: {} } }
-  assert.deepEqual([functionTimeouts(none), functionProducts(none), machineFunctions(none)], [{}, {}, []])
+  assert.deepEqual([manifestFunctionLimits(none.preview, []), functionProducts(none), machineFunctions(none)], [{}, {}, []])
 })
 
 test('the function host binds its reserved port and admits only the run host key', async (t) => {
