@@ -93,8 +93,9 @@ async fn write_audit_entries() -> Result<(), Box<dyn std::error::Error>> {
   no acknowledged entry is lost. An existing side file holding other bytes is
   never overwritten; open refuses until it is archived.
   Opening a stream reclaims its stale `<path>.torn-stage-<uuid>` copies under
-  its writer lock. The writer warns about legacy `.audit-torn-<uuid>` names
-  and leaves them for operator inspection.
+  its writer lock. The writer removes a legacy `.audit-torn-<uuid>` name only
+  when it is the extra hard link to that stream's canonical `.torn` archive.
+  It warns about other legacy staging names and leaves them for inspection.
 - `AuditSegments` names the files a stream owns beside its active file (sealed
   segments, `.lock`, `.seq`, `.seq.tmp`, `.torn`) and lists sealed segments
   oldest first, read-only, so inspection tooling reads the namespace the writer

@@ -323,6 +323,8 @@ pub enum AuditDestinationError {
          the existing file for inspection"
     )]
     PathNamesReservedStaging,
+    #[error("audit.path must use a file name that does not end in the reserved suffix `{suffix}`")]
+    PathEndsReservedSuffix { suffix: &'static str },
     #[error(
         "audit.path names the {companion} of an audit stream at `{stream}`: a file name \
          ending in `{suffix}` is reserved for it, and a writer there would rename or \
@@ -388,7 +390,11 @@ impl FileDestination {
         let Some(name) = name.filter(|name| !matches!(*name, b"" | b".")) else {
             return Err(AuditDestinationError::NoFileName);
         };
-        if is_legacy_torn_stage(name) || torn_stage_owner(name).is_some() {
+        if has_legacy_staging_prefix(name)
+            || name
+                .windows(TORN_STAGING_SUFFIX.len())
+                .any(|part| part.eq_ignore_ascii_case(TORN_STAGING_SUFFIX.as_bytes()))
+        {
             return Err(AuditDestinationError::PathNamesReservedStaging);
         }
         // Leave room for rotation and for a torn-line copy.
@@ -639,21 +645,24 @@ impl AuditDestination {
                     name.push(".");
                     name.push(extension);
                 }
-                if name.len() > MAX_AUDIT_FILE_NAME_BYTES {
-                    return Err(AuditDestinationError::FileNameTooLong {
-                        maximum: MAX_AUDIT_FILE_NAME_BYTES - 1 - role.len(),
-                    });
-                }
                 let path = file.path.with_file_name(name);
-                if namespaces_overlap(&file.path, &path) {
-                    return Err(AuditDestinationError::ProcessRoleOverlapsStream);
-                }
-                Ok(Self::File(FileDestination {
-                    path,
-                    rotate_bytes: file.rotate_bytes,
-                    retain_days: file.retain_days,
-                    role: Some(role.to_owned()),
-                }))
+                let mut derived = FileDestination::new(&path).map_err(|error| match error {
+                    AuditDestinationError::FileNameTooLong { maximum } => {
+                        AuditDestinationError::FileNameTooLong {
+                            maximum: maximum - 1 - role.len(),
+                        }
+                    }
+                    AuditDestinationError::PathNamesReservedCompanion { .. }
+                        if namespaces_overlap(&file.path, &path) =>
+                    {
+                        AuditDestinationError::ProcessRoleOverlapsStream
+                    }
+                    other => other,
+                })?;
+                derived.rotate_bytes = file.rotate_bytes;
+                derived.retain_days = file.retain_days;
+                derived.role = Some(role.to_owned());
+                Ok(Self::File(derived))
             }
             Self::Stdout | Self::Stderr => Ok(Self::Stderr),
         }
@@ -661,6 +670,7 @@ impl AuditDestination {
 }
 
 /// The audit writer. Cheap to clone; clones share one destination.
+/// Always reopen a file stream with the same spelling of its active path.
 #[derive(Clone)]
 pub struct AuditWriter {
     posture: Posture,
@@ -2491,12 +2501,13 @@ fn is_staging_uuid(name: &[u8]) -> bool {
     })
 }
 
+fn has_legacy_staging_prefix(name: &[u8]) -> bool {
+    name.get(..LEGACY_TORN_STAGING_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(LEGACY_TORN_STAGING_PREFIX.as_bytes()))
+}
+
 fn is_legacy_torn_stage(name: &[u8]) -> bool {
-    name.split_at_checked(LEGACY_TORN_STAGING_PREFIX.len())
-        .is_some_and(|(prefix, id)| {
-            prefix.eq_ignore_ascii_case(LEGACY_TORN_STAGING_PREFIX.as_bytes())
-                && is_staging_uuid(id)
-        })
+    has_legacy_staging_prefix(name) && is_staging_uuid(&name[LEGACY_TORN_STAGING_PREFIX.len()..])
 }
 
 fn torn_stage_owner(name: &[u8]) -> Option<&[u8]> {
@@ -2515,17 +2526,21 @@ fn torn_stage_owner(name: &[u8]) -> Option<&[u8]> {
 /// give one of its own files: a companion, or a sealed segment.
 fn reserved_companion_collision(name: &[u8]) -> Option<AuditDestinationError> {
     let named = |stream: &[u8], suffix: &'static str, companion: &'static str| {
-        // A bare suffix leaves no file name for the other stream.
-        (!matches!(stream, b"" | b".")).then(|| AuditDestinationError::PathNamesReservedCompanion {
-            stream: String::from_utf8_lossy(stream).into_owned(),
-            suffix,
-            companion,
-        })
+        if matches!(stream, b"" | b"." | b"..") {
+            AuditDestinationError::PathEndsReservedSuffix { suffix }
+        } else {
+            AuditDestinationError::PathNamesReservedCompanion {
+                stream: String::from_utf8_lossy(stream).into_owned(),
+                suffix,
+                companion,
+            }
+        }
     };
     for (suffix, companion) in COMPANION_SUFFIXES {
-        if let Some(stream) = name.strip_suffix(suffix.as_bytes()) {
-            if let Some(collision) = named(stream, suffix, companion) {
-                return Some(collision);
+        if let Some(split) = name.len().checked_sub(suffix.len()) {
+            let (stream, ending) = name.split_at(split);
+            if ending.eq_ignore_ascii_case(suffix.as_bytes()) {
+                return Some(named(stream, suffix, companion));
             }
         }
     }
@@ -2533,7 +2548,7 @@ fn reserved_companion_collision(name: &[u8]) -> Option<AuditDestinationError> {
     let (stream, suffix) = name.split_at(split);
     let digits = std::str::from_utf8(suffix.strip_prefix(b".")?).ok()?;
     sequence_suffix(digits)?;
-    named(stream, ".<8 digits>", "sealed segment")
+    Some(named(stream, ".<8 digits>", "sealed segment"))
 }
 
 /// Whether `candidate` is `path` or a file the writer at `path` names after
@@ -2555,7 +2570,7 @@ fn reserved_by(path: &Path, candidate: &Path) -> bool {
         || segment_sequence(path, candidate).is_some()
         || COMPANION_SUFFIXES
             .iter()
-            .any(|(reserved, _)| suffix == reserved.as_bytes())
+            .any(|(reserved, _)| suffix.eq_ignore_ascii_case(reserved.as_bytes()))
 }
 
 /// Whether two writers at `a` and `b` would name a file the other owns.
@@ -2774,16 +2789,20 @@ fn same_inode(left: &fs::Metadata, right: &fs::Metadata) -> bool {
     (left.dev(), left.ino()) == (right.dev(), right.ino())
 }
 
+fn is_published_torn_stage(staged: &fs::Metadata, archive: &fs::Metadata) -> bool {
+    staged.nlink() == 2 && same_inode(staged, archive)
+}
+
 fn has_torn_staging_link(active: &Path, side: &fs::Metadata) -> Result<bool, AuditError> {
     let active_name = active.file_name().map(OsStrExt::as_bytes);
     for entry in fs::read_dir(parent(active)?).map_err(AuditError::Io)? {
         let entry = entry.map_err(AuditError::Io)?;
         let name = entry.file_name();
-        let Some(owner) = torn_stage_owner(name.as_bytes()) else {
-            continue;
-        };
-        if active_name == Some(owner)
-            && torn_staging_metadata(&entry)?.is_some_and(|staged| same_inode(&staged, side))
+        let own_stage =
+            torn_stage_owner(name.as_bytes()).is_some_and(|owner| active_name == Some(owner));
+        if (own_stage || is_legacy_torn_stage(name.as_bytes()))
+            && torn_staging_metadata(&entry)?
+                .is_some_and(|staged| is_published_torn_stage(&staged, side))
         {
             return Ok(true);
         }
@@ -2809,33 +2828,52 @@ fn reclaim_torn_staging(
         let entry = entry
             .map_err(|error| torn_reclaim_error("read directory entry in", directory, error))?;
         let name = entry.file_name();
-        if is_legacy_torn_stage(name.as_bytes()) {
+        let legacy = is_legacy_torn_stage(name.as_bytes());
+        let own_stage =
+            torn_stage_owner(name.as_bytes()).is_some_and(|owner| active_name == Some(owner));
+        if !legacy && !own_stage {
+            continue;
+        }
+        let staged = torn_staging_metadata(&entry)?;
+        // The portable publisher can die after creating the archive link.
+        // Drop its staging link so the normal single-link check can run.
+        let published = staged
+            .as_ref()
+            .zip(archive.as_ref())
+            .is_some_and(|(staged, archive)| is_published_torn_stage(staged, archive));
+        let path = entry.path();
+        if legacy && !published {
             tracing::warn!(
-                staging_file = %entry.path().display(),
-                "preserved legacy audit tail staging file; inspect it before moving it"
+                staging_file = %path.display(),
+                "preserved legacy audit tail staging file. Inspect it before moving it"
             );
             continue;
         }
-        let Some(owner) = torn_stage_owner(name.as_bytes()) else {
+        let Some(staged) = staged else {
             continue;
         };
-        if active_name != Some(owner) {
-            continue;
+        if !published {
+            if staged.nlink() != 1 {
+                continue;
+            }
+            if could_be_older_journal(&path, &staged)
+                .map_err(|error| torn_reclaim_error("inspect", &path, error))?
+            {
+                tracing::warn!(
+                    staging_file = %path.display(),
+                    "preserved a possible older audit journal at a reserved staging name"
+                );
+                continue;
+            }
         }
-        let Some(staged) = torn_staging_metadata(&entry)? else {
-            continue;
-        };
-        // The portable publisher can die after creating the archive link.
-        // Drop its staging link so the normal single-link check can run.
-        let published = staged.nlink() == 2
-            && archive
-                .as_ref()
-                .is_some_and(|archive| same_inode(&staged, archive));
-        if staged.nlink() != 1 && !published {
-            continue;
-        }
-        let path = entry.path();
         match unlink(&path) {
+            Ok(()) if legacy => {
+                tracing::info!(
+                    staging_file = %path.display(),
+                    archive_file = %side.display(),
+                    "reclaimed legacy audit tail staging link to the canonical archive"
+                )
+            }
             Ok(()) => {
                 tracing::info!(staging_file = %path.display(), "reclaimed stale audit tail staging file")
             }
@@ -2844,6 +2882,43 @@ fn reclaim_torn_staging(
         }
     }
     Ok(())
+}
+
+/// Older writers could open a journal at a scoped stage name. A stage has
+/// no lock companion and holds less than one entry with no trailing newline.
+fn could_be_older_journal(path: &Path, metadata: &fs::Metadata) -> io::Result<bool> {
+    if path
+        .file_name()
+        .is_some_and(|name| name.len() <= MAX_FILE_NAME_BYTES - LOCK_SUFFIX.len())
+    {
+        match fs::symlink_metadata(lock_path(path)) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if metadata.len() >= MAX_ENTRY_BYTES as u64 {
+        return Ok(true);
+    }
+    if metadata.len() == 0 {
+        return Ok(false);
+    }
+    // Inspect only a bounded prefix and never read from a replaced file.
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(open_flags() | rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !same_inode(metadata, &file.metadata()?) {
+        return Ok(true);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_ENTRY_BYTES as u64).read_to_end(&mut bytes)?;
+    Ok(bytes.len() >= MAX_ENTRY_BYTES || bytes.contains(&b'\n'))
 }
 
 fn torn_reclaim_error(operation: &'static str, path: &Path, source: io::Error) -> AuditError {
@@ -3823,7 +3898,10 @@ mod tests {
         let destination = FileDestination::new(&active).expect("longest supported audit name");
         let torn = b"{\"schema\":";
         seed_torn_tail(&destination, torn).await;
+        let stage = torn_staging_fixture(&active);
+        owner_only_fixture(&stage, torn);
         let _writer = SegmentedFile::open(destination).expect("recover at the maximum length");
+        assert!(!stage.exists(), "reclaim the maximum-length stage");
         assert_eq!(
             fs::read(AuditSegments::new(active).torn_line()).unwrap(),
             torn
@@ -3866,6 +3944,33 @@ mod tests {
         assert!(
             !stage.exists(),
             "clean open must reclaim earlier staging copies"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_torn_staging_keeps_older_journals_with_reserved_names() {
+        let directory = directory();
+        let destination = file_destination(&directory);
+        let writer = AuditWriter::open_without_posture(AuditDestination::File(destination.clone()))
+            .await
+            .expect("open main journal");
+        writer.append(request("accepted")).await.expect("append");
+        drop(writer);
+        let accepted = fs::read(destination.path()).expect("accepted journal bytes");
+        let restored = torn_staging_fixture(destination.path());
+        owner_only_fixture(&restored, &accepted);
+        let in_use = torn_staging_fixture(destination.path());
+        owner_only_fixture(&in_use, b"old writer's first entry in progress");
+        owner_only_fixture(&lock_path(&in_use), b"");
+
+        let _writer = SegmentedFile::open(destination).expect("reopen main journal");
+        assert_eq!(
+            fs::read(&restored).expect("restored journal remains"),
+            accepted
+        );
+        assert_eq!(
+            fs::read(&in_use).expect("old writer's file remains"),
+            b"old writer's first entry in progress"
         );
     }
 
@@ -4005,6 +4110,49 @@ mod tests {
         assert_eq!(fs::metadata(&side).expect("preserved archive").nlink(), 1);
         assert_eq!(fs::read(side).expect("archived tail"), torn);
         assert_eq!(fs::read(path).expect("active after recovery"), accepted);
+    }
+
+    #[tokio::test]
+    async fn legacy_torn_staging_link_can_finish_publication() {
+        let directory = directory();
+        let destination = file_destination(&directory);
+        let path = destination.path().to_owned();
+        let torn = b"{\"schema\":";
+        let accepted = seed_torn_tail(&destination, torn).await;
+        let archive = AuditSegments::new(&path).torn_line();
+        owner_only_fixture(&archive, torn);
+        let folder = path.parent().expect("audit directory");
+        let alias = legacy_torn_staging_fixture(folder);
+        fs::hard_link(&archive, &alias).expect("interrupted legacy publication");
+        let other_archive = folder.join("other.jsonl.torn");
+        owner_only_fixture(&other_archive, torn);
+        let other_alias = legacy_torn_staging_fixture(folder);
+        fs::hard_link(&other_archive, &other_alias).expect("alias of another stream");
+
+        destination
+            .check_writable()
+            .expect("legacy alias can be repaired");
+        assert_eq!(
+            fs::metadata(&alias).expect("read-only preflight").nlink(),
+            2
+        );
+        let logs = ReclaimLogs::default();
+        let _writer = tracing::subscriber::with_default(logs.clone(), || {
+            SegmentedFile::open(destination).expect("finish legacy publication")
+        });
+        assert!(!alias.exists());
+        assert_eq!(
+            fs::metadata(&archive).expect("canonical archive").nlink(),
+            1
+        );
+        assert_eq!(fs::read(&archive).expect("archived tail"), torn);
+        assert_eq!(fs::read(&path).expect("active journal"), accepted);
+        assert_eq!(
+            fs::metadata(&other_alias).expect("preserved alias").nlink(),
+            2
+        );
+        assert!(logs.contains(tracing::Level::INFO, &alias, "reclaimed legacy"));
+        assert!(logs.contains(tracing::Level::WARN, &other_alias, "preserved legacy"));
     }
 
     #[tokio::test]
@@ -5888,6 +6036,73 @@ mod tests {
             bare.for_process("torn"),
             Err(AuditDestinationError::ProcessRoleOverlapsStream)
         );
+    }
+
+    #[test]
+    fn a_process_role_cannot_use_another_streams_reserved_suffix() {
+        let directory = directory();
+        let source = FileDestination::new(directory.path().join("journal.tmp")).expect("file");
+        let result = AuditDestination::File(source).for_process("seq");
+        assert!(matches!(
+            result,
+            Err(AuditDestinationError::PathNamesReservedCompanion {
+                suffix: ".seq.tmp",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_process_role_cannot_derive_a_stage_name() {
+        let directory = directory();
+        let path = directory
+            .path()
+            .join(format!("..torn-stage-{}", Uuid::new_v4()));
+        // Model the destination the older constructor could create.
+        let source = FileDestination {
+            path: path.clone(),
+            ..file_destination(&directory)
+        };
+        assert_eq!(
+            AuditDestination::File(source).for_process("bregctl"),
+            Err(AuditDestinationError::PathNamesReservedStaging)
+        );
+        for name in [
+            path,
+            directory.path().join("journal.TORN-STAGE-embedded.jsonl"),
+            directory.path().join(".AUDIT-TORN-historical"),
+        ] {
+            assert_eq!(
+                FileDestination::new(name),
+                Err(AuditDestinationError::PathNamesReservedStaging)
+            );
+        }
+    }
+
+    #[test]
+    fn companion_suffix_reservation_is_ascii_case_insensitive() {
+        let directory = directory();
+        FileDestination::new(directory.path().join("Journal")).expect("ordinary journal");
+        for name in [
+            "Journal.TORN",
+            "Journal.LoCK",
+            "Journal.SEQ",
+            "Journal.SeQ.TmP",
+        ] {
+            assert!(
+                matches!(
+                    FileDestination::new(directory.path().join(name)),
+                    Err(AuditDestinationError::PathNamesReservedCompanion { .. })
+                ),
+                "{name}"
+            );
+        }
+        for name in [".TORN", ".00000001"] {
+            assert!(
+                FileDestination::new(directory.path().join(name)).is_err(),
+                "{name}"
+            );
+        }
     }
 
     #[test]
