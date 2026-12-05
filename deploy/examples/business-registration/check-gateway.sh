@@ -21,4 +21,10 @@ if [[ ! -s "$inventory" ]]; then
   printf 'Session did not produce the checked route inventory.\n' >&2
   exit 1
 fi
-mv -fT -- "$candidate" "$output/envoy.json"
+# mv replaces a file but moves into a directory, so refuse a directory there.
+# POSIX mv has no -T to say so.
+if [[ -d "$output/envoy.json" ]]; then
+  printf 'The gateway file path %s is a directory.\n' "$output/envoy.json" >&2
+  exit 1
+fi
+mv -f -- "$candidate" "$output/envoy.json"

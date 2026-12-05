@@ -68,6 +68,15 @@ if outcome == "accepted":
         self.assertEqual(self.installed.read_bytes(), original)
         self.assertEqual(list(self.output.iterdir()), [self.installed])
 
+    def test_refuses_a_directory_where_the_gateway_file_goes(self):
+        self.installed.unlink()
+        self.installed.mkdir()
+        result = self.run_check("accepted")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("is a directory", result.stderr)
+        self.assertEqual(list(self.installed.iterdir()), [])
+        self.assertEqual(list(self.output.iterdir()), [self.installed])
+
     def test_checks_the_named_route_when_the_profile_names_one(self):
         original = self.input.read_bytes()
         result = self.run_check("accepted", "applications")
