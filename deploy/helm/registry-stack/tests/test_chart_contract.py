@@ -1978,6 +1978,7 @@ class OperatorCommandTest(OperatorValues):
         self.active = None  # The package digest the BReg ledger reports as active.
         self.jobs = {}  # Job name to operation kind, in creation order.
         self.applied = []  # The (BReg, Session, host) serve flags of each release apply.
+        self.review_ports = []
         self.checkpoints = []  # Upgrade checkpoints the operator created.
 
     def helm(self, args, data):
@@ -1992,6 +1993,11 @@ class OperatorCommandTest(OperatorValues):
                 self.applied.append(tuple(
                     self.release.get(module, {}).get("serve") for module in ("breg", "session", "application")
                 ))
+                ports = run([YQ, '-o=json', '-I=0',
+                             'select(.kind == "Service" and .metadata.labels."app.kubernetes.io/component" == "session")'
+                             ' | .spec.ports[] | select(.name == "review-door") | .port'], input=rendered.stdout)
+                self.assertEqual(ports.returncode, 0, ports.stderr)
+                self.review_ports.append(ports.stdout.strip())
             return rendered
         if command == "list":
             return json.dumps([{"name": RELEASE, "status": "deployed"}] if self.release else [])
@@ -2173,6 +2179,18 @@ class OperatorCommandTest(OperatorValues):
         self.run_command("install")
         self.assertEqual(list(self.jobs.values()), ["plan", "status", "doctor"])
         self.assertEqual(self.applied, [(True, False, False), (True, True, True)])
+
+    def test_review_door_tracks_install_stop_and_reopen(self):
+        self.target["session"]["reviewDoor"] = {"enabled": True}
+        self.target["casework"] = json.loads(run([YQ, "-o=json", ".casework", str(FIXTURE)], check=True).stdout)
+        self.args.values.write_text(json.dumps(self.target))
+        self.run_command("install", "--operator-reference", "CHANGE-1")
+        self.assertEqual(self.review_ports, ["", "", "8131"])
+        self.run_command("stop")
+        self.assertEqual(self.review_ports[-2:], ["", ""])
+        self.assertEqual(self.release["session"]["reviewDoor"], {"enabled": True})
+        self.run_command("install")
+        self.assertEqual(self.review_ports[-2:], ["", "8131"])
 
 
 class tempfile_values:

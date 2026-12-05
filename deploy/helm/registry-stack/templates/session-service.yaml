@@ -1,9 +1,9 @@
 {{- if hasKey .Values.session "caseworkSender" }}
 {{- fail "Remove session.caseworkSender. Configure sourceReads in the Session runtime file and set session.reviewDoor.enabled=true." }}
 {{- end }}
-{{- if .Values.session.reviewDoor.enabled }}
-{{- if not (and .Values.session.enabled .Values.session.serve) }}
-{{- fail "Set session.enabled=true and session.serve=true to serve the review door." }}
+{{- if and .Values.session.serve .Values.session.reviewDoor.enabled }}
+{{- if not .Values.session.enabled }}
+{{- fail "Set session.enabled=true to serve the review door." }}
 {{- end }}
 {{- if not (and .Values.casework.enabled .Values.casework.serve) }}
 {{- fail "Set casework.enabled=true and casework.serve=true to use the review door." }}
