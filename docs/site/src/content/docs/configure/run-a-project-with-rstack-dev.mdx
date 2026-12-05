@@ -266,8 +266,10 @@ lowercase letters, digits and hyphens in total.
 
 ```yaml
 connections:
-  ledger: { kind: postgres }
-  mainframe: { kind: tcp }
+  ledger:
+    kind: postgres
+  mainframe:
+    kind: tcp
 functions:
   assess-permit:
     connections: [ledger, mainframe]
@@ -474,7 +476,9 @@ a fixture on the local machine:
 
 ```yaml
 connections:
-  mainframe: { host: localhost, port: 3270 }
+  mainframe:
+    host: localhost
+    port: 3270
 ```
 
 `rstack dev check` names the missing connection and the key to set when you omit a TCP
