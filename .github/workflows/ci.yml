@@ -4693,6 +4693,15 @@ jobs:
           npm --prefix "$client" run build
           node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
 
+      - name: Verify the function egress proxy
+        if: matrix.profile == 'breg'
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          npm --prefix "$recipe" ci --ignore-scripts --no-audit --no-fund
+          bash "$recipe/tests/test-egress.sh"
+
       - name: Run the reference host and verify its browser receipt
         if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'
         timeout-minutes: 15

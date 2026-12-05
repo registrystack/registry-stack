@@ -4486,6 +4486,20 @@ on:
                 self.assertTrue(outputs["reference_host_smoke"])
                 self.assertTrue(outputs["release_tool"])
 
+    def test_reference_host_egress_policy_gets_a_live_proxy_check(self) -> None:
+        for path in (
+            "deploy/examples/business-registration/egress.conf",
+            "deploy/examples/business-registration/function-node.sh",
+            "deploy/examples/business-registration/tests/test-egress.sh",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
+        steps = self.workflow_jobs["reference-host-smoke"]["steps"]
+        proof = next(step for step in steps if step["name"] == "Verify the function egress proxy")
+        self.assertEqual(proof["if"], "matrix.profile == 'breg'")
+        self.assertIn('npm --prefix "$recipe" ci', proof["run"])
+        self.assertIn('bash "$recipe/tests/test-egress.sh"', proof["run"])
+
     def test_reference_host_changes_require_both_browser_profiles(self) -> None:
         for path in (
             "deploy/examples/business-registration/casework/compose.yaml",

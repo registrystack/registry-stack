@@ -53,19 +53,38 @@ services:
       - ${REFERENCE_CONFIG}/products-relay:/run/products-relay
     networks: [issuer, database]
 
-  # The function host's own namespace. It holds no network, so adopter code
-  # cannot bind or read the products' loopback hops or reach PostgreSQL. Its
-  # relay serves the host's page and function ports to Session's gateway.
-  # Product calls go back through the gateway's functions door.
+  # The function host's namespace shares a private bridge with the proxy.
+  # Product calls go through the Unix socket for the gateway's functions door.
   function-relay:
     <<: *envoy
-    network_mode: none
+    networks:
+      function-egress:
+        ipv4_address: 172.30.51.3
     command: [-c, /run/reference/function-relay.yaml]
     volumes:
       - ./function-relay.yaml:/run/reference/function-relay.yaml:ro
       - ${REFERENCE_CONFIG}/relay:/run/relay
       - ${REFERENCE_CONFIG}/functions:/run/registry/functions
       - ${REFERENCE_CONFIG}/doors:/run/registry/doors:ro
+
+  egress:
+    image: ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    user: "13:13"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: [/bin/bash, /run/reference/egress.sh]
+    tmpfs: [/tmp]
+    environment:
+      REGISTRY_FUNCTIONS_PRIVATE_DESTINATION: ${REGISTRY_FUNCTIONS_PRIVATE_DESTINATION:-}
+    volumes:
+      - ./egress.conf:/run/reference/egress.conf:ro
+      - ./egress.sh:/run/reference/egress.sh:ro
+    networks:
+      function-egress:
+        ipv4_address: 172.30.51.2
+      proxy-outbound:
+        gw_priority: 1
 
   gateway-check:
     <<: *native
@@ -127,9 +146,13 @@ services:
       REGISTRY_FUNCTIONS_LISTEN: 127.0.0.1:8300
       REGISTRY_FUNCTIONS_PRODUCTS_URL: 127.0.0.1:8130
       REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: https://127.0.0.1:8443
+      REGISTRY_FUNCTIONS_EGRESS_PROXY: ${REGISTRY_FUNCTIONS_EGRESS_PROXY:-http://egress:3128}
       REGISTRY_FUNCTIONS_BUNDLE_SHA256: ${REGISTRY_FUNCTIONS_BUNDLE_SHA256:?Set REGISTRY_FUNCTIONS_BUNDLE_SHA256}
     volumes:
       - ${REGISTRY_FUNCTIONS_BUNDLE:?Set REGISTRY_FUNCTIONS_BUNDLE}:/run/bundle:ro
+    depends_on:
+      egress:
+        condition: service_started
 
   issuer-ready:
     image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
@@ -248,6 +271,14 @@ services:
     networks: [database, identity-database]
 
 networks:
+  function-egress:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: 172.30.51.0/28
+  proxy-outbound:
   ingress:
   issuer:
     internal: true

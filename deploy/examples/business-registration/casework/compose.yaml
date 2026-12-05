@@ -24,8 +24,7 @@ services:
     extends:
       file: ./compose.yaml
       service: function-relay
-    network_mode: !reset null
-    networks: [issuer]
+    networks: !override [issuer]
     command: [-c, /run/reference/backend-relay.yaml]
     volumes: !override
       - ${REFERENCE_CONFIG}/casework/backend-relay.yaml:/run/reference/backend-relay.yaml:ro

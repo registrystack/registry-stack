@@ -1,7 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
-import { setGlobalProxyFromEnv } from 'node:http'
 import { isBuiltin, registerHooks } from 'node:module'
 import { dirname, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -820,18 +819,6 @@ function listenOptions(address, port) {
   throw new HostError('Give the function listener as unix:<path> or <host>:<port>.')
 }
 
-function useEgressProxy(proxy, productsUrl) {
-  if (!proxy) return
-  if (!URL.canParse(proxy) || !['http:', 'https:'].includes(new URL(proxy).protocol)) {
-    throw new HostError('Give the function egress proxy as an HTTP or HTTPS URL.')
-  }
-  setGlobalProxyFromEnv({
-    HTTP_PROXY: proxy,
-    HTTPS_PROXY: proxy,
-    NO_PROXY: productsUrl.startsWith('unix:') ? 'localhost' : productsUrl,
-  })
-}
-
 export async function startHost(directory, expectedDigest, {
   functionsPort = 8300, pagesPort = 8200, coordinatorPort = 8301, hostKeyFile, publicOrigin, productsUrl,
   secretsDir = defaultSecretsDir, functionsListen, report = logOutcome,
@@ -918,13 +905,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     try {
       // FUNCTION_HOST_KEY_FILE names the key file. The key itself never enters the environment.
-      const productsUrl = checkedProductsUrl(process.env.REGISTRY_FUNCTIONS_PRODUCTS_URL)
-      useEgressProxy(process.env.REGISTRY_FUNCTIONS_EGRESS_PROXY, productsUrl)
       process.umask(0o077)
       const host = await startHost(process.env.REGISTRY_FUNCTIONS_BUNDLE, process.env.REGISTRY_FUNCTIONS_BUNDLE_SHA256, {
         hostKeyFile: process.env.FUNCTION_HOST_KEY_FILE || undefined,
         publicOrigin: process.env.REGISTRY_FUNCTIONS_PUBLIC_ORIGIN,
-        productsUrl,
+        productsUrl: process.env.REGISTRY_FUNCTIONS_PRODUCTS_URL,
         functionsListen: process.env.REGISTRY_FUNCTIONS_LISTEN,
         secretsDir: process.env.REGISTRY_FUNCTIONS_SECRETS_DIR || undefined,
       })

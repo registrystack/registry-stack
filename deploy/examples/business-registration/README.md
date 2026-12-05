@@ -138,8 +138,9 @@ ThunderID's network namespace without putting plain ThunderID on the edge's
 network. Treat any process that can join these networks as able to read issuer
 traffic. A deployment across hosts needs TLS on both hops.
 
-The function host runs in its own network namespace, held by the
-`function-relay` Envoy, which joins no network. The gateway reaches the
+The function host runs in a network namespace held by the
+`function-relay` Envoy. Its isolated Docker bridge joins it to the HTTP
+egress proxy. The gateway reaches the
 function listener at `/run/registry/functions/host.sock`. The host's relay
 forwards `127.0.0.1:8130` to the gateway's internal functions door at
 `/run/registry/doors/functions.sock`. The gateway checks each product call
@@ -147,6 +148,34 @@ with Session on `127.0.0.1:8124` before forwarding it. Product sockets live in
 a separate directory mounted by the edge and the products' relay. The
 products' namespace still reaches the key-protected Coordinator listener over
 its own relay.
+
+### HTTP and HTTPS egress
+
+The isolated bridge has no default route, and only the proxy joins the
+outbound network. Use Docker Engine with support for the isolated bridge
+gateway mode. The recipe reserves the bridge subnet `172.30.51.0/28`.
+
+The host image configures Node and its HTTP clients at startup from
+`REGISTRY_FUNCTIONS_EGRESS_PROXY`, which Compose defaults to
+`http://egress:3128`. The functions door at `127.0.0.1:8130` bypasses the
+proxy. Plain HTTP requests are forwarded on port 80. HTTPS uses CONNECT on
+port 443 and retains the client's certificate checks. Neither listener is
+published on the host.
+
+The proxy resolves destinations itself and refuses private, loopback,
+link-local and metadata addresses. It checks the address after DNS
+resolution and checks redirected requests again. For one reviewed private
+HTTP or HTTPS endpoint, set `REGISTRY_FUNCTIONS_PRIVATE_DESTINATION` to
+the endpoint's lowercase DNS name, private IPv4 address and port, separated
+by spaces, for example `reports.example.test 10.10.4.12 443`. The proxy
+pins the name to the address and permits that tuple. An empty setting
+admits zero private endpoints. The proxy always refuses loopback,
+link-local, metadata and its own bridge addresses.
+
+A compromised function can send out what it reads through the proxy.
+Review function code and the data its product clients can read before
+deploying it. The proxy logs the HTTP method and decision, with no request
+URL.
 
 The overlay's machine clients stand in for an institution's backends:
 `casework-seed`, and `intake` with the reviewed-notice overlay. They fetch
@@ -308,10 +337,10 @@ Compose sets `REGISTRY_FUNCTIONS_LISTEN` and
 `REGISTRY_FUNCTIONS_PRODUCTS_URL` to the listener and relay addresses and
 `REGISTRY_FUNCTIONS_PUBLIC_ORIGIN` to the Session runtime's public origin.
 `REGISTRY_FUNCTIONS_SECRETS_DIR` defaults to `/run/secrets/functions`.
-The reference namespace has no network attachment. A deployment with an
-outbound proxy can configure its URL with `REGISTRY_FUNCTIONS_EGRESS_PROXY`.
+The startup wrapper uses `REGISTRY_FUNCTIONS_EGRESS_PROXY` to configure
+HTTP and HTTPS egress.
 
-The host image holds only `host.mjs` and its locked dependencies. Every
+The host image holds the host code, its proxy bootstrap and locked dependencies. Every
 function it serves comes from the bundle, through the function's own
 `defineFunction` binding.
 

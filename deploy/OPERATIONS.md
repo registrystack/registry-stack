@@ -29,6 +29,15 @@ for your installation. [Chart release and verification scope](helm/registry-stac
   request. The Pod probe checks the local listener, while the browser check
   exercises the issuer, gateway and routed application. [Session chart inputs and probes](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Check a running Session service](../docs/site/src/content/docs/configure/session.mdx#4-check-the-running-service)
 
+## Review function egress on Compose
+
+The Compose function host uses an isolated bridge with a forward proxy
+for HTTP and HTTPS. A compromised function can send out what it reads
+through the proxy. Review the product data each function can read and any
+private destination the deployment names. Keep those choices with the
+installation inputs. The proxy's access log records decisions and HTTP
+methods. [Compose egress policy](examples/business-registration/README.md#http-and-https-egress)
+
 ## Back up a consistent installation
 
 Choose a recovery point and backup cadence with the service owner. The reference uses a brief maintenance window and encrypted Restic storage on a separate host or account. Restic runs on the server that holds the bundle, not on the backup host. Install it on the server and initialise the repository once with `restic init`. Set `RESTIC_REPOSITORY` to the repository location and `RESTIC_PASSWORD_FILE` to an owner-only file holding the repository password. Export both in the environment of every `snapshot`, `check-snapshot` and `restic restore` command. For a larger or continuously written database, use an institution-operated PostgreSQL point-in-time recovery service. Rehearse a consistent restore of all participating state.

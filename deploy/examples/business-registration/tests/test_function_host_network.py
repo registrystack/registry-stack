@@ -1,8 +1,8 @@
 """Check the function host's namespace in every composition the runners merge.
 
-Function code is adopter code. Its namespace holds no network: the relay that
-owns it joins none, and only the host or its stand-in shares it. The host
-reaches the gateway's functions door through the relay. The Node relay tests
+Function code is adopter code. Only the host or its stand-in shares the relay's
+namespace. The host joins an isolated network with the proxy and reaches the
+gateway's functions door through the relay. The Node relay tests
 check the routes against function-host-routes.mjs. The host mounts only its
 own read-only inputs, so it cannot reach the relay sockets directly. Each relay
 config holds static resources only, so those listeners are all there is.
@@ -279,7 +279,7 @@ class FunctionHostNetwork(unittest.TestCase):
         cls.rendered = {name: cls.render(composition.files) for name, composition in COMPOSITIONS.items()}
 
     @staticmethod
-    def render(files):
+    def render(files, *, model=False):
         env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
                    REFERENCE_SESSION_DIGEST="sha256:" + "a" * 64, REFERENCE_COORDINATOR_DIGEST="sha256:" + "b" * 64,
                    REGISTRY_FUNCTIONS_BUNDLE="/reference/bundle", REGISTRY_FUNCTIONS_BUNDLE_SHA256="0" * 64,
@@ -295,7 +295,50 @@ class FunctionHostNetwork(unittest.TestCase):
         )
         if rendered.returncode:
             raise AssertionError(rendered.stderr)
-        return json.loads(rendered.stdout)["services"]
+        result = json.loads(rendered.stdout)
+        return result if model else result["services"]
+
+    def assert_egress_network(self, model):
+        services, networks = model["services"], model["networks"]
+        front = "function-egress"
+        self.assertTrue(networks[front]["internal"])
+        self.assertEqual(networks[front]["driver_opts"]["com.docker.network.bridge.gateway_mode_ipv4"], "isolated")
+        self.assertNotIn("network_mode", services[RELAY])
+        self.assertEqual(set(services[RELAY]["networks"]), {front})
+        self.assertEqual({name for name, spec in services.items() if front in spec.get("networks", {})},
+                         {RELAY, "egress"})
+        self.assertEqual(set(services["egress"]["networks"]), {front, "proxy-outbound"})
+        self.assertFalse(networks["proxy-outbound"].get("internal", False))
+        self.assertEqual({name for name, spec in services.items() if "proxy-outbound" in spec.get("networks", {})},
+                         {"egress"})
+        self.assertFalse(services["egress"].get("ports"))
+        self.assertEqual(services["egress"]["cap_drop"], ["ALL"])
+        self.assertEqual(services[RELAY]["cap_drop"], ["ALL"])
+        self.assertEqual(services["application"]["cap_drop"], ["ALL"])
+        self.assertEqual(services["application"]["network_mode"], f"service:{RELAY}")
+        self.assertNotIn("networks", services["application"])
+
+    def test_the_function_namespace_reaches_only_its_proxy_network(self):
+        for name, composition in COMPOSITIONS.items():
+            with self.subTest(composition=name):
+                model = self.render(composition.files, model=True)
+                if "application" in composition.members:
+                    self.assert_egress_network(model)
+                else:
+                    self.assertNotIn("egress", model["services"])
+
+    def test_the_egress_check_refuses_extra_routes_and_peers(self):
+        model = self.render(COMPOSITIONS["breg"].files, model=True)
+        self.assert_egress_network(model)
+        for extra in ("database", "proxy-outbound", "ingress"):
+            changed = copy.deepcopy(model)
+            changed["services"][RELAY]["networks"][extra] = None
+            with self.subTest(network=extra), self.assertRaises(AssertionError):
+                self.assert_egress_network(changed)
+        changed = copy.deepcopy(model)
+        changed["services"]["breg"]["networks"] = {"function-egress": None}
+        with self.assertRaises(AssertionError):
+            self.assert_egress_network(changed)
 
     def assert_runner_order(self, composition, script):
         script_name, profile, candidate = composition.runner
@@ -312,8 +355,12 @@ class FunctionHostNetwork(unittest.TestCase):
         sharing = {name for name, service in services.items() if service.get("network_mode") in owners}
         self.assertEqual(sharing, set(composition.members))
         relay = services[RELAY]
-        self.assertEqual(relay.get("network_mode"), "none")
-        self.assertNotIn("networks", relay)
+        if "application" in composition.members:
+            self.assertNotIn("network_mode", relay)
+            self.assertEqual(set(relay["networks"]), {"function-egress"})
+        else:
+            self.assertEqual(relay.get("network_mode"), "none")
+            self.assertNotIn("networks", relay)
 
     def assert_mounts(self, services, composition):
         relay = services[RELAY]
@@ -437,7 +484,7 @@ class FunctionHostNetwork(unittest.TestCase):
             return edit
 
         def join_network(services):
-            del services[RELAY]["network_mode"]
+            services[RELAY].pop("network_mode", None)
             services[RELAY]["networks"] = {"issuer": None}
 
         def host_network(services):

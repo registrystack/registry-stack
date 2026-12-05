@@ -98,8 +98,8 @@ class ComposeReference(unittest.TestCase):
                    if service.get("network_mode") == "service:upstreams"}
         self.assertEqual(members, {"breg", "issuer-ready"})
         relay = self.services["function-relay"]
-        self.assertEqual(relay["network_mode"], "none")
-        self.assertNotIn("networks", relay)
+        self.assertNotIn("network_mode", relay)
+        self.assertEqual(set(relay["networks"]), {"function-egress"})
         self.assertEqual(relay["command"], ["-c", "/run/reference/function-relay.yaml"])
         self.assertEqual({mount["target"] for mount in relay["volumes"]},
                          {"/run/reference/function-relay.yaml", "/run/relay", "/run/registry/functions", "/run/registry/doors"})

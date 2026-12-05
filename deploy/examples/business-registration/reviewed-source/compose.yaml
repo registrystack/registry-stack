@@ -17,7 +17,10 @@ x-node: &node
 services:
   # The business-registration function host is not part of this service.
   application: !reset null
+  egress: !reset null
   function-relay:
+    network_mode: none
+    networks: !reset null
     volumes: !override
       - ${REFERENCE_CONFIG}/casework/function-relay.yaml:/run/reference/function-relay.yaml:ro
       - ${REFERENCE_CONFIG}/relay:/run/relay

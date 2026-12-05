@@ -53,8 +53,8 @@ class CaseworkOverlay(unittest.TestCase):
         self.assertEqual(services["casework-seed"]["network_mode"], "service:backend-relay")
         self.assertEqual(services["application"]["network_mode"], "service:function-relay")
         relay = services["function-relay"]
-        self.assertEqual(relay["network_mode"], "none")
-        self.assertNotIn("networks", relay)
+        self.assertNotIn("network_mode", relay)
+        self.assertEqual(set(relay["networks"]), {"function-egress"})
         config = next(mount for mount in relay["volumes"] if mount["target"] == "/run/reference/function-relay.yaml")
         self.assertEqual(config["source"], "/reference/config/casework/function-relay.yaml")
         backend = services["backend-relay"]
