@@ -29,3 +29,18 @@ test('retry safety runs twice with one call key, independent request streams and
   let attempts = 0
   await assert.rejects(expectRetrySafe(() => Response.json({ attempt: ++attempts }), request()), /different answers/u)
 })
+
+test('retry safety gives the same caller a different trace ID on the second delivery', async () => {
+  const caller = fakeContext('renew', { callId: 'b'.repeat(32), callKey: 'test-call-key' })
+  const traces: string[] = []
+  await expectRetrySafe((incoming, ctx) => {
+    traces.push(ctx.callId)
+    assert.equal(ctx.caller, caller.caller)
+    assert.equal(ctx.idempotencyKey('change'), caller.idempotencyKey('change'))
+    assert.equal(incoming.headers.get('idempotency-key'), 'test-call-key')
+    return new Response(null, { status: 204 })
+  }, request(), caller)
+  assert.equal(new Set(traces).size, 2)
+  assert.ok(traces.every(id => /^[0-9a-f]{32}$/u.test(id)))
+  await assert.rejects(expectRetrySafe((_incoming, ctx) => Response.json({ key: ctx.callId }), request()), /different answers/u)
+})

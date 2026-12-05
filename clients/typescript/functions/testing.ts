@@ -62,7 +62,8 @@ export async function expectRetrySafe<N extends FunctionName>(handler: (request:
   const context = ctx ?? fakeContext(name, { callKey: key } as Overrides<N>)
   const a = await handler(first, context)
   const body = new Uint8Array(await a.arrayBuffer())
-  const b = await handler(second, context)
+  const retry = Object.freeze({ ...context, callId: context.callId === testCallId ? '1'.repeat(32) : testCallId }) as FunctionContext<N>
+  const b = await handler(second, retry)
   if (a.status !== b.status || JSON.stringify([...a.headers]) !== JSON.stringify([...b.headers])
     || !sameBytes(body, new Uint8Array(await b.arrayBuffer()))) {
     throw new Error('Retrying the same function call produced different answers.')
