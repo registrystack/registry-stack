@@ -118,9 +118,10 @@ test('the workflow calls the bundle function through the host relay with the pre
   const read = path => parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
   const { connections } = read('coordinator/runtime.yaml')
   // The products' relay listens on 127.0.0.1:8301 for the host's Coordinator
-  // listener, and prepare.mjs writes the serving Coordinator's function-host-key.
+  // listener, which serves each function at /api/functions/<name>, and prepare.mjs
+  // writes the serving Coordinator's function-host-key.
   assert.deepEqual(connections['function-host'], {
-    type: 'service-function', baseUrl: 'http://127.0.0.1:8301/', function: 'register-business',
+    type: 'service-function', baseUrl: 'http://127.0.0.1:8301/api/', function: 'register-business',
     hostKeyRef: 'secret:file/function-host-key', responseSchema: { type: 'object' },
   })
   const { operations, workflow: steps } = read('coordinator/workflow/workflow.yaml')
@@ -160,7 +161,7 @@ test('the readiness probe passes once the listener refuses a call without the ho
   const { origin, calls } = await listener(t, 401)
   assert.deepEqual(await probe(origin, 5), { code: 0, stdout: '', stderr: '' })
   // One call that names the function and carries no key and no body, so no function runs.
-  assert.deepEqual(calls, [['POST', '/functions/register-business', null, 0]])
+  assert.deepEqual(calls, [['POST', '/api/functions/register-business', null, 0]])
 })
 
 test('the readiness probe fails within its deadline for a listener that never answers 401', async t => {

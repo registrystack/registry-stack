@@ -751,7 +751,7 @@ workflow that calls another function, such as the permit-review example's
 connections:
   function-host:
     type: service-function
-    baseUrl: http://127.0.0.1:8301/
+    baseUrl: http://127.0.0.1:8301/api/
     function: register-business
     hostKeyRef: secret:file/function-host-key
     responseSchema:

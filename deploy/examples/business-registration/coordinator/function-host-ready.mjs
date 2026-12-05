@@ -6,7 +6,7 @@
 import { setTimeout as pause } from 'node:timers/promises'
 
 const [origin = 'http://127.0.0.1:8301', seconds = '30'] = process.argv.slice(2)
-const url = new URL('/functions/register-business', origin)
+const url = new URL('/api/functions/register-business', origin)
 
 async function waitForListener() {
   const deadline = Date.now() + Number(seconds) * 1000
