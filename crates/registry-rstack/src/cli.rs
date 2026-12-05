@@ -927,6 +927,7 @@ struct CliFailure {
     code: i32,
     message: String,
     reported: bool,
+    no_dev_host: bool,
 }
 
 impl CliFailure {
@@ -935,6 +936,7 @@ impl CliFailure {
             code: 1,
             message,
             reported: false,
+            no_dev_host: false,
         }
     }
 
@@ -943,6 +945,7 @@ impl CliFailure {
             code: 3,
             message,
             reported: false,
+            no_dev_host: false,
         }
     }
 
@@ -951,6 +954,7 @@ impl CliFailure {
             code,
             message: String::new(),
             reported: true,
+            no_dev_host: false,
         }
     }
 }
@@ -961,6 +965,7 @@ impl From<String> for CliFailure {
             code: 2,
             message,
             reported: false,
+            no_dev_host: false,
         }
     }
 }
@@ -2246,18 +2251,24 @@ fn no_dev_host(managed: bool) -> CliFailure {
         .collect::<Vec<_>>()
         .join(" or ");
     if managed {
-        return CliFailure::domain(format!(
-            "no installed component can run rstack dev; run {installs}"
-        ));
+        return CliFailure {
+            no_dev_host: true,
+            ..CliFailure::domain(format!(
+                "no installed component can run rstack dev; run {installs}"
+            ))
+        };
     }
     let overrides = DEV_HOSTS
         .iter()
         .map(|host| host.tool_variable)
         .collect::<Vec<_>>()
         .join(" or ");
-    CliFailure::domain(format!(
-        "without a managed installation, run {installs}, or set an existing source binary override: {overrides}"
-    ))
+    CliFailure {
+        no_dev_host: true,
+        ..CliFailure::domain(format!(
+            "without a managed installation, run {installs}, or set an existing source binary override: {overrides}"
+        ))
+    }
 }
 
 /// `rstack help dev`: the development commands' help, offline.

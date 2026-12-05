@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -68,14 +69,13 @@ impl FunctionCommand {
         }
         let function = LocalId::new(function.as_str())
             .map_err(|_| CliFailure::from("function must be a local identifier"))?;
-        let (mut command, lease) =
-            resolve_dev_host(cli, &DevNeeds::any_host()).map_err(|error| {
-                if caller.is_some() {
-                    error
-                } else {
-                    CliFailure::from(CALLER_USAGE)
-                }
-            })?;
+        let (mut command, lease) = match resolve_dev_host(cli, &DevNeeds::any_host()) {
+            Ok(host) => host,
+            Err(error) if caller.is_none() && error.no_dev_host && !development_run_is_live()? => {
+                return Err(CALLER_USAGE.into());
+            }
+            Err(error) => return Err(error),
+        };
         command.args([DEV_RUNNER_COMMAND, "hosted-function-call"]);
         if let Some(caller) = &caller {
             command.arg("--caller").arg(caller);
@@ -127,11 +127,63 @@ fn call_without_file(command: &mut Command) -> Result<(), CliFailure> {
         Ok((unsupported, child.wait()?.code().unwrap_or(3)))
     }
     match call(command) {
-        Ok((true, 2)) => Err(CALLER_USAGE.into()),
+        Ok((true, 2)) if !development_run_is_live()? => Err(CALLER_USAGE.into()),
+        Ok((true, 2)) => Err(CliFailure::operational(
+            "the selected development host does not support preview function calls".to_owned(),
+        )),
         Ok((_, 0)) => Ok(()),
         Ok((_, code)) => Err(CliFailure::reported(code)),
         Err(error) => Err(CliFailure::operational(format!(
             "cannot launch the function caller host: {error}"
         ))),
     }
+}
+
+// When the host cannot check its own state, its supervisor lock distinguishes
+// a live development run from an absent one. Do not read any run credentials.
+fn development_run_is_live() -> Result<bool, CliFailure> {
+    let root = std::env::var_os("RSTACK_DEV_STATE_DIR").map_or_else(
+        || {
+            let home = std::env::home_dir().unwrap_or_default();
+            std::env::var_os("XDG_STATE_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| home.join(".local/state"))
+                .join("registry-stack/rstack-dev")
+        },
+        PathBuf::from,
+    );
+    if !root.is_absolute() {
+        return Err("development state requires an absolute path. Set RSTACK_DEV_STATE_DIR to an absolute directory".into());
+    }
+    let inspect =
+        |error| CliFailure::operational(format!("cannot inspect development state: {error}"));
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(inspect(error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(inspect)?;
+        let name = entry.file_name();
+        let bytes = name.as_encoded_bytes();
+        if bytes.len() != 32
+            || !bytes
+                .iter()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            continue;
+        }
+        let lock = match File::open(entry.path().join("worker.lock")) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(inspect(error)),
+        };
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(true),
+            Err(TryLockError::Error(error)) => return Err(inspect(error)),
+        }
+    }
+    Ok(false)
 }

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Hosted function operations for the plain Registry Stack launcher.
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    fs,
+    io::{self, Read, Write},
+};
 
 use registry_platform_httputil::{select::select_credential_destination, OutboundClientBuilder};
 use registry_platform_yaml::LocalId;
@@ -137,20 +140,47 @@ const NO_CALLER: CallError =
 fn find_preview(
     project: &Path,
 ) -> Result<(PathBuf, super::RunInput, serde_json::Value), CallError> {
-    let base = super::state_dir().map_err(|_| NO_CALLER)?;
+    let base = super::state_dir().map_err(|_| {
+        CallError::Usage("development state requires an absolute path. Set RSTACK_DEV_STATE_DIR to an absolute directory")
+    })?;
+    find_preview_under(project, &base)
+}
+
+fn find_preview_under(
+    project: &Path,
+    base: &Path,
+) -> Result<(PathBuf, super::RunInput, serde_json::Value), CallError> {
+    match fs::read_dir(base) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NO_CALLER),
+        Err(_) => return Err(CallError::Operational("cannot inspect development state")),
+    }
     let mut found = None;
-    for id in super::live_run_ids(&base) {
+    let mut lookup_error = None;
+    for id in super::live_run_ids(base) {
         let root = base.join(&id);
         let Ok(input) = super::captured_input(&root) else {
+            lookup_error = Some(CallError::Operational(
+                "cannot read the captured development plan of a live run",
+            ));
             continue;
         };
         if input.preview.is_none() || !project.starts_with(&input.project) {
             continue;
         }
         let Ok(report) = super::status(&id) else {
+            lookup_error = Some(CallError::Operational(
+                "cannot read the running preview's status",
+            ));
             continue;
         };
+        if matches!(report["status"].as_str(), Some("stopping" | "stopped")) {
+            continue;
+        }
         if report["status"] != "ready" || report["application"].as_str().is_none() {
+            lookup_error = Some(CallError::Operational(
+                "the development preview for this directory is not ready",
+            ));
             continue;
         }
         if found.is_some() {
@@ -160,7 +190,7 @@ fn find_preview(
         }
         found = Some((root, input, report));
     }
-    found.ok_or(NO_CALLER)
+    found.ok_or_else(|| lookup_error.unwrap_or(NO_CALLER))
 }
 
 fn invoke_preview(
@@ -362,4 +392,24 @@ fn diagnostic(stderr: &mut dyn Write, message: &dyn std::fmt::Display, code: u8)
     } else {
         3
     })
+}
+
+#[cfg(test)]
+mod preview_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn reports_invalid_state_path_separately_from_an_absent_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("regular-file");
+        fs::write(&file, b"fixture").unwrap();
+        assert!(matches!(
+            find_preview_under(dir.path(), &file),
+            Err(CallError::Operational("cannot inspect development state"))
+        ));
+        assert!(matches!(
+            find_preview_under(dir.path(), &dir.path().join("absent")),
+            Err(CallError::Usage(_))
+        ));
+    }
 }
