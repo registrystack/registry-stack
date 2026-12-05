@@ -1420,7 +1420,10 @@ test('bundles track an imported fetch alias with one set of listeners', async t 
     }
     const root = pathToFileURL(process.argv[1] + '/')
     const { default: write } = await import(new URL('functions/draft.mjs', root))
+    const wrapped = globalThis.fetch
+    assert.notEqual(wrapped, original)
     const { default: read } = await import(new URL('functions/publish.mjs', root))
+    assert.equal(globalThis.fetch, wrapped)
     const caller = { kind: 'person', via: 'page', person: {
       subject: 'fixture-subject', issuer: 'https://issuer.example', signInKind: 'holder', claims: {},
     } }
@@ -1441,7 +1444,6 @@ test('bundles track an imported fetch alias with one set of listeners', async t 
       assert.equal(readOnly.status, 429)
     }
     assert.deepEqual(listeners, ['undici:request:create', 'http.client.request.created'])
-    assert.equal(globalThis.fetch, original)
     assert.equal(seen.filter(method => method === 'POST').length, 25)
     assert.equal(seen.filter(method => method === 'GET').length, 25)
     await new Promise(resolve => peer.close(resolve))
