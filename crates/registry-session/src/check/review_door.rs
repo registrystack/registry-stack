@@ -273,3 +273,32 @@ async fn check<G: Grants>(State(checker): State<Checker<G>>, request: Request) -
     }
     answer
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::check::tests::AuditLines;
+
+    #[tokio::test]
+    async fn a_review_allow_without_a_credential_is_audited_as_unavailable() {
+        let lines = AuditLines::default();
+        let config =
+            crate::config::tests::load(include_str!("../../tests/gateway/runtime-review.yaml"))
+                .expect("review configuration");
+        let journal = lines.journal(&config);
+        let decision = audited_review(
+            &journal,
+            Some("staff"),
+            None,
+            CallFacts::source_swap(),
+            Decision::allow(None),
+        )
+        .await;
+
+        assert!(matches!(decision, Decision::Unavailable));
+        let swaps = lines.responses("source-swap");
+        assert_eq!(swaps.len(), 1);
+        assert_eq!(swaps[0]["outcome"], "unavailable");
+        assert_eq!(swaps[0]["reason"], "unavailable");
+    }
+}
