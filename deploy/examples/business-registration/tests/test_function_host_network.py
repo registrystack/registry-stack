@@ -575,6 +575,7 @@ class FunctionHostNetwork(unittest.TestCase):
 services:
   function-relay:
     network_mode: !reset null
+    networks: !reset null
 """),
             ("the relay joins a network of its own", self.assert_namespace, """
 services:
