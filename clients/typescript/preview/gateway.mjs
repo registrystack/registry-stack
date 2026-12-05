@@ -720,6 +720,9 @@ export async function startPreviewGateway({
     const timeout = timeoutFor(name)
     const deadline = performance.now() + timeout
     const signal = AbortSignal.timeout(timeout)
+    const checkDeadline = () => {
+      if (performance.now() >= deadline) throw new DOMException('The call deadline passed.', 'TimeoutError')
+    }
     const limit = Object.hasOwn(functionLimits, name) ? functionLimits[name].bodyBytes : defaultFunctionBodyBytes
     let body
     let abortUpload
@@ -731,7 +734,7 @@ export async function startPreviewGateway({
         })
         body = await Promise.race([readRequestBody(request, limit, signal), interrupted])
       }
-      if (performance.now() >= deadline) throw new DOMException('The call deadline passed.', 'TimeoutError')
+      checkDeadline()
     } catch (error) {
       if (error?.name === 'TimeoutError') {
         sendFunctionProblem(response, 504, callId, functionTimeout, false)
@@ -769,6 +772,7 @@ export async function startPreviewGateway({
         signal,
       })
       answer = await readResponseBody(upstream)
+      checkDeadline()
     } catch (error) {
       const late = error?.name === 'TimeoutError' || performance.now() >= deadline
       // An answer the function gave in time that the page cannot be given is

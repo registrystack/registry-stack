@@ -885,11 +885,17 @@ test('the manifest concurrency caps span callers and hold until the response bod
   streams.delete(firstStream)
   firstStream.close()
   assert.equal(await first.text(), 'started')
-  assert.equal((await call('three')).status, 200)
+  const third = await call('three')
+  assert.equal(third.status, 200)
   await second.body.cancel()
   await cancelled.promise
   assert.equal((await call('four')).status, 200)
   assert.equal((await call('five')).status, 503)
+  const thirdStream = streams.values().next().value
+  streams.delete(thirdStream)
+  thirdStream.error(new Error('Synthetic answer stream error'))
+  await assert.rejects(third.text())
+  assert.equal((await call('three')).status, 200)
 })
 
 test('the function host requires explicit Coordinator-only and machine function sets', async () => {

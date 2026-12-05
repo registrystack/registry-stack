@@ -440,6 +440,30 @@ assert.deepEqual([answer.headers.get('registry-call-id'), (await answer.json()).
 const exact = defineFunction('renew', () => new Response('four', { headers: { 'content-length': '4' } }))
 assert.equal(await (await exact.handle(request(), small)).text(), 'four')
 `, compiled))
+  await t.test('an oversized Coordinator upload is refused before the handler runs', () => runScript(setup + String.raw`
+const { functionHostAuthorizer, startFunctionHost } = await import(pathToFileURL(process.argv[3]))
+const hostKey = 'synthetic-coordinator-host-key-0123456789'
+let ran = false
+const renew = defineFunction('renew', () => { ran = true; return new Response(null) })
+const host = await startFunctionHost(new Map([['renew', {
+  handle: request => renew.handle(request, small),
+  notStarted: renew.notStarted,
+}]]), {
+  authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), machineFunctions: new Set(['renew']),
+  functionLimits: { renew: { ...small.limits, concurrency: { perCaller: 1, total: 1 } } },
+})
+try {
+  const answer = await fetch(host.origin + '/functions/renew', {
+    method: 'POST', body: '12345', headers: { authorization: 'Bearer ' + hostKey },
+  })
+  assert.equal(answer.status, 413)
+  const problem = await answer.json()
+  assert.deepEqual([problem.code, problem.traceId, problem.outcomeUnknown, ran],
+    ['function.body-too-large', answer.headers.get('registry-call-id'), false, false])
+} finally {
+  await host.close()
+}
+`, compiled, join(root, 'preview', 'host.mjs')))
   await t.test('an upload cancelled by the timer never reaches the handler', () => runScript(setup + String.raw`
 let ran = false
 let cancelled = false

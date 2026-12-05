@@ -639,6 +639,35 @@ test('a function answer cut at the call deadline reaches the page as the gateway
   assert.deepEqual(logs, ['Function endless call ' + callId + ' did not answer in time.'])
 })
 
+test('an answer collected past the deadline fails even before the abort timer runs', async t => {
+  const { gateway, host } = await functionRun(t, {
+    handlers: { draft: () => new Response('unexpected') },
+    products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'),
+    functionProducts: {},
+    functionTimeouts: { draft: 1000 },
+  })
+  const networkFetch = globalThis.fetch
+  const now = performance.now.bind(performance)
+  let collected = false
+  t.mock.method(performance, 'now', () => now() + (collected ? 1001 : 0))
+  t.mock.method(globalThis, 'fetch', (address, options) => {
+    assert.equal(new URL(address).origin, host.origin)
+    assert.ok(!options.signal.aborted)
+    return new Response(new ReadableStream({
+      pull(stream) {
+        collected = true
+        stream.enqueue(Buffer.from('late'))
+        stream.close()
+      },
+    }))
+  })
+  const answer = await networkFetch(gateway.origin + '/api/functions/draft', {
+    method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page' },
+  })
+  assert.equal(answer.status, 504)
+  assert.equal((await answer.json()).code, 'function.timeout')
+})
+
 test('the gateway releases the pass from a function that the host did not start', async t => {
   const passes = createCallPasses({ limit: 1 })
   let seen = 0
