@@ -357,6 +357,13 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn("      - \"https://apply.example.org/session/signed-out\"\n", written)
         self.assertNotIn("127.0.0.1:8443", written)
 
+    def test_an_empty_chart_path_takes_a_spaced_value(self):
+        breg = self.scratch / "breg.yaml"
+        breg.write_text(COMPOSE_BREG.read_text().replace("    root: /run/breg/secrets\n", "    root:\n"))
+        result = self.generate("--breg-runtime", str(breg))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("    root: /etc/breg-secrets\n", (self.scratch / "out" / "breg-runtime.yaml").read_text())
+
     def test_check_names_a_stale_companion(self):
         self.assertEqual(self.generate(*COMPANIONS).returncode, 0)
         self.assertEqual(self.generate(*COMPANIONS, mode="--check").returncode, 0)

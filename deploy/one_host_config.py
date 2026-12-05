@@ -251,7 +251,9 @@ def set_members(text, values, name):
             if path in found or raw is None:
                 raise ConfigError(f"{name} must set {'.'.join(path)} once, as a one-line block member.")
             found.add(path)
-            lines[index] = lines[index][:len(lines[index]) - len(raw)] + values[path]
+            # An empty member keeps the space after its colon.
+            kept = lines[index][:len(lines[index]) - len(raw)] if raw else lines[index].rstrip() + " "
+            lines[index] = kept + values[path]
     missing = [".".join(path) for path in values if path not in found]
     if missing:
         raise ConfigError(f"{name} must set {', '.join(missing)} as nested block members.")
