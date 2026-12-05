@@ -5193,10 +5193,12 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
         "throw Error('check executed the function')",
     )
     .unwrap();
+    // A service with functions names its public service.
+    fs::write(project.join("manifest.yaml"), "").unwrap();
     fs::write(
         project.join("service.yaml"),
         format!(
-            "{DIRECT_SERVICE}ui: {{project: web, output: dist}}\nfunctions: {{renew: {{asCaller: [demo]}}}}\n"
+            "{DIRECT_SERVICE}service: {{manifest: manifest.yaml, publicService: demo}}\nui: {{project: web, output: dist}}\nfunctions: {{renew: {{asCaller: [demo]}}}}\n"
         ),
     )
     .unwrap();

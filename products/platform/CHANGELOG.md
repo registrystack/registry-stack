@@ -9,15 +9,31 @@
   who calls it, and `callers`: `page`, with optional human `roles`,
   `machine`, with optional service `roles`, and `coordinator: {}`, which
   admits every Coordinator project of the service. Without `callers`, any
-  signed-in person may call the function from a page. It may also name
+  signed-in person may call the function from a page, and the service file
+  warns with `rstack.service.function-any-signed-in-person`, as it does for
+  `page` without `roles`. A function names a BReg project by its project ID,
+  the service's one Coordinator or Evidence project as `coordinator` or
+  `evidence` and each of several by its project ID, and any other product by
+  its kind. A kind written where the service names its projects is refused
+  with `rstack.service.function-product-spelling`, which names them.
+  `asCaller` needs a person among the callers: a function only machines or
+  Coordinator call is refused with
+  `rstack.service.function-as-caller-without-person`. It may also name
   `asService`, a service `role` and the `products` the function reaches as
   the service. The role needs an access profile for each product's kind, and
   a function with `asService` must declare its callers. `secrets` lists the
-  secret names it receives, and `limits.timeoutSeconds` bounds one call: 10
-  seconds by default, at most 60 with a page caller and 900 otherwise. Every
-  product and role resolves in the same file, an empty list is refused, and
-  `rstack service plan` reports every finding at once under a
-  `rstack.service.function-*` code. `callers.webhook`, `schedule`, `store`,
+  secret names it receives, each 1 to 63 lower-case letters, digits and
+  hyphens, starting with a letter. `outbound` lists the host names it calls
+  outside the service, and nothing enforces it yet. `limits.timeoutSeconds`
+  bounds one call: 10 seconds by default, at most 60 with a page caller and
+  900 otherwise. `limits.bodyBytes`, 1 MiB by default and at most 8 MiB, and
+  `limits.concurrency`, 8 calls at once per caller and 32 in all by default,
+  are checked here and not yet applied by a host. A service with functions
+  must name its `service.publicService`. Every product and role resolves in
+  the same file, an empty list is refused, and `rstack service plan` reports
+  every finding at once under a `rstack.service.function-*` code.
+  `rstack service check` prints the warnings, and refuses them with
+  `--deny-warnings`. `callers.webhook`, `schedule`, `store`,
   `limits.stream`, `limits.rounds` and `limits.serviceCallsPerMinute` are
   reserved and refused with `rstack.service.function-not-available`. A
   function may not call Discovery.

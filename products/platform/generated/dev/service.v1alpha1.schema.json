@@ -29,6 +29,28 @@
       },
       "type": "object"
     },
+    "ConcurrencyDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "perCaller": {
+          "default": 8,
+          "description": "Calls one caller may have running at once, from 1 to 64, and not above `total`. Omit for 8.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "total": {
+          "default": 32,
+          "description": "Calls the function may have running at once, from 1 to 256. Omit for 32.",
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "CoordinatorCallersDeclaration": {
       "additionalProperties": false,
       "type": "object"
@@ -59,12 +81,24 @@
         },
         "limits": {
           "$ref": "#/$defs/LimitsDeclaration",
-          "description": "Bounds on one call. Omit for a 10-second timeout."
+          "description": "Bounds on the function's calls. Omit for a 10-second timeout, a 1048576-byte request body, and 8 calls at once per caller and 32 in all."
+        },
+        "outbound": {
+          "description": "Host names the function calls outside the service, such as `api.example.org`, without scheme, port or path. Documentation only in this release: nothing enforces it. Omit when the function calls no outside host.",
+          "items": {
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "secrets": {
-          "description": "Names of the secrets this function receives. The deployment supplies their values, and the function receives no other secret. Omit when it needs none.",
+          "description": "Names of the secrets this function receives, each 1 to 63 lower-case letters, digits and hyphens, starting with a letter. The deployment supplies their values, and the function receives no other secret. Omit when it needs none.",
           "items": {
-            "$ref": "#/$defs/LocalId"
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
           },
           "minItems": 1,
           "type": "array",
@@ -76,6 +110,18 @@
     "LimitsDeclaration": {
       "additionalProperties": false,
       "properties": {
+        "bodyBytes": {
+          "default": 1048576,
+          "description": "The largest request body one call may send, in bytes, from 1 to 8388608. Omit for 1048576.",
+          "format": "uint32",
+          "maximum": 8388608,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "concurrency": {
+          "$ref": "#/$defs/ConcurrencyDeclaration",
+          "description": "How many calls may run at once. Omit for 8 per caller and 32 in all."
+        },
         "timeoutSeconds": {
           "default": 10,
           "description": "Seconds one call may run, from 1 to 900. A function with a page caller may run at most 60. Omit for 10.",

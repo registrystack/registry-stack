@@ -207,9 +207,9 @@ enum ServiceCommand {
         /// Allow references to sibling projects within this directory.
         #[arg(long)]
         workspace_root: Option<PathBuf>,
-        /// Exit 1 for an unaccepted warning. Service validation currently reports errors only.
+        /// Exit 1 for an unaccepted warning.
         #[arg(long = "deny-warnings")]
-        _deny_warnings: bool,
+        deny_warnings: bool,
     },
     /// Resolve project paths and prepare development and client generator inputs.
     Plan {
@@ -1157,7 +1157,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 ServiceCommand::Check {
                     file,
                     workspace_root,
-                    ..
+                    deny_warnings,
                 },
         }) => match service_plan::plan(
             file,
@@ -1166,10 +1166,30 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 ..Default::default()
             },
         ) {
-            Ok(_) => match format {
-                ReportFormat::Human => reportln!("Checked service declaration {}", file.display()),
-                ReportFormat::Json => reportln!("{}", json!({"ok": true, "diagnostics": []})),
-            },
+            Ok(plan) => {
+                let warnings = Report::new(plan.warnings);
+                if *deny_warnings
+                    && registry_platform_config::has_denied_warnings(warnings.diagnostics())
+                {
+                    return refuse_service(warnings, format);
+                }
+                match format {
+                    ReportFormat::Human => {
+                        if !warnings.diagnostics().is_empty() {
+                            write!(io::stderr().lock(), "{}", warnings.render_human()).map_err(
+                                |error| {
+                                    CliFailure::operational(format!("cannot write report: {error}"))
+                                },
+                            )?;
+                        }
+                        reportln!("Checked service declaration {}", file.display());
+                    }
+                    ReportFormat::Json => reportln!(
+                        "{}",
+                        json!({"ok": true, "diagnostics": warnings.to_json_value()})
+                    ),
+                }
+            }
             Err(report) => return refuse_service(report, format),
         },
         Some(Command::Service {

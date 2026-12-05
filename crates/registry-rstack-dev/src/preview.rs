@@ -327,12 +327,14 @@ fn serve_functions(
         served
             .timeouts
             .insert(id.clone(), function.limits.timeout_seconds);
+        // The plan names each product by its route ID: the project ID for
+        // BReg and the Coordinator, and the kind for any other product.
         served.products.insert(
             id.clone(),
             function
                 .as_caller
                 .iter()
-                .map(|product| product.name.clone())
+                .map(|product| product.project.as_ref().unwrap_or(&product.name).clone())
                 .collect(),
         );
         if !function.secrets.is_empty() {
@@ -995,6 +997,9 @@ mod tests {
     const SERVICE: &str = "\
 apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
+service:
+  manifest: manifest.yaml
+  publicService: permits
 products:
   breg:
     projects:
@@ -1028,6 +1033,7 @@ functions:
             ("coordinator", "workflow.yaml"),
             ("web/src", "page.ts"),
             ("functions/assess-permit", "index.ts"),
+            (".", "manifest.yaml"),
         ] {
             fs::create_dir_all(root.join(directory)).unwrap();
             fs::write(root.join(directory).join(file), "{}\n").unwrap();
@@ -1129,7 +1135,8 @@ functions:
         }
     }
 
-    /// A refusal located in service.yaml, as its codes and pointers.
+    /// A refusal located in service.yaml, as the codes and pointers of its
+    /// errors.
     fn service_findings(built: Result<BuildPlan>) -> (Report, BTreeSet<(String, String)>) {
         let Err(error) = built else {
             panic!("the preview plan was accepted");
@@ -1140,6 +1147,7 @@ functions:
         let found = report
             .diagnostics()
             .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
             .map(|diagnostic| {
                 let source = diagnostic.source.as_ref().expect("a located finding");
                 assert!(

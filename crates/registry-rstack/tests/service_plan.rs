@@ -83,7 +83,13 @@ fn assert_plan_error(output: Output, exit: i32, code: &str, pointer: &str) -> Va
     assert_eq!(output.status.code(), Some(exit), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let diagnostic = &report["diagnostics"][0];
+    // Warnings sort beside the errors by position, so take the first error.
+    let diagnostic = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["severity"] == "error")
+        .unwrap_or_else(|| panic!("no error in {report}"));
     assert_eq!(diagnostic["code"], code, "{report}");
     assert_eq!(diagnostic["path"], pointer, "{report}");
     assert!(diagnostic["source"]["file"].is_string(), "{report}");
@@ -130,6 +136,48 @@ fn checks_a_service_offline_with_a_configuration_report() {
             .output()
             .unwrap()
     };
+    // A function any signed-in person may call is a warning. It never
+    // refuses the service unless warnings are denied.
+    let output = check(&[]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+    let warnings = report["diagnostics"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{report}");
+    assert_eq!(warnings[0]["severity"], "warning", "{report}");
+    assert_eq!(
+        warnings[0]["code"], "rstack.service.function-any-signed-in-person",
+        "{report}"
+    );
+    assert_eq!(warnings[0]["path"], "/functions/renew", "{report}");
+    assert!(warnings[0]["source"]["line"].is_number(), "{report}");
+    let denied = check(&["--deny-warnings"]);
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    let refusal: Value = serde_json::from_slice(&denied.stdout).unwrap();
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    assert_eq!(refusal["diagnostics"], report["diagnostics"], "{refusal}");
+    let human = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .current_dir(&fixture.root)
+        .args(["service", "check", "service.yaml"])
+        .output()
+        .unwrap();
+    assert!(human.status.success(), "{human:?}");
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(
+        stderr.contains("rstack.service.function-any-signed-in-person"),
+        "{stderr}"
+    );
+
+    // Naming the roles that may call it clears the warning.
+    fs::write(
+        fixture.root.join("service.yaml"),
+        SERVICE.replace(
+            "functions: {renew: {asCaller: [medical-licences]}}\n",
+            "functions: {renew: {asCaller: [medical-licences], callers: {page: {roles: [holder]}}}}\nroles: {holder: {actorKind: human, accessProfiles: {breg: [licence-holder]}}}\n",
+        ),
+    )
+    .unwrap();
     let output = check(&["--deny-warnings"]);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
