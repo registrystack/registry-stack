@@ -406,7 +406,7 @@ test('preview review authorization keeps a replaced Casework bearer only until i
 test('the private preview review door applies the shared Session shapes and swaps the actor credential', async t => {
   const { startReviewDoor } = await import('../review-door.mjs')
   const cases = JSON.parse(await readFile(join(root, 'crates/registry-session/tests/fixtures/review-door.json'), 'utf8'))
-  assert.equal(cases.length, 26)
+  assert.equal(cases.length, 27)
   const seen = []
   const breg = createServer((req, res) => {
     seen.push({ method: req.method, path: req.url, headers: req.headers })

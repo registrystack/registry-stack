@@ -108,6 +108,7 @@ Give the human reviewers a Casework grant and the same BReg access profile for s
 The runner configures Casework in session mode and starts a separate loopback review door for the run.
 Casework presents the actor's Casework credential at that door.
 The door checks the credential against the run and sends the allowed BReg read with that actor's BReg credential.
+Other local processes can reach the loopback listener, which requires a run-issued bearer and returns a marked `401` for an unrecognised bearer.
 The gateway forwards page calls to Casework with the actor's Casework credential and pins the actor's Casework access profile.
 A project that only uses submitted context needs no review door.
 

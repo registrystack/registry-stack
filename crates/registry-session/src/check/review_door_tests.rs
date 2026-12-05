@@ -64,7 +64,7 @@ async fn the_review_door_swaps_only_the_three_profile_bound_reads() {
         }
     }
     let swaps = lines.responses("source-swap");
-    assert_eq!(swaps.len(), 26);
+    assert_eq!(swaps.len(), 27);
     assert_eq!(swaps[0]["outcome"], "ok");
     assert_eq!(swaps[0]["door"], "review");
     assert_eq!(swaps[0]["module"], "registry");

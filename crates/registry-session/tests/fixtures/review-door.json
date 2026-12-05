@@ -15,6 +15,7 @@
   ["GET", "/source/v1/proposals/proposal-123/review-context?accessProfile=reviewer&include=progress", 403],
   ["GET", "/source/v1/proposals/proposal-123/review-context?accessProfile=reviewer&ids=something", 403],
   ["GET", "/source/v1/proposals/review-context?accessProfile=reviewer&include=answers", 403],
+  ["GET", "/source/v1/proposals/review-context?ids=proposal-123#fragment&accessProfile=reviewer", 403],
   ["GET", "/source/v1/proposals/a/b/review-context?accessProfile=reviewer", 403],
   ["GET", "/source/v1/proposals/a%2Fb/review-context?accessProfile=reviewer", 403],
   ["GET", "/source/v1/proposals/../review-context?accessProfile=reviewer", 403],

@@ -164,7 +164,8 @@ export async function startReviewDoor({ port, fd, source, profile, actors, log =
         return problem(response, 403)
       }
       actor = matching[0]
-      const target = request.url
+      // Session's HTTP URI parser discards fragments before checking the query.
+      const target = request.url.split('#', 1)[0]
       const question = target.indexOf('?')
       const route = question < 0 ? undefined : sourceRead(target.slice(0, question))
       if (!actor.breg || !['GET', 'HEAD'].includes(request.method) || !route ||
