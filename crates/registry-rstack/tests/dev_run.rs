@@ -2440,6 +2440,185 @@ fn dev_check_uses_service_review_wiring_for_abbreviated_bindings() {
 }
 
 #[test]
+fn native_dev_review_wiring_pins_the_policy_and_respects_the_authored_producer() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let state = scratch.path().join("state");
+    copy_tree(
+        &example_project("breg/acceptance/reviewed-evidence-journey"),
+        &project,
+    );
+    let breg = project.join("registry");
+    let casework = project.join("casework");
+    let bregctl = host("bregctl");
+    let caseworkctl = host("caseworkctl");
+    let check = || check_with_casework_tool(&project, &state, &caseworkctl);
+    let assert_checked = |output: std::process::Output| {
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["status"], "complete", "{report}");
+        assert!(!state.exists());
+    };
+    assert_checked(check());
+
+    let explain_policy = || {
+        let output = Command::new(&caseworkctl)
+            .args(["--format", "json", "explain"])
+            .arg(&casework)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["status"], "complete", "{report}");
+        assert_eq!(
+            report["reviewPolicies"][0]["binding"]["id"],
+            "status-review"
+        );
+        report
+    };
+    let export_context = |destination| {
+        let output_dir = scratch.path().join(destination);
+        let output = Command::new(&bregctl)
+            .args(["--format", "json", "generate", "schemas"])
+            .arg(&breg)
+            .arg("--output")
+            .arg(&output_dir)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let exports = output_dir.join("generated/review-context-schemas");
+        (
+            fs::read(exports.join("index.json")).unwrap(),
+            fs::read(exports.join("correct-status.schema.json")).unwrap(),
+        )
+    };
+    let original_policy = explain_policy();
+    let original_context = export_context("original-schemas");
+    assert_eq!(
+        original_context.1,
+        fs::read(casework.join("schemas/status.schema.json")).unwrap()
+    );
+
+    let casework_file = casework.join("casework.yaml");
+    let authored_casework = fs::read_to_string(&casework_file).unwrap();
+    assert!(authored_casework.contains("deploymentRef: registry\n"));
+    let distinct_ref = authored_casework.replacen(
+        "deploymentRef: registry\n",
+        "deploymentRef: registry-runtime-slot\n",
+        1,
+    );
+    fs::write(&casework_file, &distinct_ref).unwrap();
+    let explained = explain_policy();
+    assert_eq!(explained["contextProviders"][0]["id"], "registry");
+    assert_eq!(
+        explained["contextProviders"][0]["deploymentRef"],
+        "registry-runtime-slot"
+    );
+    assert_ne!(
+        explained["reviewPolicies"][0]["binding"]["digest"],
+        original_policy["reviewPolicies"][0]["binding"]["digest"]
+    );
+    assert_eq!(
+        explained["reviewPolicies"][0]["context"],
+        original_policy["reviewPolicies"][0]["context"]
+    );
+
+    let registry_file = breg.join("registry.yaml");
+    let authored_registry = fs::read_to_string(&registry_file).unwrap();
+    let pin_policy = |explanation: &serde_json::Value| {
+        let binding = &explanation["reviewPolicies"][0]["binding"];
+        let version = binding["version"].as_str().unwrap();
+        let digest = binding["digest"].as_str().unwrap();
+        let selection = "          policy:\n            id: status-review\n";
+        assert!(authored_registry.contains(selection));
+        fs::write(
+            &registry_file,
+            authored_registry.replacen(
+                selection,
+                &format!(
+                    "{selection}            version: {version:?}\n            digest: {digest:?}\n"
+                ),
+                1,
+            ),
+        )
+        .unwrap();
+    };
+    pin_policy(&explained);
+    assert_eq!(export_context("pinned-schemas"), original_context);
+
+    let read = |file: &std::path::Path| {
+        registry_platform_yaml::Reader::new(utf8(file))
+            .scan(&fs::read(file).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value()
+    };
+    let dev_file = project.join("dev.yaml");
+    let service_file = project.join("service.yaml");
+    let mut dev = read(&dev_file);
+    let mut service = read(&service_file);
+    service["products"] = dev.as_object_mut().unwrap().remove("products").unwrap();
+    fs::write(service_file, serde_norway::to_string(&service).unwrap()).unwrap();
+    dev["bindings"] = serde_json::json!({
+        "bregReviewAuthority": {"producer": "registry", "identity": "producer"},
+        "caseworkContextProvider": {"identity": "context-status"},
+    });
+    fs::write(&dev_file, serde_norway::to_string(&dev).unwrap()).unwrap();
+    assert_checked(check());
+
+    // Keep the strict selection exact while changing the real producer's issuer.
+    let other_issuer = "https://different-producer.example.test";
+    let producer_issuer = "    issuer: https://issuer.example.test\n";
+    assert!(distinct_ref.contains(producer_issuer));
+    fs::write(
+        &casework_file,
+        distinct_ref.replacen(producer_issuer, &format!("    issuer: {other_issuer}\n"), 1),
+    )
+    .unwrap();
+    let refused_policy = explain_policy();
+    assert_eq!(
+        refused_policy["trustedProducers"][0]["issuer"],
+        other_issuer
+    );
+    pin_policy(&refused_policy);
+
+    let refused = check();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let code = "rstack.service.review-binding";
+    let message =
+        "The fixed development issuer must match the selected Casework producer's issuer.";
+    assert_eq!(report["status"], "domain-refusal", "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], code, "{report}");
+    assert_eq!(report["diagnostics"][0]["path"], "/issuer", "{report}");
+    assert_eq!(report["diagnostics"][0]["message"], message, "{report}");
+    assert!(report["diagnostics"][0]["source"]["file"]
+        .as_str()
+        .unwrap()
+        .ends_with("/dev.yaml"));
+    assert!(!report.to_string().contains(other_issuer));
+    assert!(!state.exists());
+
+    let refused = start_with_casework_tool(&project, &state, &caseworkctl);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_error_envelope(&report, "domain");
+    let error = report["error"]["message"].as_str().unwrap();
+    for expected in ["dev.yaml", code, "/issuer", message] {
+        assert!(error.contains(expected), "{report}");
+    }
+    assert!(!report.to_string().contains(other_issuer));
+    assert!(!state.exists());
+}
+
+#[test]
 fn check_and_start_resolve_casework_profiles_and_bindings_with_the_owning_report() {
     for (profile, bindings, path, message, action, supplied) in [
         (
