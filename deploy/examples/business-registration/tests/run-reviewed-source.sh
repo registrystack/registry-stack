@@ -96,9 +96,9 @@ if "$candidate"; then
     image_id "$name" "$ref" >/dev/null ||
       refuse "The local $name image differs from the candidate digest, platform, or OCI provenance."
     case "$name" in
-      breg) export CANDIDATE_BREG_IMAGE="$ref" ;;
-      registry-session) export CANDIDATE_SESSION_IMAGE="$ref" ;;
-      casework) export CANDIDATE_CASEWORK_IMAGE="$ref" ;;
+    breg) export CANDIDATE_BREG_IMAGE="$ref" ;;
+    registry-session) export CANDIDATE_SESSION_IMAGE="$ref" ;;
+    casework) export CANDIDATE_CASEWORK_IMAGE="$ref" ;;
     esac
   done
   export REFERENCE_SESSION_DIGEST=${CANDIDATE_SESSION_IMAGE##*@}
