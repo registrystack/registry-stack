@@ -1510,6 +1510,11 @@ class OneHostDoorTest(ChartTest):
     # C2: the functions door admits only the application Pod, which reaches
     # nothing else.
 
+    def test_functions_door_requires_session_network_policy(self):
+        self.assert_refused(
+            ("--set", "session.networkPolicy.enabled=false"),
+            "session.networkPolicy.enabled", values=(ONE_HOST,))
+
     def test_session_service_carries_the_functions_door(self):
         service = named(self.docs, "Service", self.SESSION)
         door = [port for port, targets in service_target_ports(service, self.docs).items()

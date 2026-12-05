@@ -591,8 +591,9 @@ session:
 
 # The reference host's Node page and function host, built from
 # deploy/examples/business-registration/Dockerfile by the adopter and pinned by
-# digest. It serves the checked preview bundle on its Pod's loopback, calls BReg
-# through the relay, and is reachable only from the Session Pod.
+# digest. It serves the checked preview bundle on its Pod's loopback, reaches
+# products through the Session Service's functions door on port 8130, and is
+# reachable only from the Session Pod.
 application:
   enabled: false
   serve: false
