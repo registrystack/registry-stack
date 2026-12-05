@@ -612,6 +612,18 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn("      - \"https://apply.example.org/session/signed-out\"\n", written)
         self.assertNotIn("127.0.0.1:8443", written)
 
+    def test_a_uri_holding_a_comma_needs_a_block_list(self):
+        uri = "https://127.0.0.1:8443/session/callback?x=a,b"
+        flow = COMPOSE_IDENTITY.read_text().replace(
+            "    redirectUris: [https://127.0.0.1:8443/session/callback]\n", f'    redirectUris: ["{uri}"]\n')
+        self.refused("--identity-deployment", flow, "line ", "sessionApps.redirectUris")
+        identity = self.scratch / "identity.yaml"
+        identity.write_text(flow.replace(f'    redirectUris: ["{uri}"]\n', f'    redirectUris:\n      - "{uri}"\n'))
+        result = self.generate("--identity-deployment", str(identity), "--public-origin", "https://apply.example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('      - "https://apply.example.org/session/callback?x=a,b"\n',
+                      (self.scratch / "out" / "identity-deployment.yaml").read_text())
+
     def test_an_empty_chart_path_takes_a_spaced_value(self):
         breg = self.scratch / "breg.yaml"
         breg.write_text(COMPOSE_BREG.read_text().replace("    root: /run/breg/secrets\n", "    root:\n"))

@@ -449,8 +449,8 @@ BReg's `listener.publicOrigin`, the `issuer` of each entry under
 `authentication.oidc.issuers`, and each session app's `origin`, `redirectUris`
 and `postLogoutRedirectUris`. Write `listener.publicOrigin`, each `issuer` and
 each `origin` as one value on its own line, each redirect list as a one-line
-list or a block list of URIs, and each issuer entry as a block mapping with its
-`issuer`. The generator refuses the file, naming the line, when one of these
+list or a block list of URIs (a block list when a URI holds a comma), and each
+issuer entry as a block mapping with its `issuer`. The generator refuses the file, naming the line, when one of these
 members is written another way: as a list where one value belongs, one value
 where a list belongs, an empty or nested list, or with an anchor, alias, tag,
 flow mapping, quoted key, wrapped value or inline comment. Every other line of
