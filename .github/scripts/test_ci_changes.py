@@ -4491,6 +4491,7 @@ on:
                 "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
                 "$recipe/tests/relays.test.mjs", "$recipe/tests/prepare-inputs.test.mjs",
                 "$recipe/tests/operator-steps.test.mjs", "$recipe/tests/coordinator.test.mjs",
+                "$recipe/tests/door-probe.test.mjs",
             ],
             [
                 "REFERENCE_CLIENT_PACKAGE=$client",
