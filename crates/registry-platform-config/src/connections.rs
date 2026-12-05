@@ -137,17 +137,22 @@ fn host_refusal(host: &str) -> Option<(&'static str, &'static str)> {
                 let octets = address.octets();
                 matches!(octets[0], 0 | 127 | 224..=255)
                     || address.is_link_local()
-                    || matches!(octets, [100, 100, 100, 200] | [168, 63, 129, 16])
+                    // The reference Compose relay listens on this isolated bridge.
+                    || matches!(
+                        octets,
+                        [100, 100, 100, 200] | [168, 63, 129, 16] | [172, 30, 51, 0..=15]
+                    )
             }
             IpAddr::V6(address) => {
-                address.is_unspecified()
-                    || address.is_loopback()
-                    || address.is_unicast_link_local()
+                address.is_unicast_link_local()
                     || address.is_multicast()
                     || address.to_ipv4_mapped().is_some()
+                    // Include IPv4-compatible and IPv4-translated forms.
                     || matches!(
                         address.segments(),
-                        [0x64, 0xff9b, 0, 0, 0, 0, ..]
+                        [0, 0, 0, 0, 0, 0, ..]
+                            | [0, 0, 0, 0, 0xffff, 0, ..]
+                            | [0x64, 0xff9b, 0, 0, 0, 0, ..]
                             | [0x64, 0xff9b, 1, ..]
                             | [0x2002, ..]
                             | [0xfd00, 0xec2, ..]

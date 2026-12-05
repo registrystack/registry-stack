@@ -40,6 +40,35 @@ fn accepts_connection_mappings_offline() {
 }
 
 #[test]
+fn follows_the_compose_destination_policy_for_literals() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../deploy/examples/business-registration/tests/connection-literals.json"
+    ))
+    .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let file = scratch.path().join("connections.yaml");
+    for key in ["refused", "composeBridge", "allowed"] {
+        for host in fixture[key].as_array().unwrap() {
+            let host = host.as_str().unwrap();
+            fs::write(
+                &file,
+                format!("{HEADER}connections: {{target: {{host: '{host}', port: 80}}}}\n"),
+            )
+            .unwrap();
+            let (exit, report) = check(&file);
+            if key == "allowed" {
+                assert_eq!(exit, 0, "{host}: {report}");
+            } else {
+                assert_eq!(exit, 1, "{host}: {report}");
+                let diagnostic = &report["diagnostics"][0];
+                assert_eq!(diagnostic["code"], "platform.connections.refused-host");
+                assert_eq!(diagnostic["path"], "/connections/target/host");
+            }
+        }
+    }
+}
+
+#[test]
 fn refuses_bad_mappings_with_positioned_diagnostics() {
     let scratch = tempfile::tempdir().unwrap();
     let file = scratch.path().join("connections.yaml");

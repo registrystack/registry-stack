@@ -9,6 +9,7 @@ import unittest
 
 RECIPE = Path(__file__).resolve().parents[1]
 MANIFEST = RECIPE / "tests" / "connections-manifest.json"
+LITERALS = json.loads(MANIFEST.with_name("connection-literals.json").read_text())
 MAPPINGS = {
     "ledger": {"host": "10.205.14.21", "port": 5432, "database": "ledger",
                "credentialRef": "secret:file/ledger-db"},
@@ -91,14 +92,26 @@ class ConnectionsTest(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
 
     def test_metadata_is_not_a_relay_target(self):
-        for host in ("169.254.169.254", "168.63.129.16", "127.0.0.1", "metadata.google.internal",
-                     "::a9fe:a9fe", "::7f00:1", "0:0::0:7f00:1", "::ffff:0:a9fe:a9fe"):
+        result = self.render(dict(MAPPINGS, **{
+            "unused-tcp": dict(MAPPINGS["unused-tcp"], host="metadata.google.internal"),
+        }))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("connections.unused-tcp.host", result.stderr)
+
+    def test_reserved_destination_literals(self):
+        for host in LITERALS["refused"] + LITERALS["composeBridge"]:
             with self.subTest(host=host):
                 result = self.render(dict(MAPPINGS, **{
                     "unused-tcp": dict(MAPPINGS["unused-tcp"], host=host),
                 }))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("connections.unused-tcp.host", result.stderr)
+        for host in LITERALS["allowed"]:
+            with self.subTest(host=host):
+                result = self.render(dict(MAPPINGS, **{
+                    "unused-tcp": dict(MAPPINGS["unused-tcp"], host=host),
+                }))
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_one_fixed_relay_per_mapping_and_only_the_host_mounts_credentials(self):
         result = self.render(MAPPINGS)

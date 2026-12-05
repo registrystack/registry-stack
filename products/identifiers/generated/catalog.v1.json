@@ -7321,7 +7321,7 @@
       "description": "Deployment function connections configuration and check report JSON Schemas.",
       "source": {
         "path": "crates/registry-platform-config/src/connections.rs",
-        "sha256": "5b6b192d28e7dfa44aabc07773a85203d3a675f46ca2aa9eef30e3c3cc65cb16"
+        "sha256": "ffe7eca2b902a306099abdabc3876c25a217a2bacb6c7246458313386bc82cad"
       },
       "artifact": {
         "path": "products/platform/generated/connections/connections-check-report.schema.json",
@@ -7339,7 +7339,7 @@
       "description": "Deployment function connections configuration and check report JSON Schemas.",
       "source": {
         "path": "crates/registry-platform-config/src/connections.rs",
-        "sha256": "5b6b192d28e7dfa44aabc07773a85203d3a675f46ca2aa9eef30e3c3cc65cb16"
+        "sha256": "ffe7eca2b902a306099abdabc3876c25a217a2bacb6c7246458313386bc82cad"
       },
       "artifact": {
         "path": "products/platform/generated/connections/connections.schema.json",
@@ -7577,7 +7577,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "a9fd06a926bfbc9062923c967ae341233be8cd9bff340067e03c6a6ad639d0a7",
+        "sha256": "a1e0aec079e92d1f566c2d88aa0aad1146ad18eefeb118770497b887a04c3c92",
         "mediaType": "application/schema+json"
       }
     },
