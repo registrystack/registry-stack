@@ -11,6 +11,7 @@
 pub mod blocks;
 mod caller_issuers;
 mod check_acceptances;
+pub mod connections;
 mod destination;
 pub mod identity_authoring;
 pub mod identity_facts;

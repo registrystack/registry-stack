@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/platform/connections/connections.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1
+kind: PlatformConnectionsConfig
+connections:
+  ledger:
+    host: ledger-db.example.invalid
+    port: 5432
+    database: ledger
+    credentialRef: secret:file/ledger-db
+  mainframe:
+    host: 10.20.0.7
+    port: 3270

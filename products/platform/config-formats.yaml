@@ -100,6 +100,81 @@ formats:
     securityMembers: []
     restrictingMembers: []
 
+  - id: platform/connections
+    product: platform
+    title: Deployment function connections
+    files: [connections.yaml, connections.example.yaml]
+    syntax: yaml
+    audience: operator
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1
+      kind: PlatformConnectionsConfig
+      checkedBy:
+        file: crates/registry-platform-config/src/connections.rs
+        symbol: API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1
+      kind: PlatformConnectionsConfig
+    schema:
+      path: products/platform/generated/connections/connections.schema.json
+      id: https://id.registrystack.org/schemas/platform/connections/connections.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-platform-config --features schema --example connections-schema -- --output products/platform/generated/connections
+      driftCheck: crates/registry-platform-config/src/connections.rs
+    reader:
+      crate: registry-platform-config
+      file: crates/registry-platform-config/src/connections.rs
+      function: read_connections
+      type: ConnectionsConfig
+    check: rstack service check-connections {file}
+    example: products/platform/examples/connections/connections.example.yaml
+    conformance:
+      requiredText: /connections/ledger/host
+      optionalText: none
+      integer: /connections/ledger/port
+      boolean: none
+    securityMembers:
+      - pointer: /connections/*/host
+        whenOmitted: refused
+      - pointer: /connections/*/port
+        whenOmitted: refused
+      - pointer: /connections/*/credentialRef
+        whenOmitted: closed
+    restrictingMembers: []
+
+  - id: platform/connections-check-report
+    product: platform
+    title: Deployment function connections check report
+    files: []
+    syntax: json
+    audience: generated
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/platform/connections-check-report/v1alpha1
+      kind: PlatformConnectionsCheckReport
+      checkedBy:
+        file: crates/registry-platform-config/src/connections.rs
+        symbol: CHECK_REPORT_API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/platform/connections-check-report/v1alpha1
+      kind: PlatformConnectionsCheckReport
+    schema:
+      path: products/platform/generated/connections/connections-check-report.schema.json
+      id: https://id.registrystack.org/schemas/platform/connections-check-report/connections-check-report.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-platform-config --features schema --example connections-schema -- --output products/platform/generated/connections
+      driftCheck: crates/registry-platform-config/src/connections.rs
+    reader: none
+    emittedBy:
+      file: crates/registry-rstack/src/cli.rs
+      symbol: check_connections
+    check: none
+    example: products/platform/examples/connections/check-report.json
+    conformance: none
+    securityMembers: []
+    restrictingMembers: []
+
   - id: platform/mcp-runtime
     product: platform
     title: Configurable MCP gateway runtime configuration

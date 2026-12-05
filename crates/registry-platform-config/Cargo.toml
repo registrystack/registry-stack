@@ -38,3 +38,7 @@ tempfile.workspace = true
 [[example]]
 name = "shared-blocks-schema"
 required-features = ["schema"]
+
+[[example]]
+name = "connections-schema"
+required-features = ["schema"]

@@ -510,6 +510,14 @@
       "description": "Configurable Registry Stack MCP gateway runtime configuration JSON Schema."
     },
     {
+      "glob": "products/platform/generated/connections/*.schema.json",
+      "sourcePath": "crates/registry-platform-config/src/connections.rs",
+      "owner": "platform",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "description": "Deployment function connections configuration and check report JSON Schemas."
+    },
+    {
       "glob": "products/platform/generated/dev/*.schema.json",
       "sourcePath": "crates/registry-rstack-dev/src/schema.rs",
       "owner": "platform",

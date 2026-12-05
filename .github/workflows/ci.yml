@@ -2699,6 +2699,9 @@ jobs:
       - name: Check the rstack dev plan and scenario schemas
         run: products/platform/scripts/check-dev-schemas.sh
 
+      - name: Check the deployment connection schemas
+        run: cargo test --locked -p registry-platform-config --features schema --lib generated_connections_schemas_match
+
       - name: Check BReg citizen service runtime schemas
         run: cargo test --locked -p registry-breg-mcp -p registry-breg-review --features registry-breg-mcp/schema,registry-breg-review/schema --lib schema::tests
 

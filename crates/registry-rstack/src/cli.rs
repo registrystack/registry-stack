@@ -221,6 +221,14 @@ enum ServiceCommand {
         #[arg(long = "deny-warnings")]
         deny_warnings: bool,
     },
+    /// Check a deployment's function connection mappings offline.
+    CheckConnections {
+        /// Operator connections.yaml file.
+        file: PathBuf,
+        /// Exit 1 for an unaccepted warning.
+        #[arg(long)]
+        deny_warnings: bool,
+    },
     /// Generate or check the functions block of a Session runtime file.
     SessionFunctions {
         /// Checked service declaration and its local projects.
@@ -1243,6 +1251,13 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
         },
         Some(Command::Service {
             command:
+                ServiceCommand::CheckConnections {
+                    file,
+                    deny_warnings,
+                },
+        }) => check_connections(file, *deny_warnings, format)?,
+        Some(Command::Service {
+            command:
                 ServiceCommand::Plan {
                     file,
                     workspace_root,
@@ -1383,6 +1398,64 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
         }
     }
     Ok(())
+}
+
+fn check_connections(
+    file: &std::path::Path,
+    deny_warnings: bool,
+    format: ReportFormat,
+) -> Result<(), CliFailure> {
+    use registry_platform_config::connections::{
+        read_connections, ConnectionsCheckReport, CHECK_REPORT_API_VERSION, CHECK_REPORT_KIND,
+    };
+
+    let report = read_connections(file);
+    let diagnostics = report.diagnostics();
+    let (exit, status) = if diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == registry_platform_config::UNAVAILABLE_CODE)
+    {
+        (3, "operational-failure")
+    } else if report.has_errors()
+        || (deny_warnings && registry_platform_config::has_denied_warnings(diagnostics))
+    {
+        (1, "domain-refusal")
+    } else {
+        (0, "complete")
+    };
+    match format {
+        ReportFormat::Human if diagnostics.is_empty() => {
+            reportln!("Checked connection mappings {}", file.display());
+            reportln!("{}", report.summary());
+        }
+        ReportFormat::Human => {
+            write!(io::stderr().lock(), "{}", report.render_human()).map_err(|error| {
+                CliFailure::operational(format!("cannot write report: {error}"))
+            })?;
+        }
+        ReportFormat::Json => {
+            let report = ConnectionsCheckReport {
+                ok: exit == 0,
+                command: "service-check-connections",
+                status,
+                api_version: CHECK_REPORT_API_VERSION,
+                kind: CHECK_REPORT_KIND,
+                version: registry_platform_buildinfo::DISPLAY_VERSION,
+                diagnostics,
+            };
+            reportln!(
+                "{}",
+                serde_json::to_string(&report).map_err(|_| CliFailure::operational(
+                    "cannot write connection check report".into()
+                ))?
+            );
+        }
+    }
+    if exit == 0 {
+        Ok(())
+    } else {
+        Err(CliFailure::reported(exit))
+    }
 }
 
 fn refuse_service(report: Report, format: ReportFormat) -> Result<(), CliFailure> {

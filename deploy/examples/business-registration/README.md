@@ -176,7 +176,7 @@ it. The exported bundle's manifest gives the deployment its names and kinds.
 Set one mapping for each declared name, including any unused declarations.
 
 Copy [connections.yaml](connections.yaml) to your deployment input directory.
-Under `connections`, enter a host and TCP port for each mapping. A
+Under `connections`, enter a literal host and TCP port for each mapping. A
 `postgres` mapping also needs a database and a `credentialRef`.
 
 ```yaml
@@ -198,7 +198,15 @@ in your connection credential directory. Give it the JSON fields `user` and
 `password`. Set its owner to the UID that runs the function host. The recipe
 mounts it as `/run/secrets/functions/connection-ledger` in the function host.
 
+Check the file before rendering. The check reads the mapping offline,
+including the file reference syntax.
+
+```sh
+rstack service check-connections "$REFERENCE_CONFIG/connections.yaml"
+```
+
 Use the render step below with the exact manifest from your exported bundle.
+The renderer checks every mapping against the bundle's declarations.
 Compose starts one relay for each mapping. The isolated bridge has room for
 11 connection relays. The renderer resolves DNS names on the deployment machine
 and pins an address. Render again if that address changes.

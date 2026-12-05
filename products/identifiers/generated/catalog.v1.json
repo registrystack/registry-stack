@@ -7312,6 +7312,42 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/schemas/platform/connections-check-report/connections-check-report.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "ConnectionsCheckReport",
+      "description": "Deployment function connections configuration and check report JSON Schemas.",
+      "source": {
+        "path": "crates/registry-platform-config/src/connections.rs",
+        "sha256": "5b6b192d28e7dfa44aabc07773a85203d3a675f46ca2aa9eef30e3c3cc65cb16"
+      },
+      "artifact": {
+        "path": "products/platform/generated/connections/connections-check-report.schema.json",
+        "sha256": "6805a87703c709c87685e799ea7207899732ff456290e657dc7c31a4ff0d43bc",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/platform/connections/connections.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "ConnectionsConfig",
+      "description": "Deployment function connections configuration and check report JSON Schemas.",
+      "source": {
+        "path": "crates/registry-platform-config/src/connections.rs",
+        "sha256": "5b6b192d28e7dfa44aabc07773a85203d3a675f46ca2aa9eef30e3c3cc65cb16"
+      },
+      "artifact": {
+        "path": "products/platform/generated/connections/connections.schema.json",
+        "sha256": "8690751bcd857e960e668a74e5d4999f8bf02fd91a7cca201c05d1befdecd633",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/schemas/platform/identity-deployment/identity-deployment.v1.schema.json",
       "kind": "schema",
       "status": "active",
@@ -7393,7 +7429,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "5bb943cb1b83a9eb564d6dcb7a7c4b78fd65c30de899657a308ef12f4f0d8e2e"
+        "sha256": "89418ff9ae93efd7f195124c12c9585943a56c2cfb064befd467f9eaf813b0bd"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
