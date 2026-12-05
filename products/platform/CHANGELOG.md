@@ -36,7 +36,10 @@
   the same file, an empty list is refused, and `rstack service plan` reports
   every finding at once under a `rstack.service.function-*` code.
   `rstack service check` prints the warnings, and refuses them with
-  `--deny-warnings`. `callers.webhook`, `schedule`, `store`,
+  `--deny-warnings`. For a browser preview, `rstack dev check` and
+  `rstack dev start` also report these warnings from `service.yaml`.
+  `rstack dev check --deny-warnings` refuses them.
+  `callers.webhook`, `schedule`, `store`,
   `limits.stream`, `limits.rounds` and `limits.serviceCallsPerMinute` are
   reserved and refused with `rstack.service.function-not-available`. A
   function may not call Discovery.

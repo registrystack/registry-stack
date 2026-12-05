@@ -1370,7 +1370,7 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<Report> {
         return Err(refusal_report(&decoded, &refusal).into());
     }
     let inspection = super::products::inspect(root, &decoded.value, terminate);
-    if let Some(preview) = preview {
+    if let Some(preview) = &preview {
         authored_digests.verify_preview_native(&preview.product.project)?;
     }
     let inspection = match inspection {
@@ -1385,7 +1385,13 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<Report> {
     };
     validate_application_authority(&decoded.value, &inspection)
         .map_err(|refusal| refusal_report(&decoded, &refusal))?;
-    Ok(decoded.document.report_with(Vec::new()))
+    let mut report = decoded.document.warnings();
+    if let Some(preview) = preview {
+        let mut service_report = Report::new(preview.warnings);
+        service_report.set_files_checked(1);
+        report.extend(service_report);
+    }
+    Ok(report)
 }
 
 pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<LoadedPlan> {
@@ -1393,6 +1399,11 @@ pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<L
     validate_plan(root, &decoded)?;
     let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
+    if let Some(preview) = &preview {
+        for warning in &preview.warnings {
+            eprint!("{}", warning.render_human());
+        }
+    }
     Ok(LoadedPlan {
         preview,
         plan: decoded.value,
@@ -2515,6 +2526,90 @@ mod tests {
                 && coordinator.contains("page"),
             "{coordinator}"
         );
+    }
+
+    #[test]
+    fn preview_plan_reports_unrestricted_page_callers_in_service_yaml() {
+        use registry_platform_config::service_compiler::{SERVICE_API_VERSION, SERVICE_FORMAT};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        for file in [
+            "registry.yaml",
+            "manifest.yaml",
+            "web/src/page.ts",
+            "functions/renew/index.ts",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        fs::create_dir(root.join("web/public")).unwrap();
+        let dev = format!(
+            "apiVersion: {API_VERSION}\nkind: {KIND}\npeople: {{operator: {{roles: [operator]}}}}\n"
+        );
+        let decoded = AuthoredPlan {
+            document: Reader::new("dev.yaml")
+                .read(dev.as_bytes(), &Expect::one(&FORMAT))
+                .unwrap(),
+            value: serde_json::from_value(json!({
+                "issuer": "run",
+                "products": [{"product": "breg", "project": ".", "audience": "registry"}],
+                "people": {"operator": {
+                    "subject": "operator", "client": "operator-client",
+                    "grants": {"breg": {"profile": "operator", "scopes": ["read"]}}
+                }},
+                "journeyFile": "dev-journeys.yaml",
+                "preview": {"actor": "operator", "page": "/", "breg": {"get": ["/v1/records"]}}
+            }))
+            .unwrap(),
+            sources: None,
+        };
+        let service_file = root.join("service.yaml");
+        for (function, warning_path) in [
+            ("{}", Some("/functions/renew")),
+            (
+                "{callers: {page: {}}}",
+                Some("/functions/renew/callers/page"),
+            ),
+            ("{callers: {page: {roles: [operator]}}}", None),
+        ] {
+            let service = format!(
+                "apiVersion: {SERVICE_API_VERSION}\nkind: {}\n\
+                 service: {{manifest: manifest.yaml, publicService: demo}}\n\
+                 products: {{breg: {{projects: {{demo: {{path: .}}}}}}}}\n\
+                 roles: {{operator: {{actorKind: human, accessProfiles: {{breg: [operator]}}}}}}\n\
+                 ui: {{project: web, output: dist}}\n\
+                 functions: {{renew: {function}}}\n",
+                SERVICE_FORMAT.kind,
+            );
+            fs::write(&service_file, &service).unwrap();
+            let digests = AuthoredDigests {
+                dev: registry_platform_config::sha256_uri(dev.as_bytes()),
+                service: Some(registry_platform_config::sha256_uri(service.as_bytes())),
+                preview_native: None,
+            };
+            let build = preview_plan(&root, &decoded, &digests).unwrap().unwrap();
+            assert_eq!(
+                build.warnings.len(),
+                usize::from(warning_path.is_some()),
+                "{function}"
+            );
+            if let Some(path) = warning_path {
+                let warning = &build.warnings[0];
+                assert_eq!(warning.severity, Severity::Warning);
+                assert_eq!(warning.code, "rstack.service.function-any-signed-in-person");
+                assert_eq!(warning.path, path);
+                assert_eq!(
+                    warning.source.as_ref().unwrap().file,
+                    service_file.to_str().unwrap()
+                );
+            }
+            assert!(serde_json::to_value(&build)
+                .unwrap()
+                .get("warnings")
+                .is_none());
+        }
     }
 
     #[test]

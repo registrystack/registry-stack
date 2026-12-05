@@ -4,7 +4,7 @@ use super::{clock, issuer, plan, write_private, Issuer, Product, RunInput};
 use anyhow::{ensure, Context, Result};
 use registry_platform_config::service_compiler::{self as service, ProductKind, UiReference};
 use registry_platform_config::{SecretProvider, SecretReference};
-use registry_platform_yaml::{LocalId, Report, Severity, UniqueList};
+use registry_platform_yaml::{Diagnostic, LocalId, Report, Severity, UniqueList};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -150,6 +150,9 @@ pub(super) struct BuildPlan {
     pub declared_secrets: BTreeMap<LocalId, Vec<LocalId>>,
     pub product: PreviewProduct,
     pub declaration_digest: String,
+    /// Service declaration warnings for the CLI.
+    #[serde(skip)]
+    pub warnings: Vec<Diagnostic>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub route_products: Vec<RouteProduct>,
     /// The service ID the bundle manifest names, `service.publicService`.
@@ -692,6 +695,7 @@ impl Preview {
                 profile,
             },
             declaration_digest: service::declaration_digest(&declaration),
+            warnings: service.warnings,
             route_products,
             service_id,
             manifest_functions: served.manifest,
