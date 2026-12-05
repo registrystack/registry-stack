@@ -109,6 +109,12 @@ The runner configures Casework in session mode and starts a separate loopback re
 Casework presents the actor's Casework credential at that door.
 The door checks the credential against the run and sends the allowed BReg read with that actor's BReg credential.
 Other local processes can reach the loopback listener, which requires a run-issued bearer and returns a marked `401` for an unrecognised bearer.
+The development door makes three substitutions for a deployed Session review door.
+
+- It rereads the run's Casework credential file for each actor on each call, retaining credentials already used until they expire. Deployed Session checks its live session grants.
+- It requires a BReg credential for the matching actor and checks the read against the configured profile. Deployed Session also checks that the Casework module admits the sign-in kind and that the kind has a profile.
+- It records a development log line for each swap. Deployed Session waits for a journal entry and refuses the swap if that write fails.
+
 The gateway forwards page calls to Casework with the actor's Casework credential and pins the actor's Casework access profile.
 A project that only uses submitted context needs no review door.
 
