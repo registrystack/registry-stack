@@ -434,14 +434,19 @@ fi
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
 if [[ "$profile" == coordinator ]]; then
   phase 'read back an authenticated Coordinator completion'
-  # The host's Coordinator outcome lines name only the function, caller and
-  # status, so a failed proof can print them to show which side answered.
+  # Every line the application logged for a Coordinator call, as logged, so an
+  # extra field fails the exact check below.
   coordinator_calls() {
     "${compose[@]}" logs --no-log-prefix --no-color application |
       jq -Rsc '[split("\n")[] | fromjson? | select(type == "object" and .caller == "coordinator")]'
   }
+  # Function code runs in the host's process and can log its own objects with a
+  # caller field. A failed proof prints only each line's validated function,
+  # caller and status, to show which side answered.
+  coordinator_outcome_fields='[.[] | {function: (.function | select(type == "string" and test("^[a-z][a-z0-9_-]{0,63}$")) // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
+  coordinator_outcomes() { coordinator_calls | jq -c "$coordinator_outcome_fields"; }
   if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
-    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_calls)" >&2
+    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
     refuse 'The Coordinator proof failed.'
   fi
   jq -es 'select(length == 1) | .[0] |
