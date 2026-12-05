@@ -44,11 +44,26 @@ test('the issuer roles come from the preview service, never a recipe copy', { sk
     ['casework-administrator', 'casework-requester', 'casework-staff'])
 })
 
-test('the Casework profile relays pages and seeding through the function host', { skip: !yamlModule }, async t => {
+test('the Casework profile relays pages through the function host and seeding apart from it', {
+  skip: !yamlModule,
+}, async t => {
   const read = await stage(t, 'casework')
   const names = file => read(file).static_resources.listeners.map(item => item.name).sort()
   assert.deepEqual(names('casework/function-relay.yaml'),
     ['admin-pages', 'from_coordinator', 'from_functions', 'from_pages', 'to_casework', 'to_registry'])
-  assert.deepEqual(names('casework/upstreams.yaml'),
-    ['from_function_casework', 'from_function_host', 'from_registry', 'reviewer-tasks', 'to_function_host'])
+  assert.deepEqual(names('casework/upstreams.yaml'), ['from_backend_casework', 'from_function_casework',
+    'from_function_host', 'from_registry', 'reviewer-tasks', 'to_function_host'])
+  // The seeding client's relay listens only on its own loopback and reaches
+  // Casework through its own owner-only socket, never the function host's.
+  const backend = read('casework/backend-relay.yaml').static_resources
+  assert.deepEqual(backend.listeners.map(item => [item.name, item.address]),
+    [['to_casework', { socket_address: { address: '127.0.0.1', port_value: 8500 } }]])
+  assert.deepEqual(backend.clusters.map(item => item.load_assignment.endpoints[0].lb_endpoints[0].endpoint.address),
+    [{ pipe: { path: '/run/relay/backend-casework.sock' } }])
+  const upstreams = read('casework/upstreams.yaml').static_resources
+  const from = upstreams.listeners.find(item => item.name === 'from_backend_casework')
+  assert.deepEqual(from.address, { pipe: { path: '/run/relay/backend-casework.sock', mode: 0o600 } })
+  const target = upstreams.clusters.find(item => item.name === 'from_backend_casework')
+  assert.deepEqual(target.load_assignment.endpoints[0].lb_endpoints[0].endpoint.address,
+    { socket_address: { address: '127.0.0.1', port_value: 8500 } })
 })
