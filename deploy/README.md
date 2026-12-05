@@ -278,6 +278,178 @@ For App Kit, apply the state schema as its database owner and use the chart's do
 
 PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework, Coordinator, Messaging and App Kit. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
 
+### Serve a service project through Session
+
+This walkthrough adds the business-registration service project (the [Compose reference host](examples/business-registration/README.md)'s project) to the single server: Registry Session and its gateway as the public front, and the page and function host behind it. The chart's [Session, gateway and application input contract](helm/registry-stack/README.md#session-gateway-and-application-input-contract) defines each input. The CI job `deploy/helm/registry-stack/tests/cluster/run-one-host.sh` runs the same steps on a throwaway cluster. The examples use the namespace and release `directory`, the public origin `https://apply.example.org` and the issuer `https://identity.example.org`.
+
+Add the Session and application values below to `values.json` before the first `install`. `install` refuses changed inputs for an existing release. To add them to a running installation, run `upgrade` with the changed `values.json`, as [Upgrade a release](OPERATIONS.md#upgrade-a-release) describes; it keeps the active package and activates nothing.
+
+On the build workstation, from a checkout of the same release, export the preview bundle, generate the host's client and build the host image. Set `PREVIEW` to `products/platform/examples/service-previews/business-registration` with its client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the release's `bregctl`. Push the image to a registry the server can pull from, and pin it by digest:
+
+```bash
+umask 077
+npm --prefix "$PREVIEW" ci
+rstack --format json dev export-preview "$PREVIEW" --output "$PWD/bundle" | tee export.json
+BUNDLE_SHA256=$(jq -er .bundleDigest export.json)
+RSTACK_BREGCTL_BIN="$BREGCTL" node deploy/examples/business-registration/tests/build-host-client.mjs "$PREVIEW" "$PWD/host-client"
+RSTACK_BREGCTL_BIN="$BREGCTL" node deploy/examples/business-registration/tests/build-host-client.mjs --check "$PREVIEW" "$PWD/host-client"
+HOST=registry.example.org/directory/business-host:1
+docker build --platform linux/amd64 --tag "$HOST" --build-context host-client="$PWD/host-client" \
+  deploy/examples/business-registration
+[[ "$(docker run --rm --network none --platform linux/amd64 \
+  --mount "type=bind,source=$PWD/bundle,target=/run/bundle,readonly" "$HOST" --digest /run/bundle)" == "$BUNDLE_SHA256" ]]
+docker push "$HOST"
+docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$HOST"
+```
+
+The `[[ ... ]]` line fails unless the host computes the bundle digest the export reported. The last command prints `registry.example.org/directory/business-host@sha256:...`. Record that digest and `BUNDLE_SHA256` for `values.json`.
+
+Generate the Session runtime file and its gateway from the Compose source with the release's `registry-session`. The ingress controller terminates TLS, so generate without TLS and with the public HTTPS origin:
+
+```bash
+python3 deploy/one_host_config.py --session-bin /path/to/registry-session \
+  --source deploy/examples/business-registration/session.yaml \
+  --public-origin https://apply.example.org --issuer-origin https://identity.example.org \
+  --listen 127.0.0.1:8443 --upstream registry=127.0.0.1:8100 \
+  --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300 \
+  --output "$PWD/one-host"
+```
+
+Session reads two secret files: `registrar-client`, the `business-registrar` client secret your issuer holds, and `audit-key`, a random audit hash key such as `openssl rand -hex 32 | tr -d '\n'`. Add `https-ca.pem` when the issuer's certificate chains to a private CA. Put them in `session-secrets/`, and copy everything to the server as for BReg:
+
+```bash
+COPYFILE_DISABLE=1 tar --no-xattrs -cf session-inputs.tar bundle one-host session-secrets
+scp session-inputs.tar admin@server.example.org:
+```
+
+On the server, unpack the inputs, then create the two claims the chart mounts: `session.audit`, which Session writes as UID 65532, and `application.bundle`, which holds the frozen bundle read-only for the host's UID 1000. They follow the layout `prepare_local.py` uses for BReg: local volumes below `/var/lib/registry-stack/storage/<namespace>/<claim>`, bound to this node. Give the bundle claim a versioned name, because a changed bundle needs a new claim.
+
+```bash
+SESSION_IN=/srv/registry-directory/session
+NS=directory
+NODE=$(hostname -s)
+STORE=/var/lib/registry-stack/storage/$NS
+sudo install -d -m 0700 "$SESSION_IN"
+sudo tar --no-same-owner -xf session-inputs.tar -C "$SESSION_IN"
+rm session-inputs.tar
+sudo k3s kubectl get node "$NODE"
+sudo install -d -m 0700 -o 65532 -g 65532 "$STORE/directory-session-audit"
+sudo install -d -m 0700 -o 1000 -g 1000 "$STORE/directory-bundle-v1"
+sudo cp -R "$SESSION_IN/bundle/." "$STORE/directory-bundle-v1/"
+sudo chown -R 1000:1000 "$STORE/directory-bundle-v1"
+sudo chmod -R go-w "$STORE/directory-bundle-v1"
+for claim in directory-session-audit directory-bundle-v1; do
+  sudo k3s kubectl apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: registry-local-$NS-$claim
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [ReadWriteOnce]
+  volumeMode: Filesystem
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: {namespace: $NS, name: $claim}
+  local: {path: $STORE/$claim}
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - {key: kubernetes.io/hostname, operator: In, values: [$NODE]}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: $claim
+  namespace: $NS
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: registry-local-$NS-$claim
+  resources: {requests: {storage: 1Gi}}
+EOF
+done
+```
+
+`sudo k3s kubectl get node` must name this server. If K3s registered it under another name, set `NODE` to that name. Then create the Session ConfigMap, which holds both generated files, the Session Secret and the ingress certificate for the public origin:
+
+```bash
+sudo k3s kubectl -n "$NS" create configmap directory-session-v1 \
+  --from-file=session.yaml="$SESSION_IN/one-host/session.yaml" --from-file=envoy.json="$SESSION_IN/one-host/envoy.json"
+sudo k3s kubectl -n "$NS" create secret generic directory-session-v1 \
+  --from-file="$SESSION_IN/session-secrets/registrar-client" --from-file="$SESSION_IN/session-secrets/audit-key" \
+  --from-file=https-ca.pem="$SESSION_IN/session-secrets/https-ca.pem"
+sudo k3s kubectl -n "$NS" create secret tls apply-tls --cert=apply.crt --key=apply.key
+```
+
+Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already trust the issuer. Add these members to `values.json`. Take the `registry-session` digest from the release manifest and the Envoy digest from the [Compose reference host](examples/business-registration/compose.yaml). Session's `dependencyEgress` must admit the issuer, and an issuer in this cluster also needs `session.hostAliases`, as described above for BReg:
+
+```json
+{
+  "envoy": {
+    "image": {
+      "repository": "docker.io/envoyproxy/envoy",
+      "digest": "sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed"
+    }
+  },
+  "session": {
+    "enabled": true,
+    "serve": true,
+    "image": {"repository": "ghcr.io/registrystack/registry-session", "digest": "sha256:<registry-session digest>"},
+    "nodeSelector": {"kubernetes.io/arch": "amd64"},
+    "runtimeConfig": {"configMapName": "directory-session-v1"},
+    "runtimeSecrets": {"secretName": "directory-session-v1"},
+    "caBundleKey": "https-ca.pem",
+    "audit": {"existingClaim": "directory-session-audit"},
+    "gateway": {"config": {"configMapName": "directory-session-v1"}},
+    "upstreams": [
+      {"cluster": "registry", "listenPort": 8100, "target": "breg"},
+      {"cluster": "pages", "listenPort": 8200, "target": "pages"},
+      {"cluster": "functions", "listenPort": 8300, "target": "functions"}
+    ],
+    "ingress": {
+      "enabled": true,
+      "className": "traefik",
+      "host": "apply.example.org",
+      "tls": {"secretName": "apply-tls"}
+    },
+    "networkPolicy": {
+      "ingress": [
+        {
+          "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+          "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}
+        }
+      ],
+      "dependencyEgress": [
+        {"to": {"ipBlock": {"cidr": "203.0.113.10/32"}}, "ports": [{"port": 443, "protocol": "TCP"}]}
+      ]
+    }
+  },
+  "application": {
+    "enabled": true,
+    "serve": true,
+    "image": {"repository": "registry.example.org/directory/business-host", "digest": "sha256:<host image digest>"},
+    "nodeSelector": {"kubernetes.io/arch": "amd64"},
+    "bundle": {"existingClaim": "directory-bundle-v1", "expectedDigest": "<BUNDLE_SHA256>"}
+  }
+}
+```
+
+`listenPort` and the upstream clusters match the `--listen` and `--upstream` arguments above. `expectedDigest` is the bare 64-character `BUNDLE_SHA256`. BReg's network policy admits the Session and application Pods without further values. Then run `install` as above. Its Helm apply starts Session and the host beside BReg. `stop` and `upgrade` set `serve: false` only on BReg, App Kit, Casework and Evidence, so Session and the host keep running while BReg is stopped and answer with errors until it serves again.
+
+Check that both Deployments are ready and that the front answers through the ingress. A signed-out request for the page redirects to the issuer, and a signed-out registry call is refused:
+
+```bash
+sudo k3s kubectl -n directory rollout status deployment/directory-registry-stack-session --timeout=3m
+sudo k3s kubectl -n directory rollout status deployment/directory-registry-stack-application --timeout=3m
+curl --silent --output /dev/null --write-out '%{http_code}\n' https://apply.example.org/apply/
+curl --silent --output /dev/null --write-out '%{http_code}\n' -H 'Registry-Client: page' \
+  https://apply.example.org/registry/businesses/v1/records/businesses
+```
+
+The first `curl` prints `302` and the second `401`. Then sign in at `https://apply.example.org/apply/` as a registrar and register one test business. The Compose recipe's `tests/smoke.sh` holds the full set of signed-out checks the CI job runs.
+
 ## Use a Restricted namespace
 
 On the single server, `prepare_local.py` creates the namespace with the Restricted Pod Security level. On an existing cluster, create it yourself:
