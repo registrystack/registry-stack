@@ -1465,11 +1465,15 @@ class EvidencePackageTest(unittest.TestCase):
                         self.assertEqual(runtime, evidence.runtime)
                     else:
                         successor_runtime = runtime
+                        self.assertEqual(runtime.name, "runtime.yaml")
                         self.assertNotEqual(runtime, evidence.runtime)
-                        self.assertEqual(runtime.parent, evidence.runtime.parent)
-                        self.assertEqual(runtime.stat().st_mode & 0o222, 0)
-                        self.assertEqual(document, {**MODULE.load_yaml(evidence.runtime),
-                                                    "apiVersion": self.RUNTIME_STABLE})
+                        self.assertEqual(runtime.parent, evidence.work / "successor-runtime")
+                        self.assertEqual(runtime.parent.stat().st_mode & 0o777, 0o700)
+                        self.assertEqual(runtime.stat().st_mode & 0o777, 0o444)
+                        predecessor = MODULE.load_yaml(evidence.runtime)
+                        self.assertEqual(evidence.runtime_paths(document),
+                                         evidence.runtime_paths(predecessor))
+                        self.assertEqual(document, {**predecessor, "apiVersion": self.RUNTIME_STABLE})
                     _, _, audit = evidence.runtime_paths(document)
                     label = "old" if side is old else "current"
                     pair = EvidenceUseTest.audit_entries(label)[2:]
@@ -1644,7 +1648,7 @@ class EvidenceUseTest(unittest.TestCase):
         evidence = MODULE.Evidence.__new__(MODULE.Evidence)
         evidence.work = Path("/test")
         evidence.runtime = evidence.work / "runtime.yaml"
-        successor_runtime = evidence.work / "runtime-successor.yaml"
+        successor_runtime = evidence.work / "successor-runtime" / "runtime.yaml"
         evidence.port = 1234
         evidence.request = unittest.mock.Mock(return_value=(403, {}, {"private": "ignored"}))
         order = unittest.mock.Mock()
