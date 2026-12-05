@@ -74,6 +74,7 @@ const SEQUENCE_TEMPORARY_SUFFIX: &str = ".seq.tmp";
 /// The suffix of the owner-only side file a torn final line is moved to when
 /// the writer opens, so the active file ends in a complete entry again.
 const TORN_LINE_SUFFIX: &str = ".torn";
+const TORN_STAGING_PREFIX: &str = ".audit-torn-";
 /// Every companion suffix the writer names after its active file, with the
 /// companion each one names, for refusals that name a collision.
 const COMPANION_SUFFIXES: [(&str, &str); 4] = [
@@ -541,7 +542,7 @@ impl FileDestination {
                 require_current_entry_format(&active, torn.as_ref())?;
                 match torn {
                     Some(torn) => {
-                        side_file_holds(&AuditSegments::new(&self.path), &torn).map(|_| ())
+                        side_file_holds(&AuditSegments::new(&self.path), &torn, true).map(|_| ())
                     }
                     None => Ok(()),
                 }
@@ -2621,13 +2622,26 @@ fn torn_tail(active: &File) -> Result<Option<TornTail>, AuditError> {
 /// after a crash between copying them and truncating the active file.
 /// `false` means there is no side file. A side file holding anything else is
 /// never overwritten: it is the only copy of an earlier torn line.
-fn side_file_holds(segments: &AuditSegments, torn: &TornTail) -> Result<bool, AuditError> {
+fn side_file_holds(
+    segments: &AuditSegments,
+    torn: &TornTail,
+    preflight: bool,
+) -> Result<bool, AuditError> {
     let side = match open_read(&segments.torn_line()) {
         Ok(side) => side,
         Err(AuditError::Io(error)) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    validate_active_file(&side)?;
+    let metadata = side.metadata().map_err(AuditError::Io)?;
+    // The read-only preflight can recognize an interrupted hard-link
+    // publication. Recovery must remove the staging name and check again.
+    if !(preflight
+        && metadata.nlink() == 2
+        && owner_only_regular_file(&metadata)
+        && has_torn_staging_link(segments.active(), &metadata)?)
+    {
+        validate_active_metadata(&metadata)?;
+    }
     let mut held = Vec::with_capacity(torn.bytes.len());
     (&side)
         .take(torn.bytes.len() as u64 + 1)
@@ -2657,9 +2671,15 @@ fn recover_torn_tail(
 ) -> Result<(), AuditError> {
     let side = segments.torn_line();
     let directory = parent(segments.active())?;
-    if !side_file_holds(segments, &torn)? {
+    // The caller holds this stream's writer lock. Different streams can
+    // share the directory and its staging namespace, so serialize just
+    // their recoveries, from the sweep through publication.
+    let recovery_lock = File::open(directory).map_err(AuditError::Io)?;
+    recovery_lock.lock().map_err(AuditError::Io)?;
+    reclaim_torn_staging(segments.active(), directory, &side).map_err(AuditError::Io)?;
+    if !side_file_holds(segments, &torn, false)? {
         reject_symlink(&side)?;
-        let staged = directory.join(format!(".audit-torn-{}", Uuid::new_v4()));
+        let staged = directory.join(format!("{TORN_STAGING_PREFIX}{}", Uuid::new_v4()));
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -2699,6 +2719,88 @@ fn recover_torn_tail(
          complete line. No acknowledged entry was lost. Inspect the side file and archive it \
          with the sealed segments"
     );
+    Ok(())
+}
+
+fn torn_staging_metadata(entry: &fs::DirEntry, active: &Path) -> io::Result<Option<fs::Metadata>> {
+    let name = entry.file_name();
+    let Some(id) = name
+        .to_str()
+        .and_then(|name| name.strip_prefix(TORN_STAGING_PREFIX))
+    else {
+        return Ok(None);
+    };
+    if !Uuid::try_parse(id).is_ok_and(|uuid| {
+        uuid.get_version_num() == 4
+            && uuid.get_variant() == uuid::Variant::RFC4122
+            && uuid.hyphenated().to_string() == id
+    }) {
+        return Ok(None);
+    }
+    let path = entry.path();
+    if path == active {
+        return Ok(None);
+    }
+    // Before this recovery protocol, a journal could use a staging-shaped
+    // basename. Its lock companion distinguishes it from a stale copy.
+    match fs::symlink_metadata(lock_path(&path)) {
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    match entry.metadata() {
+        Ok(metadata) => Ok(owner_only_regular_file(&metadata).then_some(metadata)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn same_inode(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    (left.dev(), left.ino()) == (right.dev(), right.ino())
+}
+
+fn has_torn_staging_link(active: &Path, side: &fs::Metadata) -> Result<bool, AuditError> {
+    for entry in fs::read_dir(parent(active)?).map_err(AuditError::Io)? {
+        let entry = entry.map_err(AuditError::Io)?;
+        if torn_staging_metadata(&entry, active)
+            .map_err(AuditError::Io)?
+            .is_some_and(|staged| same_inode(&staged, side))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn reclaim_torn_staging(active: &Path, directory: &Path, side: &Path) -> io::Result<()> {
+    let archive = match fs::symlink_metadata(side) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let Some(staged) = torn_staging_metadata(&entry, active)? else {
+            continue;
+        };
+        // The portable publisher can die after creating the archive link.
+        // Drop its staging link so the normal single-link check can run.
+        let published = staged.nlink() == 2
+            && archive
+                .as_ref()
+                .is_some_and(|archive| same_inode(&staged, archive));
+        if staged.nlink() != 1 && !published {
+            continue;
+        }
+        let path = entry.path();
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                tracing::info!(staging_file = %path.display(), "reclaimed stale audit tail staging file")
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
     Ok(())
 }
 
@@ -2951,17 +3053,19 @@ fn validate_active_file(file: &File) -> Result<(), AuditError> {
 }
 
 fn validate_active_metadata(metadata: &fs::Metadata) -> Result<(), AuditError> {
-    if !metadata.is_file()
-        || metadata.nlink() != 1
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o077 != 0
-    {
+    if metadata.nlink() != 1 || !owner_only_regular_file(metadata) {
         return Err(AuditError::Io(io::Error::new(
             ErrorKind::PermissionDenied,
             "audit files must be owner-only, singly linked regular files; chmod them 0600 and remove any extra hard link",
         )));
     }
     Ok(())
+}
+
+fn owner_only_regular_file(metadata: &fs::Metadata) -> bool {
+    metadata.is_file()
+        && metadata.uid() == rustix::process::geteuid().as_raw()
+        && metadata.mode() & 0o077 == 0
 }
 
 fn file_fingerprint(file: &File) -> Result<FileFingerprint, AuditError> {
@@ -3552,6 +3656,113 @@ mod tests {
             .expect("open finishes the recovery");
         assert_eq!(fs::read(&side).expect("side file"), torn);
         assert_eq!(fs::read(&path).expect("active file"), accepted);
+    }
+
+    fn owner_only_fixture(path: &Path, content: &[u8]) {
+        fs::write(path, content).expect("write fixture");
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("owner-only fixture");
+    }
+
+    fn torn_staging_fixture(folder: &Path) -> PathBuf {
+        folder.join(format!(".audit-torn-{}", Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn stale_torn_staging_reclaims_only_writer_files() {
+        let directory = directory();
+        let destination = file_destination(&directory);
+        let path = destination.path();
+        let torn = b"{\"schema\":";
+        let accepted = seed_torn_tail(&destination, torn).await;
+        let folder = path.parent().expect("audit directory");
+        let partial = torn_staging_fixture(folder);
+        owner_only_fixture(&partial, &torn[..4]);
+        let synced = torn_staging_fixture(folder);
+        owner_only_fixture(&synced, torn);
+        File::open(&synced)
+            .expect("complete staging file")
+            .sync_all()
+            .expect("sync");
+
+        let side = AuditSegments::new(path).torn_line();
+        owner_only_fixture(&side, torn);
+        let segment = companion_path(path, ".00000001");
+        owner_only_fixture(&segment, &accepted);
+        let segment_link = torn_staging_fixture(folder);
+        fs::hard_link(&segment, &segment_link).expect("unrelated extra link");
+        let invalid = folder.join(".audit-torn-00000000-0000-0000-8000-000000000000");
+        owner_only_fixture(&invalid, b"not a version 4 stage");
+        let exposed = torn_staging_fixture(folder);
+        owner_only_fixture(&exposed, b"not owner-only");
+        fs::set_permissions(&exposed, fs::Permissions::from_mode(0o640)).expect("group-readable");
+        let linked = torn_staging_fixture(folder);
+        std::os::unix::fs::symlink(&side, &linked).expect("symbolic link");
+        let subdirectory = torn_staging_fixture(folder);
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&subdirectory)
+            .expect("directory");
+        let other_stream = torn_staging_fixture(folder);
+        let other = FileDestination::new(&other_stream).expect("existing stream path");
+        let other_writer = AuditWriter::open_without_posture(AuditDestination::File(other))
+            .await
+            .expect("other writer");
+        other_writer
+            .append(request("another stream"))
+            .await
+            .expect("append");
+
+        let _writer =
+            AuditWriter::open_without_posture(AuditDestination::File(destination.clone()))
+                .await
+                .expect("recover");
+        assert!(!partial.exists(), "partial staging copy was left behind");
+        assert!(!synced.exists(), "synced staging copy was left behind");
+        assert_eq!(fs::read(path).expect("active after recovery"), accepted);
+        assert_eq!(fs::read(&side).expect("side"), torn);
+        assert_eq!(fs::read(&segment).expect("segment"), accepted);
+        assert_eq!(fs::read(&segment_link).expect("other hard link"), accepted);
+        assert!(invalid.exists());
+        assert!(exposed.exists());
+        assert!(fs::symlink_metadata(linked)
+            .expect("symlink unchanged")
+            .is_symlink());
+        assert!(subdirectory.is_dir());
+        assert_eq!(lines(&other_stream)[0]["correlation"], "another stream");
+    }
+
+    #[tokio::test]
+    async fn stale_torn_staging_link_can_finish_publication() {
+        let directory = directory();
+        let destination = file_destination(&directory);
+        let path = destination.path();
+        let torn = b"{\"schema\":";
+        let accepted = seed_torn_tail(&destination, torn).await;
+        let side = AuditSegments::new(path).torn_line();
+        owner_only_fixture(&side, torn);
+        let staged = torn_staging_fixture(path.parent().expect("audit directory"));
+        fs::hard_link(&side, &staged).expect("interrupted hard-link publication");
+        let before = fs::read(path).expect("journal before check");
+        destination
+            .check_writable()
+            .expect("this linked archive can be recovered");
+        assert_eq!(
+            fs::read(path).expect("preflight leaves the journal intact"),
+            before
+        );
+        assert_eq!(
+            fs::metadata(&side).expect("archive before reopen").nlink(),
+            2
+        );
+
+        let _writer =
+            AuditWriter::open_without_posture(AuditDestination::File(destination.clone()))
+                .await
+                .expect("finish publication");
+        assert!(!staged.exists(), "reclaim only the staging name");
+        assert_eq!(fs::metadata(&side).expect("preserved archive").nlink(), 1);
+        assert_eq!(fs::read(side).expect("archived tail"), torn);
+        assert_eq!(fs::read(path).expect("active after recovery"), accepted);
     }
 
     #[tokio::test]
