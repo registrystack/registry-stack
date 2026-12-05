@@ -105,7 +105,8 @@
   tap filter or tap transport socket. The generated filters and a per-route
   `disabled: true` are exempt.
 - Tightened: in every assembly, `--verify-assembled` reads `%CEL(...)%`,
-  `%TYPED_CEL(...)%` and `%COALESCE(...)%` (in any letter case) in a log or
+  `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` and
+  `%FILE_CONTENT(...)%` (in any letter case) in a log or
   reply format, header value or host filter configuration as copying a
   credential, and refuses them. It refuses every `formatters` entry there
   except the metadata and query-less request header formatters. The CEL

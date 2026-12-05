@@ -43,20 +43,27 @@ const CREDENTIAL_HEADERS: [&str; 4] = [
 ];
 /// The command operators that read what they format from an argument this
 /// check cannot match against a header name: an expression (`CEL`,
-/// `TYPED_CEL`) or a JSON list of other operators (`COALESCE`).
-const UNREAD_COMMANDS: [&str; 3] = ["cel(", "typed_cel(", "coalesce("];
+/// `TYPED_CEL`) or a JSON list of other operators (`COALESCE`). `SECRET` and
+/// `FILE_CONTENT` write out a secret or a file whatever serves them; their
+/// formatters are refused too, and these stay refused should a build serve
+/// them otherwise.
+const UNREAD_COMMANDS: [&str; 5] = [
+    "cel(",
+    "typed_cel(",
+    "coalesce(",
+    "secret(",
+    "file_content(",
+];
 
-/// The prefix of Envoy's formatter extension types.
-const FORMATTER_PACKAGE: &str = "envoy.extensions.formatter.";
-
-/// The formatter extensions that name what they read, so the command check
-/// holds for them: metadata, and the request header without its query.
-/// Every other one is read as copying a credential: CEL reads by an
-/// expression, a dynamic module runs code, and the secret and file content
-/// formatters write out what no header names.
+/// The formatter extensions, by message type, that name what they read, so
+/// the command check holds for them: metadata, and the request header without
+/// its query. Every other `formatters` entry, or one without a type, is read
+/// as copying a credential: CEL reads by an expression, a dynamic module runs
+/// code, the secret and file content formatters write out what no header
+/// names, and an unknown one could do any of these.
 const NAMED_FORMATTERS: [&str; 2] = [
-    "envoy.extensions.formatter.metadata.",
-    "envoy.extensions.formatter.req_without_query.",
+    "envoy.extensions.formatter.metadata.v3.Metadata",
+    "envoy.extensions.formatter.req_without_query.v3.ReqWithoutQuery",
 ];
 
 /// Members whose contents are free text to Envoy, so their keys may take any
@@ -1745,6 +1752,7 @@ fn log_can_read_credentials(value: &Value) -> bool {
         Value::Array(items) => items.iter().any(log_can_read_credentials),
         Value::Object(map) => map.iter().any(|(key, value)| {
             (key == "text_format_source" && text(value, "inline_string").is_none())
+                || (key == "formatters" && unnamed_formatters(value))
                 || log_can_read_credentials(value)
         }),
         _ => false,
@@ -1754,16 +1762,11 @@ fn log_can_read_credentials(value: &Value) -> bool {
 /// Whether a format string reads a credential header through a command
 /// operator, such as `%REQ(authorization)%` or `%RESP(set-cookie)%`, in any
 /// case. A name the text only mentions, outside a command's arguments, is
-/// not read. A command in `UNREAD_COMMANDS`, and a formatter extension type
-/// outside `NAMED_FORMATTERS`, count as reading one: they can read any header
-/// without naming it where this check looks.
+/// not read. A command in `UNREAD_COMMANDS` counts as reading one: it can
+/// read any header without naming it where this check looks, or write out a
+/// secret or a file.
 fn formats_credential(format: &str) -> bool {
     let format = format.to_ascii_lowercase();
-    if format.contains(FORMATTER_PACKAGE)
-        && !NAMED_FORMATTERS.iter().any(|named| format.contains(named))
-    {
-        return true;
-    }
     format.split('%').skip(1).any(|command| {
         UNREAD_COMMANDS
             .iter()
@@ -1775,9 +1778,26 @@ fn formats_credential(format: &str) -> bool {
     })
 }
 
+/// Whether a format's `formatters` hold an entry outside `NAMED_FORMATTERS`,
+/// judged by the message type after the last `/` of its type URL, or one
+/// without a type.
+fn unnamed_formatters(formatters: &Value) -> bool {
+    let Some(entries) = formatters.as_array() else {
+        return true;
+    };
+    entries.iter().any(|entry| {
+        let message = entry
+            .get("typed_config")
+            .and_then(|typed| text(typed, "@type"))
+            .and_then(|kind| kind.rsplit('/').next());
+        !message.is_some_and(|message| NAMED_FORMATTERS.contains(&message))
+    })
+}
+
 /// Whether any text in `value` formats a credential header, or is text this
 /// check cannot read: a `raw_value`, which Envoy formats as it does a
-/// `value`, or a format read from a file.
+/// `value`, a format read from a file, or a formatter extension outside
+/// `NAMED_FORMATTERS`.
 fn copies_credential(value: &Value) -> bool {
     match value {
         Value::String(text) => formats_credential(text),
@@ -1785,6 +1805,7 @@ fn copies_credential(value: &Value) -> bool {
         Value::Object(map) => map.iter().any(|(key, child)| {
             key == "raw_value"
                 || (key == "text_format_source" && text(child, "inline_string").is_none())
+                || (key == "formatters" && unnamed_formatters(child))
                 || copies_credential(child)
         }),
         _ => false,
@@ -5617,6 +5638,9 @@ mod tests {
             json!({"text_format": "%REQ(x-fixture)%", "formatters": cel.clone()}),
             json!({"json_format": {"seen": "%TYPED_CEL(request.headers['authorization'])%"}}),
             json!({"text_format": "%typed_cel(request.headers)%"}),
+            // A secret or a file's content, whichever formatter serves it.
+            json!({"text_format": "%SECRET(side)%"}),
+            json!({"json_format": {"seen": "%file_content(/run/secrets/side)%"}}),
             // COALESCE names its headers in JSON, which may escape them.
             json!({"text_format": "%COALESCE({\"operators\": [{\"command\": \"REQ\", \"param\": \"\\u0061uthorization\"}]})%"}),
             // A formatter extension other than metadata or the query-less
@@ -5670,6 +5694,51 @@ mod tests {
             ],
         }));
         verified_against(FIXTURE, &document).expect("named formatters pass");
+        // A formatter entry is judged by its message type alone, after the
+        // last `/` of its type URL, whatever the prefix.
+        let mut document = assembled();
+        manager(&mut document)["access_log"] = file_log(json!({
+            "text_format": "%METADATA(ROUTE:side)%",
+            "formatters": [{"name": "side", "typed_config": {
+                "@type": "example.org/registry/envoy.extensions.formatter.metadata.v3.Metadata"}}],
+        }));
+        verified_against(FIXTURE, &document).expect("an exact message type passes");
+        for entry in [
+            // Outside the formatter package.
+            json!({"name": "side", "typed_config": {"@type": "type.googleapis.com/acme.side.v1.Formatter"}}),
+            json!({"name": "side", "typed_config": {"@type": "example.org/acme.side.v1.Formatter"}}),
+            // Lookalikes of an allowed type.
+            json!({"name": "side", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.formatter.metadata.v3.MetadataSide"}}),
+            json!({"name": "side", "typed_config": {
+                "@type": "type.googleapis.com/acme.envoy.extensions.formatter.metadata.v3.Metadata"}}),
+            json!({"name": "side", "typed_config": {
+                "@type": "envoy.extensions.formatter.metadata.v3.Metadata/acme.side.v1.Formatter"}}),
+            // No type at all.
+            json!({"name": "envoy.formatter.metadata"}),
+            json!({"name": "side", "typed_config": {}}),
+            // A formatter's name with an empty or generic message type.
+            json!({"name": "envoy.formatter.file_content", "typed_config": {
+                "@type": "type.googleapis.com/google.protobuf.Empty"}}),
+            json!({"name": "envoy.formatter.generic_secret", "typed_config": {
+                "@type": "type.googleapis.com/google.protobuf.Struct"}}),
+        ] {
+            let format = json!({"text_format": "%REQ(x-fixture)%", "formatters": [entry.clone()]});
+            let mut document = assembled();
+            manager(&mut document)["access_log"] = file_log(format.clone());
+            refuses(&document, "access_log references a credential");
+            let mut document = assembled();
+            manager(&mut document)["local_reply_config"]["body_format"] = format;
+            refuses(&document, "copies a credential header");
+        }
+        // The operator checks hold whatever the formatters are.
+        let mut document = assembled();
+        manager(&mut document)["access_log"] = file_log(json!({
+            "text_format": "%CEL(request.headers['cookie'])%",
+            "formatters": [{"name": "side", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.formatter.metadata.v3.Metadata"}}],
+        }));
+        refuses(&document, "access_log references a credential");
     }
 
     #[test]

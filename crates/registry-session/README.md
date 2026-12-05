@@ -677,12 +677,14 @@ it does not try to model the rest of Envoy.
   appear either, wrapped or not: a tap writes whole requests and answers,
   cookies and bearers included, to a sink.
 - **Formats that read unnamed headers.** In every assembly, a `%CEL(...)%`,
-  `%TYPED_CEL(...)%` or `%COALESCE(...)%` command (in any letter case)
+  `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` or
+  `%FILE_CONTENT(...)%` command (in any letter case)
   counts as copying a credential wherever the checks read a format: access
   and upstream log formats (text or JSON), the local reply body format and a
   mapper's override, header values and host filter configurations. CEL and
   typed CEL read by an expression, and `COALESCE` names its headers inside
-  JSON, which can escape them. A `formatters` entry is refused there too,
+  JSON, which can escape them. `SECRET` and `FILE_CONTENT` write out a secret
+  or a file, refused as defence in depth. A `formatters` entry is refused there too,
   unless it is the metadata formatter (`envoy.extensions.formatter.metadata.`)
   or the query-less request header formatter
   (`envoy.extensions.formatter.req_without_query.`), which name what they
@@ -690,9 +692,10 @@ it does not try to model the rest of Envoy.
   formatters are refused. Every other built-in operator names what it reads
   and is refused when it names a credential header. The CEL access-log filter
   (`ExpressionFilter`) stays allowed. `%DYNAMIC_METADATA%`, `%FILTER_STATE%`,
-  `%UPSTREAM_FILTER_STATE%` and `%METADATA%` print what a filter stored. The
-  generated filters store nothing there, so a credential appears there only
-  if a host filter copies it.
+  `%UPSTREAM_FILTER_STATE%` and `%METADATA%` print metadata or filter state,
+  which can come from static configuration (route metadata, for one) or from
+  filters at runtime. The generated configuration and filters put no
+  credential there.
 - **Answer headers.** No response header added at the route configuration or
   virtual host level, no later local reply mapper and no local reply body format
   may copy `authorization`, `registry-source-authorization`, `cookie` or
@@ -700,8 +703,8 @@ it does not try to model the rest of Envoy.
   `raw_value`, a format read from a file). With a `sourcePair`, those levels may
   add only the literal headers `strict-transport-security`,
   `x-content-type-options`, `x-frame-options`, `referrer-policy` and
-  `content-security-policy` to the sender's answers, and remove none. The
-  last two may be appended (no action, `APPEND_IF_EXISTS_OR_ADD` or
+  `content-security-policy` to the sender's answers, and remove none.
+  `content-security-policy` and `x-content-type-options` may be appended (no action, `APPEND_IF_EXISTS_OR_ADD` or
   `append: true`) or added with `ADD_IF_ABSENT`, never with an overwrite
   action, `append: false`, or both `append` and `append_action`. An appended
   `x-content-type-options` must be `nosniff`. No request header added at those
