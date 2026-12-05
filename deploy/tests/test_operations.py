@@ -1568,7 +1568,7 @@ class CommandLineTest(unittest.TestCase):
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "job claim-status", "helm list", "job status", "job claim-adopt", "job status", "job doctor",
+            "lease acquire", "helm template serving", "job claim-status", "helm list", "job status", "job claim-adopt", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
         self.assertEqual(json.loads(stdout), self.report("status"))
@@ -1582,7 +1582,7 @@ class CommandLineTest(unittest.TestCase):
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "job claim-status", "helm list", "helm get values", "job status", "job status", "job doctor",
+            "lease acquire", "helm template serving", "job claim-status", "helm list", "helm get values", "job status", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
         self.assertEqual(json.loads(stdout)["activationId"], "restored-activation")
