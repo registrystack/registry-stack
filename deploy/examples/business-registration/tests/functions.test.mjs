@@ -56,9 +56,9 @@ function page(name, { headers = {}, body = application, signal } = {}) {
   })
 }
 
-function coordinator(name, body = application) {
+function coordinator(name, body = application, { signal } = {}) {
   return session.call(host.functionsOrigin + path(name), name, {
-    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), caller: coordinatorCaller,
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), caller: coordinatorCaller, signal,
   })
 }
 
@@ -144,25 +144,36 @@ test('a handler that answers past its deadline gets 504 function.timeout in abou
 })
 
 // The binding cuts an answer body that has not ended by the call's deadline, so the host's read
-// of it fails there, and the call answers 504 function.timeout in about its timeout.
+// of it fails there. Both callers get the timeout problem in about its deadline.
 test('a handler whose answer body never ends is cut at its deadline', { skip }, async t => {
-  const logged = t.mock.method(console, 'log', () => {})
-  const started = performance.now()
-  let response
-  try {
-    response = await page('endless-answer', { body: {}, signal: AbortSignal.timeout(3_000) })
-  } finally {
-    globalThis.referenceEndAnswer?.()
+  const calls = [
+    ['page', signal => page('endless-answer', { body: {}, signal }), 504, null],
+    ['Coordinator', signal => coordinator('endless-answer', {}, { signal }), 503, '1'],
+  ]
+  for (const [caller, send, status, retryAfter] of calls) {
+    await t.test(caller, async t => {
+      const logged = t.mock.method(console, 'log', () => {})
+      const started = performance.now()
+      let response
+      try {
+        response = await send(AbortSignal.timeout(3_000))
+      } finally {
+        globalThis.referenceEndAnswer?.()
+      }
+      const elapsed = performance.now() - started
+      const id = response.headers.get('registry-call-id')
+      const problem = await response.json()
+      assert.match(id, callIdShape)
+      assert.deepEqual([response.status, problem.status, problem.code, problem.traceId, problem.outcomeUnknown],
+        [status, status, 'function.timeout', id, true])
+      assert.equal(response.headers.get('retry-after'), retryAfter)
+      assert.ok(elapsed >= 950 && elapsed < 1_400, String(elapsed))
+      const lines = logged.mock.calls.map(call => JSON.parse(call.arguments[0]))
+      assert.deepEqual(lines.map(line => [line.function, line.callId, line.level, line.message]),
+        [['endless-answer', id, 'error', "The function's answer did not end by the call's deadline."]])
+    })
   }
-  const elapsed = performance.now() - started
-  const id = response.headers.get('registry-call-id')
-  const problem = await response.json()
-  assert.deepEqual([response.status, problem.code, problem.traceId], [504, 'function.timeout', id])
-  assert.ok(elapsed >= 950 && elapsed < 1_400, String(elapsed))
   assert.equal((await page('assess-permit')).status, 200)
-  const lines = logged.mock.calls.map(call => JSON.parse(call.arguments[0]))
-  assert.deepEqual(lines.map(line => [line.function, line.callId, line.level, line.message]),
-    [['endless-answer', id, 'error', 'The function\'s answer did not end by the call\'s deadline.']])
 })
 
 test('the reference host returns 413 function.body-too-large past the manifest bodyBytes', { skip }, async () => {

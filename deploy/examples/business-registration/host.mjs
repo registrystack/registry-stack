@@ -580,7 +580,7 @@ async function decodedAnswer(bytes, contentEncoding) {
 // cookies and redirects included, and its body, decoded. Past 4 MiB once decoded, the answer
 // is 500 function.answer-too-large, and read whole but not decodable, 500 function.failed, as
 // the rstack dev gateway answers both.
-async function functionAnswer(response, method, requestCallId) {
+async function functionAnswer(response, method, requestCallId, caller) {
   if (!(response instanceof Response) || response.status < 200 || response.status > 599) {
     throw new TypeError('A function answers with a Response of status 200 to 599.')
   }
@@ -600,7 +600,9 @@ async function functionAnswer(response, method, requestCallId) {
       }
       if (bytes === undefined) {
         if (error?.name === 'TimeoutError') {
-          return problem(504, 'timeout', 'Function timed out', 'The function did not answer in time.', callId)
+          const retryable = caller !== 'page'
+          return problem(retryable ? 503 : 504, 'timeout', 'Function timed out',
+            'The function did not answer in time.', callId, { headers: retryable ? { 'retry-after': '1' } : {} })
         }
         throw error
       }
@@ -690,7 +692,7 @@ async function runFunction(host, name, request, { via: caller, key }) {
     }
     let answered
     try {
-      answered = await functionAnswer(await module.handle(forwarded(body), call), request.method, callId)
+      answered = await functionAnswer(await module.handle(forwarded(body), call), request.method, callId, caller)
     } catch {
       // The status alone reports the failure: an error's text may hold a request value.
       answered = problem(500, 'failed', 'Function failed', 'The function failed before it answered.', callId)
