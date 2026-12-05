@@ -3,7 +3,8 @@
 // Session: each page call gets a pass and the platform headers Session's check sets, and the
 // functions door admits the pass for the function's declared products only.
 import assert from 'node:assert/strict'
-import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -47,6 +48,67 @@ after(async () => {
   await session?.close()
   await breg?.close()
   if (scratch) await rm(scratch, { recursive: true })
+})
+
+test('the compiled binding receives its connections and never sees the mounted connection credential as a secret', { skip }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'reference-compiled-connections-'))
+  t.after(() => rm(root, { recursive: true }))
+  const bundle = join(root, 'bundle')
+  const connectionsDir = join(root, 'connections')
+  const secretsDir = join(root, 'secrets')
+  await mkdir(join(bundle, 'functions'), { recursive: true })
+  await mkdir(join(bundle, 'web'))
+  await mkdir(connectionsDir)
+  await mkdir(secretsDir)
+  const declared = { name: 'ledger', kind: 'postgres' }
+  const functions = {
+    listed: { page: true, products: {}, secrets: [], connections: [declared] },
+    unlisted: { page: true, products: {}, secrets: [], connections: [] },
+  }
+  // Compile the generated binding beside each function just as the preview bundles do.
+  const { generatePreviewFunctionBinding } = await import(pathToFileURL(join(clientPackage, 'generate-service.ts')).href)
+  const { build } = createRequire(join(clientPackage, 'package.json'))('esbuild')
+  const binding = generatePreviewFunctionBinding({ registers: {}, functions })
+  for (const name of Object.keys(functions)) {
+    await build({
+      stdin: {
+        contents: binding + `\nexport default defineFunction(${JSON.stringify(name)}, (_request, ctx) =>
+          Response.json({ secrets: Object.keys(ctx.secrets), connections: Object.keys(ctx.connections) }))`,
+        loader: 'ts', resolveDir: clientPackage,
+      },
+      bundle: true, platform: 'node', target: 'node24', format: 'esm',
+      outfile: join(bundle, 'functions', name + '.mjs'),
+    })
+  }
+  const manifest = {
+    declarationDigest: 'e'.repeat(64), serviceId: 'reference-connections',
+    preview: { page: '/' }, staticOutput: 'web',
+    connections: { ledger: { kind: 'postgres' } },
+    functions: Object.entries(functions).map(([id, { secrets, connections }]) => ({
+      id, secrets, connections, entry: 'functions/' + id + '.mjs', timeoutSeconds: 5, bodyBytes: 1024,
+      concurrency: { perCaller: 1, total: 2 },
+    })),
+    functionProducts: { listed: [], unlisted: [] },
+  }
+  await writeFile(join(bundle, 'manifest.json'), JSON.stringify(manifest))
+  await writeFile(join(bundle, 'web/index.html'), 'connections fixture')
+  await writeFile(join(connectionsDir, 'ledger.json'),
+    JSON.stringify({ kind: 'postgres', host: 'connection-ledger', port: 15432, database: 'ledger' }))
+  await writeFile(join(secretsDir, 'connection-ledger'),
+    JSON.stringify({ user: 'fixture-user', password: 'fixture-password' }), { mode: 0o600 })
+
+  const door = await startSession({ manifest, person: signedIn })
+  t.after(door.close)
+  const reference = await startHost(bundle, await bundleDigest(bundle), {
+    functionsPort: 0, pagesPort: 0, publicOrigin, productsUrl: door.productsUrl, connectionsDir, secretsDir,
+    report: () => {},
+  })
+  t.after(reference.close)
+  for (const [name, expected] of [['listed', ['ledger']], ['unlisted', []]]) {
+    const response = await door.call(reference.functionsOrigin + '/api/functions/' + name, name)
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { secrets: [], connections: expected })
+  }
 })
 
 const path = name => '/api/functions/' + name

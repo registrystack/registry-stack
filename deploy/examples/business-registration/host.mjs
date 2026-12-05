@@ -25,6 +25,7 @@ const maxFunctionBodySize = 8 * 1024 * 1024
 const maxAnswerSize = 4 * 1024 * 1024
 const defaultSecretsDir = '/run/secrets/functions'
 const defaultConnectionsDir = '/run/connections/functions'
+const connectionSecretPrefix = 'connection-'
 const connectionName = /^[a-z][a-z0-9-]{0,29}$/u
 const relayHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u
 const maximumConnectionBytes = 16 * 1024
@@ -122,7 +123,8 @@ function functionItems(functions, declarations) {
     const valid = connections && typeof id === 'string' && localId.test(id) && entry === `functions/${id}.mjs`
       && Array.isArray(secrets) && secrets.every(name => typeof name === 'string' && secretName.test(name))
       && new Set(secrets).size === secrets.length
-      && !secrets.some(name => name.startsWith('connection-') && declarations.get(name.slice(11)) === 'postgres')
+      && !secrets.some(name => name.startsWith(connectionSecretPrefix)
+        && connectionName.test(name.slice(connectionSecretPrefix.length)))
       && counted(timeoutSeconds, 900) && counted(bodyBytes, maxFunctionBodySize)
       && counted(concurrency?.perCaller, 64) && counted(concurrency?.total, 256)
       && concurrency.perCaller <= concurrency.total
@@ -453,11 +455,14 @@ async function functionSecrets(functions, directory) {
 }
 
 // Read only a bounded regular file. Kubernetes projects ConfigMaps and Secrets through links.
-async function readConnectionJson(path, refused) {
+async function readConnectionJson(path, refused, ownerOnly = false) {
   try {
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
     try {
-      if (!(await file.stat()).isFile()) throw refused
+      const status = await file.stat()
+      if (!status.isFile() || (ownerOnly && (
+        status.uid !== process.geteuid() || !(status.mode & 0o400) || (status.mode & 0o077)
+      ))) throw refused
       const buffer = Buffer.alloc(maximumConnectionBytes + 1)
       let length = 0
       while (length < buffer.length) {
@@ -500,7 +505,7 @@ async function mountedConnections(declarations, directory, secretsDirectory) {
     if (typeof database !== 'string' || !database || !database.isWellFormed()
       || Buffer.byteLength(database) > 63 || /[\x00-\x1f\x7f]/u.test(database)) throw invalidMapping
     const invalidCredential = new HostError(`Connection ${name} is missing a valid credential file.`)
-    const credential = await readConnectionJson(join(secretsDirectory, 'connection-' + name), invalidCredential)
+    const credential = await readConnectionJson(join(secretsDirectory, connectionSecretPrefix + name), invalidCredential, true)
     if (!object(credential) || Object.keys(credential).length !== 2
       || ![credential.user, credential.password].every(value => typeof value === 'string' && value && value.isWellFormed())) {
       throw invalidCredential
@@ -534,9 +539,11 @@ function functionLog(name, scrub) {
   return line => {
     let text
     let hasPass = false
+    let hasCredentialKey = false
     try {
       text = JSON.stringify({ ...line, function: name }, (key, value) => {
         hasPass ||= key.includes('rsp1_') || (typeof value === 'string' && value.includes('rsp1_'))
+        hasCredentialKey ||= scrub(key) !== key
         return typeof value === 'string' ? scrub(value) : value
       })
     } catch {
@@ -545,6 +552,10 @@ function functionLog(name, scrub) {
     }
     if (hasPass) {
       console.error(JSON.stringify({ function: name, message: 'A function log line held a call pass and was dropped.' }))
+      return
+    }
+    if (hasCredentialKey) {
+      console.error(JSON.stringify({ function: name, message: 'A function log line held a credential in a field name and was dropped.' }))
       return
     }
     console.error(text)

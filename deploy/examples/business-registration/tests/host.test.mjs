@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, realpath, writeFile, rm, symlink } from 'node:fs/promises'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { request as httpRequest } from 'node:http'
@@ -201,7 +201,7 @@ async function mountedConnections(t) {
     await writeFile(join(connectionsDir, name + '.json'), JSON.stringify(address))
   }
   const credentials = { user: 'fixture+user', password: 'canary p@ss:%/#?' }
-  await writeFile(join(secretsDir, 'projected'), JSON.stringify(credentials))
+  await writeFile(join(secretsDir, 'projected'), JSON.stringify(credentials), { mode: 0o600 })
   await symlink('projected', join(secretsDir, 'connection-ledger'))
   return { connectionsDir, secretsDir, credentials }
 }
@@ -253,15 +253,19 @@ test('the host checks the exact manifest and every mounted declaration before li
   await writeFile(join(connectionsDir, 'unused.json'), '{"kind":"postgres","host":"relay","port":15432}')
   await assert.rejects(start(t, root, options), /Connection unused.*mapping file/)
   await writeFile(join(connectionsDir, 'unused.json'), '{"kind":"tcp","host":"relay","port":15432}')
+  await chmod(join(secretsDir, 'projected'), 0o644)
+  await assert.rejects(start(t, root, options), /Connection ledger.*credential file/)
+  await chmod(join(secretsDir, 'projected'), 0o600)
   await writeFile(join(secretsDir, 'projected'), '{"password":"private-canary","user":7}')
   await assert.rejects(start(t, root, options), error => {
     assert.match(error.message, /Connection ledger.*credential file/)
     assert.doesNotMatch(error.message, /private-canary/)
     return true
   })
-  const manifest = connectionManifest()
-  manifest.functions[1].secrets.push('connection-ledger')
-  await assert.rejects(bundleDigest(await fixture(t, { manifest })), /Use a preview bundle/)
+  for (const manifest of [connectionManifest(), manifestFor(['register-business'])]) {
+    manifest.functions[0].secrets.push('connection-ledger')
+    await assert.rejects(bundleDigest(await fixture(t, { manifest })), /Use a preview bundle/)
+  }
 })
 
 test('the host scrubs PostgreSQL URLs and their credentials from logs and failure diagnostics', async t => {
@@ -273,6 +277,7 @@ test('the host scrubs PostgreSQL URLs and their credentials from logs and failur
     const url = call.connections.ledger.url
     const detail = url + ' ' + decodeURIComponent(new URL(url).password)
     call.log({ detail })
+    call.log({ [new URL(url).password]: 'synthetic-key' })
     return Response.json({ code: 'function.failed', detail }, {
       status: 500, headers: { 'content-type': 'application/problem+json' },
     })
@@ -283,6 +288,8 @@ test('the host scrubs PostgreSQL URLs and their credentials from logs and failur
   assert.equal(response.status, 500)
   assert.equal((await response.json()).detail, '[redacted] [redacted]')
   assert.equal(JSON.parse(lines[0]).detail, '[redacted] [redacted]')
+  assert.match(JSON.parse(lines[1]).message, /credential.*field name/)
+  assert.doesNotMatch(lines.join(' '), /canary/)
 })
 
 test('the reference host limits concurrency by caller and by function', async t => {
