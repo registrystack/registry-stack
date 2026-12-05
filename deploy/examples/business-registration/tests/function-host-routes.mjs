@@ -10,9 +10,12 @@ export const allowedFunctionHostRoutes = [['127.0.0.1:8100', 'pipe:/run/relay/fu
 export const functionRegistrySocket = '/run/relay/function-registry.sock'
 export const allowedFunctionRegistryRoutes = [[`pipe:${functionRegistrySocket}`, '127.0.0.1:8100']]
 
-const TCP_PROXY = 'envoy.filters.network.tcp_proxy'
-const HTTP_CONNECTION_MANAGER = 'envoy.filters.network.http_connection_manager'
-const ROUTER = 'envoy.filters.http.router'
+// Envoy picks each filter by the type of its typed_config. Its name is free text.
+const TCP_PROXY = 'type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy'
+const HTTP_CONNECTION_MANAGER =
+  'type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager'
+const ROUTER = 'type.googleapis.com/envoy.extensions.filters.http.router.v3.Router'
+const filterType = filter => filter.typed_config?.['@type']
 // A socket file directly in the relay directory, which the function host does not mount. Any
 // other pipe may be reachable from the host's namespace: an abstract socket, named with `@` or
 // a null byte, belongs to the network namespace the host shares with its relay.
@@ -27,16 +30,18 @@ const place = address => {
 // Every cluster a filter can send a connection or request to.
 function filterClusters(listener, filter) {
   const config = filter.typed_config ?? {}
-  if (filter.name === TCP_PROXY) {
+  if (filterType(filter) === TCP_PROXY) {
     if (config.weighted_clusters) return config.weighted_clusters.clusters.map(item => item.name)
     assert.ok(config.cluster, `${listener.name} names its TCP proxy cluster`)
     return [config.cluster]
   }
-  assert.equal(filter.name, HTTP_CONNECTION_MANAGER, `${listener.name} uses a filter the route check reads`)
+  assert.equal(filterType(filter), HTTP_CONNECTION_MANAGER, `${listener.name} uses a filter the route check reads`)
   assert.ok(config.route_config, `${listener.name} routes from a static route configuration`)
+  // Virtual hosts served over VHDS add routes the static configuration does not list.
+  assert.equal(config.route_config.vhds, undefined, `${listener.name} discovers no virtual hosts`)
   // Any other HTTP filter, such as an external authorization check, may call a cluster itself.
   for (const http of config.http_filters ?? []) {
-    assert.equal(http.name, ROUTER, `${listener.name} uses only the router HTTP filter`)
+    assert.equal(filterType(http), ROUTER, `${listener.name} uses only the router HTTP filter`)
   }
   return (config.route_config.virtual_hosts ?? []).flatMap(host => (host.routes ?? []).flatMap(entry => {
     // A redirect or direct response sends nothing upstream.

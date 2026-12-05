@@ -666,6 +666,20 @@ def tcp(name, cluster):
         "stat_prefix": name, "cluster": cluster}}
 
 
+ROUTER = {"name": "envoy.filters.http.router", "typed_config": {
+    "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}}
+
+
+def http_manager(name, cluster, http_filters=(ROUTER,)):
+    """An HTTP connection manager that routes every request to one cluster."""
+    return {"name": "envoy.filters.network.http_connection_manager", "typed_config": {
+        "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3"
+                 ".HttpConnectionManager",
+        "stat_prefix": name, "http_filters": list(http_filters),
+        "route_config": {"virtual_hosts": [{"name": "all", "domains": ["*"],
+                                            "routes": [{"match": {"prefix": "/"}, "route": {"cluster": cluster}}]}]}}}
+
+
 def loopback(port):
     return {"socket_address": {"address": "127.0.0.1", "port_value": port}}
 
@@ -795,6 +809,15 @@ console.log(JSON.stringify(results))
 
         def unknown_filter(relay, listener):
             listener["filter_chains"][0]["filters"][0]["name"] = "envoy.filters.network.redis_proxy"
+            listener["filter_chains"][0]["filters"][0]["typed_config"]["@type"] = \
+                "type.googleapis.com/envoy.extensions.filters.network.redis_proxy.v3.RedisProxy"
+
+        # Envoy picks a filter by its type, so a filter named as the TCP proxy runs as its type.
+        def authorizer_named_tcp_proxy(relay, listener):
+            listener["filter_chains"][0]["filters"][0]["typed_config"] = {
+                "@type": "type.googleapis.com/envoy.extensions.filters.network.ext_authz.v3.ExtAuthz",
+                "stat_prefix": "to_registry", "cluster": "registry_socket",
+                "grpc_service": {"envoy_grpc": {"cluster_name": "casework"}}}
 
         def header_route(relay, listener):
             http_routes(relay, listener)
@@ -855,6 +878,7 @@ console.log(JSON.stringify(results))
             ("an additional loopback address", additional_address),
             ("an original destination cluster", original_destination),
             ("an unknown filter", unknown_filter),
+            ("an authorization filter named as the TCP proxy", authorizer_named_tcp_proxy),
             ("a route chosen by header", header_route),
             ("a missing cluster", missing_cluster),
             ("an abstract socket", pipe_listener("@casework")),
@@ -876,6 +900,11 @@ console.log(JSON.stringify(results))
                     "seeding client": [[f"pipe:{SEEDING_CLIENT[0][0]}", SEEDING_CLIENT[0][1]]]}
         good = relay_routes({label: [GOOD_PRODUCTS, socket] for label, socket in sockets.items()})
         self.assertEqual(good, {label: {"routes": routes} for label, routes in expected.items()})
+        # The same route through an HTTP connection manager and its router.
+        http = copy.deepcopy(GOOD_PRODUCTS)
+        http["listeners"][0]["filter_chains"][0]["filters"] = [http_manager("from_function_host", "registry")]
+        self.assertEqual(relay_routes({"http": [http, FUNCTION_REGISTRY]}),
+                         {"http": {"routes": FUNCTION_REGISTRY_ROUTES}})
 
         def second_endpoint(index, port):
             def edit(relay):
@@ -893,6 +922,32 @@ console.log(JSON.stringify(results))
         def additional_address(relay):
             relay["listeners"][1]["additional_addresses"] = [{"address": pipe(FUNCTION_REGISTRY)}]
 
+        # Envoy picks each filter by its type, not its name.
+        def http_filter_named_router(relay):
+            ext_authz = {"name": "envoy.filters.http.router", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
+                "grpc_service": {"envoy_grpc": {"cluster_name": "casework"}}}}
+            relay["listeners"][0]["filter_chains"][0]["filters"] = [
+                http_manager("from_function_host", "registry", http_filters=[ext_authz, ROUTER])]
+
+        def manager_named_otherwise_typed(relay):
+            manager = http_manager("from_function_host", "registry")
+            manager["typed_config"]["@type"] = "type.googleapis.com/envoy.extensions.filters.network.redis_proxy.v3" \
+                                               ".RedisProxy"
+            relay["listeners"][0]["filter_chains"][0]["filters"] = [manager]
+
+        def router_named_otherwise_typed(relay):
+            router = copy.deepcopy(ROUTER)
+            router["typed_config"]["@type"] = "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua"
+            relay["listeners"][0]["filter_chains"][0]["filters"] = [
+                http_manager("from_function_host", "registry", http_filters=[router])]
+
+        # Virtual hosts served over VHDS add routes the static configuration does not list.
+        def discovered_virtual_hosts(relay):
+            manager = http_manager("from_function_host", "registry")
+            manager["typed_config"]["route_config"]["vhds"] = {"config_source": {"ads": {}}}
+            relay["listeners"][0]["filter_chains"][0]["filters"] = [manager]
+
         jobs, allowed = {}, {}
         for label, socket, edit in (
             ("Casework behind the function host's socket", "function host", second_endpoint(0, 8500)),
@@ -900,6 +955,10 @@ console.log(JSON.stringify(results))
             ("a default chain on the function host's socket", "function host", default_chain),
             ("a second listener on the function host's socket", "function host", second_listener),
             ("the function host's socket as another listener's address", "function host", additional_address),
+            ("an authorization filter named as the router", "function host", http_filter_named_router),
+            ("a filter named as the HTTP connection manager", "function host", manager_named_otherwise_typed),
+            ("an HTTP filter named as the router", "function host", router_named_otherwise_typed),
+            ("virtual hosts discovered over VHDS", "function host", discovered_virtual_hosts),
         ):
             relay = copy.deepcopy(GOOD_PRODUCTS)
             edit(relay)
