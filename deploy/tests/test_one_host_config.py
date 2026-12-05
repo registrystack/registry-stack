@@ -336,6 +336,18 @@ class GeneratorTest(unittest.TestCase):
             with self.subTest(case=case):
                 self.refused(flag, text, path)
 
+    def test_a_session_app_may_start_with_its_origin(self):
+        identity = self.scratch / "identity.yaml"
+        identity.write_text(COMPOSE_IDENTITY.read_text().replace(
+            "  - id: business-registrar\n    clientSecretRef: secret:env/REGISTRAR_CLIENT_SECRET\n"
+            "    origin: https://127.0.0.1:8443\n",
+            "  - origin: https://127.0.0.1:8443\n    id: business-registrar\n"
+            "    clientSecretRef: secret:env/REGISTRAR_CLIENT_SECRET\n"))
+        result = self.generate("--identity-deployment", str(identity), "--public-origin", "https://apply.example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("  - origin: https://apply.example.org\n    id: business-registrar\n",
+                      (self.scratch / "out" / "identity-deployment.yaml").read_text())
+
     def test_an_issuer_entry_without_an_issuer_is_refused(self):
         breg = COMPOSE_BREG.read_text()
         second = "    issuers:\n      spare:\n        audience: urn:example:business-register\n"

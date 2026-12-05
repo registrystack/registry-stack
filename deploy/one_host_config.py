@@ -127,11 +127,13 @@ def plain(raw):
 
 
 def walk(lines):
-    """Yield (index, path, raw value) for each block member and scalar list item.
+    """Yield (index, path, raw value, bare item) for each block member and scalar list item.
 
-    A list item's path is its list's. Comments and blank lines are skipped, so
-    nothing in a comment counts as configuration. A line that is not plain
-    block YAML yields None as its value, under the path it falls in.
+    A list item's path is its list's, and only such an item is a bare item: a
+    key after a dash starts a mapping item and is a member. Comments and blank
+    lines are skipped, so nothing in a comment counts as configuration. A line
+    that is not plain block YAML yields None as its value, under the path it
+    falls in.
     """
     stack = []
     scalar = None
@@ -143,7 +145,7 @@ def walk(lines):
         body = line[indent:]
         if scalar and indent > scalar[0]:
             # A scalar continued on the next line.
-            yield index, scalar[1], None
+            yield index, scalar[1], None, False
             continue
         scalar = None
         if body.startswith("- "):
@@ -156,7 +158,7 @@ def walk(lines):
             key = KEY.match(body)
             if not key:
                 path = tuple(name for _, name in stack)
-                yield index, path, body if plain(body) and not body.startswith("-") else None
+                yield index, path, body if plain(body) and not body.startswith("-") else None, True
                 scalar = (dash, path)
                 continue
         else:
@@ -164,13 +166,13 @@ def walk(lines):
             if not key:
                 while stack and stack[-1][0] >= indent:
                     stack.pop()
-                yield index, tuple(name for _, name in stack), None
+                yield index, tuple(name for _, name in stack), None, False
                 continue
         while stack and stack[-1][0] >= indent:
             stack.pop()
         path = tuple(name for _, name in stack) + (key[1],)
         raw = key[2] or ""
-        yield index, path, raw if plain(raw) else None
+        yield index, path, raw if plain(raw) else None, False
         if raw:
             scalar = (indent, path)
         else:
@@ -205,7 +207,7 @@ def rewrite_members(text, rules, name):
     lines = text.split("\n")
     events = list(walk(lines))
     roots = [pattern[:pattern.index("*")] if "*" in pattern else pattern for pattern, *_ in rules]
-    for index, path, raw in events:
+    for index, path, raw, _ in events:
         if raw is None and any(path[:len(root)] == root or root[:len(path)] == path for root in roots):
             raise ConfigError(f"{name}: line {index + 1}, under {'.'.join(path) or 'the top level'}, is not plain "
                               "block YAML, so this tool cannot check the origins there.")
@@ -213,20 +215,20 @@ def rewrite_members(text, rules, name):
     for pattern, old, new, prefix, is_list in rules:
         if "*" in pattern:
             # Every entry the wildcard stands for holds the member once.
-            for line, entry, raw in events:
+            for line, entry, raw, _ in events:
                 if matches(entry, pattern[:-1]) and (raw or sum(
-                        1 for _, path, value in events if path == entry + pattern[-1:] and value) != 1):
+                        1 for _, path, value, _ in events if path == entry + pattern[-1:] and value) != 1):
                     raise ConfigError(f"{name}: line {line + 1}, {'.'.join(entry)} must be a block mapping holding one "
                                       f"{pattern[-1]}, naming {old}, the origin session.yaml names.")
         seen = False
-        for index, path, raw in events:
+        for index, path, raw, item in events:
             # A block list's own line holds no value: its items follow.
             if not raw or not matches(path, pattern):
                 continue
             seen = True
             if re.search(r"[ \t]#", raw):
                 raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} without an inline comment.")
-            listed = raw.startswith("[") or lines[index].lstrip(" ").startswith("-")
+            listed = raw.startswith("[") or item
             if listed and (not is_list or not raw.strip("[ ,]")):
                 raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} as "
                                   + ("a list of at least one URI." if is_list else "one value, not a list."))
@@ -258,7 +260,7 @@ def set_members(text, values, name):
     """Set each nested block-mapping member in values, found by its key path, once."""
     lines = text.split("\n")
     found = set()
-    for index, path, raw in list(walk(lines)):
+    for index, path, raw, _ in list(walk(lines)):
         held = [key for key in values if len(path) > len(key) and path[:len(key)] == key]
         if held:
             raise ConfigError(f"{name}: line {index + 1} sits under {'.'.join(held[0])}, which must be one value.")
