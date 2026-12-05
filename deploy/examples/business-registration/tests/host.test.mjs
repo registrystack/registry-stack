@@ -175,6 +175,48 @@ test('a body past 32 KiB answers 413 before the function runs, at both listeners
   ])
 })
 
+// A function that answers with every header it was given, and headers a browser must not get.
+const echoModule = `
+  export default () => async request => Response.json(Object.fromEntries(request.headers), {
+    headers: {
+      'set-cookie': 'session=function', 'x-function': 'internal', 'cache-control': 'public, max-age=60',
+      'access-control-allow-origin': '*', etag: '"2"', 'retry-after': '5',
+      traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
+    },
+  })
+`
+const pageHeaders = {
+  authorization: 'Bearer synthetic.caller.token', 'content-type': 'application/json', accept: 'application/json',
+  'if-match': '"1"', 'idempotency-key': '00000000-0000-4000-8000-000000000001', cookie: 'session=browser',
+  'x-forwarded-for': '203.0.113.7', 'x-page': 'custom', origin: 'https://apply.example', 'registry-client': 'page',
+}
+// Headers the HTTP connection itself sets on any answer.
+const transport = new Set(['connection', 'content-length', 'date', 'keep-alive', 'transfer-encoding'])
+
+test('a page function and the browser see the headers the rstack dev gateway relays', async t => {
+  const { host } = await start(t, await fixture(t, { module: echoModule }))
+  const response = await fetch(host.functionsOrigin + route, { method: 'POST', headers: pageHeaders, body: '{}' })
+  assert.equal(response.status, 200)
+  // The request headers the gateway copies to a function, and the bearer it adds.
+  const { authorization, 'content-type': type, accept, 'if-match': match, 'idempotency-key': key } = pageHeaders
+  assert.deepEqual(await response.json(), {
+    authorization, 'content-type': type, accept, 'if-match': match, 'idempotency-key': key,
+  })
+  // The answer headers the gateway keeps, and its own: no cookie, no other function header.
+  assert.deepEqual(Object.fromEntries([...response.headers].filter(([name]) => !transport.has(name))), {
+    'cache-control': 'no-store', 'content-type': 'application/json', etag: '"2"', 'retry-after': '5',
+    traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01', 'x-content-type-options': 'nosniff',
+  })
+})
+
+test('the browser gets only a well-formed trace context from a page function', async t => {
+  const module = `export default () => () => new Response('', { headers: { traceparent: '00-${'0'.repeat(32)}-b7ad6b7169203331-01' } })`
+  const { host } = await start(t, await fixture(t, { module }))
+  const response = await post(host.functionsOrigin)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('traceparent'), null)
+})
+
 test('a failing function answers a generic 500, and no log line holds its error text', async t => {
   const lines = []
   t.mock.method(console, 'log', line => lines.push(line))
