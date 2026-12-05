@@ -632,6 +632,121 @@ fn envoy_validates_the_generated_standalone_configuration_with_a_source_pair() {
     }
 }
 
+/// [`standalone_runtime`] with a function the citizen may call from a page,
+/// reaching BReg, its pass listener and the gateway's internal listener.
+fn functions_standalone_runtime() -> String {
+    standalone_runtime()
+        .replace(
+            "checkListener: 127.0.0.1:8121\n",
+            "checkListener: 127.0.0.1:8121\npassListener: 127.0.0.1:8123\n",
+        )
+        .replace(
+            "checkPort: 8121}\n",
+            "checkPort: 8121, passPort: 8123}\n  internalListener: 127.0.0.1:8130\n",
+        )
+        .replace(
+            "pages:\n",
+            "functions:\n  renew:\n    modules: [breg]\n    callers: {page: {signIns: [citizen]}}\n    \
+             upstream: {cluster: functions}\npages:\n",
+        )
+}
+
+/// Write the standalone configuration for [`functions_standalone_runtime`]
+/// and return it, parsed.
+fn functions_standalone(root: &std::path::Path) -> (std::path::PathBuf, serde_json::Value) {
+    let runtime = root.join("runtime.yaml");
+    std::fs::write(&runtime, functions_standalone_runtime()).expect("runtime");
+    let config = root.join("envoy.json");
+    let output = runtime_command(&runtime)
+        .args(["gateway", "envoy", "--standalone-out"])
+        .arg(&config)
+        .args([
+            "--listen",
+            "127.0.0.1:8080",
+            "--upstream",
+            "registry=127.0.0.1:8100",
+            "--upstream",
+            "pages=[::1]:8200",
+            "--upstream",
+            "functions=127.0.0.1:8300",
+        ])
+        .output()
+        .expect("write complete Envoy configuration");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let document =
+        serde_json::from_slice(&std::fs::read(&config).expect("configuration")).expect("JSON");
+    (config, document)
+}
+
+#[test]
+fn a_standalone_configuration_with_a_function_holds_the_internal_listener() {
+    let root = tempfile::tempdir().expect("directory");
+    let (_, document) = functions_standalone(root.path());
+    let listeners = document
+        .pointer("/static_resources/listeners")
+        .and_then(serde_json::Value::as_array)
+        .expect("listeners");
+    let names: Vec<&str> = listeners
+        .iter()
+        .filter_map(|listener| listener["name"].as_str())
+        .collect();
+    assert_eq!(names, ["registry-session", "registry-session.internal"]);
+    assert_eq!(
+        listeners[1]["address"],
+        json!({"socket_address": {"address": "127.0.0.1", "port_value": 8130}})
+    );
+    let clusters = document
+        .pointer("/static_resources/clusters")
+        .and_then(serde_json::Value::as_array)
+        .expect("clusters");
+    assert!(clusters
+        .iter()
+        .any(|cluster| cluster["name"] == "registry-session-pass"));
+    assert!(clusters
+        .iter()
+        .any(|cluster| cluster["name"] == "functions"));
+}
+
+#[test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+fn envoy_validates_the_generated_standalone_configuration_with_a_function() {
+    let root = tempfile::tempdir().expect("directory");
+    let (config, _) = functions_standalone(root.path());
+    let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
+    let mount = format!(
+        "type=bind,source={},target=/envoy.json,readonly",
+        config.display()
+    );
+    let output = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--mount",
+            &mount,
+            "--entrypoint",
+            "/usr/local/bin/envoy",
+            image,
+            "--mode",
+            "validate",
+            "--config-path",
+            "/envoy.json",
+        ])
+        .output()
+        .expect("run the pinned Envoy validator");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn validate_paired_standalone(text: &str) {
     let root = tempfile::tempdir().expect("directory");
     let runtime = root.path().join("runtime.yaml");
