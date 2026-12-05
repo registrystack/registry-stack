@@ -206,7 +206,11 @@ cp -R "$scratch/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/package"
 
 phase 'generate and start the issuer'
 generated="$scratch/identity"
-"$artifacts/rstack" identity generate thunderid --deployment "$REFERENCE_CONFIG/identity-deployment.yaml" \
+# As the identity guide directs: the generated deployment beside the project's service.yaml.
+identity_input="$scratch/identity-input"
+install -d -m 0700 "$identity_input"
+install -m 0600 "$one_host/identity-deployment.yaml" "$REFERENCE_CONFIG/service.yaml" "$identity_input/"
+"$artifacts/rstack" identity generate thunderid --deployment "$identity_input/identity-deployment.yaml" \
   --breg-project "$preview/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" \
   --breg-production --expected-issuer https://identity.reference.test:9443 --output "$generated"
 install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
