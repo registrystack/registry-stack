@@ -1,14 +1,13 @@
 # Registry Stack Helm chart
 
-This chart is a public reference. It is not a supported product, is not
-published with Registry Stack releases, and has not been proven
-for production. Before you rely on it, test install, restore and node failure
+This chart is a public reference. It is not a supported product and has not
+been proven for production. Release tags carry it with the rest of the source
+tree, but no packaged chart is published as a release artifact. Before you rely on it, test install, restore and node failure
 on your own infrastructure.
 
 ## Supported releases
 
-The chart targets the v0.52.0 Registry Stack images and is not part of any
-release artifact. Every component is rendered and contract-tested, and the
+The chart targets the v0.52.0 Registry Stack images. Every component is rendered and contract-tested, and the
 Session Pod had one local K3s run with the v0.52.0 `registry-session`
 executable. The `chart-cluster` CI job runs on every change to the chart and
 passes: it installs BReg, Session, the gateway and the application from this

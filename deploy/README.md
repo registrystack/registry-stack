@@ -1,6 +1,6 @@
 # Deploy Registry Stack with Helm
 
-This folder is a public reference. It is not a supported product or a release artifact, and has not been checked for production use. Release tags carry it with the rest of the source tree.
+This folder is a public reference. It is not a supported product and has not been checked for production use. Release tags carry it with the rest of the source tree, but no packaged chart is published as a release artifact.
 
 Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
