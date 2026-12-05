@@ -502,8 +502,15 @@ test('a run gives each function only its declared secrets, connections and produ
     await writeFile(functions[name], 'export default { name: ' + JSON.stringify(name) + ','
       + ' notStarted: () => Response.json({ code: "function.not-started" }, { status: 503, headers: { "retry-after": "1" } }),'
       + ' handle: async (request: Request, host: { secrets: object; productsUrl: string; limits: object; declarationDigest: string;'
-      + ' bundleDigest: string; serviceId: string; connections: object; dev?: object }) => {'
+      + ' bundleDigest: string; serviceId: string; connections: object; dev?: object; log: (line: object) => void }) => {'
       + ' const received = (await request.arrayBuffer()).byteLength;'
+      + ' if (request.headers.get("x-fixture-diagnostic") === "1") {'
+      + ' const url = (host.connections as any).ledger.url;'
+      + ' const { username, password } = new URL(url);'
+      + ' const secret = (host.secrets as any)["sms-api-key"];'
+      + ' host.log({ level: "warn", function: "draft", message: [url, username, decodeURIComponent(username),'
+      + ' password, decodeURIComponent(password), secret, encodeURIComponent(secret)].join(" / ") });'
+      + ' }'
       + ' if (request.headers.get("x-fixture-hold") === "1") {'
       + ' const moduleName = "node:fs/promises";'
       + ' const { access, writeFile } = await import(moduleName as string);'
@@ -614,7 +621,7 @@ test('a run gives each function only its declared secrets, connections and produ
     await writeFile(path, value, { mode })
     return path
   }
-  const databaseUrl = 'postgresql://fixture:fixture%40%3A%2F%252F@127.0.0.1:12345/ledger?sslmode=verify-full'
+  const databaseUrl = 'postgresql://fixture%2Buser:fixture%40%3A%2F%252F@127.0.0.1:12345/ledger?sslmode=verify-full'
   const tcp = { kind: 'tcp', host: '127.0.0.1', port: 3270 }
   const run = {
     schema: 'registry-stack.local-service-preview/v1',
@@ -624,7 +631,7 @@ test('a run gives each function only its declared secrets, connections and produ
       productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
       authorizationFile, functionHost: { port: hostPort, keyFile },
       functionSecrets: {
-        draft: { 'sms-api-key': await secret('draft-api-key', 'draft-secret\n') },
+        draft: { 'sms-api-key': await secret('draft-api-key', 'draft secret#\n') },
         publish: { signing_key: await secret('publish-signing-key', 'publish-secret') },
       },
       functionConnections: {
@@ -726,7 +733,7 @@ test('a run gives each function only its declared secrets, connections and produ
     })
     const ledger = { ledger: { kind: 'postgres', url: databaseUrl } }
     assert.deepEqual(await coordinator('draft'),
-      { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' }, connections: ledger, timeout: 20_000 })
+      { ...host('draft', 20), secrets: { 'sms-api-key': 'draft secret#' }, connections: ledger, timeout: 20_000 })
     assert.deepEqual(await coordinator('publish'),
       { ...host('publish', 120), secrets: { signing_key: 'publish-secret' }, connections: { mainframe: tcp }, timeout: 120_000 })
     // A page call through the gateway names the person the run names for its actor.
@@ -738,7 +745,7 @@ test('a run gives each function only its declared secrets, connections and produ
     assert.deepEqual(decode(caller), { kind: 'person', via: 'page', person: {
       subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer', claims: {},
     } })
-    assert.deepEqual(rest, { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' }, connections: ledger })
+    assert.deepEqual(rest, { ...host('draft', 20), secrets: { 'sms-api-key': 'draft secret#' }, connections: ledger })
     assert.ok(decodeURIComponent(new URL(rest.connections.ledger.url).password) === 'fixture@:/%2F')
     const call = (body, headers) => fetch(origin + '/api/functions/draft', {
       method: 'POST', headers: { origin, 'registry-client': 'page', connection: 'close', ...headers }, body,
@@ -800,12 +807,16 @@ test('a run gives each function only its declared secrets, connections and produ
     const freed = await hold()
     assert.equal(freed.status, 200)
     await freed.arrayBuffer()
+    const diagnostic = await call('', { 'x-fixture-diagnostic': '1' })
+    assert.equal(diagnostic.status, 200)
+    await diagnostic.arrayBuffer()
 
   } finally {
     runner.kill()
     await finished
   }
-  assert.equal(stderr, '')
+  assert.ok(stderr.trim() === 'Function draft call without an ID [warn]: ' + Array(7).fill('[redacted]').join(' / '),
+    'the preview emitted an unredacted or unexpected diagnostic')
 })
 
 test('preview policy refuses invalid Coordinator-only selections', () => {

@@ -500,18 +500,42 @@ function deepFreeze<T>(value: T): T {
   return value
 }
 
+function scrubKnownCredentials(host: HostCall, text: string): string {
+  const values = new Set<string>()
+  const remember = (value: string) => {
+    values.add(value)
+    try {
+      values.add(encodeURIComponent(value))
+    } catch {
+      // The exact value still applies when it contains an unpaired surrogate.
+    }
+  }
+  for (const value of Object.values(host.secrets)) remember(value)
+  for (const connection of Object.values(host.connections ?? {})) {
+    if (connection.kind !== "postgres") continue
+    remember(connection.url)
+    const parsed = URL.parse(connection.url)
+    if (!parsed) continue
+    for (const part of [parsed.username, parsed.password]) {
+      values.add(part)
+      try {
+        remember(decodeURIComponent(part))
+      } catch {
+        // A malformed escape still leaves the exact component available above.
+      }
+    }
+  }
+  const literals = [...values].filter(Boolean).sort((a, b) => b.length - a.length)
+    .map(value => value.replace(/[.*+?^$(){}|[\]\\]/gu, "\\$&"))
+  return literals.length ? text.replace(new RegExp(literals.join("|"), "gu"), "[redacted]") : text
+}
+
 function developmentException(host: HostCall, error: unknown, field: "message" | "stack"): string | undefined {
   if (host.dev?.showErrors !== true) return undefined
   try {
-    let text = error instanceof Error ? error[field] : field === "message" ? String(error) : undefined
+    const text = error instanceof Error ? error[field] : field === "message" ? String(error) : undefined
     if (typeof text !== "string") return undefined
-    const connectionUrls = Object.values(host.connections ?? {}).flatMap(connection =>
-      connection.kind === "postgres" ? [connection.url] : [])
-    const secrets = [...Object.values(host.secrets), ...connectionUrls].filter(Boolean).sort((a, b) => b.length - a.length)
-    for (const secret of secrets) {
-      text = text.replaceAll(secret, "[redacted]").replaceAll(encodeURIComponent(secret), "[redacted]")
-    }
-    return text
+    return scrubKnownCredentials(host, text)
       .replace(/rsp1_[A-Za-z0-9_-]+/gu, "[redacted]")
       .replace(/\b(Bearer|Basic)[ \t]+[A-Za-z0-9._~+/=-]+/giu, "$1 [redacted]")
       .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu, "[redacted]")
@@ -639,7 +663,8 @@ type FailedSwap = { kind: DoorProblem; retryAfter: string }
 
 function hostLog(host: HostCall, name: string, callId: string | undefined): CallContext["log"] {
   const write = (level: string): FunctionLog => message => {
-    for (const line of String(message).split(/\r?\n/u)) host.log({ level, function: name, callId, message: line })
+    const text = host.dev?.showErrors === true ? scrubKnownCredentials(host, String(message)) : String(message)
+    for (const line of text.split(/\r?\n/u)) host.log({ level, function: name, callId, message: line })
   }
   return Object.freeze({ debug: write("debug"), info: write("info"), warn: write("warn"), error: write("error") })
 }

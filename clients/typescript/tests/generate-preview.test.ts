@@ -139,7 +139,10 @@ import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 globalThis.fetch = async () => new Response(null, { status: 204 })
 const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
-const url = 'postgresql://' + ['test-user', 'test-password'].join(':') + '@ledger.example/db'
+const components = ['fixture+user', 'fixture:p@ss%']
+const chosenSecret = 'fixture shared#secret'
+const multilineSecret = 'canary-first-line\ncanary-second-line'
+const url = 'postgresql://' + components.map(encodeURIComponent).join(':') + '@ledger.example/db'
 const mainframe = { kind: 'tcp', host: 'mainframe.example', port: 3270 }
 const available = { ledger: { kind: 'postgres', url }, mainframe, ignored: { kind: 'tcp', host: 'other.example', port: 77 } }
 let calls = 0
@@ -166,11 +169,17 @@ for (const connections of [{ mainframe }, { ...available, ledger: mainframe }]) 
 }
 assert.equal(calls, 4)
 const failure = defineFunction('assess', (_request, ctx) => {
-  throw new Error('Cannot open ' + ctx.connections.ledger + ' (' + encodeURIComponent(ctx.connections.ledger) + ')')
+  ctx.log.warn(multilineSecret)
+  const values = [ctx.connections.ledger, ...components, chosenSecret]
+  throw new Error('Cannot open ' + [...values, ...values.map(encodeURIComponent)].join(' / '))
 })
-const problem = await (await failure.handle(request(), hostCall({ connections: available, dev: { showErrors: true } }))).json()
-assert.equal(problem.detail, 'Cannot open [redacted] ([redacted])')
-assert.equal(JSON.stringify({ logs, problem }).includes('ledger.example'), false)
+const problem = await (await failure.handle(request(), hostCall({
+  connections: available, secrets: { fixture: chosenSecret, multiline: multilineSecret }, dev: { showErrors: true },
+}))).json()
+assert.ok(problem.detail === 'Cannot open ' + Array(8).fill('[redacted]').join(' / '), 'failure detail was not scrubbed')
+const diagnostics = JSON.stringify({ logs, problem })
+assert.ok(['ledger.example', ...components, chosenSecret, ...multilineSecret.split('\n')].every(value =>
+  !diagnostics.includes(value) && !diagnostics.includes(encodeURIComponent(value))), 'a credential remained in the diagnostics')
 `, compiled)
 })
 

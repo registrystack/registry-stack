@@ -7,13 +7,13 @@ import {
 } from './config.mjs'
 import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
+import { functionDiagnosticScrubber, singleLogLine } from './log.mjs'
 import { liveReviewSource, reviewAuthorization, startReviewDoor } from './review-door.mjs'
 
 // One line of a function's log, as rstack dev shows it. A line never shows a
 // call's credential.
-function functionLogLine({ level, function: name, callId, message }) {
-  return ('Function ' + name + ' call ' + (callId ?? 'without an ID') + ' [' + level + ']: ' + message)
-    .replace(/rsp1_[A-Za-z0-9_-]*/gu, 'rsp1_[removed]')
+function functionLogLine({ level, function: name, callId, message }, scrub) {
+  return singleLogLine(scrub('Function ' + name + ' call ' + (callId ?? 'without an ID') + ' [' + level + ']: ' + message))
 }
 
 async function run() {
@@ -76,18 +76,21 @@ async function run() {
       }
       for (const item of artifact.functions) {
         const { id: name, timeoutSeconds, bodyBytes } = item
+        const secrets = Object.freeze(await readFunctionSecrets(config.preview, name))
+        const connections = await readFunctionConnections(config.preview, item)
+        const scrub = functionDiagnosticScrubber(secrets, connections)
         // What a host gives the binding: the internal listener, the function's
         // own secrets and limits, the digests the build names and the service
         // ID its manifest names.
         const hostCall = Object.freeze({
           productsUrl: new URL(internal.origin).host,
-          secrets: Object.freeze(await readFunctionSecrets(config.preview, name)),
-          connections: await readFunctionConnections(config.preview, item),
+          secrets,
+          connections,
           bundleDigest: config.preview.bundleDigest ?? '',
           declarationDigest: artifact.declarationDigest,
           serviceId: artifact.serviceId,
           limits: Object.freeze({ timeoutSeconds, bodyBytes }),
-          log: line => console.error(functionLogLine(line)),
+          log: line => console.error(functionLogLine(line, scrub)),
           dev: Object.freeze({ showErrors: true }),
         })
         let module
