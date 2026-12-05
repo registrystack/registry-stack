@@ -257,6 +257,42 @@ test('a failing function answers a generic 500, and no log line holds its error 
   assert.deepEqual(lines.map(line => JSON.parse(line)), [{ function: 'register-business', caller: 'page', status: 500 }])
 })
 
+// Response.error() is a Response whose status, 0, no HTTP answer carries.
+test('a function answering Response.error() gets a generic 500 on both listeners, and the outcome says so', async t => {
+  const faults = []
+  t.mock.method(console, 'error', line => faults.push(line))
+  const module = 'export default () => () => Response.error()'
+  const { host, outcomes } = await start(t, await fixture(t, { module }), { hostKeyFile: await keyFile(t) })
+  for (const [origin, options] of [
+    [host.functionsOrigin, {}],
+    [host.coordinatorOrigin, { authorization: 'Bearer ' + hostKey }],
+  ]) {
+    const response = await post(origin, options)
+    assert.equal(response.status, 500, origin)
+    assert.equal(await response.text(), 'Function unavailable', origin)
+  }
+  assert.deepEqual(outcomes, [
+    { function: 'register-business', caller: 'page', status: 500 },
+    { function: 'register-business', caller: 'coordinator', status: 500 },
+  ])
+  assert.deepEqual(faults, [])
+})
+
+test('a page function redirect whose body fails answers 502, as any redirect does', async t => {
+  const faults = []
+  t.mock.method(console, 'error', line => faults.push(line))
+  const module = `export default () => () => new Response(
+    new ReadableStream({ start(controller) { controller.error(new Error('synthetic body failure')) } }),
+    { status: 302, headers: { location: '/elsewhere' } },
+  )`
+  const { host, outcomes } = await start(t, await fixture(t, { module }))
+  const response = await post(host.functionsOrigin)
+  assert.equal(response.status, 502)
+  assert.deepEqual(await response.json(), { message: 'Preview service unavailable' })
+  assert.deepEqual(outcomes, [{ function: 'register-business', caller: 'page', status: 502 }])
+  assert.deepEqual(faults, [])
+})
+
 test('a failing outcome hook on the host leaves its own answer unchanged', async t => {
   const logged = t.mock.method(console, 'error', () => {})
   const root = await fixture(t)
