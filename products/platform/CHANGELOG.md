@@ -134,6 +134,34 @@
   The development plan can reuse the authority, Action and provider from that
   pair. Keep its producer selection and local identities in `dev.yaml`.
   Existing development plans with full bindings remain supported.
+- `registry-session` gives a page's call to a service function a call pass
+  instead of a token. A runtime file declares `functions`, keyed by id, each
+  reached at `/api/functions/<id>`, with the `modules` it reaches (one per
+  product), `callers.page.signIns`, `timeoutSeconds` (1 to 60, default 10)
+  and an `upstream`. A function needs `passListener`,
+  `gateway.service.passPort` and `gateway.internalListener`, and
+  `callPasses` bounds live passes per session (default 16) and in total
+  (default 4096). No module or page prefix may sit under `/api/functions` or
+  hold `/registry-call-pass`. Every method of a function call must come
+  from the service's own page. The check mints the pass (`rcp_` and 43
+  base64url characters, held only as a digest), records the admission, and
+  sets `registry-call-pass`, `registry-call-id`, `registry-call-caller`,
+  `registry-call-person` and `registry-call-deadline` with no token. The
+  host calls a product through the gateway's internal listener with the pass
+  as its bearer, and the pass door on `passListener` swaps it for the
+  person's token to that one declared module while the session lives,
+  recording each swap. A call or swap the audit journal cannot record is
+  refused. `DELETE /registry-call-pass` gives a pass back early.
+- `registry-session gateway envoy` writes `internal-listener.yaml` and a
+  `registry-session-pass` cluster when the file declares functions, and a
+  function route that adds `nosniff` and carries no bearer.
+  `--verify-assembled` requires the internal listener exactly as generated
+  and refuses anything else that names the pass cluster or reaches the pass
+  or internal listener. The head filter removes every `registry-call-*`
+  header both ways when functions are declared.
+- The generated cookie strip now also removes any `Set-Cookie` that names
+  one of the service's cookies from an upstream's answer. The service's own
+  routes keep setting and clearing them.
 
 - Update Wasmtime LTS to 48.0.11 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0633 to RUSTSEC-2026-0643 and RUSTSEC-2026-0646 to
