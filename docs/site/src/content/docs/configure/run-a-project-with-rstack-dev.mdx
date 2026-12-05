@@ -245,6 +245,8 @@ The handler receives `(request, ctx)`:
   the verified machine caller. Treat the `via` values as an open set.
 - `ctx.secrets`: the function's own secrets by name, and no other function's.
 - `ctx.deadline` and `ctx.timeLeft()`: the deadline as a `Date`, and the milliseconds left.
+- `ctx.idempotencyKey(label, ...parts)`: a stable key for a write, derived from the caller,
+  incoming `Idempotency-Key`, function name and the supplied label and parts.
 - `ctx.signal`: aborts shortly before the deadline, by 10% of the function's timeout and at most
   250 milliseconds. Every client call stops then too.
 - `ctx.afterResponse(promise)`: work that continues after the answer, until it settles or the
@@ -253,6 +255,12 @@ The handler receives `(request, ctx)`:
 - `ctx.version`: the first 12 characters of the bundle digest.
 - `ctx.log.debug`, `info`, `warn` and `error`: each writes every line of a message to standard
   error, with its level, the function name and the call ID.
+
+For a keyed product write, the binding derives a key from the operation and its position among
+writes to that operation in the call. Use an explicit `ctx.idempotencyKey` with a stable label
+when a branch or loop can change that order. Pass `idempotencyKey: 'random'` to request a fresh
+key for one write. A page call with no incoming key uses its call ID, and the function logs
+that retries of the call are not deduplicated by a caller-supplied key.
 
 The binding passes on the function's own answer headers and cookies. It removes any `Registry-*`
 and connection header, adds the call's `Registry-Call-Id`, and adds

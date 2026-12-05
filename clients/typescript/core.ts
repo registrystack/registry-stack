@@ -61,6 +61,8 @@ export interface ClientOptions {
   maxResponseBytes?: number
   /** Custom transport, also given the operation's mutation classification. */
   fetch?: (input: RequestInfo | URL, init?: RequestInit, operation?: Readonly<Pick<Operation, 'mutating'>>) => Promise<Response>
+  /** Supplies a key for each keyed write in a function call. */
+  writeIdempotencyKey?: (operationId: string, supplied?: string) => string
 }
 
 export interface CallOptions {
@@ -93,6 +95,7 @@ export interface ResponseVariant {
 export interface Operation {
   method: string
   path: string
+  operationId?: string
   product?: string
   accessProfileParameter?: boolean
   accessProfileRequired?: boolean
@@ -801,7 +804,9 @@ export class Transport {
         if (operation.requiresExistingKey && !idempotencyKey) {
           throw new InputError('Receipt lookup requires its original idempotency key')
         }
-        idempotencyKey ??= crypto.randomUUID()
+        if (!operation.mutating || !this.#options.writeIdempotencyKey) {
+          idempotencyKey ??= crypto.randomUUID()
+        }
       }
       const url = endpoint(base, operation, values, profile)
       // The session part forwards a page's calls, so a page client stays on the page's own origin.
@@ -851,6 +856,12 @@ export class Transport {
       token = source ? await abortable(Promise.resolve(source()), signal) : undefined
       if (token) headers.set('authorization', 'Bearer ' + token)
       signal.throwIfAborted()
+      const chooseKey = this.#options.writeIdempotencyKey
+      if (operation.keyed && operation.mutating && chooseKey) {
+        if (operation.operationId === undefined) throw new InputError('A keyed function write needs an operation ID')
+        idempotencyKey = chooseKey(operation.operationId, idempotencyKey)
+        headers.set('idempotency-key', operation.quotedIdempotencyKey ? quoteIdempotencyKey(idempotencyKey) : idempotencyKey)
+      }
       const fetcher = this.#options.fetch ?? globalThis.fetch
       stage = 'network'
       dispatched = true

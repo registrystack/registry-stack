@@ -1163,7 +1163,7 @@ export function generate(source: string, settings: Settings = {}): string {
     '  for (const [status, variants] of Object.entries(definition.responses)) {',
     '    responses[Number(status)] = variants.map(variant => ({ ...variant, validate: variant.rule === undefined ? undefined : validator(rules, rules[variant.rule]) }))',
     '  }',
-    '  routes[id] = { ...definition, ' + (product ? 'product: ' + quote(product) + ', ' : '') + 'responses, ' +
+    '  routes[id] = { ...definition, operationId: id, ' + (product ? 'product: ' + quote(product) + ', ' : '') + 'responses, ' +
       (discoveryProblems
         ? 'problemValidators: { default: discoveryProblem }'
         : 'problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])]))') +

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- TypeScript functions derive stable idempotency keys from the caller and
+  incoming call key. A keyed product write uses its operation and call order
+  by default. Functions can name a write with `ctx.idempotencyKey` or request
+  a fresh key for one write.
+
 - Session admits declared machine and Coordinator callers on a dedicated
   function route. It verifies the function audience, scope, client and token
   claims, then audits the admission before giving the host a call pass.

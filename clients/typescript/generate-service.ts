@@ -434,6 +434,8 @@ type CallContext = {
   readonly deadline: Date
   /** The milliseconds left before the deadline, never negative. */
   timeLeft(): number
+  /** Derive a stable key for one write from the caller's key and your own label and parts. */
+  idempotencyKey(label: string, ...parts: Array<string | number>): string
   /** Work that goes on after the answer, until it settles or the deadline passes. */
   afterResponse(work: Promise<unknown>): void
   /** The call's ID: 32 lower-case hex, also its trace ID. */
@@ -607,6 +609,9 @@ type DispatchContext = {
 // Attribute outbound fetches to the calling handler, including concurrent handlers in one host.
 // Product clients use the same fetch infrastructure but track dispatch at the product door.
 const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
+type Hash = { update(value: Uint8Array | string): Hash; digest(format: "hex"): string }
+const nodeCrypto = node?.getBuiltinModule?.("node:crypto") as { createHash(algorithm: "sha256"): Hash } | undefined
+const utf8Bytes = new TextEncoder()
 const AsyncLocalStorage = (node?.getBuiltinModule?.("node:async_hooks") as
   { AsyncLocalStorage: new () => DispatchContext } | undefined)?.AsyncLocalStorage
 const dispatchContext = AsyncLocalStorage === undefined ? undefined : new AsyncLocalStorage()
@@ -798,6 +803,33 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   const ended = new Promise<"ended">(resolve => { timers.push(setTimeout(resolve, timeLeft, "ended")) })
   const signal = early.signal
   const dispatch = { writes: 0 }
+  const suppliedKey = read("idempotency-key")
+  const callKey = suppliedKey || (caller.kind === "person" ? callId : undefined)
+  const callerKey = caller.kind === "person"
+    ? "person:" + caller.person.issuer + ":" + caller.person.subject
+    : "service:" + (caller.role ?? "")
+  const idempotencyKey: CallContext["idempotencyKey"] = (label, ...parts) => {
+    if (callKey === undefined) throw new TypeError("Deriving an idempotency key for this call requires an Idempotency-Key header.")
+    if (nodeCrypto === undefined) throw new TypeError("Deriving an idempotency key requires Node.js.")
+    const hash = nodeCrypto.createHash("sha256")
+    for (const value of ["registry-function-key/v1", host.serviceId, name, callerKey, callKey, label, ...parts]) {
+      const bytes = utf8Bytes.encode(String(value))
+      hash.update(String(bytes.length) + ":").update(bytes)
+    }
+    return hash.digest("hex")
+  }
+  const writeCounts = new Map<string, number>()
+  let warned = false
+  const writeIdempotencyKey = (operationId: string, supplied?: string) => {
+    if (!suppliedKey && caller.kind === "person" && !warned) {
+      warned = true
+      log.warn("This call has no Idempotency-Key header. Retries of this call are not deduplicated by a caller-supplied key.")
+    }
+    const index = writeCounts.get(operationId) ?? 0
+    writeCounts.set(operationId, index + 1)
+    if (supplied === "random") return crypto.randomUUID()
+    return supplied ?? idempotencyKey("auto", operationId, index)
+  }
   let rateLimit: string | undefined
   const rateLimited = (retryAfter: string) => problem(dispatch.writes ? 503 : 429, "rate-limited", "Function rate limited",
     "The limit for service calls has been reached. Try again later.", callId, dispatch.writes > 0, { "retry-after": retryAfter })
@@ -841,7 +873,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         })
       } else {
         const baseUrl = door.base + "/products/" + product
-        clients[member] = callerClient(kind, client, new Transport({ baseUrl, token: () => pass, fetch: doorFetch(authority) }), baseUrl)
+        clients[member] = callerClient(kind, client,
+          new Transport({ baseUrl, token: () => pass, fetch: doorFetch(authority), writeIdempotencyKey }), baseUrl)
       }
     }
     return Object.freeze(clients)
@@ -867,6 +900,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     signal,
     deadline,
     timeLeft: () => Math.max(0, deadline.getTime() - Date.now()),
+    idempotencyKey,
     afterResponse: (pending: Promise<unknown>) => {
       work.push(Promise.resolve(pending).catch(error => log.error("Work passed to afterResponse failed: " + failureText(error))))
     },

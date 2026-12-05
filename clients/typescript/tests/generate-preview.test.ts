@@ -397,6 +397,77 @@ assert.deepEqual(calls.map(([url, authority]) => [new URL(url).pathname, authori
 `, compiled)
 })
 
+test('function keys bind the caller and operation and fall back only for a page call', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
+    '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const sent = []
+const receipt = { id: '00000000-0000-4000-8000-000000000001', status: 'queued', links: { cancel: '/cancel', self: '/message' } }
+const body = { senderProfile: 'notifier', to: { email: 'holder@example.test' }, content: { text: 'Application received' } }
+const digest = (who, key, ...parts) => createHash('sha256')
+  .update(['registry-function-key/v1', 'licensing', 'renew', who, key, ...parts].map(part => Buffer.byteLength(String(part)) + ':' + part).join(''))
+  .digest('hex')
+const personKey = 'person:https://issuer.example:holder-subject'
+globalThis.fetch = async (url, init) => {
+  if (new URL(url).pathname === '/registry-call-pass') return new Response(null, { status: 204 })
+  const key = new Headers(init.headers).get('idempotency-key')
+  sent.push(key?.replace(/^"|"$/gu, '') ?? null)
+  return Response.json(receipt, { status: 202 })
+}
+const renew = defineFunction('renew', async (request, ctx) => {
+  const client = ctx.asService.messaging
+  const submit = idempotencyKey => client.call('submitMessage', { body, idempotencyKey })
+  const explicit = ctx.idempotencyKey('renew:é', '雪', 7, '')
+  await submit()
+  await submit('already-chosen')
+  await submit('random')
+  await submit()
+  return Response.json({ explicit, requestKey: request.headers.get('idempotency-key') })
+})
+const call = (caller, key) => renew.handle(new Request('http://127.0.0.1/api/functions/renew', {
+  headers: platformHeaders({ 'registry-call-caller': encode(caller), 'idempotency-key': key }),
+}), hostCall())
+const first = await call(person, 'request-key')
+assert.equal(first.status, 200)
+assert.deepEqual(await first.json(), {
+  explicit: 'be68f5d820539012a6a22fe4e7e38a2bcd192a2d7a01856c2d6d687097c737a8', requestKey: 'request-key',
+})
+const observed = () => {
+  const [a, b, random, d] = sent.splice(0)
+  assert.match(random, /^[0-9a-f-]{36}$/u)
+  return [a, b, d]
+}
+assert.deepEqual(observed(), [digest(personKey, 'request-key', 'auto', 'submitMessage', 0),
+  'already-chosen', digest(personKey, 'request-key', 'auto', 'submitMessage', 3)])
+const replay = await call(person, 'request-key')
+await replay.text()
+assert.deepEqual(observed(), [digest(personKey, 'request-key', 'auto', 'submitMessage', 0),
+  'already-chosen', digest(personKey, 'request-key', 'auto', 'submitMessage', 3)])
+const without = await call(person, undefined)
+assert.equal(without.status, 200)
+await without.text()
+assert.deepEqual(observed(), [digest(personKey, callId, 'auto', 'submitMessage', 0),
+  'already-chosen', digest(personKey, callId, 'auto', 'submitMessage', 3)])
+assert.equal(logs.filter(line => /retries.*not deduplicated/iu.test(line.message)).length, 1)
+const noServiceKey = await call(coordinator, undefined)
+assert.equal(noServiceKey.status, 500)
+assert.equal(sent.length, 0)
+for (const [role, who] of [[null, 'service:'], ['reader', 'service:reader']]) {
+  const response = await call({ ...coordinator, role }, 'request-key')
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).explicit, digest(who, 'request-key', 'renew:é', '雪', 7, ''))
+  assert.equal(observed()[0], digest(who, 'request-key', 'auto', 'submitMessage', 0))
+}
+`, compiled)
+})
+
 test('a marked service swap rate limit becomes a function problem based on dispatched writes', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
