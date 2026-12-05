@@ -3377,6 +3377,14 @@ class CiChangesTest(unittest.TestCase):
         outputs = classify(self.workspace, ("clients/typescript/browser.ts",), pull_request=True)
         self.assertFalse(outputs["deployment"])
 
+    def test_the_fixture_contract_the_service_function_tests_build_against_runs_the_reference_host_job(self) -> None:
+        # The reference host's service bundle compiles its functions against this
+        # list contract, so a fixture-only change still runs those tests.
+        outputs = classify(
+            self.workspace, ("clients/typescript/tests/fixtures/breg-list.openapi.json",), pull_request=True
+        )
+        self.assertTrue(outputs["reference_host_smoke"])
+
     def test_deployment_pins_node_before_running_the_reference_host_wrapper(self) -> None:
         steps = self.workflow_jobs["deployment"]["steps"]
         setup = next(step for step in steps if step.get("name") == "Setup Node")
