@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { createHash, X509Certificate } from 'node:crypto'
+import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -85,6 +85,13 @@ async function checkAssets(page) {
     assets[file] = actual.digest
   }
   return assets
+}
+
+async function register(page, name) {
+  const legalName = 'Synthetic business for ' + name
+  const registrationNumber = 'LOGOUT-' + randomUUID().slice(0, 8)
+  const { recordId } = await registerBusiness(page, origin, { legalName, registrationNumber })
+  return { recordId, legalName, registrationNumber, registeringOffice: 'central' }
 }
 
 function recordPath(recordId) {
@@ -251,8 +258,8 @@ async function checkBaseline() {
   startStage(browserStages.verifyAssets)
   const assetSha256 = await checkAssets(first.page)
   startStage(browserStages.registerBusinesses)
-  const firstRecord = await registerBusiness(first.page, origin, registrars[0].username)
-  const secondRecord = await registerBusiness(second.page, origin, registrars[1].username)
+  const firstRecord = await register(first.page, registrars[0].username)
+  const secondRecord = await register(second.page, registrars[1].username)
   assert.notEqual(firstRecord.recordId, secondRecord.recordId)
 
   startStage(browserStages.verifyReadbacks)
@@ -334,7 +341,7 @@ async function checkCasework() {
   const audiences = [...reviewer.authorizations.values()]
   assert.deepEqual(audiences, [['urn:example:business-register'], ['urn:example:standalone-decision']])
   await checkAssets(page)
-  const record = await registerBusiness(page, origin, registrars[0].username)
+  const record = await register(page, registrars[0].username)
   const businessRead = await assertOwnRecord(page, record)
   const businessSubject = (await sessionIdentity(page)).claims?.sub
 

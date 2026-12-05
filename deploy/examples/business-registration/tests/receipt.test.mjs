@@ -13,6 +13,41 @@ import { browserEvidenceHeader, createBrowserHeaderRecorder, startBrowserEdge } 
 import { registerBusiness } from './browser-registration.mjs'
 import { assertReceipt } from './receipt.mjs'
 
+test('the registration smoke confirms HTTP 200 and reads the Record ID from the rendered page', async t => {
+  const origin = 'https://127.0.0.1'
+  const recordId = '12345678-1234-4123-8123-123456789abc'
+  const input = { legalName: 'Example business', registrationNumber: 'EXAMPLE-001' }
+  const status = t.mock.fn(() => 200)
+  const waitFor = t.mock.fn(async () => {})
+  const fill = t.mock.fn(async () => {})
+  const click = t.mock.fn(async () => {})
+  const json = t.mock.fn(async () => { throw new Error('Chromium response body unavailable') })
+  const page = {
+    locator: selector => selector === '#record-id' ? { textContent: async () => recordId } : { fill },
+    getByRole: role => role === 'button' ? { click } : { waitFor },
+    waitForResponse: async matches => {
+      const response = (path, method) => ({
+        url: () => origin + path, request: () => ({ method: () => method }), status, json,
+      })
+      assert.equal(matches(response('/api/functions/register-business', 'GET')), false)
+      assert.equal(matches(response('/session/me', 'POST')), false)
+      const posted = response('/api/functions/register-business', 'POST')
+      assert.equal(matches(posted), true)
+      return posted
+    },
+  }
+
+  assert.deepEqual(await registerBusiness(page, origin, input), { status: 200, recordId })
+  assert.deepEqual(fill.mock.calls.map(({ arguments: args }) => args), [[input.legalName], [input.registrationNumber]])
+  assert.equal(click.mock.callCount(), 1)
+  assert.equal(waitFor.mock.callCount(), 1)
+  assert.equal(json.mock.callCount(), 0)
+
+  status.mock.mockImplementation(() => 503)
+  await assert.rejects(registerBusiness(page, origin, input), { name: 'AssertionError' })
+  assert.equal(waitFor.mock.callCount(), 1)
+})
+
 const edgeRow = (id, fields = {}) => ({
   id, headerNames: [], route: 'other', method: 'other',
   upstreamHeaders: false, downstreamFinished: false, downstreamClosed: false, ...fields,
