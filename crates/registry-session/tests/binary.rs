@@ -1075,11 +1075,23 @@ async fn envoy_marks_an_unreachable_function_check_and_removes_the_carrier_heade
     let public = &mut document["static_resources"]["listeners"][0];
     public["address"]["socket_address"]["address"] = json!("0.0.0.0");
     let manager = &mut public["filter_chains"][0]["filters"][0]["typed_config"];
+    let mut injected = 0;
     for mapper in manager["local_reply_config"]["mappers"]
         .as_array_mut()
         .expect("mappers")
     {
-        if mapper["body_format_override"]["json_format"]["code"] == "session.unavailable" {
+        let check_failed = mapper
+            .pointer("/filter/and_filter/filters")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|filters| {
+                filters
+                    .iter()
+                    .any(|filter| filter["response_flag_filter"]["flags"] == json!(["UAEX"]))
+            });
+        if check_failed
+            && mapper["body_format_override"]["json_format"]["code"] == "session.unavailable"
+        {
+            injected += 1;
             // An unreachable check cannot send the carrier. Inject a canary
             // into the local reply to make removal observable on this path.
             mapper["headers_to_add"]
@@ -1091,6 +1103,10 @@ async fn envoy_marks_an_unreachable_function_check_and_removes_the_carrier_heade
                 }));
         }
     }
+    assert_eq!(
+        injected, 1,
+        "one unavailable mapper must carry the strip canary"
+    );
     std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
     // This container serves no Session listener, including the configured
     // check endpoint on 8121. Nothing can supply a call id for either reply.
