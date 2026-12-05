@@ -422,3 +422,12 @@ test('a failed Coordinator proof prints only the validated outcome fields', () =
   assert.match(runner, /printf 'Coordinator calls the reference host logged: %s\\n' "\$\(coordinator_outcomes\)" >&2/u)
   assert.doesNotMatch(runner, /"\$\(coordinator_calls\)" >&2/u)
 })
+
+test('the Coordinator proof runs once the reference host serves', () => {
+  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
+  const serving = runner.indexOf('\nwait_for_serving || refuse ')
+  const proof = runner.indexOf(' coordinator-proof ')
+  assert.notEqual(serving, -1, 'The runner waits for the host to serve.')
+  assert.notEqual(proof, -1, 'The runner runs the Coordinator proof.')
+  assert.ok(serving < proof, 'The proof calls the host only after its listeners answer.')
+})
