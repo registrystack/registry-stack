@@ -140,6 +140,27 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
             false,
             REFLECTED_LOCATION,
         ),
+        (
+            "302 Found",
+            0,
+            false,
+            false,
+            "Location: https://fixture-user:fixture-password@example.test:8443/next\r\n",
+        ),
+        (
+            "303 See Other",
+            0,
+            false,
+            false,
+            "Location: /next?token=fixture-token#fixture-fragment\r\n",
+        ),
+        (
+            "301 Moved Permanently",
+            0,
+            false,
+            false,
+            "Location: //fixture-user:fixture-password@example.test/next?token=fixture-token\r\n",
+        ),
         ("300 Multiple Choices", 0, false, false, ""),
         ("503 Service Unavailable", 3, false, false, ""),
         ("200 OK", 3, true, false, ""),
@@ -276,6 +297,14 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
             match status {
                 "307 Temporary Redirect" => assert_eq!(stderr, "HTTP 307\nLocation: /other\n"),
                 "308 Permanent Redirect" => assert_eq!(stderr, "HTTP 308\n"),
+                "302 Found" => assert_eq!(
+                    stderr,
+                    "HTTP 302\nLocation: https://example.test:8443/next\n"
+                ),
+                "303 See Other" => assert_eq!(stderr, "HTTP 303\nLocation: /next\n"),
+                "301 Moved Permanently" => {
+                    assert_eq!(stderr, "HTTP 301\nLocation: //example.test/next\n")
+                }
                 "300 Multiple Choices" => assert_eq!(stderr, "HTTP 300\n"),
                 _ if generated_key => assert_eq!(stderr, format!("Idempotency-Key: {sent_key}\n")),
                 _ if !reflected => assert!(stderr.is_empty(), "{stderr}"),

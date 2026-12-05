@@ -4,6 +4,20 @@ use std::process::Command;
 use std::{fs, os::unix::fs::PermissionsExt};
 
 #[test]
+fn help_explains_how_redirect_locations_are_printed() {
+    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .args(["function", "call", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        help.contains("Redirect locations omit userinfo, query strings, and fragments."),
+        "{help}"
+    );
+}
+
+#[test]
 fn missing_caller_file_names_the_flag_and_environment_variable() {
     let scratch = tempfile::tempdir().unwrap();
     let host = scratch.path().join("bregctl");

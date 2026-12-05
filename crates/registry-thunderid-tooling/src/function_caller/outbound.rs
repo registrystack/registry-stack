@@ -5,12 +5,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use registry_platform_crypto::PrivateJwk;
-use registry_platform_httputil::client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
+use registry_platform_httputil::client::{
+    base_url_without_userinfo, PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider,
+};
 use registry_platform_httputil::select::select_credential_destination;
 use registry_platform_httputil::{FetchUrlPolicy, OutboundClientBuilder};
 use registry_platform_yaml::LocalId;
 use reqwest::{header, Method, Request};
-use url::Url;
+use url::{ParseError, Url};
 
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(15);
 const CALL_TIMEOUT: Duration = Duration::from_secs(902);
@@ -52,7 +54,8 @@ impl Answer {
                 .get(header::LOCATION)
                 .and_then(|value| value.to_str().ok())
                 .filter(|value| !contains_credential(value.as_bytes()))
-                .map(str::to_owned)
+                .and_then(|value| redirect_location(value, response.url()))
+                .filter(|value| !contains_credential(value.as_bytes()))
         } else {
             None
         };
@@ -76,6 +79,28 @@ impl Answer {
             outcome_unknown,
             body,
         }
+    }
+}
+
+fn redirect_location(value: &str, request_url: &Url) -> Option<String> {
+    let value = value.trim();
+    if value.contains('\\') || value.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        return None;
+    }
+    if value.starts_with("//") {
+        let url = request_url.join(value).ok()?;
+        let sanitized = base_url_without_userinfo(&url);
+        let (_, location) = sanitized.split_once(':')?;
+        return Some(location.to_owned());
+    }
+    match Url::parse(value) {
+        Ok(url) if url.has_host() => Some(base_url_without_userinfo(&url).into_owned()),
+        Err(ParseError::RelativeUrlWithoutBase) => value
+            .split(['?', '#'])
+            .next()
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned),
+        _ => None,
     }
 }
 
