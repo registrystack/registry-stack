@@ -978,6 +978,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         json!([
             stub_route("/check/api/functions/renew/refuse", 401, &refusal),
             stub_route("/check/api/functions/renew/busy", 503, &busy),
+            stub_route("/check/api/functions/missing", 404, &problem),
             stub_route(
                 "/check/api/functions/renew",
                 200,
@@ -1167,6 +1168,18 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     assert_eq!(header(&busy, "registry-call-id"), Vec::<String>::new());
     let problem: serde_json::Value = busy.json().await.expect("a problem");
     assert_eq!(problem["code"], "session.unavailable");
+
+    // A path no function holds reaches the check, never the function host
+    // or a page, and its answer passes as the check gave it.
+    let missing = get("/api/functions/missing/step").await.expect("answer");
+    assert_eq!(missing.status(), 404);
+    assert_eq!(header(&missing, "registry-session-answer"), ["1"]);
+    assert_eq!(header(&missing, "registry-call-id"), Vec::<String>::new());
+    assert_eq!(header(&missing, "x-seen-path"), Vec::<String>::new());
+    assert_eq!(
+        header(&missing, "content-type"),
+        ["application/problem+json"]
+    );
 
     // The host sets no cookie, and its answer is private unless it says
     // otherwise.

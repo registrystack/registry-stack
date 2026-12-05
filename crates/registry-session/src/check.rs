@@ -27,7 +27,8 @@ use tokio::sync::{OwnedMutexGuard, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
 use crate::config::{
-    FunctionConfig, ModuleConfig, ModuleProduct, Route, RuntimeConfig, SESSION_COOKIE,
+    prefix_holds, FunctionConfig, ModuleConfig, ModuleProduct, Route, RuntimeConfig,
+    FUNCTIONS_PREFIX, SESSION_COOKIE,
 };
 use crate::grants::{GrantError, Grants};
 use crate::journal::{Action, CallFacts, Journal, Outcome};
@@ -71,6 +72,9 @@ pub enum Decision {
     CallEnded,
     /// 503 `session.restarted`: the pass is from before a restart.
     Restarted,
+    /// 404 `session.not-found`: a path under the functions' prefix that no
+    /// declared function holds. It is no function call.
+    NotFound,
     /// Any other answer to a function call, with the id the call was given,
     /// so a page can report it.
     CallRefused {
@@ -150,6 +154,7 @@ impl Decision {
             Self::Restarted => {
                 return problem(ProblemKind::Restarted, StatusCode::SERVICE_UNAVAILABLE);
             }
+            Self::NotFound => return problem(ProblemKind::NotFound, StatusCode::NOT_FOUND),
             Self::CallRefused { call_id, answer } => {
                 let mut response = answer.into_response();
                 response.headers_mut().insert(
@@ -207,6 +212,7 @@ impl Decision {
             Self::Busy => "busy",
             Self::CallEnded => "call-ended",
             Self::Restarted => "restarted",
+            Self::NotFound => "not-found",
             Self::CallRefused { answer, .. } => answer.outcome(),
         }
     }
@@ -309,7 +315,23 @@ impl<G: Grants> Checker<G> {
             return Decision::Refused;
         }
         let config = &self.inner.config;
-        let Some(route) = config.route(path) else {
+        let route = config.route(path);
+        // With a function declared, nothing else may hold the functions'
+        // prefix, so a path under it that no function holds names a function
+        // that does not exist. It is no call: it gets no call id and no
+        // journal entry, whoever asks.
+        if !config.functions().is_empty()
+            && prefix_holds(FUNCTIONS_PREFIX, path)
+            && !matches!(route, Some(Route::Function(_)))
+        {
+            tracing::info!(
+                outcome = Decision::NotFound.outcome(),
+                module = "unknown-function",
+                "session check"
+            );
+            return Decision::NotFound;
+        }
+        let Some(route) = route else {
             return Decision::Refused;
         };
         let label = match route {
@@ -2847,6 +2869,68 @@ pub(crate) mod tests {
                 "/check/api/functions/renewal",
                 &[("registry-client", "page")],
             )
+            .await;
+        assert_problem(&reply, StatusCode::NOT_FOUND, "session.not-found");
+    }
+
+    /// A path under the functions' prefix that no declared function holds is
+    /// a 404 `session.not-found`, whoever asks and however: it is no function
+    /// call, so it gets no call id, no pass and no journal entry, and only
+    /// the one operational log line.
+    #[tokio::test]
+    async fn a_path_no_function_holds_is_not_found_and_is_no_call() {
+        captured_logs();
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let citizen = harness.sign_in("citizen");
+        let session = harness.cookie_header(&citizen);
+        let page = [
+            ("cookie", session.as_str()),
+            ("registry-client", "page"),
+            ("origin", "https://app.example"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let cross = [
+            ("cookie", session.as_str()),
+            ("sec-fetch-site", "cross-site"),
+        ];
+        type Headers<'a> = &'a [(&'a str, &'a str)];
+        let cases: [(&str, &str, Headers<'_>); 7] = [
+            ("POST", "/check/api/functions/missing", &page),
+            ("GET", "/check/api/functions/missing/step?x=1", &page),
+            ("POST", "/check/api/functions/renewal", &page),
+            ("DELETE", "/check/api/functions/missing", &[]),
+            ("GET", "/check/api/functions/missing", &[]),
+            ("POST", "/check/api/functions/missing", &cross),
+            ("GET", "/check/api/functions/", &page),
+        ];
+        for (method, target, headers) in cases {
+            let reply = harness.call(method, target, headers).await;
+            assert_problem(&reply, StatusCode::NOT_FOUND, "session.not-found");
+            assert_eq!(reply.header("registry-call-id"), None, "{method} {target}");
+            assert_eq!(reply.header("registry-call-pass"), None, "{target}");
+            assert_eq!(reply.header("retry-after"), None, "{target}");
+        }
+        assert_eq!(harness.checker.passes().live(), 0);
+        assert_eq!(lines.text(), "");
+        assert!(captured_logs().contains("not-found"));
+        // A declared function's own paths are still its own.
+        let reply = harness.function(&citizen, "POST").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        // A path that fails the path rules is refused before any lookup.
+        let reply = harness
+            .call("GET", "/check/api/functions/missing/../renew", &page)
+            .await;
+        assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+    }
+
+    /// Without a declared function, the functions' prefix is no different
+    /// from any other path: one no module or page holds is refused.
+    #[tokio::test]
+    async fn without_functions_a_path_under_their_prefix_is_refused() {
+        let harness = Harness::new();
+        let reply = harness
+            .call("GET", "/check/api/functions/missing", &[])
             .await;
         assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
     }

@@ -243,6 +243,11 @@ impl Expected {
             .transpose()?;
         let mut kept = Vec::new();
         let mut prefixes = vec![SESSION_PREFIX.to_owned()];
+        // With a function, the generated route for a path no function holds
+        // serves the whole of the functions' prefix.
+        if !config.functions().is_empty() {
+            prefixes.push(FUNCTIONS_PREFIX.to_owned());
+        }
         let mut protected: Vec<String> = clusters
             .iter()
             .map(|cluster| name_of(cluster).to_owned())
@@ -4035,6 +4040,36 @@ end
             "response_headers_to_remove": ["registry-session-answer"],
         }));
         function_refuses(&document, "reaches the cluster registry-session-functions");
+    }
+
+    /// The route that sends a path no function holds to the check is held
+    /// as generated, and no host route below it may take a path under the
+    /// functions' prefix.
+    #[test]
+    fn the_unknown_function_route_is_held_as_generated() {
+        let mut document = assembled_from(&functions_fixture_text());
+        host_routes(&mut document)
+            .retain(|route| text(route, "name") != Some(UNKNOWN_FUNCTION_ROUTE));
+        function_refuses(
+            &document,
+            "registry-session.unknown-function is missing from virtual host",
+        );
+        let mut document = assembled_from(&functions_fixture_text());
+        route(&mut document, UNKNOWN_FUNCTION_ROUTE)["typed_per_filter_config"]
+            .as_object_mut()
+            .expect("per-filter configuration")
+            .remove(CHECK_FILTER);
+        assert!(!function_findings(&document).is_empty());
+        for prefix in ["/api/functions/other/", "/API/functions/x"] {
+            let mut document = assembled_from(&functions_fixture_text());
+            host_routes(&mut document).push(json!({
+                "name": "late",
+                "match": {"prefix": prefix},
+                "route": {"cluster": "api"},
+                "response_headers_to_remove": ["registry-session-answer"],
+            }));
+            function_refuses(&document, "under the generated prefix \"/api/functions/\"");
+        }
     }
 
     fn assembled() -> Value {

@@ -21,7 +21,7 @@ use crate::{
     config::{
         clean_prefix, gateway_route_name, read_runtime_file, AddressForm, GatewayAddress,
         ModuleConfig, Route, RuntimeConfig, RuntimeConfigError, UpstreamConfig, FLOW_COOKIE,
-        RELEASE_PATH, RUNTIME_KIND, SESSION_COOKIE, SESSION_PREFIX,
+        FUNCTIONS_PREFIX, RELEASE_PATH, RUNTIME_KIND, SESSION_COOKIE, SESSION_PREFIX,
     },
     sender::shapes::{Shape, SHAPES},
     wire::{
@@ -135,6 +135,10 @@ pub(crate) const FUNCTIONS_CLUSTER: &str = "registry-session-functions";
 /// The name of the generated internal listener, its route configuration and
 /// its virtual host, and the prefix of its routes' names.
 pub(crate) const INTERNAL_LISTENER: &str = "registry-session.internal";
+
+/// The name of the generated route that sends a path under the functions'
+/// prefix that no function holds to the check.
+pub(crate) const UNKNOWN_FUNCTION_ROUTE: &str = "registry-session.unknown-function";
 
 /// The prefix of the generated sender routes' names, before the shape's
 /// operation.
@@ -751,6 +755,10 @@ enum Guarded {
     Page,
     /// A service function: the check attaches a call pass and no token.
     Function,
+    /// A path under the functions' prefix that no function holds: the check
+    /// answers it, 404 `session.not-found`, so the route's own action, a
+    /// direct 404, is never reached.
+    UnknownFunction,
 }
 
 /// A route to a host cluster: a module, a page or a function.
@@ -830,7 +838,24 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         keep_host_filters: Vec::new(),
         source_pair: false,
     });
-    let mut routes: Vec<GuardedRoute<'_>> = modules.chain(pages).chain(functions).collect();
+    // With a function, nothing else may hold the functions' prefix, so the
+    // rest of it goes to the check, after every longer function route. A
+    // shorter page or host route, such as one at `/`, never takes it.
+    let unknown = (!config.functions().is_empty()).then(|| GuardedRoute {
+        name: UNKNOWN_FUNCTION_ROUTE.to_owned(),
+        prefix: FUNCTIONS_PREFIX.to_owned(),
+        kind: Guarded::UnknownFunction,
+        cluster: "",
+        prefix_rewrite: None,
+        timeout_seconds: 0,
+        keep_host_filters: Vec::new(),
+        source_pair: false,
+    });
+    let mut routes: Vec<GuardedRoute<'_>> = modules
+        .chain(pages)
+        .chain(functions)
+        .chain(unknown)
+        .collect();
     routes.sort_by(|left, right| {
         right
             .prefix
@@ -1149,23 +1174,28 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
             "path_separated_prefix"
         };
         match_lines(&mut out, &format!("{kind}: {}", quoted(&route.prefix)));
-        out.push_str(&format!(
-            "  route:\n    cluster: {}\n",
-            quoted(route.cluster)
-        ));
-        if let Some(rewrite) = route.prefix_rewrite {
-            out.push_str(&format!("    prefix_rewrite: {}\n", quoted(rewrite)));
-        }
-        if route.kind == Guarded::Function {
-            // Two seconds past the host's own deadline, so the host's timeout
-            // answer is the one the page reads. A function call may act, so
-            // it is never sent twice.
-            out.push_str(&format!(
-                "    timeout: {}s\n    retry_policy:\n      num_retries: 0\n",
-                route.timeout_seconds + 2
-            ));
-        } else {
-            out.push_str(&format!("    timeout: {}s\n", route.timeout_seconds));
+        match route.kind {
+            Guarded::UnknownFunction => out.push_str("  direct_response:\n    status: 404\n"),
+            kind => {
+                out.push_str(&format!(
+                    "  route:\n    cluster: {}\n",
+                    quoted(route.cluster)
+                ));
+                if let Some(rewrite) = route.prefix_rewrite {
+                    out.push_str(&format!("    prefix_rewrite: {}\n", quoted(rewrite)));
+                }
+                if kind == Guarded::Function {
+                    // Two seconds past the host's own deadline, so the host's
+                    // timeout answer is the one the page reads. A function
+                    // call may act, so it is never sent twice.
+                    out.push_str(&format!(
+                        "    timeout: {}s\n    retry_policy:\n      num_retries: 0\n",
+                        route.timeout_seconds + 2
+                    ));
+                } else {
+                    out.push_str(&format!("    timeout: {}s\n", route.timeout_seconds));
+                }
+            }
         }
         out.push_str(&format!(
             "  request_headers_to_remove:\n    - {}\n",
@@ -1193,7 +1223,7 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>], sender: Option<&
                     quoted("private, no-store")
                 ));
             }
-            Guarded::Module => {}
+            Guarded::Module | Guarded::UnknownFunction => {}
         }
         // A function's own cookies pass; the strip filter removes only the
         // service's.
@@ -3073,6 +3103,71 @@ end
         ] {
             assert_eq!(per_filter[filter]["disabled"], json!(true), "{filter}");
         }
+    }
+
+    /// A path under the functions' prefix that no function holds reaches the
+    /// check, which answers 404 `session.not-found`, and never a host route
+    /// or a page above it. The route comes after every function route, and
+    /// its own 404 is never reached.
+    #[test]
+    fn a_path_no_function_holds_goes_to_the_check_after_every_function_route() {
+        let config = crate::config::tests::load(&functions_fixture_text().replace(
+            "pages:\n",
+            "pages:\n  - prefix: /api/\n    signIn: citizen\n    upstream:\n      cluster: pages\n",
+        ))
+        .expect("a page at /api/");
+        let generated = files(&config);
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        let under: Vec<(usize, &str)> = routes
+            .iter()
+            .enumerate()
+            .filter(|(_, route)| {
+                ["prefix", "path_separated_prefix"].iter().any(|key| {
+                    route["match"][*key]
+                        .as_str()
+                        .is_some_and(|prefix| prefix.starts_with("/api/functions"))
+                })
+            })
+            .map(|(index, route)| (index, text(route, "name").expect("name")))
+            .collect();
+        let (last, name) = *under.last().expect("routes under the prefix");
+        assert_eq!(name, UNKNOWN_FUNCTION_ROUTE);
+        assert_eq!(under.len(), config.functions().len() + 1, "{under:?}");
+        let route = &routes[last];
+        assert_eq!(route["match"], json!({"prefix": FUNCTIONS_PREFIX}));
+        assert_eq!(route["direct_response"], json!({"status": 404}));
+        assert!(route.get("route").is_none());
+        // Before the page at `/api/`, which would hold it otherwise.
+        let page = routes
+            .iter()
+            .position(|route| route["match"]["prefix"] == json!("/api/"))
+            .expect("the page at /api/");
+        assert!(last < page);
+        // Its headers are handled as a function route's.
+        assert_eq!(
+            route["request_headers_to_remove"],
+            json!(["cookie", "authorization", "registry-source-authorization"])
+        );
+        assert_eq!(
+            route["response_headers_to_remove"],
+            json!(["registry-session-answer", "registry-source-authorization"])
+        );
+        let per_filter = route["typed_per_filter_config"]
+            .as_object()
+            .expect("per-filter configuration");
+        assert!(per_filter.contains_key(CHECK_FILTER));
+        assert!(per_filter.contains_key(CSRF_FILTER));
+        assert!(!per_filter.contains_key(STRIP_FILTER));
+        for filter in [
+            "envoy.filters.http.cors",
+            "envoy.filters.http.basic_auth",
+            "envoy.filters.http.rbac",
+        ] {
+            assert_eq!(per_filter[filter]["disabled"], json!(true), "{filter}");
+        }
+        // Without functions, a module may hold the prefix and there is no
+        // such route.
+        assert!(!file(&files(&fixture()), "routes.yaml").contains(UNKNOWN_FUNCTION_ROUTE));
     }
 
     #[test]

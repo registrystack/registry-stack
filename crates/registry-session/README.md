@@ -111,7 +111,7 @@ code.
 | `session.restarted` | 503 | A pass-door call with a pass from before the service restarted. Carries `Retry-After: 1`. |
 | `session.return-refused` | 400 | The sign-in return path is not an allowed local page. |
 | `session.rate-limited` | 429 | A sign-in or `/session/me` rate limit. |
-| `session.not-found` | 404 | No such public session route. |
+| `session.not-found` | 404 | No such public session route, or, with a function declared, a path under `/api/functions/` that no function holds. That answer is no function call: it carries no `Registry-Call-Id` and writes no audit record. |
 | `session.method-not-allowed` | 405 | The public session route does not take that method. |
 | `session.internal` | 500 | The service cannot complete the request. |
 
@@ -348,7 +348,12 @@ ASCII characters, without an empty, `.` or `..` segment, or a host and a
 port: an IPv4 address, an IPv6 address in brackets, or a host name, and a
 port from 1 to 65535. A bare path is refused. Every function route goes to
 the generated `registry-session-functions` cluster, keeps its public path,
-and switches every host filter off.
+and switches every host filter off. After the function routes, the
+generated `registry-session.unknown-function` route takes the rest of
+`/api/functions/`, with the check on and the same header rules, so a page
+at `/api/` or a host route never takes a call to a function that does not
+exist: the check answers it 404 `session.not-found`. The route's own
+direct 404 is never reached.
 
 A page calls the function with `Registry-Client: page`, and with `Origin`
 and `Sec-Fetch-Site`, when the browser sends them, equal to the public
