@@ -21,10 +21,14 @@ async function run() {
   const artifact = await readArtifact()
   const config = await checkRuntimeConfig(configFile, artifact)
   const actors = config.preview.actors
+  const reviewDoor = config.preview.reviewDoor
+  const casework = artifact.routeProducts?.find(product => product.kind === 'casework')
   const { coordinatorFunctions } = previewPolicy(artifact.preview)
   for (const file of actors === undefined
     ? [config.preview.authorizationFile]
-    : actors.flatMap(actor => Object.values(actor.products).map(product => product.authorizationFile))) {
+    : actors.flatMap(actor => Object.entries(actor.products)
+      .filter(([id]) => id !== casework?.id || !Object.hasOwn(reviewDoor?.actors ?? {}, actor.name))
+      .map(([, product]) => product.authorizationFile))) {
     await readAuthorization(file)
   }
   const listeners = []
@@ -34,8 +38,6 @@ async function run() {
       publicDirectory: join(artifactDirectory, artifact.staticOutput),
       preview: artifact.preview,
     }
-    const reviewDoor = config.preview.reviewDoor
-    const casework = artifact.routeProducts?.find(product => product.kind === 'casework')
     const reviewCredentials = new Map()
     if (reviewDoor) {
       if (process.env.RSTACK_PREVIEW_REVIEW_FD !== '0') {

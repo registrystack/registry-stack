@@ -137,7 +137,14 @@ export async function startReviewDoor({ port, fd, source, profile, actors, log =
       else problem(response, 503)
     }
     try {
-      const hits = await Promise.all(actors.map(candidate => candidate.casework(authorization)))
+      const hits = await Promise.all(actors.map(async candidate => {
+        try {
+          return await candidate.casework(authorization)
+        } catch {
+          log('Preview review Casework credential unavailable for ' + candidate.name + '.')
+          return false
+        }
+      }))
       const matching = actors.filter((_, index) => hits[index])
       if (matching.length === 0) return problem(response, 401)
       if (matching.length !== 1) {

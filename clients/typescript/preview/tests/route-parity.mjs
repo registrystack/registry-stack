@@ -418,15 +418,20 @@ test('the private preview review door applies the 25 checked Session shapes and 
   breg.listen(0, '127.0.0.1')
   await once(breg, 'listening')
   t.after(() => new Promise(resolve => breg.close(resolve)))
+  const logs = []
+  let readable = true
   const door = await startReviewDoor({
     port: 0,
     source: 'http://127.0.0.1:' + breg.address().port,
     profile: 'reviewer',
     actors: [
       { name: 'reviewer', casework: async authorization => authorization === 'Bearer casework-person', breg: async () => 'Bearer breg-reviewer' },
-      { name: 'other', casework: async authorization => authorization === 'Bearer casework-other' },
+      { name: 'other', casework: async authorization => {
+        if (!readable) throw new Error('private credential details')
+        return authorization === 'Bearer casework-other'
+      } },
     ],
-    log: () => {},
+    log: line => logs.push(line),
   })
   t.after(() => door.close())
   // Use the raw request target, including for paths WHATWG URL normalizes.
@@ -494,6 +499,12 @@ test('the private preview review door applies the 25 checked Session shapes and 
   }
   problem(await send('GET', registry, 'Bearer casework-other'), 403, 'refused', 'Forbidden')
   assert.equal(seen.length, 0)
+  readable = false
+  assert.equal((await send('GET', registry)).status, 200)
+  assert.equal(seen.length, 1)
+  problem(await send('GET', registry, 'Bearer unknown'), 401, 'expired', 'Session expired')
+  assert.match(logs.join('\n'), /Casework credential unavailable for other\./u)
+  assert.doesNotMatch(logs.join('\n'), /private credential details/u)
 })
 
 test('route parity rejects a seeded extra module in a checked Session inventory', async () => {
