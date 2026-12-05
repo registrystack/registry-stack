@@ -12,7 +12,7 @@ fn help_explains_how_redirect_locations_are_printed() {
     assert!(output.status.success(), "{output:?}");
     let help = String::from_utf8(output.stdout).unwrap();
     assert!(
-        help.contains("Redirect locations omit userinfo, query strings, and fragments."),
+        help.contains("Redirect locations show only the HTTP(S) origin (scheme, host, and port)."),
         "{help}"
     );
 }

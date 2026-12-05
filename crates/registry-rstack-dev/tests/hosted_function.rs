@@ -118,56 +118,93 @@ fn reply(mut socket: std::net::TcpStream, status: &str, extra_headers: &str, bod
 #[test]
 fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer() {
     const UNKNOWN: &str = "Registry-Function-Outcome: unknown\r\n";
-    const REFLECTED_LOCATION: &str = "Location: /synthetic-function-token-canary\r\n";
-    for (status, expected, reflected, generated_key, extra_headers) in [
-        ("200 OK", 0, false, false, ""),
-        ("200 OK", 0, false, true, ""),
-        ("403 Forbidden", 1, false, false, ""),
-        ("403 Forbidden", 3, false, false, UNKNOWN),
-        ("403 Forbidden", 3, false, true, UNKNOWN),
-        ("403 Forbidden", 3, true, false, UNKNOWN),
+    check_invocations(&[
+        ("200 OK", 0, false, false, "", None),
+        ("200 OK", 0, false, true, "", None),
+        ("403 Forbidden", 1, false, false, "", None),
+        ("403 Forbidden", 3, false, false, UNKNOWN, None),
+        ("403 Forbidden", 3, false, true, UNKNOWN, None),
+        ("403 Forbidden", 3, true, false, UNKNOWN, None),
+        ("503 Service Unavailable", 3, false, false, "", None),
+        ("200 OK", 3, true, false, "", None),
+    ]);
+}
+
+#[test]
+fn recognizes_normalized_outcome_markers() {
+    check_invocations(&[
         (
-            "307 Temporary Redirect",
-            0,
+            "403 Forbidden",
+            3,
             false,
             false,
-            "Location: /other\r\n",
+            "rEgIsTrY-fUnCtIoN-oUtCoMe: \tUnKnOwN \t\r\n",
+            None,
         ),
         (
-            "308 Permanent Redirect",
-            0,
+            "403 Forbidden",
+            3,
             false,
             false,
-            REFLECTED_LOCATION,
+            "Registry-Function-Outcome: settled, UNKNOWN , pending\r\n",
+            None,
         ),
         (
-            "302 Found",
-            0,
+            "403 Forbidden",
+            3,
             false,
             false,
-            "Location: https://fixture-user:fixture-password@example.test:8443/next\r\n",
+            "Registry-Function-Outcome: settled\r\nregistry-function-outcome: Unknown\r\n",
+            None,
         ),
         (
-            "303 See Other",
-            0,
+            "403 Forbidden",
+            1,
             false,
             false,
-            "Location: /next?token=fixture-token#fixture-fragment\r\n",
+            "Registry-Function-Outcome: known, unknown-result\r\n",
+            None,
         ),
+    ]);
+}
+
+#[test]
+fn reports_only_safe_redirect_origins() {
+    let cases = [
         (
-            "301 Moved Permanently",
-            0,
-            false,
-            false,
-            "Location: //fixture-user:fixture-password@example.test/next?token=fixture-token\r\n",
+            "Location: https://fixture-user:fixture-password@example.test:8443/private/token?key=fixture-token#fragment\r\n",
+            Some("https://example.test:8443"),
         ),
-        ("300 Multiple Choices", 0, false, false, ""),
-        ("503 Service Unavailable", 3, false, false, ""),
-        ("200 OK", 3, true, false, ""),
-    ] {
-        let unknown = extra_headers == UNKNOWN;
+        ("Location: /private/token?key=fixture-token#fragment\r\n", Some("{origin}")),
+        ("Location: //example.test/private/token\r\n", Some("http://example.test")),
+        ("Location: /synthetic-function-token-canary\r\n", Some("[omitted]")),
+        ("Location: ftp://example.test/private\r\n", Some("[omitted]")),
+        ("Location: https://[invalid\r\n", Some("[omitted]")),
+        ("Location: https://exa\tmple.test/private\r\n", Some("[omitted]")),
+        ("Location: https://example.test/\u{0080}\r\n", Some("[omitted]")),
+        ("", None),
+    ];
+    let cases = cases
+        .map(|(header, location)| ("307 Temporary Redirect", 0, false, false, header, location));
+    check_invocations(&cases);
+}
+
+type InvocationCase = (
+    &'static str,
+    u8,
+    bool,
+    bool,
+    &'static str,
+    Option<&'static str>,
+);
+
+fn check_invocations(cases: &[InvocationCase]) {
+    for &(status, expected, reflected, generated_key, extra_headers, redirect_location) in cases {
+        let unknown = status == "403 Forbidden" && expected == 3;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
+        let redirect_location =
+            redirect_location.map(|location| location.replace("{origin}", &origin));
         let scratch = tempfile::tempdir().unwrap();
         let (file, kid) = caller_file(scratch.path(), &origin);
         let input = scratch.path().join("request.json");
@@ -293,23 +330,16 @@ fn invocation_uses_the_generated_credential_and_reports_only_the_function_answer
                 stderr.contains("Retry the same command with --key"),
                 "{stderr}"
             );
-        } else {
-            match status {
-                "307 Temporary Redirect" => assert_eq!(stderr, "HTTP 307\nLocation: /other\n"),
-                "308 Permanent Redirect" => assert_eq!(stderr, "HTTP 308\n"),
-                "302 Found" => assert_eq!(
-                    stderr,
-                    "HTTP 302\nLocation: https://example.test:8443/next\n"
-                ),
-                "303 See Other" => assert_eq!(stderr, "HTTP 303\nLocation: /next\n"),
-                "301 Moved Permanently" => {
-                    assert_eq!(stderr, "HTTP 301\nLocation: //example.test/next\n")
-                }
-                "300 Multiple Choices" => assert_eq!(stderr, "HTTP 300\n"),
-                _ if generated_key => assert_eq!(stderr, format!("Idempotency-Key: {sent_key}\n")),
-                _ if !reflected => assert!(stderr.is_empty(), "{stderr}"),
-                _ => {}
+        } else if status.starts_with('3') {
+            let mut diagnostic = format!("HTTP {}\n", &status[..3]);
+            if let Some(location) = redirect_location {
+                diagnostic.push_str(&format!("Location: {location}\n"));
             }
+            assert_eq!(stderr, diagnostic);
+        } else if generated_key {
+            assert_eq!(stderr, format!("Idempotency-Key: {sent_key}\n"));
+        } else if !reflected {
+            assert!(stderr.is_empty(), "{stderr}");
         }
     }
 }

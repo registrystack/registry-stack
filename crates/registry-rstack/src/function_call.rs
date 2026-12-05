@@ -19,7 +19,9 @@ const CALLER_USAGE: &str = "give a caller file with --caller or RSTACK_FUNCTION_
 #[derive(Subcommand)]
 pub(super) enum FunctionCommand {
     /// Send one request and print the function's response body.
-    #[command(after_help = "Redirect locations omit userinfo, query strings, and fragments.")]
+    #[command(
+        after_help = "Redirect locations show only the HTTP(S) origin (scheme, host, and port).\nInvalid or unsafe locations are omitted."
+    )]
     Call {
         /// Function ID declared in service.yaml.
         function: String,

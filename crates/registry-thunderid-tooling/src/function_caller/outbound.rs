@@ -5,14 +5,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use registry_platform_crypto::PrivateJwk;
-use registry_platform_httputil::client::{
-    base_url_without_userinfo, PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider,
-};
+use registry_platform_httputil::client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
 use registry_platform_httputil::select::select_credential_destination;
 use registry_platform_httputil::{FetchUrlPolicy, OutboundClientBuilder};
 use registry_platform_yaml::LocalId;
 use reqwest::{header, Method, Request};
-use url::{ParseError, Url};
+use url::Url;
 
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(15);
 const CALL_TIMEOUT: Duration = Duration::from_secs(902);
@@ -29,6 +27,7 @@ pub struct Call<'a> {
 
 pub struct Answer {
     pub status: u16,
+    /// A printable redirect origin or an omission notice when the header was unsafe.
     pub location: Option<String>,
     pub outcome_unknown: bool,
     pub body: Result<Vec<u8>, CallError>,
@@ -40,7 +39,8 @@ impl Answer {
             .headers()
             .get_all("registry-function-outcome")
             .iter()
-            .any(|value| value == "unknown");
+            .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
+            .any(|value| value.trim_ascii().eq_ignore_ascii_case(b"unknown"));
         let status = response.status();
         let contains_credential = |value: &[u8]| {
             !credential.is_empty()
@@ -49,13 +49,15 @@ impl Answer {
                     .any(|part| part == credential)
         };
         let location = if status.is_redirection() {
-            response
-                .headers()
-                .get(header::LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| !contains_credential(value.as_bytes()))
-                .and_then(|value| redirect_location(value, response.url()))
-                .filter(|value| !contains_credential(value.as_bytes()))
+            response.headers().get(header::LOCATION).map(|value| {
+                value
+                    .to_str()
+                    .ok()
+                    .filter(|value| !contains_credential(value.as_bytes()))
+                    .and_then(|value| redirect_origin(value, response.url()))
+                    .filter(|value| !contains_credential(value.as_bytes()))
+                    .unwrap_or_else(|| "[omitted]".to_owned())
+            })
         } else {
             None
         };
@@ -82,26 +84,15 @@ impl Answer {
     }
 }
 
-fn redirect_location(value: &str, request_url: &Url) -> Option<String> {
-    let value = value.trim();
-    if value.contains('\\') || value.bytes().any(|byte| byte.is_ascii_whitespace()) {
+fn redirect_origin(value: &str, request_url: &Url) -> Option<String> {
+    if value.is_empty()
+        || value.contains('\\')
+        || !value.bytes().all(|byte| byte.is_ascii_graphic())
+    {
         return None;
     }
-    if value.starts_with("//") {
-        let url = request_url.join(value).ok()?;
-        let sanitized = base_url_without_userinfo(&url);
-        let (_, location) = sanitized.split_once(':')?;
-        return Some(location.to_owned());
-    }
-    match Url::parse(value) {
-        Ok(url) if url.has_host() => Some(base_url_without_userinfo(&url).into_owned()),
-        Err(ParseError::RelativeUrlWithoutBase) => value
-            .split(['?', '#'])
-            .next()
-            .filter(|path| !path.is_empty())
-            .map(str::to_owned),
-        _ => None,
-    }
+    let url = request_url.join(value).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
 }
 
 #[derive(Debug, thiserror::Error)]
