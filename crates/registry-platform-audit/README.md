@@ -112,6 +112,32 @@ async fn write_audit_entries() -> Result<(), Box<dyn std::error::Error>> {
 - `stdout` is best-effort by nature: a flush does not prove the entry reached
   durable storage.
 
+## Migrate an audit journal basename
+
+Carry the stream history forward if the configured name is refused.
+
+1. Choose an unused, compliant basename. Check that the new namespace is
+   unused for the service stream and for each operator companion stream.
+2. Stop the service writers, operator commands that write audit records, and
+   log shippers. Keep them stopped until the configuration and files agree.
+3. Keep a rollback copy of the audit directory and the configuration that
+   points to it. Preserve file ownership, permissions, and the audit records.
+4. Rename the active file, its numbered sealed segments, its `.seq` file, and
+   any `.torn` archive together. Keep each segment number and the contents of
+   the sequence file. Repeat for every operator companion, including its own
+   sequence file. For example, if `audit.jsonl` becomes `events.jsonl`,
+   `audit.schedulingctl.jsonl.seq` becomes `events.schedulingctl.jsonl.seq`.
+   Keep the old lock with the rollback files. The writer creates a lock for
+   the new path.
+5. Retain and inspect any ambiguous staging files alongside the rollback
+   copy and audit records. This includes legacy `.audit-torn-<uuid>` files,
+   stream-specific torn-line stages, and unpublished sequence temporaries.
+   Keep any unique or uncertain bytes.
+6. Update the configured audit path, every reader, and the shippers to the
+   new names. Carry over the shippers' progress through the renamed files.
+7. Restart the writers and check their readiness. Resume the shippers and
+   confirm they collect from the renamed streams.
+
 ## Security Notes
 
 - Entries are not hash-chained. Tamper evidence is a deployment concern: ship

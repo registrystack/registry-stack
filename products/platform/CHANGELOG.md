@@ -12,6 +12,12 @@
   Reopen a stream with the exact spelling of its active path. Recovery
   repairs an extra staging hard link to the stream's canonical archive and
   reports other staging files by name and size for operator inspection.
+  To migrate a refused name, choose an unused compliant basename. Stop audit
+  writers, operator commands and shippers, and keep a rollback copy. Move the
+  active file, numbered segments, `.seq` and any `.torn` archive together.
+  Repeat for operator companion streams and their separate sequence files.
+  Keep and inspect ambiguous staging files. Update readers and shippers before
+  resuming. See [Migrate an audit journal basename](../../crates/registry-platform-audit/README.md#migrate-an-audit-journal-basename).
 
 - BREAKING: Configure deployed Casework in session mode for live source reads.
   Set `sourceReads` on the Session module. Casework receives the reviewer's

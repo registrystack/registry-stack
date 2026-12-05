@@ -2320,8 +2320,9 @@ fn next_sequence(sequence: u64) -> Result<u64, AuditError> {
 
 /// The names a file destination's writer owns beside its active file: sealed
 /// segments `<path>.<8 digits>`, the lock `<path>.lock`, the sequence
-/// companion `<path>.seq` and its temporary `<path>.seq.tmp`, and the
-/// torn-line side file `<path>.torn`.
+/// companion `<path>.seq`, its exclusive temporary `<path>.<uuid>.seq.tmp`,
+/// and the torn-line side file `<path>.torn`. The legacy temporary name
+/// `<path>.seq.tmp` remains reserved.
 ///
 /// It is read-only: it names and lists files and never creates, renames, or
 /// deletes one, so tooling that inspects a stopped stream reads the same
