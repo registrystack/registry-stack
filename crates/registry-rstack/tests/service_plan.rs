@@ -76,7 +76,11 @@ impl Fixture {
 }
 
 fn assert_refusal(output: Output, code: &str, pointer: &str) -> Value {
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_plan_error(output, 1, code, pointer)
+}
+
+fn assert_plan_error(output: Output, exit: i32, code: &str, pointer: &str) -> Value {
+    assert_eq!(output.status.code(), Some(exit), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let diagnostic = &report["diagnostics"][0];
@@ -655,8 +659,9 @@ fn rejects_policy_ids_outside_the_breg_report_grammar() {
     for invalid in [json!("é".repeat(65)), json!("   "), json!(42)] {
         *report.pointer_mut(policy).unwrap() = invalid;
         fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
-        assert_refusal(
+        assert_plan_error(
             fixture.run(&[]),
+            3,
             "rstack.service.review-inspection",
             "/products/breg/projects/workshop/path",
         );
@@ -761,8 +766,9 @@ fn review_selection_requires_omission_or_a_pair_of_non_null_pins() {
     ] {
         *report.pointer_mut(policy).unwrap() = invalid;
         fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
-        assert_refusal(
+        assert_plan_error(
             fixture.run(&["--dev-config", "dev.yaml"]),
+            3,
             "rstack.service.review-inspection",
             "/products/breg/projects/workshop/path",
         );
@@ -791,6 +797,62 @@ fn review_selection_requires_omission_or_a_pair_of_non_null_pins() {
         plan["devPlan"]["bindings"]["bregReviewAuthority"]["id"],
         "committee"
     );
+}
+
+#[test]
+fn distinguishes_missing_owner_tools_from_authored_project_refusals() {
+    let fixture = strict_review_fixture();
+    let tool = fixture.root().join("caseworkctl");
+    let backup = fixture.root().join("caseworkctl.original");
+    fs::rename(&tool, &backup).unwrap();
+    assert_plan_error(
+        fixture.run(&[]),
+        3,
+        "rstack.service.review-tool-unavailable",
+        "/products/casework/path",
+    );
+    fs::rename(backup, &tool).unwrap();
+
+    let response = r#"#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/casework/report/v1","kind":"CaseworkReport","command":"explain","status":"domain-refusal","ok":false,"diagnostics":[{"message":"discarded-owner-detail"}]}'
+exit 1
+"#;
+    fs::write(&tool, response).unwrap();
+    let refusal = assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-project-refused",
+        "/products/casework/path",
+    );
+    assert!(!refusal.to_string().contains("discarded-owner-detail"));
+
+    fs::write(
+        &tool,
+        response
+            .replace("domain-refusal", "operational-failure")
+            .replace("exit 1", "exit 3"),
+    )
+    .unwrap();
+    let failure = assert_plan_error(
+        fixture.run(&[]),
+        3,
+        "rstack.service.review-inspection",
+        "/products/casework/path",
+    );
+    assert!(!failure.to_string().contains("discarded-owner-detail"));
+    let check = assert_plan_error(
+        fixture.run_dev("check"),
+        3,
+        "rstack.dev.check-unavailable",
+        "/products/casework/path",
+    );
+    assert_eq!(check["status"], "operational-failure");
+    let start = fixture.run_dev("start");
+    assert_eq!(start.status.code(), Some(3), "{start:?}");
+    let report: Value = serde_json::from_slice(&start.stdout).unwrap();
+    assert_eq!(report["error"]["class"], "operational");
+    assert!(!report.to_string().contains("discarded-owner-detail"));
+    assert!(!fixture.root().join("runs").exists());
 }
 
 const RUN_ISSUER_GUARD: &str = r#"{"producer":{"expectedIssuer":"https://issuer.example.test","expectedProfile":"requester","expectedSubject":"synthetic-producer"}}"#;

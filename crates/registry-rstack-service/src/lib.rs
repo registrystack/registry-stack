@@ -4,4 +4,6 @@
 pub use registry_platform_config::service_compiler::*;
 
 mod review;
-pub use review::{inspect_review, run_review_tool};
+pub use review::{
+    inspect_review, review_tool_failure, run_review_tool, ReviewToolFailure, ReviewToolOutput,
+};

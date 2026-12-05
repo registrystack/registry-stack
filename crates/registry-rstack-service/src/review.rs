@@ -4,7 +4,7 @@
 use super::{Product, ReviewContextContract, ReviewWiring};
 use registry_platform_canonical_json::parse_json_preserving_integers;
 use registry_platform_yaml::{
-    Digest, Document, ExternalId, LocalId, Reader, Report, Severity, Url,
+    Diagnostic, Digest, Document, ExternalId, LocalId, Reader, Report, Severity, Url,
 };
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -25,10 +25,33 @@ const REVIEW_PROTOCOL: &str = "id.registrystack.org/protocols/review/v1";
 const REVIEW_INDEX: &str = "generated/review-context-schemas/index.json";
 const REPORT_LIMIT: u64 = 16 * 1024 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
+const TOOL_UNAVAILABLE: &str = "rstack.service.review-tool-unavailable";
+const TOOL_FAILED: &str = "rstack.service.review-inspection";
+
+pub enum ReviewToolFailure {
+    Unavailable,
+    Refused,
+    Failed,
+}
+
+pub struct ReviewToolOutput {
+    exit: Option<i32>,
+    report: Value,
+}
+
+pub fn review_tool_failure(report: &Report) -> Option<&Diagnostic> {
+    report
+        .diagnostics()
+        .iter()
+        .find(|item| item.code == TOOL_UNAVAILABLE || item.code == TOOL_FAILED)
+}
 
 /// Run a selected local authoring tool without collecting its stderr or
 /// exposing its report. Tools are never selected by project content.
-pub fn run_review_tool(tool: &Path, args: &[&OsStr]) -> Option<Value> {
+pub fn run_review_tool(
+    tool: &Path,
+    args: &[&OsStr],
+) -> Result<ReviewToolOutput, ReviewToolFailure> {
     let mut child = Command::new(tool)
         .args(["--format", "json"])
         .args(args)
@@ -37,7 +60,10 @@ pub fn run_review_tool(tool: &Path, args: &[&OsStr]) -> Option<Value> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
+        .map_err(|error| match error.kind() {
+            ErrorKind::NotFound => ReviewToolFailure::Unavailable,
+            _ => ReviewToolFailure::Failed,
+        })?;
     let stdout = child.stdout.take().expect("piped authoring report");
     let reader = thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -45,21 +71,28 @@ pub fn run_review_tool(tool: &Path, args: &[&OsStr]) -> Option<Value> {
         (bytes.len() as u64 <= REPORT_LIMIT).then_some(bytes)
     });
     let deadline = Instant::now() + TOOL_TIMEOUT;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() && reader.is_finished() => break,
-            Ok(Some(status)) if !status.success() => return None,
+            Ok(Some(status)) if reader.is_finished() => break status,
             Ok(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             _ => {
                 if child.kill().is_ok() {
-                    child.wait().ok()?;
+                    child.wait().map_err(|_| ReviewToolFailure::Failed)?;
                 }
-                return None;
+                return Err(ReviewToolFailure::Failed);
             }
         }
-    }
-    let bytes = reader.join().ok()??;
-    parse_json_preserving_integers(&bytes).ok()
+    };
+    let bytes = reader
+        .join()
+        .ok()
+        .flatten()
+        .ok_or(ReviewToolFailure::Failed)?;
+    let report = parse_json_preserving_integers(&bytes).map_err(|_| ReviewToolFailure::Failed)?;
+    Ok(ReviewToolOutput {
+        exit: status.code(),
+        report,
+    })
 }
 
 /// Read compiler metadata only when the service includes Casework and an
@@ -69,7 +102,7 @@ pub fn run_review_tool(tool: &Path, args: &[&OsStr]) -> Option<Value> {
 pub fn inspect_review(
     service: &Document,
     products: &[Product],
-    run: impl Fn(&str, &[&OsStr]) -> Option<Value>,
+    run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<Option<ReviewWiring>, Report> {
     let Some(casework) = products
         .iter()
@@ -83,8 +116,8 @@ pub fn inspect_review(
         if !has_review_authority(service, breg)? {
             continue;
         }
-        let (revision, facts) =
-            breg_explanation(&run, breg).ok_or_else(|| inspection_error(service, breg))?;
+        let (revision, facts) = breg_explanation(&run, breg)
+            .map_err(|failure| inspection_error(service, breg, failure))?;
         let actions = facts
             .actions
             .iter()
@@ -119,7 +152,7 @@ pub fn inspect_review(
         if casework_facts.is_none() {
             casework_facts = Some(
                 casework_explanation(&run, casework)
-                    .ok_or_else(|| inspection_error(service, casework))?,
+                    .map_err(|failure| inspection_error(service, casework, failure))?,
             );
         }
         let cases = casework_facts
@@ -187,7 +220,7 @@ pub fn inspect_review(
             if exports_context && contracts.is_none() {
                 contracts = Some(
                     breg_contracts(&run, breg, &revision)
-                        .ok_or_else(|| inspection_error(service, breg))?,
+                        .map_err(|failure| inspection_error(service, breg, failure))?,
                 );
             }
             if !contracts
@@ -255,7 +288,7 @@ fn has_review_authority(service: &Document, product: &Product) -> Result<bool, R
             .is_some_and(|node| node.pointer("/reviewAuthorities").is_some())),
         None => Err(problem(
             service,
-            "rstack.service.review-inspection",
+            "rstack.service.review-source-unreadable",
             product.source_pointer(),
             "The BReg project file could not be read within the project and document limits.",
             "Check the registry.yaml path and size.",
@@ -264,38 +297,40 @@ fn has_review_authority(service: &Document, product: &Product) -> Result<bool, R
 }
 
 fn breg_explanation(
-    run: &impl Fn(&str, &[&OsStr]) -> Option<Value>,
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
     product: &Product,
-) -> Option<(Digest, BregExplanation)> {
-    let mut report = run(
-        "breg",
+) -> Result<(Digest, BregExplanation), ReviewToolFailure> {
+    let mut report = owner_report(
+        run,
+        product,
         &[
             "explain".as_ref(),
             "actions".as_ref(),
             product.project.as_os_str(),
         ],
     )?;
-    if !complete(&report, BREG_CTL_REPORT, "BRegCtlReport", "explain")
-        || report["explanation"]["apiVersion"] != BREG_ACTIONS
+    if report["explanation"]["apiVersion"] != BREG_ACTIONS
         || report["explanation"]["kind"] != "BRegActionsExplanation"
     {
-        return None;
+        return Err(ReviewToolFailure::Failed);
     }
-    Some((
-        serde_json::from_value(report["revision"].take()).ok()?,
-        serde_json::from_value(report["explanation"].take()).ok()?,
+    Ok((
+        serde_json::from_value(report["revision"].take()).map_err(|_| ReviewToolFailure::Failed)?,
+        serde_json::from_value(report["explanation"].take())
+            .map_err(|_| ReviewToolFailure::Failed)?,
     ))
 }
 
 fn breg_contracts(
-    run: &impl Fn(&str, &[&OsStr]) -> Option<Value>,
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
     product: &Product,
     revision: &Digest,
-) -> Option<BTreeMap<LocalId, BregContract>> {
-    let scratch = tempfile::tempdir().ok()?;
+) -> Result<BTreeMap<LocalId, BregContract>, ReviewToolFailure> {
+    let scratch = tempfile::tempdir().map_err(|_| ReviewToolFailure::Failed)?;
     let output = scratch.path().join("schemas");
-    let report = run(
-        "breg",
+    let report = owner_report(
+        run,
+        product,
         &[
             "generate".as_ref(),
             "schemas".as_ref(),
@@ -304,31 +339,36 @@ fn breg_contracts(
             output.as_os_str(),
         ],
     )?;
-    if !complete(&report, BREG_CTL_REPORT, "BRegCtlReport", "generate")
-        || report["revision"] != revision.as_str()
-    {
-        return None;
+    if report["revision"] != revision.as_str() {
+        return Err(ReviewToolFailure::Failed);
     }
-    let index = output.join(REVIEW_INDEX).canonicalize().ok()?;
-    if !index.starts_with(scratch.path().canonicalize().ok()?) {
-        return None;
+    let scratch_root = scratch
+        .path()
+        .canonicalize()
+        .map_err(|_| ReviewToolFailure::Failed)?;
+    let index = output
+        .join(REVIEW_INDEX)
+        .canonicalize()
+        .map_err(|_| ReviewToolFailure::Failed)?;
+    if !index.starts_with(scratch_root) {
+        return Err(ReviewToolFailure::Failed);
     }
-    let bytes = read(&index, REPORT_LIMIT)?;
-    serde_json::from_value(parse_json_preserving_integers(&bytes).ok()?).ok()
+    let bytes = read(&index, REPORT_LIMIT).ok_or(ReviewToolFailure::Failed)?;
+    let contracts =
+        parse_json_preserving_integers(&bytes).map_err(|_| ReviewToolFailure::Failed)?;
+    serde_json::from_value(contracts).map_err(|_| ReviewToolFailure::Failed)
 }
 
 fn casework_explanation(
-    run: &impl Fn(&str, &[&OsStr]) -> Option<Value>,
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
     product: &Product,
-) -> Option<CaseworkExplanation> {
-    let report = run(
-        "casework",
+) -> Result<CaseworkExplanation, ReviewToolFailure> {
+    let report = owner_report(
+        run,
+        product,
         &["explain".as_ref(), product.project.as_os_str()],
     )?;
-    if !complete(&report, CASEWORK_CTL_REPORT, "CaseworkReport", "explain") {
-        return None;
-    }
-    serde_json::from_value(report).ok()
+    serde_json::from_value(report).map_err(|_| ReviewToolFailure::Failed)
 }
 
 fn casework_pair<'a>(
@@ -373,12 +413,29 @@ fn exactly_one<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
     matches.next().is_none().then_some(first)
 }
 
-fn complete(report: &Value, api: &str, kind: &str, command: &str) -> bool {
-    report["apiVersion"] == api
-        && report["kind"] == kind
-        && report["command"] == command
-        && report["status"] == "complete"
-        && report["ok"] == true
+fn owner_report(
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+    product: &Product,
+    args: &[&OsStr],
+) -> Result<Value, ReviewToolFailure> {
+    let (api, kind) = match product.product {
+        "breg" => (BREG_CTL_REPORT, "BRegCtlReport"),
+        "casework" => (CASEWORK_CTL_REPORT, "CaseworkReport"),
+        _ => return Err(ReviewToolFailure::Failed),
+    };
+    let command = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .ok_or(ReviewToolFailure::Failed)?;
+    let ReviewToolOutput { exit, report } = run(product.product, args)?;
+    if report["apiVersion"] != api || report["kind"] != kind || report["command"] != command {
+        return Err(ReviewToolFailure::Failed);
+    }
+    match (exit, report["status"].as_str(), report["ok"].as_bool()) {
+        (Some(0), Some("complete"), Some(true)) => Ok(report),
+        (Some(1), Some("domain-refusal"), Some(false)) => Err(ReviewToolFailure::Refused),
+        _ => Err(ReviewToolFailure::Failed),
+    }
 }
 
 fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
@@ -394,12 +451,25 @@ fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
-fn inspection_error(service: &Document, product: &Product) -> Report {
-    problem(
-        service, "rstack.service.review-inspection", product.source_pointer(),
-        "The owning authoring tool did not produce compatible review metadata for this project.",
-        "Install the matching bregctl and caseworkctl tools and run the owning tool's check on the referenced project.",
-    )
+fn inspection_error(service: &Document, product: &Product, failure: ReviewToolFailure) -> Report {
+    let (code, message, action) = match failure {
+        ReviewToolFailure::Unavailable => (
+            TOOL_UNAVAILABLE,
+            "The owning authoring tool is unavailable for review inspection.",
+            "Install matching bregctl and caseworkctl tools or select their local executable overrides.",
+        ),
+        ReviewToolFailure::Refused => (
+            "rstack.service.review-project-refused",
+            "The owning authoring tool refused the project during review inspection.",
+            "Run the owning tool's check on the referenced project and resolve its diagnostics.",
+        ),
+        ReviewToolFailure::Failed => (
+            TOOL_FAILED,
+            "The owning authoring tool did not complete with compatible review metadata.",
+            "Check that bregctl and caseworkctl match this rstack version, then run the owning tool's check on the referenced project.",
+        ),
+    };
+    problem(service, code, product.source_pointer(), message, action)
 }
 
 fn problem(service: &Document, code: &str, path: &str, message: &str, next: &str) -> Report {

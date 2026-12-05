@@ -847,6 +847,7 @@ rstack service plan service.yaml --format json
 The `reviewWiring` output names the BReg Action, the Casework policy and provider, and their exact context contract.
 The planner matches Actions to policies declared by the service's Casework project.
 Use a separate service per local review pair. The development runner has one authority and one provider slot.
+Choose a provider with `human-display` and `service-status` for this pair. If it declares a `description`, use a path under `context-providers/`.
 Set deployment URLs and credential references in each product's runtime configuration.
 In `casework.yaml`, `trustedProducers` pins each producer's issuer, access profile and subject.
 Set any initiator trust and requester-read rules in the same Casework policy.
@@ -866,6 +867,8 @@ Choose a `trustedProducers` entry that admits the authored policy and source nam
 Use that producer's exact issuer or set `issuer: run` with `runIssuerBinding` on `bregReviewAuthority`.
 Omit `externalJwksUri` with abbreviated review bindings so both products trust the key that signs the run's machine tokens.
 Set each `identity` to a test person whose role grants the matching access profile.
+The BReg review binding's test person must also use the subject pinned by the selected Casework producer.
+If the producer pins the human initiator, use the same issuer as BReg and its selected principal claim. Include an initiator guard in `runIssuerBinding` when using `issuer: run`.
 You can also keep an existing `dev.yaml` with its own `products` and complete explicit bindings.
 When upgrading a policy that sets `trustedInitiatorIssuer`, also set `trustedInitiatorPrincipalClaim`.
 Use the [claim your human Casework profiles and BReg already share](../casework/#read-the-review-policy-and-its-producer).

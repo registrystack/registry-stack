@@ -1290,6 +1290,11 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
 }
 
 fn refuse_service(report: Report, format: ReportFormat) -> Result<(), CliFailure> {
+    let exit = if service_plan::review_tool_failure(&report).is_some() {
+        3
+    } else {
+        1
+    };
     match format {
         ReportFormat::Human => {
             write!(io::stderr().lock(), "{}", report.render_human()).map_err(|error| {
@@ -1301,7 +1306,7 @@ fn refuse_service(report: Report, format: ReportFormat) -> Result<(), CliFailure
             json!({"ok": false, "diagnostics": report.to_json_value()})
         ),
     }
-    Err(CliFailure::reported(1))
+    Err(CliFailure::reported(exit))
 }
 
 fn generate_client(
@@ -1474,11 +1479,19 @@ fn driven_tool(cli: &Cli, product: &ProductSpec) -> Result<Option<DrivenTool>, F
     }))
 }
 
-fn service_review_tool(cli: &Cli, product: &str, args: &[&OsStr]) -> Option<Value> {
+fn service_review_tool(
+    cli: &Cli,
+    product: &str,
+    args: &[&OsStr],
+) -> Result<service_plan::ReviewToolOutput, service_plan::ReviewToolFailure> {
+    use service_plan::ReviewToolFailure;
     let spec = identity::PRODUCTS
         .iter()
-        .find(|spec| spec.name == product)?;
-    let tool = driven_tool(cli, spec).ok()??;
+        .find(|spec| spec.name == product)
+        .ok_or(ReviewToolFailure::Unavailable)?;
+    let tool = driven_tool(cli, spec)
+        .map_err(|_| ReviewToolFailure::Failed)?
+        .ok_or(ReviewToolFailure::Unavailable)?;
     service_plan::run_review_tool(&tool.path, args)
 }
 

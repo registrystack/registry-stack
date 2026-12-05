@@ -1151,17 +1151,33 @@ fn decode_authored_plan(
         root,
         &document,
         Some(&|service, products| {
+            use registry_rstack_service::ReviewToolFailure;
             registry_rstack_service::inspect_review(service, products, |product, args| {
                 let product = match product {
                     "breg" => Product::Breg,
                     "casework" => Product::Casework,
-                    _ => return None,
+                    _ => return Err(ReviewToolFailure::Unavailable),
                 };
-                let tool = super::product_tool(product).ok()?;
+                let tool =
+                    super::product_tool(product).map_err(|_| ReviewToolFailure::Unavailable)?;
                 registry_rstack_service::run_review_tool(&tool, args)
             })
         }),
-    )?;
+    )
+    .map_err(|report| {
+        let Some(item) = registry_rstack_service::review_tool_failure(&report) else {
+            return anyhow::Error::from(report);
+        };
+        let mut failure = super::products::InspectionUnavailable::new(
+            &item.path,
+            &item.message,
+            &item.suggested_action,
+        );
+        if let Some(location) = item.source.clone() {
+            failure = failure.at(&item.path, location);
+        }
+        failure.into()
+    })?;
     let bytes = serde_json::to_vec(&projection.native)?;
     let mut decoded = Reader::new(&name)
         .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))

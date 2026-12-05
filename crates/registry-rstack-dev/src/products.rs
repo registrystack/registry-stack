@@ -2800,7 +2800,7 @@ pub(super) struct InspectionUnavailable {
 }
 
 impl InspectionUnavailable {
-    fn new(field: &str, reason: &str, remedy: &str) -> Self {
+    pub(super) fn new(field: &str, reason: &str, remedy: &str) -> Self {
         Self {
             field: field.to_owned(),
             location: None,
@@ -3661,7 +3661,7 @@ fn validate_automatic_review_producer(
     facts: &CaseworkFacts,
     breg: Option<&BregAuthority>,
 ) -> plan::SemanticResult<()> {
-    if !plan.automatic_review || plan.issuer == "run" {
+    if !plan.automatic_review {
         return Ok(());
     }
     const PRODUCER: &str = "/bindings/bregReviewAuthority/producer";
@@ -3684,8 +3684,9 @@ fn validate_automatic_review_producer(
         })?;
     let person = &plan.people[&binding.identity];
     let grant = &person.grants[&Product::Casework];
+    let run_issuer = plan.issuer == "run";
     plan::require(
-        producer.issuer == plan.issuer,
+        run_issuer || producer.issuer == plan.issuer,
         "/issuer",
         "The fixed development issuer must match the selected Casework producer's issuer.",
         "Set issuer to the issuer pinned by the selected trustedProducers entry.",
@@ -3710,12 +3711,24 @@ fn validate_automatic_review_producer(
     {
         return Ok(());
     }
-    plan::require(
-        producer.trusted_initiator_issuer.as_deref() == Some(plan.issuer.as_str()),
-        "/issuer",
-        "The fixed development issuer must match the selected producer's trusted initiator issuer.",
-        "Align issuer and the selected trusted producer's trustedInitiatorIssuer for this development pair.",
-    )?;
+    if run_issuer {
+        plan::require(
+            binding
+                .run_issuer_binding
+                .as_ref()
+                .is_some_and(|guard| guard.initiator.is_some()),
+            "/bindings/bregReviewAuthority/runIssuerBinding",
+            "The selected producer's trusted initiator issuer must follow the run issuer.",
+            "Set an initiator guard matching the issuer pinned by the selected trusted producer.",
+        )?;
+    } else {
+        plan::require(
+            producer.trusted_initiator_issuer.as_deref() == Some(plan.issuer.as_str()),
+            "/issuer",
+            "The fixed development issuer must match the selected producer's trusted initiator issuer.",
+            "Align issuer and the selected trusted producer's trustedInitiatorIssuer for this development pair.",
+        )?;
+    }
     plan::require(
         breg.is_some_and(|authority| {
             producer.trusted_initiator_principal_claim.as_deref()
@@ -5026,7 +5039,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_fixed_review_agrees_with_the_machine_grant_and_breg_initiator() {
+    fn automatic_review_agrees_with_the_machine_grant_and_breg_initiator() {
         let mut plan = authority_plan(json!({}), json!({}));
         plan.automatic_review = true;
         plan.bindings = product_bindings();
@@ -5118,9 +5131,28 @@ mod tests {
             plan.automatic_review = true;
         }
 
+        plan.issuer = "run".to_owned();
+        let missing_guard = validate(&plan, &report).unwrap_err().to_string();
+        assert!(missing_guard.contains("/bindings/bregReviewAuthority/runIssuerBinding"));
+        let issuer = &report["trustedProducers"][0]["issuer"];
+        plan.bindings.breg_review_authority.as_mut().unwrap().run_issuer_binding =
+            Some(serde_json::from_value(json!({
+                "producer": {"expectedIssuer": issuer, "expectedProfile": "reviewer", "expectedSubject": "operator"},
+                "initiator": {"expectedIssuer": issuer, "trust": "run-test-people"}
+            })).unwrap());
+        validate(&plan, &report).unwrap();
+
         let producer = report["trustedProducers"][0].as_object_mut().unwrap();
         producer.remove("trustedInitiatorIssuer");
         producer.remove("trustedInitiatorPrincipalClaim");
+        plan.bindings
+            .breg_review_authority
+            .as_mut()
+            .unwrap()
+            .run_issuer_binding
+            .as_mut()
+            .unwrap()
+            .initiator = None;
         validate(&plan, &report).unwrap();
     }
 
