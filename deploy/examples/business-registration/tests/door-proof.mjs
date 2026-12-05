@@ -22,6 +22,8 @@ const { Browser, compose } = referenceHost({ config, appPort, issuerPort, compos
 const route = '/api/functions/register-business'
 // The functions door as the function host's namespace reaches it in Compose.
 const productsUrl = '127.0.0.1:8130'
+const applicationContainer = compose('ps', '-q', 'application').trim()
+assert.match(applicationContainer, /^[0-9a-f]{12,64}$/u, 'The function host is not running.')
 const probe = fileURLToPath(new URL('door-probe.mjs', import.meta.url))
 const declarationDigest = JSON.parse(readFileSync(join(bundle, 'manifest.json'), 'utf8')).declarationDigest
 assert.match(declarationDigest, /^[0-9a-f]{64}$/u, 'The bundle manifest names no declaration digest.')
@@ -32,6 +34,8 @@ function docker(...args) {
   return result.stdout.trim()
 }
 
+const applicationImage = docker('inspect', '--format', '{{.Image}}', applicationContainer)
+
 // One container in a running service's namespace, in the function host's image and as its
 // user, read-only, with no capabilities and only the probe mounted.
 function inNamespace(service, detach, ...command) {
@@ -40,7 +44,7 @@ function inNamespace(service, detach, ...command) {
   const application = JSON.parse(compose('config', '--format', 'json')).services.application
   return docker('run', ...detach ? ['-d'] : [], '--rm', '--pull', 'never', '--network', `container:${owner}`,
     '--user', application.user ?? 'node', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-    '-v', `${probe}:/run/reference/door-probe.mjs:ro`, '--entrypoint', 'node', application.image, ...command)
+    '-v', `${probe}:/run/reference/door-probe.mjs:ro`, '--entrypoint', 'node', applicationImage, ...command)
 }
 
 const reachScript = targets => `
@@ -52,7 +56,8 @@ const registrar = new Browser()
 await registrar.signIn('/apply/', 'reference-registrar', readFileSync(join(passwords, 'REGISTRAR_PASSWORD'), 'utf8').trim())
 const sessionCookie = registrar.cookies.get('__Host-registry-session')
 const registered = await registrar.app(route, {
-  method: 'POST', body: { legalName: 'Synthetic business for the door proof', registrationNumber: 'DOOR-' + randomUUID().slice(0, 8) },
+  method: 'POST', headers: { 'Idempotency-Key': randomUUID() },
+  body: { legalName: 'Synthetic business for the door proof', registrationNumber: 'DOOR-' + randomUUID().slice(0, 8) },
 })
 assert.equal(registered.status, 200, 'The function did not register the business.')
 const { recordId } = json(registered)
