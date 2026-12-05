@@ -135,32 +135,41 @@
   pair. Keep its producer selection and local identities in `dev.yaml`.
   Existing development plans with full bindings remain supported.
 - `registry-session` gives a page's call to a service function a call pass
-  instead of a token. A runtime file declares `functions`, keyed by id, each
-  reached at `/api/functions/<id>`, with the `modules` it reaches (one per
-  product), `callers.page.signIns`, `timeoutSeconds` (1 to 60, default 10)
-  and an `upstream`. A function needs `passListener`,
-  `gateway.service.passPort` and `gateway.internalListener`, and
-  `callPasses` bounds live passes per session (default 16) and in total
-  (default 4096). No module or page prefix may sit under `/api/functions` or
-  hold `/registry-call-pass`. Every method of a function call must come
-  from the service's own page. The check mints the pass (`rcp_` and 43
-  base64url characters, held only as a digest), records the admission, and
-  sets `registry-call-pass`, `registry-call-id`, `registry-call-caller`,
-  `registry-call-person` and `registry-call-deadline` with no token. The
-  host calls a product through the gateway's internal listener with the pass
-  as its bearer, and the pass door on `passListener` swaps it for the
-  person's token to that one declared module while the session lives,
-  recording each swap. A call or swap the audit journal cannot record is
-  refused. `DELETE /registry-call-pass` gives a pass back early.
-  Every answer to a function call, the service's refusals included, carries
-  one `Registry-Call-Id`, and the gateway removes any the host writes.
-- `registry-session gateway envoy` writes `internal-listener.yaml` and a
-  `registry-session-pass` cluster when the file declares functions, and a
-  function route that adds `nosniff` and carries no bearer.
+  instead of a token. A runtime file declares a `functions` block with an
+  optional `serviceId`, `passes` (live passes per session, default 16, per
+  function, default 64, and in total, default 1024) and `entries`, each with
+  its `id`, its `prefix` `/api/functions/<id>`, `callers.page.signIns`,
+  `timeoutSeconds` (1 to 60, default 10) and `asCaller`, the
+  `{product, module}` pairs it reaches as the caller. A function needs a
+  loopback `passCheckListener`, `gateway.service.passCheckPort`,
+  `gateway.internalDoors.functions` (`unix:<path>` or `<address>:<port>`)
+  and `gateway.functionHost.address`. No module or page prefix may sit
+  under `/api/functions` or hold `/registry-call-pass`. Every method of a
+  function call must come from the service's own page. The check mints the
+  pass (`rsp1_`, an id drawn at each start and 43 base64url characters,
+  held only as a digest), records the admission, and sets
+  `registry-call-pass`, `registry-call-id` (32 hex), `registry-call-timeout`,
+  `registry-call-caller` and `traceparent` with no token. The host calls a
+  product at `/products/<product>/...` on the gateway's internal door with
+  the pass as its bearer and `registry-function-authority: caller`, and the
+  pass door swaps it for the person's token to that product's module while
+  the session lives, recording each swap. A pass that ended answers
+  `session.call-ended`, one from before a restart `session.restarted`. A
+  call or swap the audit journal cannot record is refused.
+  `DELETE /registry-call-pass` gives a pass back early and answers 204 for
+  any pass. Every answer to a function call, the service's refusals
+  included, carries one `Registry-Call-Id`, and the gateway removes any the
+  host writes.
+- `registry-session gateway envoy` writes `internal-listener.yaml`, a
+  `registry-session-pass` cluster and a `registry-session-functions`
+  cluster when the file declares functions. A function route keeps the
+  public path, waits the function's timeout plus 2 seconds, never retries,
+  adds `nosniff` and carries no bearer.
   `--verify-assembled` requires the internal listener exactly as generated
-  and refuses anything else that names the pass cluster or reaches the pass
-  or internal listener. The head filter removes every `registry-call-*`
-  header both ways when functions are declared.
+  and refuses anything else that names the pass or function host cluster
+  or reaches the pass check listener or the internal door. The head filter
+  removes every `registry-call-*` header both ways when functions are
+  declared.
   The checked route inventory lists each function under `functions`, apart
   from the modules, with its prefix, the sign-in kinds that may call it and
   the modules it reaches, and its sign-in digest covers them.
