@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The minimized audit stream for sign-in and sign-out. It names people and
-//! the sign-in clients only by keyed pseudonyms, and never holds a token, a
-//! cookie, a state value, or a network address. The gateway check writes
-//! nothing here: only a session's start and its ends are recorded.
+//! The minimized audit stream for sign-in, sign-out and service function
+//! calls. It names people and the sign-in clients only by keyed pseudonyms,
+//! and never holds a token, a call pass, a cookie, a state value, a path, a
+//! query or a network address. The gateway check writes nothing for a module
+//! or page call: only a session's start and its ends are recorded, and for a
+//! function call, its admission and each swap of its pass for a token.
 
 use std::collections::HashMap;
 
 use registry_platform_audit::{AuditKeyHasher, AuditRequest, AuditUnavailable, AuditWriter};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 /// Why a record could not be written. Either way the operation it audits
 /// must not go ahead.
@@ -32,6 +34,11 @@ pub enum Action {
     SignOut,
     /// A renewal the issuer refused ended the session.
     SessionEnded,
+    /// A page's call to a service function was admitted and given a pass.
+    CallAdmitted,
+    /// A function's host swapped its pass for the person's token to one
+    /// module.
+    CallSwap,
 }
 
 impl Action {
@@ -40,6 +47,8 @@ impl Action {
             Self::SignIn => "sign-in",
             Self::SignOut => "sign-out",
             Self::SessionEnded => "session-ended",
+            Self::CallAdmitted => "call-admitted",
+            Self::CallSwap => "call-swap",
         }
     }
 }
@@ -83,6 +92,28 @@ pub struct Operation {
     kind: String,
     client: String,
     person: Option<String>,
+    call: Map<String, Value>,
+}
+
+/// What a call record names: the function, the call id, and for a swap the
+/// module reached. Never a path, a query or a pass.
+#[derive(Clone, Copy, Debug)]
+pub struct CallFacts<'a> {
+    pub function: &'a str,
+    pub call_id: &'a str,
+    pub module: Option<&'a str>,
+}
+
+impl CallFacts<'_> {
+    fn into_map(self) -> Map<String, Value> {
+        let mut map = Map::new();
+        map.insert("function".to_owned(), Value::from(self.function));
+        map.insert("callId".to_owned(), Value::from(self.call_id));
+        if let Some(module) = self.module {
+            map.insert("module".to_owned(), Value::from(module));
+        }
+        map
+    }
 }
 
 impl Journal {
@@ -127,6 +158,16 @@ impl Journal {
         kind: &str,
         person: Option<&str>,
     ) -> Result<Operation, JournalError> {
+        self.begin_with(action, kind, person, Map::new()).await
+    }
+
+    async fn begin_with(
+        &self,
+        action: Action,
+        kind: &str,
+        person: Option<&str>,
+        call: Map<String, Value>,
+    ) -> Result<Operation, JournalError> {
         let client = self
             .clients
             .get(kind)
@@ -139,8 +180,15 @@ impl Journal {
             .begin(
                 AUDIT_SCHEMA,
                 correlation,
-                record(action, None, kind, &client, person.as_deref()),
-                record(action, Some("unfinished"), kind, &client, person.as_deref()),
+                record(action, None, kind, &client, person.as_deref(), &call),
+                record(
+                    action,
+                    Some("unfinished"),
+                    kind,
+                    &client,
+                    person.as_deref(),
+                    &call,
+                ),
             )
             .await?;
         Ok(Operation {
@@ -149,6 +197,7 @@ impl Journal {
             kind: kind.to_owned(),
             client,
             person,
+            call,
         })
     }
 
@@ -163,6 +212,21 @@ impl Journal {
         self.begin(action, kind, person)
             .await?
             .finish(outcome, None)
+            .await
+    }
+
+    /// Record one step of a function call, both halves written before it
+    /// returns, so a step the journal cannot hold does not go ahead.
+    pub async fn record_call(
+        &self,
+        action: Action,
+        kind: &str,
+        person: Option<&str>,
+        call: CallFacts<'_>,
+    ) -> Result<(), JournalError> {
+        self.begin_with(action, kind, person, call.into_map())
+            .await?
+            .finish(Outcome::Ok, None)
             .await
     }
 
@@ -182,6 +246,7 @@ impl Operation {
             &self.kind,
             &self.client,
             person,
+            &self.call,
         );
         self.request
             .finish(response)
@@ -196,6 +261,7 @@ fn record(
     kind: &str,
     client: &str,
     person: Option<&str>,
+    call: &Map<String, Value>,
 ) -> Value {
     let mut record = json!({
         "event": "session",
@@ -208,6 +274,9 @@ fn record(
     }
     if let Some(person) = person {
         record["principalPseudonym"] = Value::from(person);
+    }
+    for (key, value) in call {
+        record[key] = value.clone();
     }
     record
 }
@@ -294,6 +363,64 @@ mod tests {
                     | "signIn"
                     | "clientPseudonym"
                     | "principalPseudonym"
+            )));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_record_names_the_function_call_and_module_and_nothing_else() {
+        let lines = Lines::default();
+        let (journal, writer) = journal(&lines);
+        journal
+            .record_call(
+                Action::CallAdmitted,
+                "citizen",
+                Some("person-pseudonym"),
+                CallFacts {
+                    function: "renew",
+                    call_id: "call-1",
+                    module: None,
+                },
+            )
+            .await
+            .expect("admission");
+        journal
+            .record_call(
+                Action::CallSwap,
+                "citizen",
+                Some("person-pseudonym"),
+                CallFacts {
+                    function: "renew",
+                    call_id: "call-1",
+                    module: Some("breg"),
+                },
+            )
+            .await
+            .expect("swap");
+        writer.wait_for_detached_entries();
+        let entries = lines.entries();
+        assert_eq!(entries.len(), 4, "{entries:?}");
+        let records: Vec<&Value> = entries.iter().map(|entry| &entry["record"]).collect();
+        assert_eq!(records[1]["action"], "call-admitted");
+        assert_eq!(records[1]["outcome"], "ok");
+        assert_eq!(records[1]["function"], "renew");
+        assert_eq!(records[1]["callId"], "call-1");
+        assert!(records[1].get("module").is_none());
+        assert_eq!(records[3]["action"], "call-swap");
+        assert_eq!(records[3]["module"], "breg");
+        for record in records {
+            let record = record.as_object().expect("record");
+            assert!(record.keys().all(|key| matches!(
+                key.as_str(),
+                "event"
+                    | "action"
+                    | "outcome"
+                    | "signIn"
+                    | "clientPseudonym"
+                    | "principalPseudonym"
+                    | "function"
+                    | "callId"
+                    | "module"
             )));
         }
     }

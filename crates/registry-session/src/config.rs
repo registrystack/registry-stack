@@ -971,7 +971,7 @@ checked_text!(
 
 mod functions;
 mod source_pair;
-#[cfg(all(test, feature = "schema"))]
+#[cfg(test)]
 pub(crate) use functions::tests as functions_tests;
 pub use functions::{
     CallPassesConfig, FunctionCallersConfig, FunctionConfig, FunctionUpstreamConfig,

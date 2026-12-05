@@ -32,6 +32,37 @@ pub const SOURCE_PROFILE_HEADER: &str = "registry-source-profile";
 /// Source bearer header stripped at the Session gateway.
 pub const SOURCE_AUTHORIZATION_HEADER: &str = "registry-source-authorization";
 
+/// The prefix every call header shares. The gateway removes every request
+/// header with it before the check, and every answer header with it, so only
+/// the check sets one and no answer carries one back.
+pub const CALL_HEADER_PREFIX: &str = "registry-call-";
+
+/// The call pass a function's host presents to the internal listener.
+pub const CALL_PASS_HEADER: &str = "registry-call-pass";
+
+/// The call's id, as the function's host was told it.
+pub const CALL_ID_HEADER: &str = "registry-call-id";
+
+/// Who called the function: `page` for a page of the service.
+pub const CALL_CALLER_HEADER: &str = "registry-call-caller";
+
+/// The person a page call acts for: base64url, without padding, of the JSON
+/// object `{"iss", "sub", "signIn"}`.
+pub const CALL_PERSON_HEADER: &str = "registry-call-person";
+
+/// When the call's pass stops working, in Unix milliseconds.
+pub const CALL_DEADLINE_HEADER: &str = "registry-call-deadline";
+
+/// The call headers the check sets on a function call, in the order the
+/// gateway allows them upstream.
+pub const CALL_HEADERS: [&str; 5] = [
+    CALL_PASS_HEADER,
+    CALL_ID_HEADER,
+    CALL_CALLER_HEADER,
+    CALL_PERSON_HEADER,
+    CALL_DEADLINE_HEADER,
+];
+
 /// The request headers the gateway forwards to the check: the session cookie
 /// the cross-site inputs and the source profile selector.
 pub const CHECK_REQUEST_HEADERS: [&str; 5] = [

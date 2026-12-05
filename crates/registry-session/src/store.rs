@@ -461,6 +461,12 @@ impl Store {
         self.revoke_later(&session.kind, session.refresh_tokens());
     }
 
+    /// The clock the store reads, for what expires beside its sessions.
+    #[must_use]
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        self.clock.clone()
+    }
+
     /// The store's own reading of the clock.
     #[must_use]
     pub fn now(&self) -> Instant {
