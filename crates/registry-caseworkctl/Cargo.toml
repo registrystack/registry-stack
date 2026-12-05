@@ -32,6 +32,7 @@ anyhow.workspace = true
 clap.workspace = true
 jsonschema.workspace = true
 registry-platform-buildinfo.workspace = true
+registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
 registry-platform-provision = { workspace = true, features = ["cli"] }
 registry-platform-yaml.workspace = true

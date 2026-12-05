@@ -146,18 +146,9 @@ fn native_export(
     let path = contract["path"]
         .as_str()
         .context("native action exports no review-context schema")?;
-    let schema_bytes = String::from_utf8(captured_native_file(package, verified, path)?)?;
-    let schema: Value = serde_json::from_str(&schema_bytes)?;
-    let export = BregContextExport {
-        api_version: DESCRIPTION_API_VERSION.into(),
-        kind: DESCRIPTION_KIND.into(),
-        source_namespace: namespace.into(),
-        action_id: action.into(),
-        context_id: schema["x-registry-review-context"]["contextId"]
-            .as_str()
-            .context("native schema lacks context ID")?
-            .into(),
-        contract: ReviewContextContract {
+    context_export(
+        captured_native_file(package, verified, path)?,
+        ReviewContextContract {
             id: contract["id"]
                 .as_str()
                 .context("native schema lacks contract ID")?
@@ -173,12 +164,40 @@ fn native_export(
                     .context("native schema lacks digest")?,
             )?,
         },
+        namespace,
+        action,
+    )
+}
+
+pub(super) fn context_export(
+    schema_bytes: Vec<u8>,
+    contract: ReviewContextContract,
+    namespace: &str,
+    action: &str,
+) -> Result<BregContextExport> {
+    let schema_bytes = String::from_utf8(schema_bytes)?;
+    let schema: Value = serde_json::from_str(&schema_bytes)?;
+    let export = BregContextExport {
+        api_version: DESCRIPTION_API_VERSION.into(),
+        kind: DESCRIPTION_KIND.into(),
+        source_namespace: namespace.into(),
+        action_id: action.into(),
+        context_id: schema["x-registry-review-context"]["contextId"]
+            .as_str()
+            .context("native schema lacks context ID")?
+            .into(),
+        contract,
         schema,
         schema_bytes,
     };
     export.check()?;
     Ok(export)
 }
+
+pub(super) fn encode_export(export: &BregContextExport) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec_pretty(export)
+}
+
 pub(super) fn compare(
     project: &Path,
     package: &Path,
@@ -315,7 +334,7 @@ pub(super) fn pair(
         let document = crate::project::read_project(project)?
             .document
             .to_json_value();
-        let bytes = serde_json::to_vec_pretty(&export)?;
+        let bytes = encode_export(&export)?;
         // Both replacements are prepared before mutation and never change BReg inputs.
         // An existing description already names this exact destination. Leave
         // authored bytes untouched in that common re-pairing case. Otherwise
@@ -350,6 +369,158 @@ pub(super) fn pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prospective_pair_checks_the_generated_export_against_the_package_file_limit() {
+        use registry_breg::{
+            compiler::{compile_project_with_assets, CompileProfile},
+            contract::{parse_project_json, ModuleAssetSource},
+        };
+
+        const INDEX: &str = "generated/review-context-schemas/index.json";
+        const SCHEMA: &str = "generated/review-context-schemas/correct-address.schema.json";
+        const PROVIDER: &str = "facility-proposal-context";
+        const DESCRIPTION: &str = "context-providers/facility-proposal-context.json";
+        let authored = include_bytes!("../../../products/breg/examples/facility/registry.yaml");
+        let breg = registry_platform_yaml::Reader::new("registry.yaml")
+            .scan(authored)
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        let assets = [ModuleAssetSource {
+            module: None,
+            path: "plans/correct-address.rhai".into(),
+            bytes: include_bytes!(
+                "../../../products/breg/examples/facility/plans/correct-address.rhai"
+            )
+            .to_vec(),
+        }];
+
+        for (items, fits) in [(14_300, true), (14_500, false)] {
+            let mut annotation = json!(vec![0; items]);
+            // Both the projection and its binding carry this schema. The
+            // binding's deepest array items are at Casework's depth limit.
+            for _ in 0..8 {
+                annotation = json!([annotation]);
+            }
+            let mut breg = breg.clone();
+            let action = &mut breg["actions"]["correct-address"];
+            action["inputs"].as_array_mut().unwrap().push(json!({
+                "id": "details", "type": "structured", "maximumBytes": 64,
+                "classification": "internal",
+                "schema": {"type": "object", "additionalProperties": false, "x-annotation": annotation},
+            }));
+            action["execution"]["proposal"]["reviewContext"]["fields"]["details"] =
+                json!({"type": "input", "input": "details"});
+            let profiles = &mut breg["accessProfiles"];
+            profiles["facility-correction-author"]["permissions"]["proposals"][0]["readableInputs"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("details"));
+            profiles["proposal-reviewer"]["permissions"]["proposals"][0]["readableContextFields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("details"));
+            let source = parse_project_json(&serde_json::to_vec(&breg).unwrap()).unwrap();
+            let compiled =
+                compile_project_with_assets(&source, &[], &assets, CompileProfile::Production)
+                    .unwrap();
+            let artifacts = compiled.artifacts();
+            let producer_inputs = [INDEX, SCHEMA]
+                .into_iter()
+                .map(|path| (path.to_owned(), artifacts.get(path).unwrap().bytes.clone()))
+                .collect();
+            let scratch = crate::canonical_tempdir();
+            let native = scratch.path().join("producer");
+            let verified = registry_platform_config::write_package(
+                &native,
+                &producer_inputs,
+                None,
+                &PackageLimits::default(),
+                "test producer package",
+            )
+            .unwrap();
+            let export =
+                native_export(&native, "correct-address", "facility-registry", &verified).unwrap();
+            let encoded = serde_json::to_vec_pretty(&export).unwrap();
+            assert!(export.schema_bytes.len() <= 64 * 1024);
+            assert_eq!(
+                encoded.len() as u64 <= registry_casework::package_limits().max_file_bytes,
+                fits
+            );
+
+            let project = scratch.path().join("review");
+            crate::project::init(&project, "canonical-review").unwrap();
+            let policy_file = project.join("casework.yaml");
+            let mut policy = crate::project::read_project(&project)
+                .unwrap()
+                .document
+                .to_json_value();
+            policy["reviewPolicies"]["facility-address-review"]["context"]["contract"] =
+                json!(export.contract);
+            fs::write(
+                project.join("schemas/correct-address.schema.json"),
+                &export.schema_bytes,
+            )
+            .unwrap();
+            let authored = serde_norway::to_string(&policy).unwrap();
+            fs::write(&policy_file, &authored).unwrap();
+            crate::project::check(&project, false, true).unwrap();
+
+            let description_file = project.join(DESCRIPTION);
+            let preflight = crate::project::check_review_package(&project, PROVIDER);
+            assert_eq!(fs::read_to_string(&policy_file).unwrap(), authored);
+            assert!(!description_file.exists());
+
+            let paired =
+                policy_with_description(policy, authored.as_bytes(), PROVIDER, DESCRIPTION)
+                    .unwrap();
+            fs::create_dir(description_file.parent().unwrap()).unwrap();
+            fs::write(&policy_file, &paired).unwrap();
+            // A valid compact description can already be present. Automatic
+            // pairing will replace it with the bytes of its own encoder.
+            let existing = serde_json::to_vec(&export).unwrap();
+            fs::write(&description_file, &existing).unwrap();
+            let replacement = crate::project::check_review_package(&project, PROVIDER);
+            assert_eq!(fs::read(&description_file).unwrap(), existing);
+            assert_eq!(fs::read(&policy_file).unwrap(), paired);
+
+            fs::write(&description_file, &encoded).unwrap();
+            let packaged = crate::project::package_dry_run(&project, None);
+            assert_eq!(packaged.is_ok(), fits, "{packaged:?}");
+            for result in [preflight, replacement] {
+                if fits {
+                    result.unwrap();
+                } else {
+                    let error = result.unwrap_err();
+                    let report = crate::configuration_report(&error).unwrap();
+                    assert_eq!(report.diagnostics()[0].code, "caseworkctl.refused");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prospective_pair_accepts_the_exact_pinned_inline_display_schema() {
+        let scratch = crate::canonical_tempdir();
+        let project = scratch.path().join("review");
+        crate::project::init(&project, "canonical-review").unwrap();
+        let mut policy = crate::project::read_project(&project)
+            .unwrap()
+            .document
+            .to_json_value();
+        let schema = fs::read(project.join("schemas/correct-address.schema.json")).unwrap();
+        policy["reviewPolicies"]["facility-address-review"]["displaySchema"] =
+            serde_json::from_slice(&schema).unwrap();
+        fs::write(
+            project.join("casework.yaml"),
+            serde_norway::to_string(&policy).unwrap(),
+        )
+        .unwrap();
+
+        crate::project::check_review_package(&project, "facility-proposal-context").unwrap();
+        assert!(!project.join("context-providers").exists());
+    }
 
     #[test]
     fn prospective_pair_checks_the_owner_package_namespace() {
