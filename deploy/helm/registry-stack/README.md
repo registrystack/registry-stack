@@ -443,7 +443,10 @@ database role values in it as the
 deployment with the public origin in its client redirects, which the
 [ThunderID reference](../../identity/README.md) generates the issuer from.
 Each source must name `session.yaml`'s origins, so a file from another
-deployment is refused rather than half rewritten.
+deployment is refused rather than half rewritten. In BReg's issuer entries and
+the identity deployment's session app fields, the generator reads plain block
+YAML only: it refuses anchors, aliases, tags, flow collections, quoted keys,
+wrapped values, inline comments and a second document there, naming the line.
 
 Generation happens when you author the inputs, not inside the cluster, so the
 generated gateway is the reviewed file. The init containers verify it again
