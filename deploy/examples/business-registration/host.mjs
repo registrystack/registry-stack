@@ -20,6 +20,12 @@ const answers = new Map([
   [401, 'Caller required'], [404, 'Not Found'], [405, 'Method Not Allowed'],
   [413, 'Payload Too Large'], [500, 'Function unavailable'],
 ])
+// The rstack dev gateway's function route: the request headers it copies to a function beside
+// the bearer, the answer headers it keeps, and the trace context it lets through.
+const relayedRequestHeaders = ['accept', 'content-type', 'if-match', 'idempotency-key']
+const relayedAnswerHeaders = ['content-type', 'etag', 'retry-after']
+const traceContext = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u
+const pageAnswerSecurity = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
 const pages = new Map([
   ['/index.html', 'text/html; charset=utf-8'],
   ['/app.js', 'text/javascript; charset=utf-8'],
@@ -261,6 +267,30 @@ function bufferedRequest(request, body) {
   return new Request(request.url, { method: request.method, headers: request.headers, body })
 }
 
+// A page function sees what the rstack dev gateway relays to it: the person's bearer, which the
+// defineFunction binding hands to its product client, and four application headers.
+function pageRequest(request, body) {
+  const headers = new Headers({ authorization: request.headers.get('authorization') })
+  for (const name of relayedRequestHeaders) {
+    const value = request.headers.get(name)
+    if (value !== null) headers.set(name, value)
+  }
+  return new Request(request.url, { method: 'POST', headers, body })
+}
+
+// The browser gets what the rstack dev gateway returns from a function: its status and body,
+// the headers it keeps, and its own. A function cannot set a cookie or any other header.
+function pageAnswer(response) {
+  const headers = new Headers(pageAnswerSecurity)
+  for (const name of relayedAnswerHeaders) {
+    const value = response.headers.get(name)
+    if (value !== null) headers.set(name, value)
+  }
+  const trace = response.headers.get('traceparent')
+  if (trace !== null && traceContext.test(trace)) headers.set('traceparent', trace)
+  return new Response(response.body, { status: response.status, headers })
+}
+
 async function invoke(handler, name, request, caller, outcome) {
   let response
   try {
@@ -291,9 +321,9 @@ async function pageCall(request, handlers, pageFunctions, outcome) {
   if (body === null) {
     // The rstack dev gateway's own refusal: it bounds a page's upload before it relays it.
     outcome(name, 'page', 413)
-    return Response.json({ message: 'Payload too large' }, { status: 413, headers: { 'cache-control': 'no-store' } })
+    return Response.json({ message: 'Payload too large' }, { status: 413, headers: pageAnswerSecurity })
   }
-  return invoke(handlers.get(name), name, bufferedRequest(request, body), 'page', outcome)
+  return pageAnswer(await invoke(handlers.get(name), name, pageRequest(request, body), 'page', outcome))
 }
 
 // This listener is private loopback too, and admits only the Coordinator's host key. The
