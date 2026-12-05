@@ -20,7 +20,7 @@ phase() {
   printf 'Chart cluster phase: %s\n' "$1" >&2
 }
 
-artifacts=${1:?Pass the absolute directory holding rstack, registry-session, breg and bregctl}
+artifacts=${1:?Pass the absolute directory holding rstack, registry-session, breg, bregctl, casework and caseworkctl}
 playwright=${2:?Pass the absolute Playwright module path}
 yaml=${3:?Pass the absolute YAML module path}
 receipt=${4:?Pass a new absolute path for the receipt}
@@ -32,7 +32,7 @@ receipt=${4:?Pass a new absolute path for the receipt}
 for tool in docker kubectl jq openssl curl sha256sum; do
   command -v "$tool" >/dev/null || refuse "Install $tool."
 done
-for bin in rstack registry-session breg bregctl; do
+for bin in rstack registry-session breg bregctl casework caseworkctl; do
   [[ -x "$artifacts/$bin" ]] || refuse "Missing executable $bin."
 done
 sudo -n true || refuse 'Run with passwordless sudo for disposable input ownership.'
@@ -146,7 +146,7 @@ REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bund
 
 phase 'prepare synthetic inputs as the Compose recipe does'
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords,relay}
-install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime}
+install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
 install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked}
 ca="$scratch/reference-ca"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=Chart cluster smoke CA' \
@@ -166,14 +166,29 @@ issue "$REFERENCE_CONFIG/postgres" server DNS:postgres
 install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/https-ca.pem"
 install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
 chmod 0755 "$REFERENCE_CONFIG/trust"
-node "$recipe/tests/prepare-inputs.mjs" breg "$REFERENCE_CONFIG" "$yaml" "$preview/project"
+node "$recipe/tests/prepare-inputs.mjs" casework "$REFERENCE_CONFIG" "$yaml" "$preview/project"
+node --input-type=module - "$yaml" "$REFERENCE_CONFIG/session.yaml" <<'JS'
+import { readFile, writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+const [yaml, path] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const session = parse(await readFile(path, 'utf8'))
+session.reviewCheckListener = '127.0.0.1:8125'
+session.gateway.service.reviewCheckPort = 8125
+session.gateway.internalDoors.review = 'unix:/run/registry/doors/review.sock'
+const tasks = session.modules.find(module => module.id === 'reviewer-tasks')
+tasks.signIns = ['registrar']
+tasks.sourceReads = { sourceAudience: 'person', sourceProfiles: { registrar: 'business-registrar' }, upstream: 'registry' }
+await writeFile(path, stringify(session))
+JS
 
 phase 'generate the Session runtime file and gateway from the Compose source'
 one_host="$scratch/one-host"
 # Session's functions door and BReg's runtime paths take the chart addresses.
 python3 -I "$repo/deploy/one_host_config.py" --session-bin "$artifacts/registry-session" \
-  --source "$recipe/session.yaml" --chart-functions-door --listen 127.0.0.1:8443 \
+  --source "$REFERENCE_CONFIG/session.yaml" --chart-functions-door --chart-review-door --listen 127.0.0.1:8443 \
   --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 \
+  --upstream reviewer-tasks=127.0.0.1:8500 --upstream admin-pages=127.0.0.1:8501 \
   --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key \
   --breg-runtime "$REFERENCE_CONFIG/breg/admin/runtime.yaml" \
   --identity-deployment "$REFERENCE_CONFIG/identity-deployment.yaml" --output "$one_host"
@@ -209,6 +224,7 @@ install -d -m 0700 "$identity_input"
 install -m 0600 "$one_host/identity-deployment.yaml" "$REFERENCE_CONFIG/service.yaml" "$identity_input/"
 "$artifacts/rstack" identity generate thunderid --deployment "$identity_input/identity-deployment.yaml" \
   --breg-project "$preview/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" \
+  --casework-project "$REFERENCE_CONFIG/casework/project" --casework-runtime-config "$REFERENCE_CONFIG/casework/identity-runtime.yaml" \
   --breg-production --expected-issuer https://identity.reference.test:9443 --output "$generated"
 install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
 install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
@@ -219,7 +235,7 @@ node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunder
 # The same runtime file passes the identity receipt check too.
 "$artifacts/registry-session" --runtime-config "$one_host/session.yaml" check --posture production \
   --format json --identity-receipt "$REFERENCE_CONFIG/thunderid/identity-receipt.json" |
-  jq -e 'all(.diagnostics[]; .severity == "warning" and .code == "platform.session-runtime.internal-door-unspecified")' >/dev/null
+  jq -e 'all(.diagnostics[]; .severity == "warning" and (.code == "platform.session-runtime.internal-door-unspecified" or .code == "platform.session-runtime.review-door-unspecified"))' >/dev/null
 thunderid_inputs=("$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets})
 sudo -n chown -R 10001:10001 "${thunderid_inputs[@]}"
 sudo -n chmod -R u=rwX,go= "${thunderid_inputs[@]}"
@@ -229,6 +245,32 @@ sudo -n chmod -R u=rwX,go= "${thunderid_inputs[@]}"
 phase 'provision the BReg database and roles'
 "${run[@]}" breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml \
   --admin-url-file /run/breg/secrets/admin-database-url
+
+phase 'provision and activate Casework'
+node --input-type=module - "$yaml" "$generated/identity-receipt.json" "$REFERENCE_CONFIG/casework/project/casework.yaml" <<'JS'
+import { readFile, writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+const [yaml, receipt, project] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const { clients } = JSON.parse(await readFile(receipt, 'utf8'))
+const producer = clients['casework-fixture-requester']
+if (producer?.kind !== 'machine' || !producer.sub) throw new Error('The Casework fixture has no machine subject.')
+const declaration = parse(await readFile(project, 'utf8'))
+declaration.trustedProducers.requester.subject = producer.sub
+await writeFile(project, stringify(declaration))
+JS
+"$artifacts/caseworkctl" package "$REFERENCE_CONFIG/casework/project" --posture production \
+  --output "$REFERENCE_CONFIG/casework/admin/package" --format json >"$scratch/casework-package.json"
+casework_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/casework-package.json")
+casework_admin=(docker run --rm --user "$REFERENCE_UID:$REFERENCE_GID" --read-only --cap-drop ALL
+  --security-opt no-new-privileges:true --network "${project}_database"
+  --volume "$artifacts/caseworkctl:/opt/native/caseworkctl:ro"
+  --volume "$REFERENCE_CONFIG/casework/admin:/run/casework:ro"
+  --volume "$REFERENCE_CONFIG/casework/audit:/var/lib/casework"
+  --entrypoint /opt/native/caseworkctl "$ubuntu_image")
+"${casework_admin[@]}" provision --posture production --runtime-config /run/casework/runtime.yaml \
+  --admin-url-file /run/casework/secrets/admin-database-url
+"${casework_admin[@]}" apply --posture production --runtime-config /run/casework/runtime.yaml
 
 phase 'build the CI-profile images and the host image'
 "$k3d" registry create "$registry" --port "127.0.0.1:$registry_port"
@@ -258,15 +300,17 @@ EOF
 }
 native_image breg bregctl
 native_image registry-session
+native_image casework caseworkctl
 docker build --quiet --tag "one-host-host-$suffix" "$recipe" >/dev/null
 built_images+=("one-host-host-$suffix")
 host_digest=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$REGISTRY_FUNCTIONS_BUNDLE,target=/run/bundle,readonly" \
   "one-host-host-$suffix" --digest /run/bundle)
 [[ "$host_digest" == "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" ]] || refuse 'The host bundle digest differs from the preview export.'
 breg_digest=$(push breg "one-host-breg-$suffix")
+casework_image_digest=$(push casework "one-host-casework-$suffix")
 session_digest=$(push session "one-host-registry-session-$suffix")
 host_image_digest=$(push host "one-host-host-$suffix")
-built_images+=("127.0.0.1:$registry_port/one-host/"{breg,session,host}:ci)
+built_images+=("127.0.0.1:$registry_port/one-host/"{breg,session,casework,host}:ci)
 
 phase 'create the cluster on the issuer and database networks'
 "$k3d" cluster create "$cluster" --image "$k3s_image" --network "${project}_ingress" --no-lb \
@@ -289,13 +333,14 @@ kubectl label namespace "$namespace" pod-security.kubernetes.io/enforce=restrict
 volume_root=/var/lib/one-host
 docker exec "$node_container" mkdir -p "$volume_root"
 docker cp "$REFERENCE_CONFIG/breg/admin/package" "$node_container:$volume_root/breg-package"
+docker cp "$REFERENCE_CONFIG/casework/admin/package" "$node_container:$volume_root/casework-package"
 docker cp "$REGISTRY_FUNCTIONS_BUNDLE" "$node_container:$volume_root/bundle"
 docker exec "$node_container" sh -ec "
-  mkdir -m 0700 $volume_root/breg-audit $volume_root/session-audit
-  chown -R 65532:65532 $volume_root/breg-package $volume_root/breg-audit $volume_root/session-audit
+  mkdir -m 0700 $volume_root/breg-audit $volume_root/session-audit $volume_root/casework-audit
+  chown -R 65532:65532 $volume_root/breg-package $volume_root/breg-audit $volume_root/session-audit $volume_root/casework-package $volume_root/casework-audit
   chown -R 1000:1000 $volume_root/bundle
   chmod -R go-w $volume_root/breg-package $volume_root/bundle"
-for claim in breg-package breg-audit session-audit bundle; do
+for claim in breg-package breg-audit casework-package casework-audit session-audit bundle; do
   access=ReadWriteOnce
   kubectl apply -f - <<EOF
 apiVersion: v1
@@ -340,11 +385,30 @@ kubectl -n "$namespace" create secret generic breg-runtime-inputs \
   --from-file="$secrets/audit-key" --from-file="$secrets/cursor-key" \
   --from-file=https-ca.pem="$REFERENCE_CONFIG/trust/https-ca.pem"
 kubectl -n "$namespace" create secret generic breg-migration-inputs --from-file="$secrets/migration-database-url"
+casework_secrets="$REFERENCE_CONFIG/casework/admin/secrets"
+node --input-type=module - "$yaml" "$REFERENCE_CONFIG/casework/admin/runtime.yaml" "$casework_digest" "$scratch/casework-serving-runtime.yaml" <<'JS'
+import { readFile, writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+const [yaml, source, digest, output] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const runtime = parse(await readFile(source, 'utf8'))
+Object.assign(runtime.listener, { bind: '0.0.0.0:8100', networkExposure: 'container-private' })
+Object.assign(runtime.package, { root: '/var/lib/registry-casework/package', expectedDigest: digest })
+runtime.secretProviders.file.root = '/etc/registry-casework/secrets'
+runtime.audit.path = '/var/lib/registry-casework/audit/casework.ndjson'
+await writeFile(output, stringify(runtime), { flag: 'wx' })
+JS
+kubectl -n "$namespace" create configmap casework-runtime --from-file=runtime.yaml="$scratch/casework-serving-runtime.yaml"
+kubectl -n "$namespace" create secret generic casework-runtime-inputs \
+  --from-file="$casework_secrets/runtime-database-url" --from-file="$casework_secrets/database-ca" \
+  --from-file="$casework_secrets/audit-key" --from-file=https-ca.pem="$REFERENCE_CONFIG/trust/https-ca.pem"
+kubectl -n "$namespace" create secret generic casework-migration-inputs --from-file="$casework_secrets/migration-database-url"
 kubectl -n "$namespace" create configmap one-host-gateway \
   --from-file=session.yaml="$one_host/session.yaml" --from-file=envoy.json="$one_host/envoy.json"
 kubectl -n "$namespace" create secret generic session-runtime-inputs \
   --from-file="$REFERENCE_CONFIG/session/secrets/registrar-client" \
   --from-file="$REFERENCE_CONFIG/session/secrets/audit-key" \
+  --from-file="$REFERENCE_CONFIG/session/secrets/admin-client" \
   --from-file=https-ca.pem="$REFERENCE_CONFIG/trust/https-ca.pem"
 kubectl -n "$namespace" create secret generic session-gateway-tls \
   --from-file=app.crt="$REFERENCE_CONFIG/app-tls/app.crt" --from-file=app.key="$REFERENCE_CONFIG/app-tls/app.key"
@@ -355,6 +419,7 @@ jq -n \
   --arg envoy "$envoy_repository" --arg envoy_digest "$envoy_digest" \
   --arg registry "k3d-$registry:$registry_port/one-host" \
   --arg breg_digest "$breg_digest" --arg session_digest "$session_digest" --arg host_digest "$host_image_digest" \
+  --arg casework_image_digest "$casework_image_digest" --arg casework_digest "$casework_digest" \
   --arg package_digest "$package_digest" --arg bundle_digest "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" \
   --arg edge "$edge_ip" --arg postgres "$postgres_ip" '
   def issuer: {ip: $edge, hostnames: ["identity.reference.test"]};
@@ -374,9 +439,22 @@ jq -n \
       hostAliases: [issuer, {ip: $postgres, hostnames: ["postgres"]}],
       networkPolicy: {dependencyEgress: [egress($postgres; 5432), egress($edge; 9443)]}
     },
+    casework: {
+      enabled: true, serve: true,
+      image: {repository: ($registry + "/casework"), digest: $casework_image_digest},
+      runtimeConfig: {configMapName: "casework-runtime"},
+      runtimeSecrets: {secretName: "casework-runtime-inputs"},
+      migrationSecrets: {secretName: "casework-migration-inputs"},
+      caBundleKey: "https-ca.pem",
+      package: {existingClaim: "casework-package", expectedDigest: $casework_digest},
+      audit: {existingClaim: "casework-audit"},
+      hostAliases: [issuer, {ip: $postgres, hostnames: ["postgres"]}],
+      networkPolicy: {dependencyEgress: [egress($postgres; 5432), egress($edge; 9443)]}
+    },
     session: {
       enabled: true, serve: true,
       image: {repository: ($registry + "/session"), digest: $session_digest},
+      reviewDoor: {enabled: true},
       runtimeConfig: {configMapName: "one-host-gateway"},
       runtimeSecrets: {secretName: "session-runtime-inputs"},
       caBundleKey: "https-ca.pem",
@@ -385,6 +463,8 @@ jq -n \
       upstreams: [
         {cluster: "registry", listenPort: 8100, target: "breg"},
         {cluster: "pages", listenPort: 8200, target: "pages"},
+        {cluster: "reviewer-tasks", listenPort: 8500, target: "casework"},
+        {cluster: "admin-pages", listenPort: 8501, target: "pages"},
         {cluster: "functions", listenPort: 8300, target: "functions"}
       ],
       hostAliases: [issuer],
@@ -447,13 +527,28 @@ fi
 # listens on the Session Pod address, so only Session's ingress policy denies it.
 # shellcheck disable=SC2016 # The probe Pod's shell expands its own positional arguments.
 kubectl -n "$namespace" run session-door-probe \
-  --image "$busybox_repository@$busybox_digest" --restart=Never --attach --rm --command -- \
+  --image "$busybox_repository@$busybox_digest" --restart=Never --attach --rm --override-type=strategic \
+  --overrides '{"spec":{"securityContext":{"runAsNonRoot":true,"runAsUser":1000,"seccompProfile":{"type":"RuntimeDefault"}},"containers":[{"name":"session-door-probe","securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}}]}}' \
+  --command -- \
   sh -ec '
     if nc -w 3 "$1" "$2" -e /bin/true; then
       printf "%s\n" "An unadmitted Pod reaches the functions door." >&2
       exit 1
     fi
   ' probe "$session_ip" 8130
+
+casework_reaches() {
+  # shellcheck disable=SC2016 # Bash in the Casework container expands its own arguments.
+  kubectl -n "$namespace" exec "deployment/$release-registry-stack-casework" -c casework -- \
+    timeout 3s bash -c 'exec 3<>"/dev/tcp/$1/$2"' probe "$1" "$2"
+}
+if reaches "$session_ip" 8131; then
+  refuse 'The application Pod reaches the review door directly.'
+fi
+casework_reaches "$session_ip" 8131 || refuse 'The Casework Pod cannot reach the review door.'
+if casework_reaches "$session_ip" 8130; then
+  refuse 'The Casework Pod reaches the functions door directly.'
+fi
 
 phase 'write the receipt'
 gateway_sha256=$(sha256sum "$one_host/envoy.json" | cut -d' ' -f1)

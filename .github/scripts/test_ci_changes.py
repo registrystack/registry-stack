@@ -747,7 +747,6 @@ class CiChangesTest(unittest.TestCase):
             "client-bindings",
             "typescript-clients",
             "release-linux-node-clients",
-            "deployment",
             "ci-binaries",
         }
         direct = {
@@ -4661,6 +4660,14 @@ on:
         )
         self.assertIn("deploy/helm/registry-stack/tests/cluster/run-one-host.sh", run)
         self.assertIn('"$RUNNER_TEMP/ci-binaries"', run)
+
+    def test_deployment_uses_the_real_session_for_the_door_contracts(self) -> None:
+        self.assertIn("deployment", CI_BINARY_CONSUMERS)
+        job = self.workflow_jobs["deployment"]
+        self.assertEqual(job["needs"], ["changes", "ci-binaries"])
+        run = next(step["run"] for step in job["steps"] if step.get("name") == "Test deployment contracts")
+        self.assertIn('export REGISTRY_SESSION_BIN="$RUNNER_TEMP/ci-binaries/registry-session"', run)
+        self.assertIn('[[ -x "$REGISTRY_SESSION_BIN" ]]', run)
 
     def test_the_shared_preview_bundle_fixture_runs_the_export_pin(self) -> None:
         # registry-rstack-dev pins the digest of this fixture, which the

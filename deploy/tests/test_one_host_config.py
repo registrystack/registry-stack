@@ -779,6 +779,27 @@ class OverrideTest(unittest.TestCase):
 class RealSessionTest(unittest.TestCase):
     """With the matching Session CLI, the Compose source generates and verifies."""
 
+    def test_chart_doors_generate_verified_gateways(self):
+        review = COMPOSE_SESSION.parent / "reviewed-source" / "session.yaml"
+        for name, source, upstreams in (
+            ("functions", COMPOSE_SESSION, UPSTREAMS),
+            ("review", review, (*UPSTREAMS, "--upstream", "review-tasks=127.0.0.1:8500",
+                                "--upstream", "admin-pages=127.0.0.1:8501",
+                                "--upstream", "operator-pages=127.0.0.1:8502",
+                                "--upstream", "review-admin=127.0.0.1:8503")),
+        ):
+            with self.subTest(door=name), tempfile.TemporaryDirectory() as scratch:
+                out = Path(scratch).resolve() / "out"
+                command = [
+                    sys.executable, "-I", str(SCRIPT), "--session-bin", os.environ["REGISTRY_SESSION_BIN"],
+                    "--source", str(source), f"--chart-{name}-door", "--listen", "127.0.0.1:8443", *upstreams,
+                    "--tls-certificate", "/run/tls/app.crt", "--tls-key", "/run/tls/app.key",
+                ]
+                result = subprocess.run(command + ["--output", str(out)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = subprocess.run(command + ["--check", str(out)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_compose_source_generates_a_verified_gateway(self):
         with tempfile.TemporaryDirectory() as scratch:
             out = Path(scratch).resolve() / "out"

@@ -1317,6 +1317,15 @@ class OneHostTest(ChartTest):
         self.assertIn('"$session_ip" 8130\n', script)
         self.assertNotIn("for port in 8121 8124", script)
 
+    def test_cluster_run_proves_isolation_between_the_application_and_casework_doors(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        self.assertIn("--chart-functions-door --chart-review-door", script)
+        self.assertIn("reviewDoor: {enabled: true}", script)
+        self.assertIn('reaches "$session_ip" 8130', script)
+        self.assertIn('if reaches "$session_ip" 8131', script)
+        self.assertIn('casework_reaches "$session_ip" 8131 ||', script)
+        self.assertIn('if casework_reaches "$session_ip" 8130', script)
+
     def test_cluster_run_merges_the_issuer_deployment_with_the_recipe_step(self):
         """The cluster run writes ThunderID's deployment file as the Compose recipe does."""
         script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
