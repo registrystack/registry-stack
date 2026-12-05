@@ -301,6 +301,9 @@ struct CheckArgs {
     /// Resolve configured environment substitutions while checking the runtime file.
     #[arg(long, requires = "runtime_config")]
     environment: bool,
+    /// Internal local review preflight, before BReg activation supplies the export.
+    #[arg(long, hide = true, conflicts_with_all = ["runtime_config", "against_breg_package", "production", "require_package_closure", "deny_warnings"])]
+    review_package_provider: Option<String>,
 }
 pub fn command() -> clap::Command {
     Cli::command()
@@ -822,6 +825,9 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
             project, template, ..
         } => project::init(&project, &template),
         Command::Check(args) => {
+            if let Some(provider) = args.review_package_provider.as_deref() {
+                return project::check_review_package(&args.project, provider);
+            }
             let require_package_closure = args.require_package_closure || args.production;
             let mut result = if args.runtime_config.is_some() {
                 project::check(&args.project, require_package_closure, false)

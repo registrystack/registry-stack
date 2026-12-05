@@ -9,8 +9,8 @@ use registry_casework_core::{
     ReviewContextProviderPolicy,
 };
 use registry_platform_config::{
-    plan_package, write_package, DeclaredPosture, DevelopmentWitness, LoadedRuntimeConfig, Posture,
-    SecretResolver,
+    package::file_destination_available, plan_package, write_package, DeclaredPosture,
+    DevelopmentWitness, LoadedRuntimeConfig, Posture, SecretResolver,
 };
 use registry_platform_yaml::{Decoded, Diagnostic, Expect, Reader, Report, Severity, Source};
 use serde_json::{json, Value};
@@ -35,6 +35,7 @@ pub(crate) enum ProjectRefusal {
     ProjectInputPathInvalid,
     ProjectInputOutside,
     PackageInputInvalid,
+    ReviewPackageDestination,
     ContextSchemaTooDeep,
     ProviderExportInvalid,
     ProviderNamespaceMismatch,
@@ -69,6 +70,9 @@ impl std::fmt::Display for ProjectRefusal {
             Self::ProjectInputOutside => formatter.write_str("input leaves the project"),
             Self::PackageInputInvalid => {
                 formatter.write_str("input must be a regular file of at most one MiB")
+            }
+            Self::ReviewPackageDestination => {
+                formatter.write_str("the provider description destination is occupied or shared")
             }
             Self::ContextSchemaTooDeep => {
                 formatter.write_str("context schema type nesting exceeds 16")
@@ -891,23 +895,112 @@ pub(crate) fn package_contents(project: &Path) -> Result<BTreeMap<String, Vec<u8
     let policy_file = project.join(registry_casework::POLICY_FILE);
     let policy_bytes = read_package_input(&policy_file)?;
     let policy = CaseworkProject::read(&policy_file.display().to_string(), &policy_bytes)?.value;
-    let mut paths = registry_casework::package_inputs(&policy, &policy_bytes)?;
+    capture_package_inputs(project, &policy, policy_bytes, None)
+}
+
+fn capture_package_inputs(
+    project: &Path,
+    policy: &CaseworkProject,
+    policy_bytes: Vec<u8>,
+    pending_description: Option<&str>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut paths = registry_casework::package_inputs(policy, &policy_bytes)?;
     paths.remove(registry_casework::POLICY_FILE);
     let mut inputs = BTreeMap::from([(registry_casework::POLICY_FILE.to_owned(), policy_bytes)]);
     for path in paths {
-        let bytes = read_package_input(&project_input_path(project, &path)?)?;
+        // Native pairing supplies this file after BReg verifies the exact
+        // activated package. Reserve its name in the planned closure now.
+        let bytes = if pending_description == Some(path.as_str()) {
+            Vec::new()
+        } else {
+            read_package_input(&project_input_path(project, &path)?)?
+        };
         inputs.insert(path, bytes);
     }
     for provider in &policy.context_providers {
         if let Some(description) = &provider.description {
+            if pending_description == Some(description.as_str()) {
+                continue;
+            }
             let bytes = inputs
                 .get(description)
                 .ok_or(ProjectRefusal::PackageInputInvalid)?;
             let export = decode_context_export(description, bytes)?;
-            check_provider_export(&policy, provider, &export)?;
+            check_provider_export(policy, provider, &export)?;
         }
     }
     Ok(inputs)
+}
+
+/// Plan the Casework side of a review package before the producer package is
+/// available. The final package command checks the supplied description bytes.
+pub(super) fn check_review_package(project: &Path, id: &str) -> Result<Value> {
+    let refused = || -> anyhow::Error {
+        Report::new(vec![Diagnostic::error(
+            "caseworkctl.refused",
+            "runtime",
+            "The prospective Casework package inputs cannot be packaged.",
+            "Correct the Casework package inputs and resolve authoring warnings, then retry.",
+        )])
+        .into()
+    };
+    let report = check(project, false, true).map_err(|error| {
+        // A warnings-only package refusal still needs an error diagnostic
+        // for the runner to recognize the owner report as a domain refusal.
+        if crate::configuration_report(&error).is_some_and(|report| !report.has_errors()) {
+            refused()
+        } else {
+            error
+        }
+    })?;
+    let policy_file = project.join(registry_casework::POLICY_FILE);
+    let original = read_package_input(&policy_file)?;
+    let name = policy_file.display().to_string();
+    let decoded = CaseworkProject::read(&name, &original)?;
+    let provider = decoded
+        .value
+        .context_providers
+        .iter()
+        .find(|provider| provider.id == id)
+        .ok_or(crate::provider_pair::PairingFailure::ProviderNotDeclared)?;
+    let relative = crate::provider_pair::pairing_description(provider)?;
+    let destination = Path::new(&relative);
+    if decoded.value.context_providers.iter().any(|other| {
+        other.id != provider.id && other.description.as_deref().map(Path::new) == Some(destination)
+    }) {
+        return Err(ProjectRefusal::ReviewPackageDestination.into());
+    }
+    // The projected export is its own package input. A display schema at
+    // this destination would be overwritten by the producer export envelope.
+    if CaseworkProject::schema_references(&name, &original)?
+        .iter()
+        .any(|path| Path::new(path) == destination)
+    {
+        return Err(ProjectRefusal::ReviewPackageDestination.into());
+    }
+    let declared = provider.description.is_some();
+    let (policy, bytes) = if declared {
+        (decoded.value, original)
+    } else {
+        let bytes = crate::provider_pair::policy_with_description(
+            decoded.document.to_json_value(),
+            &original,
+            id,
+            &relative,
+        )?;
+        let projected = CaseworkProject::read(&name, &bytes)?;
+        if registry_platform_config::has_denied_warnings(&projected.document.warnings()) {
+            return Err(refused());
+        }
+        (projected.value, bytes)
+    };
+    let inputs = capture_package_inputs(project, &policy, bytes, Some(&relative))?;
+    plan_package(project, &inputs, None, &package_limits(), PACKAGE_COMMAND)
+        .map_err(|_| refused())?;
+    if !file_destination_available(project, destination, declared) {
+        return Err(ProjectRefusal::ReviewPackageDestination.into());
+    }
+    Ok(report)
 }
 pub(super) fn package(project: &Path, output: &Path, revision: Option<&str>) -> Result<Value> {
     let inputs = package_contents(project)?;

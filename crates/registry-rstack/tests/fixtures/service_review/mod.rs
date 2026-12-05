@@ -49,8 +49,17 @@ esac
 
 const CASEWORK_TOOL: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
-[[ "$3" == explain ]]
-cat -- "$4/explanation.json"
+case "$3" in
+    explain) cat -- "$4/explanation.json" ;;
+    check)
+        [[ "$5" == --review-package-provider ]]
+        if [[ -f "$(dirname -- "$0")/native-package-check" ]]; then
+            exec "$RSTACK_TEST_CASEWORKCTL_HOST" "$@"
+        fi
+        cat -- "$4/package-check.json"
+        ;;
+    *) exit 2 ;;
+esac
 "#;
 
 pub(super) struct ReviewFixture {
@@ -194,7 +203,11 @@ impl ReviewFixture {
                 "missing-bins",
             ])
             .env("RSTACK_BREGCTL_BIN", self.root().join("bregctl"))
-            .env("RSTACK_CASEWORKCTL_BIN", self.root().join("caseworkctl"));
+            .env("RSTACK_CASEWORKCTL_BIN", self.root().join("caseworkctl"))
+            .env(
+                "RSTACK_TEST_CASEWORKCTL_HOST",
+                Path::new(env!("CARGO_BIN_EXE_rstack")).with_file_name("caseworkctl"),
+            );
         command
     }
 
@@ -419,6 +432,12 @@ impl ReviewFixture {
 
     pub(super) fn write_json(&self, file: &str, value: &Value) {
         fs::write(self.root().join(file), serde_json::to_vec(value).unwrap()).unwrap();
+        if file == "casework/explanation.json" {
+            self.write_json("casework/package-check.json", &json!({
+                "apiVersion": value["apiVersion"], "kind": value["kind"], "version": value["version"],
+                "command": "check", "status": "complete", "ok": true,
+            }));
+        }
     }
 
     pub(super) fn read_json(&self, file: &str) -> Value {

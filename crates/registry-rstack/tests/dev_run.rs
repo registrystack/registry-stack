@@ -4852,6 +4852,8 @@ fn refused_supervisor_startup_preserves_managed_project_state() {
         ("docker", false, false),
         ("refusal", true, true),
         ("pair-copy", true, true),
+        ("fixed-package", true, true),
+        ("run-package", true, true),
     ] {
         let scratch = tempfile::tempdir().unwrap();
         let fixture = scratch.path().canonicalize().unwrap();
@@ -4871,17 +4873,19 @@ accessProfiles:
   requester: {requiredScopes: [review.write]}
 trustedProducers:
   registry: {issuer: https://issuer.example.invalid, profile: requester, subject: producer}
+contextProviders:
+  proposal-context: {}
+  retained: {description: retained-provider.json}
 "#,
         )
         .unwrap();
 
-        let fixed_issuer_pair = stop_at == "pair-copy";
-        if fixed_issuer_pair {
-            symlink(
-                project.join("casework/casework.yaml"),
-                project.join("casework/private-copy-canary"),
-            )
-            .unwrap();
+        let fixed_issuer_pair = matches!(stop_at, "pair-copy" | "fixed-package");
+        let package_refusal = matches!(stop_at, "fixed-package" | "run-package");
+        if stop_at == "pair-copy" {
+            let export = project.join("casework/in-tree-export.json");
+            fs::write(&export, "{}\n").unwrap();
+            symlink(export, project.join("casework/retained-provider.json")).unwrap();
         }
 
         let mut hash = Sha256::new();
@@ -4907,7 +4911,16 @@ trustedProducers:
             &casework,
             r#"#!/usr/bin/env bash
 set -euo pipefail
-if [[ $# == 4 && "$1 $2 $3" == '--format json check' && "$4" == "$RUN_ROOT/casework-bound" ]]; then
+if [[ $# == 6 && "$1 $2 $3" == '--format json check' && "$5 $6" == '--review-package-provider proposal-context' ]]; then
+	case "$STOP_AT:$4" in
+		"fixed-package:$RUN_ROOT/casework-paired" | "run-package:$RUN_ROOT/casework-bound") ;;
+		*) exit 2 ;;
+	esac
+	: >"$FIXTURE/package-started"
+	printf 'package-stderr-canary\n' >&2
+	printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/casework/report/v1","kind":"CaseworkReport","command":"check","status":"domain-refusal","ok":false,"version":"0.53.0-dev","diagnostics":[{"severity":"error","code":"config.package.unsafe-entry","path":"/package-path-canary","message":"package-diagnostic-canary","suggestedAction":"Correct it."}]}'
+	exit 1
+elif [[ $# == 4 && "$1 $2 $3" == '--format json check' && "$4" == "$RUN_ROOT/casework-bound" ]]; then
 	: >"$FIXTURE/casework-started"
 	if [[ "$STOP_AT" == casework ]]; then
 		: >"$RUN_ROOT/stop"
@@ -4932,7 +4945,7 @@ printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/casework/report/v1","
             &docker,
             r#"#!/usr/bin/env bash
 set -euo pipefail
-if [[ "$STOP_AT" == pair-copy ]]; then
+if [[ "$STOP_AT" == pair-copy || "$STOP_AT" == *-package ]]; then
 	printf '%s\n' "$1" >>"$FAKE_DOCKER_STATE/argv.log"
 	exit 1
 fi
@@ -4983,6 +4996,10 @@ fi
             input["plan"]["people"]["producer"]["grants"]["breg"] =
                 serde_json::json!({"profile": "operator", "scopes": ["registry:read"]});
             input["automatic_review"] = serde_json::json!(false);
+        } else if package_refusal {
+            input["plan"]["bindings"]["caseworkContextProvider"] = serde_json::json!({
+                "id": "proposal-context", "identity": "producer", "action": "review-action"
+            });
         }
         fs::write(root.join("input.json"), input.to_string()).unwrap();
 
@@ -5031,13 +5048,24 @@ fi
                 !state.join("failed").exists(),
                 "the projected stderr should be discarded"
             );
-        } else if fixed_issuer_pair {
+        } else if stop_at == "pair-copy" {
             let error = report["error"].as_str().unwrap();
             assert!(
                 error.contains("Casework project contains a symlink or non-file entry"),
                 "{error}"
             );
-            assert!(!error.contains("private-copy-canary"), "{error}");
+            assert!(!error.contains("retained-provider.json"), "{error}");
+        } else if package_refusal {
+            let error = report["error"].as_str().unwrap();
+            assert!(
+                error.contains("Casework refused the prospective review package"),
+                "{error}"
+            );
+            assert!(!error.contains("canary"), "{error}");
+            assert!(
+                !state.join("failed").exists(),
+                "package preflight must discard stderr"
+            );
         } else {
             assert_eq!(report["error"], "development run was stopped", "{report}");
         }
@@ -5045,6 +5073,7 @@ fi
             fixture.join("casework-started").exists(),
             !fixed_issuer_pair
         );
+        assert_eq!(fixture.join("package-started").exists(), package_refusal);
         assert!(!fixture.join("casework-finished").exists());
         assert!(!root.exists(), "the stopped supervisor did not clean up");
         assert_eq!(fs::read_to_string(marker).unwrap(), "fixture-generation");

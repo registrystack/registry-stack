@@ -771,6 +771,68 @@ fn refuses_review_descriptions_that_cannot_be_packaged() {
 }
 
 #[test]
+fn refuses_a_casework_schema_that_collides_with_the_projected_package() {
+    let fixture = strict_review_fixture();
+    fs::write(fixture.root().join("native-package-check"), "").unwrap();
+    let version =
+        Command::new(Path::new(env!("CARGO_BIN_EXE_rstack")).with_file_name("caseworkctl"))
+            .arg("--version")
+            .output()
+            .unwrap();
+    assert!(version.status.success(), "{version:?}");
+    let version = std::str::from_utf8(&version.stdout)
+        .unwrap()
+        .trim()
+        .strip_prefix("caseworkctl ")
+        .unwrap();
+    for file in [
+        "casework/explanation.json",
+        "registry/explanation.json",
+        "registry/generation.json",
+    ] {
+        let mut report = fixture.read_json(file);
+        report["version"] = json!(version);
+        fixture.write_json(file, &report);
+    }
+    let healthy = fixture.run(&[]);
+    assert!(
+        healthy.status.success() && healthy.stderr.is_empty(),
+        "{healthy:?}"
+    );
+    let project = fixture.root().join("casework");
+    let project_file = project.join("casework.yaml");
+    let mut authored: Value =
+        serde_norway::from_str(&fs::read_to_string(&project_file).unwrap()).unwrap();
+    let display = &mut authored["reviewPolicies"]["repair-approval"]["displaySchema"];
+    let obstruction = "Context-Providers/retained-schema.json";
+    fs::create_dir(project.join("Context-Providers")).unwrap();
+    fs::write(
+        project.join(obstruction),
+        serde_json::to_vec(display).unwrap(),
+    )
+    .unwrap();
+    *display = json!({"$ref": obstruction});
+    let bytes = serde_norway::to_string(&authored).unwrap();
+    fs::write(&project_file, &bytes).unwrap();
+
+    for settings in [&[][..], &["--dev-config", "dev.yaml"][..]] {
+        let refusal = assert_refusal(
+            fixture.run(settings),
+            "rstack.service.review-provider-description",
+            "/products/casework/path",
+        );
+        assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+        assert!(refusal.get("devPlan").is_none(), "{refusal}");
+        assert_eq!(
+            refusal["diagnostics"][0]["message"],
+            "Casework refused the prospective review package."
+        );
+        assert!(!refusal.to_string().contains(obstruction), "{refusal}");
+    }
+    assert_eq!(fs::read_to_string(project_file).unwrap(), bytes);
+}
+
+#[test]
 fn refuses_an_implicit_description_over_a_casework_display_schema() {
     let fixture = strict_review_fixture();
     let relative = "context-providers/job-summary.json";
@@ -1630,7 +1692,17 @@ fn review_preflight_requires_the_same_build_in_all_owner_reports() {
         fixture.write_json(file, &report);
     }
 
-    for file in ["registry/explanation.json", "registry/generation.json"] {
+    for (file, pointer) in [
+        (
+            "registry/explanation.json",
+            "/products/breg/projects/workshop/path",
+        ),
+        (
+            "registry/generation.json",
+            "/products/breg/projects/workshop/path",
+        ),
+        ("casework/package-check.json", "/products/casework/path"),
+    ] {
         let mut report = fixture.read_json(file);
         let mismatched = "0.53.0-nightly.20990101.mismatched-canary";
         report["version"] = json!(mismatched);
@@ -1639,7 +1711,7 @@ fn review_preflight_requires_the_same_build_in_all_owner_reports() {
             fixture.run(&[]),
             3,
             "rstack.service.review-inspection",
-            "/products/breg/projects/workshop/path",
+            pointer,
         );
         assert!(!failure.to_string().contains(build));
         assert!(!failure.to_string().contains(mismatched));
