@@ -49,6 +49,10 @@ COMPOSITIONS = {
 NAMESPACE_MEMBERS = {"application", "function-relay", "desk"}
 # The namespace the base file gives the host, for overlays that drop it.
 DEFAULT_OWNER = "function-relay"
+# The function relay reads one of these. The Node relay tests check each
+# one's routes out of the host against function-host-routes.mjs.
+RELAY_CONFIGS = {str(RECIPE / "function-relay.yaml"), "/reference/config/casework/function-relay.yaml"}
+RELAY_SOCKETS = Path("/reference/config/relay")
 
 
 @unittest.skipUnless(DOCKER, "Docker Compose is needed to render the reference")
@@ -57,6 +61,7 @@ class FunctionHostNetwork(unittest.TestCase):
     def setUpClass(cls):
         if subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
             raise unittest.SkipTest("The Docker Compose plugin is unavailable")
+        cls.rendered = {name: cls.render(files) for name, files in COMPOSITIONS.items()}
 
     @staticmethod
     def render(files):
@@ -93,9 +98,8 @@ class FunctionHostNetwork(unittest.TestCase):
         self.assertEqual(files - checked, set())
 
     def test_the_function_host_namespace_joins_no_shared_network(self):
-        for name, files in COMPOSITIONS.items():
+        for name, services in self.rendered.items():
             with self.subTest(composition=name):
-                services = self.render(files)
                 owner = self.owner(services)
                 self.assertIn(owner, services)
                 mode = services[owner].get("network_mode")
@@ -108,13 +112,24 @@ class FunctionHostNetwork(unittest.TestCase):
                     self.assertEqual(members, {owner}, f"{owner} shares the {network} network")
 
     def test_only_the_host_and_its_relay_share_the_namespace(self):
-        for name, files in COMPOSITIONS.items():
+        for name, services in self.rendered.items():
             with self.subTest(composition=name):
-                services = self.render(files)
                 owner = self.owner(services)
                 members = {member for member, service in services.items()
                            if service.get("network_mode") == f"service:{owner}"}
                 self.assertLessEqual(members | {owner}, NAMESPACE_MEMBERS)
+
+    def test_the_host_leaves_its_namespace_only_through_a_checked_relay(self):
+        for name, services in self.rendered.items():
+            with self.subTest(composition=name):
+                config = next(mount for mount in services["function-relay"]["volumes"]
+                              if mount["target"] == "/run/reference/function-relay.yaml")
+                self.assertIn(config["source"], RELAY_CONFIGS)
+                for member in NAMESPACE_MEMBERS - {"function-relay"}:
+                    for mount in services.get(member, {}).get("volumes", []):
+                        source = Path(mount["source"])
+                        self.assertFalse(source == RELAY_SOCKETS or RELAY_SOCKETS in source.parents,
+                                         f"{member} mounts the relay sockets")
 
 
 if __name__ == "__main__":
