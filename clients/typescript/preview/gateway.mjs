@@ -10,7 +10,7 @@ import {
 import {
   defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxPageFunctionTimeoutSeconds, readAuthorization,
 } from './config.mjs'
-import { coordinatorHeaders, coordinatorRun, machineCaller } from './function-identity.mjs'
+import { coordinatorHeaders, coordinatorRun, machineTokenVerifier } from './function-identity.mjs'
 import { previewCallerHeader, previewMachineHeader, previewNotStartedHeader } from './host.mjs'
 import { singleLogLine } from './log.mjs'
 
@@ -383,7 +383,7 @@ export async function startPreviewGateway({
   const transportTimeout = Object.values(functionTimeouts ?? {}).reduce(
     (longest, budget) => Math.max(longest, budget + functionTransportMarginMs), timeout)
   const bodyLimitFor = name => Object.hasOwn(functionLimits, name) ? functionLimits[name].bodyBytes : defaultFunctionBodyBytes
-  const verifyMachine = machine === undefined ? undefined : machineCaller(machine)
+  const verifyMachineToken = machine === undefined ? undefined : machineTokenVerifier(machine)
   // The actor this gateway signs in as: its own in an actors preview, or the
   // plan's one actor.
   const signedIn = actor ?? preview.actor ?? null
@@ -661,14 +661,19 @@ export async function startPreviewGateway({
     const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
     const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
     if (machineRoute) {
+      const refuse = () => sendSessionProblem(response, 401, ['refused', 'Forbidden'], { 'www-authenticate': 'Bearer' })
+      // Authenticate before disclosing whether the function has a machine route.
+      const identity = verifyMachineToken?.(request.headersDistinct.authorization)
+      if (!identity) return refuse()
+      const callers = Object.hasOwn(machine.functions, name) ? machine.functions[name] : undefined
       if (!applicationOrigin || !(policy.functions.has(name) || policy.coordinatorFunctions.has(name))
-        || !machine || !Object.hasOwn(machine.functions, name) || Object.keys(machine.functions[name]).length === 0) {
+        || !callers || Object.keys(callers).length === 0) {
         sendSessionProblem(response, 404, ['not-found', 'Not found'])
         return
       }
-      const machineCall = verifyMachine?.(name, request.headersDistinct.authorization)
-      const refuse = () => sendSessionProblem(response, 401, ['refused', 'Forbidden'], { 'www-authenticate': 'Bearer' })
-      if (!machineCall) return refuse()
+      const { client, scopes } = identity
+      if (!Object.hasOwn(callers, client) || !scopes.includes('function:' + name)) return refuse()
+      const machineCall = { ...callers[client], client }
       const keys = request.headersDistinct['idempotency-key']
       if (method !== 'GET' && method !== 'HEAD' && (keys?.length !== 1 || !keys[0].trim())) {
         sendSessionProblem(response, 400, ['refused', 'Forbidden'], {}, 'Machine requests other than GET or HEAD require one idempotency-key header.')

@@ -585,9 +585,15 @@ test('function doors return the Session statuses, codes and headers', async t =>
   })
   const problem = async (name, token, expected) => {
     const answer = await call(name, token)
-    assert.deepEqual([answer.status, (await answer.json()).code, answer.headers.get('registry-session-answer'),
+    assert.equal(answer.headers.get('content-type'), 'application/problem+json')
+    const body = await answer.json()
+    assert.deepEqual([answer.status, body.code, answer.headers.get('registry-session-answer'),
       answer.headers.get('cache-control'), answer.headers.get('www-authenticate'), answer.headers.get('retry-after')], expected)
     assert.equal(answer.headers.has('registry-call-id'), answer.status === 429)
+    if (answer.status === 401) assert.deepEqual(body, {
+      type: 'https://id.registrystack.org/problems/registry-platform/session/refused',
+      title: 'Forbidden', status: 401, code: 'session.refused',
+    })
   }
   const unauthorized = [401, 'session.refused', '1', 'no-store', 'Bearer', null]
   for (const invalid of [
@@ -598,10 +604,12 @@ test('function doors return the Session statuses, codes and headers', async t =>
     jwt({ nonce: 'an-id-token-claim' }), jwt({ typ: 'ID' }),
     jwt({ nbf: now + 100 }), jwt({ client_id: coordinatorCaller.clientId }), 'bad.signature.parts',
   ]) await problem('draft', invalid, unauthorized)
+  for (const token of [undefined, 'bad.signature.parts', jwt({ aud: 'urn:other' }), jwt({ client_id: 'unconfigured-client' })]) {
+    for (const name of ['draft', 'missing', 'page-only']) await problem(name, token, unauthorized)
+  }
   const notFound = [sessionFunctionNotFound.status, sessionFunctionNotFound.code, '1', 'no-store', null, null]
   await problem('missing', jwt(), notFound)
-  await problem('page-only', undefined, notFound)
-  await problem('page-only', jwt({ scope: 'function:page-only' }), notFound)
+  await problem('page-only', jwt(), notFound)
   const missingKey = await call('draft', jwt(), {}, false)
   assert.deepEqual([missingKey.status, missingKey.headers.get('registry-session-answer'), missingKey.headers.get('cache-control')],
     [400, '1', 'no-store'])
