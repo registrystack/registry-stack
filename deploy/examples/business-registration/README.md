@@ -147,16 +147,21 @@ proxy. Plain proxy requests must use HTTP on port 80. HTTPS uses CONNECT on
 port 443 and retains the client's certificate checks. The proxy denies Squid
 cache manager requests. Neither listener is published on the host.
 
-The proxy resolves destinations itself and refuses private, loopback,
-link-local and metadata addresses. It also refuses IPv4-compatible IPv6 and
-the well-known and local-use NAT64 prefixes. It checks the address after DNS
-resolution and checks redirected requests again. For one reviewed private
-HTTP or HTTPS endpoint, set `REGISTRY_FUNCTIONS_PRIVATE_DESTINATION` to
-the endpoint's lowercase DNS name, private IPv4 address and port, separated
-by spaces, for example `reports.example.test 10.10.4.12 443`. The proxy
-pins the name to the address and permits that tuple. An empty setting
-admits zero private endpoints. The proxy always refuses loopback,
-link-local, metadata and its own bridge addresses.
+The proxy checks resolved destinations through its own DNS cache. Its address
+policy refuses private, loopback, link-local and metadata addresses. It also
+refuses IPv4-compatible IPv6 and the well-known and local-use NAT64 prefixes.
+The proxy checks redirected requests again.
+
+If you need to enforce these refusals independently of DNS caching, block the
+same address ranges on the proxy's outbound network.
+
+For one reviewed private HTTP or HTTPS endpoint, set
+`REGISTRY_FUNCTIONS_PRIVATE_DESTINATION` to the endpoint's lowercase DNS name,
+private IPv4 address and port, separated by spaces, for example
+`reports.example.test 10.10.4.12 443`. The proxy pins the name to the address
+and permits that tuple. An empty setting admits zero private endpoints. The
+proxy applies its loopback, link-local, metadata and bridge address denials
+before the private endpoint exception.
 
 A compromised function can send out what it reads through the proxy.
 Review function code and the data its product clients can read before
