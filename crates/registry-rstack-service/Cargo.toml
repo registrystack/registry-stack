@@ -18,6 +18,7 @@ schema = ["registry-platform-config/schema"]
 registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
 registry-platform-yaml.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

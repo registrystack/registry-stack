@@ -408,7 +408,7 @@ fn plan_resolves_two_independently_authored_review_services_without_dev_settings
                 "authority": authority, "action": action, "policy": policy,
                 "contextProvider": provider, "sourceNamespace": namespace,
                 "deploymentRef": "source-slot",
-                "contextContract": ReviewFixture::contract(name, action),
+                "contextContract": ReviewFixture::contract(name, action, namespace),
             }),
         );
         for value in [
@@ -445,7 +445,7 @@ fn plans_one_local_review_pair_alongside_an_unrelated_external_selection() {
             "authority": "signoff", "action": "amend-catalogue", "policy": "catalogue-check",
             "contextProvider": "frozen-note", "sourceNamespace": "archive-series",
             "deploymentRef": "source-slot",
-            "contextContract": ReviewFixture::contract("archive", "amend-catalogue"),
+            "contextContract": ReviewFixture::contract("archive", "amend-catalogue", "archive-series"),
         }),
     );
 
@@ -813,12 +813,16 @@ fn distinguishes_missing_owner_tools_from_authored_project_refusals() {
     );
     fs::rename(backup, &tool).unwrap();
 
-    let response = r#"#!/usr/bin/env bash
-set -euo pipefail
-printf '%s\n' '{"apiVersion":"id.registrystack.org/formats/casework/report/v1","kind":"CaseworkReport","command":"explain","status":"domain-refusal","ok":false,"diagnostics":[{"message":"discarded-owner-detail"}]}'
-exit 1
-"#;
-    fs::write(&tool, response).unwrap();
+    let response = json!({
+        "apiVersion": "id.registrystack.org/formats/casework/report/v1",
+        "kind": "CaseworkReport", "command": "explain", "status": "domain-refusal",
+        "ok": false, "version": "0.53.0", "posture": {"value":"development","source":"default"},
+        "diagnostics": [{
+            "severity": "error", "code": "casework.synthetic", "path": "/reviewPolicies",
+            "message": "discarded-owner-detail", "suggestedAction": "Correct the project."
+        }]
+    });
+    fixture.replace_owner_output("casework", 1, &response);
     let refusal = assert_refusal(
         fixture.run(&[]),
         "rstack.service.review-project-refused",
@@ -826,13 +830,38 @@ exit 1
     );
     assert!(!refusal.to_string().contains("discarded-owner-detail"));
 
-    fs::write(
-        &tool,
-        response
-            .replace("domain-refusal", "operational-failure")
-            .replace("exit 1", "exit 3"),
-    )
-    .unwrap();
+    for (field, invalid) in [
+        ("version", json!("")),
+        ("diagnostics", json!([])),
+        ("diagnostics", json!([{"message":"discarded-owner-detail"}])),
+        (
+            "diagnostics",
+            json!([{
+                "severity": "warning", "code": "casework.synthetic", "path": "",
+                "message": "discarded-owner-detail", "suggestedAction": "Correct the project."
+            }]),
+        ),
+        (
+            "posture",
+            json!({"value":"development","source":"synthetic"}),
+        ),
+        ("unexpected", json!("discarded-owner-detail")),
+    ] {
+        let mut malformed = response.clone();
+        malformed[field] = invalid;
+        fixture.replace_owner_output("casework", 1, &malformed);
+        let failure = assert_plan_error(
+            fixture.run(&[]),
+            3,
+            "rstack.service.review-inspection",
+            "/products/casework/path",
+        );
+        assert!(!failure.to_string().contains("discarded-owner-detail"));
+    }
+
+    let mut operational = response.clone();
+    operational["status"] = json!("operational-failure");
+    fixture.replace_owner_output("casework", 3, &operational);
     let failure = assert_plan_error(
         fixture.run(&[]),
         3,
@@ -853,6 +882,58 @@ exit 1
     assert_eq!(report["error"]["class"], "operational");
     assert!(!report.to_string().contains("discarded-owner-detail"));
     assert!(!fixture.root().join("runs").exists());
+}
+
+#[test]
+fn breg_review_refusal_accepts_the_owners_command_and_document_diagnostics() {
+    let fixture = strict_review_fixture();
+    let mut response = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+        "kind": "BRegCtlReport", "command": "explain", "status": "domain-refusal",
+        "ok": false, "version": "0.53.0",
+        "diagnostics": [{
+            "severity": "error", "code": "breg.synthetic", "artifact": "registry-project",
+            "path": "/actions", "message": "discarded-owner-detail",
+            "suggestedAction": "correct-authoring-source",
+            "related": [{"path": "/actions/other", "message": "discarded-owner-detail"}]
+        }]
+    });
+    fixture.replace_owner_output("breg", 1, &response);
+    let refused = assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-project-refused",
+        "/products/breg/projects/workshop/path",
+    );
+    assert!(!refused.to_string().contains("discarded-owner-detail"));
+
+    response["diagnostics"] = json!([
+        {
+            "severity": "warning", "code": "breg.synthetic-warning", "rank": "hygiene",
+            "path": "/actions", "message": "discarded-owner-detail",
+            "suggestedAction": "Review this finding."
+        },
+        {
+            "severity": "error", "code": "breg.synthetic", "path": "/actions",
+            "message": "discarded-owner-detail", "suggestedAction": "Correct the project.",
+            "source": {"file":"registry.yaml","line":2,"column":1}
+        }
+    ]);
+    fixture.replace_owner_output("breg", 1, &response);
+    let refused = assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-project-refused",
+        "/products/breg/projects/workshop/path",
+    );
+    assert!(!refused.to_string().contains("discarded-owner-detail"));
+
+    response["diagnostics"][0]["rank"] = json!("unknown");
+    fixture.replace_owner_output("breg", 1, &response);
+    assert_plan_error(
+        fixture.run(&[]),
+        3,
+        "rstack.service.review-inspection",
+        "/products/breg/projects/workshop/path",
+    );
 }
 
 const RUN_ISSUER_GUARD: &str = r#"{"producer":{"expectedIssuer":"https://issuer.example.test","expectedProfile":"requester","expectedSubject":"synthetic-producer"}}"#;
@@ -1179,6 +1260,83 @@ fn review_wiring_refuses_a_stale_contract_and_two_independent_pairs() {
         "rstack.service.review-ambiguous",
         "/products",
     );
+}
+
+#[test]
+fn review_preflight_validates_the_generated_schema_bytes_before_local_preparation() {
+    const SCHEMA_LIMIT: usize = 1024 * 1024;
+    let fixture = strict_review_fixture();
+    let action = "accept-repair";
+    let original = fixture.context_schema_bytes(action);
+    let check_refused = || {
+        assert_plan_error(
+            fixture.run(&[]),
+            3,
+            "rstack.service.review-inspection",
+            "/products/breg/projects/workshop/path",
+        );
+        assert!(!fixture.root().join("casework/context-providers").exists());
+        assert!(!fixture.root().join("runs").exists());
+    };
+
+    let mut changed_bytes = original.clone();
+    changed_bytes.push(b'\n');
+    fixture.replace_context_schema(action, &changed_bytes, false);
+    check_refused();
+    assert_plan_error(
+        fixture.run_dev("check"),
+        3,
+        "rstack.dev.check-unavailable",
+        "/products/breg/projects/workshop/path",
+    );
+    let start = fixture.run_dev("start");
+    assert_eq!(start.status.code(), Some(3), "{start:?}");
+    assert!(!fixture.root().join("runs").exists());
+
+    fixture.replace_context_schema(action, b"not-json", true);
+    check_refused();
+
+    let mut changed_schema: Value = serde_json::from_slice(&original).unwrap();
+    changed_schema["properties"]["summary"]["maxLength"] = json!(159);
+    fixture.replace_context_schema(action, &serde_json::to_vec(&changed_schema).unwrap(), true);
+    check_refused();
+
+    let mut oversized = original.clone();
+    oversized.resize(SCHEMA_LIMIT + 1, b' ');
+    fixture.replace_context_schema(action, &oversized, true);
+    check_refused();
+
+    fixture.replace_context_schema(action, &original, true);
+    fixture.replace_context_index_path(action, "generated/review-context-schemas/missing.json");
+    check_refused();
+    fixture.replace_context_index_path(
+        action,
+        "generated/review-context-schemas/../review-context-schemas/accept-repair.schema.json",
+    );
+    check_refused();
+
+    fs::write(
+        fixture
+            .root()
+            .join("registry/context-schemas/named-export.schema.json"),
+        &original,
+    )
+    .unwrap();
+    fixture.replace_context_index_path(
+        action,
+        "generated/review-context-schemas/named-export.schema.json",
+    );
+    let output = fixture.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+
+    fixture.replace_context_index_path(
+        action,
+        "generated/review-context-schemas/accept-repair.schema.json",
+    );
+    oversized.truncate(SCHEMA_LIMIT);
+    fixture.replace_context_schema(action, &oversized, true);
+    let output = fixture.run(&[]);
+    assert!(output.status.success(), "{output:?}");
 }
 
 #[path = "fixtures/service_review/mod.rs"]

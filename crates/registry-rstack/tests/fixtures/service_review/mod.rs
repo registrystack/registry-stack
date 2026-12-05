@@ -39,6 +39,7 @@ case "$3" in
     generate)
         mkdir -p -- "$7/generated/review-context-schemas"
         cp -- "$5/context-index.json" "$7/generated/review-context-schemas/index.json"
+        cp -- "$5"/context-schemas/*.schema.json "$7/generated/review-context-schemas/"
         cat -- "$5/generation.json"
         ;;
     *) exit 2 ;;
@@ -69,6 +70,7 @@ impl ReviewFixture {
         };
         let root = fixture.root();
         fs::create_dir(root.join("registry")).unwrap();
+        fs::create_dir(root.join("registry/context-schemas")).unwrap();
         fs::create_dir(root.join("casework")).unwrap();
         fs::write(
             root.join("service.yaml"),
@@ -114,7 +116,7 @@ impl ReviewFixture {
             "apiVersion": breg["apiVersion"], "kind": breg["kind"],
             "ok": true, "status": "complete", "command": "generate", "revision": breg["revision"],
         });
-        let contract = Self::contract(name, action);
+        let contract = fixture.write_context_schema(name, action, namespace);
         fixture.write_json("registry/explanation.json", &breg);
         fixture.write_json("registry/generation.json", &generated);
         fixture.write_json(
@@ -259,17 +261,73 @@ impl ReviewFixture {
         .unwrap();
     }
 
-    pub(super) fn contract(name: &str, action: &str) -> Value {
-        let revision = match name {
-            "archive" => 'b',
-            "workshop" => 'd',
-            _ => 'f',
-        };
-        json!({
-            "id": format!("urn:registry:breg:review-context:{name}:{action}:summary"),
-            "revision": Self::digest(revision),
-            "schemaDigest": sha256_uri(&canonicalize_json(&Self::display_schema()).unwrap()),
-        })
+    pub(super) fn contract(name: &str, action: &str, namespace: &str) -> Value {
+        Self::context_schema(name, action, namespace).1
+    }
+
+    fn context_schema(name: &str, action: &str, namespace: &str) -> (Vec<u8>, Value) {
+        let mut schema = Self::display_schema();
+        let id = format!("urn:registry:breg:review-context:{name}:{action}:summary");
+        schema["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+        schema["$id"] = json!(id);
+        schema["x-registry-review-context"] = json!({
+            "registryId": name, "actionId": action, "sourceNamespace": namespace,
+            "contextId": "summary", "projection": {"summary": {"type": "input", "input": "summary"}},
+            "bindings": {"summary": {"kind": "input"}}, "classifications": {"summary": "internal"}
+        });
+        let revision = sha256_uri(&canonicalize_json(&schema).unwrap());
+        schema["x-registry-definition-revision"] = json!(revision);
+        let bytes = canonicalize_json(&schema).unwrap();
+        let contract = json!({"id": id, "revision": revision, "schemaDigest": sha256_uri(&bytes)});
+        (bytes, contract)
+    }
+
+    fn write_context_schema(&self, name: &str, action: &str, namespace: &str) -> Value {
+        let (bytes, contract) = Self::context_schema(name, action, namespace);
+        self.replace_context_schema(action, &bytes, false);
+        contract
+    }
+
+    pub(super) fn context_schema_bytes(&self, action: &str) -> Vec<u8> {
+        fs::read(
+            self.root()
+                .join(format!("registry/context-schemas/{action}.schema.json")),
+        )
+        .unwrap()
+    }
+
+    pub(super) fn replace_context_schema(&self, action: &str, bytes: &[u8], update_pins: bool) {
+        fs::write(
+            self.root()
+                .join(format!("registry/context-schemas/{action}.schema.json")),
+            bytes,
+        )
+        .unwrap();
+        if update_pins {
+            let digest = json!(sha256_uri(bytes));
+            let mut index = self.read_json("registry/context-index.json");
+            index[action]["digest"] = digest.clone();
+            self.write_json("registry/context-index.json", &index);
+            let mut casework = self.read_json("casework/explanation.json");
+            casework["reviewPolicies"][0]["context"]["contract"]["schemaDigest"] = digest;
+            self.write_json("casework/explanation.json", &casework);
+        }
+    }
+
+    pub(super) fn replace_context_index_path(&self, action: &str, path: &str) {
+        let mut index = self.read_json("registry/context-index.json");
+        index[action]["path"] = json!(path);
+        self.write_json("registry/context-index.json", &index);
+    }
+
+    pub(super) fn replace_owner_output(&self, owner: &str, exit: u8, report: &Value) {
+        let file = format!("{owner}-response.json");
+        self.write_json(&file, report);
+        fs::write(
+            self.root().join(format!("{owner}ctl")),
+            format!("#!/usr/bin/env bash\nset -euo pipefail\ncat -- \"$(dirname -- \"$0\")/{file}\"\nexit {exit}\n"),
+        )
+        .unwrap();
     }
 
     pub(super) fn add_withdrawal_export(&self, policy: &str) -> Value {
@@ -292,7 +350,7 @@ impl ReviewFixture {
             ));
         self.write_json("registry/explanation.json", &breg);
 
-        let contract = Self::contract("withdrawals", "withdraw-entry");
+        let contract = self.write_context_schema("withdrawals", "withdraw-entry", "withdrawals");
         let mut exports: Value = serde_json::from_slice(
             &fs::read(self.root().join("registry/context-index.json")).unwrap(),
         )
@@ -335,6 +393,10 @@ impl ReviewFixture {
 
     fn write_json(&self, file: &str, value: &Value) {
         fs::write(self.root().join(file), serde_json::to_vec(value).unwrap()).unwrap();
+    }
+
+    fn read_json(&self, file: &str) -> Value {
+        serde_json::from_slice(&fs::read(self.root().join(file)).unwrap()).unwrap()
     }
 
     pub(super) fn write_casework(&self, mut report: Value) {

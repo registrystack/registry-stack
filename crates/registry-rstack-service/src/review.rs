@@ -2,19 +2,28 @@
 //! Resolve a native review pair from the products' offline compiler reports.
 
 use super::{Product, ReviewContextContract, ReviewWiring};
-use registry_platform_canonical_json::parse_json_preserving_integers;
+use registry_platform_canonical_json::{
+    canonicalize_json, parse_json_preserving_integers, parse_json_strict,
+};
+use registry_platform_config::sha256_uri;
 use registry_platform_yaml::{
     Diagnostic, Digest, Document, ExternalId, LocalId, Reader, Report, Severity, Url,
+    MAXIMUM_DOCUMENT_BYTES,
 };
-use serde::de::IgnoredAny;
+use rustix::{
+    fs::{fcntl_getfl, fcntl_setfl, openat, Mode, OFlags},
+    process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions},
+};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{ErrorKind, Read};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::io::{self, ErrorKind, Read};
+use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
+use std::path::{Component, Path};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,8 +32,15 @@ const BREG_ACTIONS: &str = "id.registrystack.org/formats/breg/actions-explanatio
 const CASEWORK_CTL_REPORT: &str = "id.registrystack.org/formats/casework/report/v1";
 const REVIEW_PROTOCOL: &str = "id.registrystack.org/protocols/review/v1";
 const REVIEW_INDEX: &str = "generated/review-context-schemas/index.json";
+const SCHEMA_REVISION: &str = "x-registry-definition-revision";
+const PAIR_INPUT_LIMIT: u64 = 1024 * 1024;
+const GENERATED_DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
 const REPORT_LIMIT: u64 = 16 * 1024 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
+const TOOL_POLL: Duration = Duration::from_millis(10);
 const TOOL_UNAVAILABLE: &str = "rstack.service.review-tool-unavailable";
 const TOOL_FAILED: &str = "rstack.service.review-inspection";
 
@@ -52,10 +68,19 @@ pub fn run_review_tool(
     tool: &Path,
     args: &[&OsStr],
 ) -> Result<ReviewToolOutput, ReviewToolFailure> {
+    run_review_tool_with_timeout(tool, args, TOOL_TIMEOUT)
+}
+
+fn run_review_tool_with_timeout(
+    tool: &Path,
+    args: &[&OsStr],
+    timeout: Duration,
+) -> Result<ReviewToolOutput, ReviewToolFailure> {
     let mut child = Command::new(tool)
         .args(["--format", "json"])
         .args(args)
         .env_remove("RSTACK_DEV_DATABASE_URL")
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -64,35 +89,77 @@ pub fn run_review_tool(
             ErrorKind::NotFound => ReviewToolFailure::Unavailable,
             _ => ReviewToolFailure::Failed,
         })?;
-    let stdout = child.stdout.take().expect("piped authoring report");
-    let reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.take(REPORT_LIMIT + 1).read_to_end(&mut bytes).ok()?;
-        (bytes.len() as u64 <= REPORT_LIMIT).then_some(bytes)
-    });
-    let deadline = Instant::now() + TOOL_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) if reader.is_finished() => break status,
-            Ok(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            _ => {
-                if child.kill().is_ok() {
-                    child.wait().map_err(|_| ReviewToolFailure::Failed)?;
-                }
-                return Err(ReviewToolFailure::Failed);
-            }
-        }
-    };
-    let bytes = reader
-        .join()
-        .ok()
-        .flatten()
-        .ok_or(ReviewToolFailure::Failed)?;
+    let captured = collect_review_stdout(&mut child, Instant::now() + timeout);
+    let settled = reap_review_tool(&mut child);
+    let bytes = captured.map_err(|_| ReviewToolFailure::Failed)?;
+    let status = settled.map_err(|_| ReviewToolFailure::Failed)?;
     let report = parse_json_preserving_integers(&bytes).map_err(|_| ReviewToolFailure::Failed)?;
     Ok(ReviewToolOutput {
         exit: status.code(),
         report,
     })
+}
+
+fn collect_review_stdout(child: &mut Child, deadline: Instant) -> io::Result<Vec<u8>> {
+    let stdout = child.stdout.take().expect("piped authoring report");
+    fcntl_setfl(&stdout, fcntl_getfl(&stdout)? | OFlags::NONBLOCK)?;
+    let mut stdout = Some(stdout);
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    let pid = Pid::from_child(child);
+    while Instant::now() < deadline {
+        if let Some(pipe) = &mut stdout {
+            match pipe.read(&mut chunk) {
+                Ok(0) => stdout = None,
+                Ok(count) => {
+                    if (bytes.len() + count) as u64 > REPORT_LIMIT {
+                        return Err(ErrorKind::InvalidData.into());
+                    }
+                    bytes.extend_from_slice(&chunk[..count]);
+                    continue;
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
+        } else if review_tool_exited(pid)? {
+            return Ok(bytes);
+        }
+        thread::sleep(TOOL_POLL);
+    }
+    Err(ErrorKind::TimedOut.into())
+}
+
+fn review_tool_exited(pid: Pid) -> io::Result<bool> {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    loop {
+        match waitid(WaitId::Pid(pid), options) {
+            Ok(status) => return Ok(status.is_some()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn reap_review_tool(child: &mut Child) -> io::Result<ExitStatus> {
+    // Reserve the leader's PID until the group is signaled, even if the
+    // leader already exited and another member still holds stdout open.
+    let pid = Pid::from_child(child);
+    match kill_process_group(pid, Signal::KILL) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => child.wait(),
+        // Darwin can return EPERM for the group of an exited leader when
+        // the group has no signalable members.
+        Err(rustix::io::Errno::PERM)
+            if cfg!(target_os = "macos") && matches!(review_tool_exited(pid), Ok(true)) =>
+        {
+            child.wait()
+        }
+        Err(error) => {
+            child.kill()?;
+            child.wait()?;
+            Err(error.into())
+        }
+    }
 }
 
 /// Read compiler metadata only when the service includes Casework and an
@@ -142,7 +209,7 @@ pub fn inspect_review(
                         authority,
                         source,
                         policy,
-                        proposal.review_context.is_some(),
+                        proposal.review_context.as_ref().map(|context| &context.id),
                     ))
             })
             .collect::<Vec<_>>();
@@ -159,7 +226,7 @@ pub fn inspect_review(
             .as_ref()
             .expect("the Casework project was inspected");
         let mut contracts = None;
-        for &(action, authority, source, selection, exports_context) in &actions {
+        for &(action, authority, source, selection, context_id) in &actions {
             let Some(policy_id) = cases
                 .review_policies
                 .iter()
@@ -217,16 +284,19 @@ pub fn inspect_review(
                     "Give providers that share this runtime binding distinct deploymentRef values in the Casework project.",
                 ));
             }
-            if exports_context && contracts.is_none() {
+            if context_id.is_some() && contracts.is_none() {
                 contracts = Some(
                     breg_contracts(&run, breg, &revision)
                         .map_err(|failure| inspection_error(service, breg, failure))?,
                 );
             }
-            if !contracts
-                .as_ref()
-                .and_then(|index| index.get(action))
-                .is_some_and(|native| native.matches(contract))
+            let native = match (&contracts, context_id) {
+                (Some(contracts), Some(context_id)) => contracts
+                    .verified_contract(action, source, context_id)
+                    .map_err(|failure| inspection_error(service, breg, failure))?,
+                _ => None,
+            };
+            if !native.is_some_and(|native| native.matches(contract))
                 || cases.review_policies.iter().any(|other| {
                     matches!(&other.context, Context::CurrentSource { provider: id, contract: pin }
                         if id == &provider.id && pin != contract)
@@ -280,7 +350,7 @@ fn has_review_authority(service: &Document, product: &Product) -> Result<bool, R
         .canonicalize()
         .ok()
         .filter(|path| path.starts_with(&product.project))
-        .and_then(|path| read(&path, registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64));
+        .and_then(|path| read(&path, MAXIMUM_DOCUMENT_BYTES as u64));
     let reader = Reader::new(file.display().to_string());
     match bytes {
         Some(bytes) => Ok(reader
@@ -325,8 +395,9 @@ fn breg_contracts(
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
     product: &Product,
     revision: &Digest,
-) -> Result<BTreeMap<LocalId, BregContract>, ReviewToolFailure> {
+) -> Result<GeneratedContracts, ReviewToolFailure> {
     let scratch = tempfile::tempdir().map_err(|_| ReviewToolFailure::Failed)?;
+    let scratch_root = File::open(scratch.path()).map_err(|_| ReviewToolFailure::Failed)?;
     let output = scratch.path().join("schemas");
     let report = owner_report(
         run,
@@ -342,21 +413,56 @@ fn breg_contracts(
     if report["revision"] != revision.as_str() {
         return Err(ReviewToolFailure::Failed);
     }
-    let scratch_root = scratch
-        .path()
-        .canonicalize()
+    let root = openat(&scratch_root, "schemas", GENERATED_DIR_FLAGS, Mode::empty())
         .map_err(|_| ReviewToolFailure::Failed)?;
-    let index = output
-        .join(REVIEW_INDEX)
-        .canonicalize()
-        .map_err(|_| ReviewToolFailure::Failed)?;
-    if !index.starts_with(scratch_root) {
-        return Err(ReviewToolFailure::Failed);
-    }
-    let bytes = read(&index, REPORT_LIMIT).ok_or(ReviewToolFailure::Failed)?;
+    let bytes = read_generated(&root, REVIEW_INDEX)?;
     let contracts =
         parse_json_preserving_integers(&bytes).map_err(|_| ReviewToolFailure::Failed)?;
-    serde_json::from_value(contracts).map_err(|_| ReviewToolFailure::Failed)
+    let contracts = serde_json::from_value(contracts).map_err(|_| ReviewToolFailure::Failed)?;
+    Ok(GeneratedContracts {
+        contracts,
+        root,
+        _scratch: scratch,
+    })
+}
+
+fn read_generated(root: &OwnedFd, relative: &str) -> Result<Vec<u8>, ReviewToolFailure> {
+    let mut components = Path::new(relative).components();
+    let Some(Component::Normal(filename)) = components.next_back() else {
+        return Err(ReviewToolFailure::Failed);
+    };
+    // Resolve each member under the opened output directory and reject
+    // symlinks in every component of the generated tree.
+    let mut parent = None;
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(ReviewToolFailure::Failed);
+        };
+        let directory = openat(
+            parent.as_ref().unwrap_or(root),
+            name,
+            GENERATED_DIR_FLAGS,
+            Mode::empty(),
+        )
+        .map_err(|_| ReviewToolFailure::Failed)?;
+        parent = Some(directory);
+    }
+    let file = openat(
+        parent.as_ref().unwrap_or(root),
+        filename,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(|_| ReviewToolFailure::Failed)?;
+    if !file
+        .metadata()
+        .map_err(|_| ReviewToolFailure::Failed)?
+        .is_file()
+    {
+        return Err(ReviewToolFailure::Failed);
+    }
+    read_bounded(file, PAIR_INPUT_LIMIT).ok_or(ReviewToolFailure::Failed)
 }
 
 fn casework_explanation(
@@ -433,21 +539,115 @@ fn owner_report(
     }
     match (exit, report["status"].as_str(), report["ok"].as_bool()) {
         (Some(0), Some("complete"), Some(true)) => Ok(report),
-        (Some(1), Some("domain-refusal"), Some(false)) => Err(ReviewToolFailure::Refused),
+        (Some(1), Some("domain-refusal"), Some(false))
+            if valid_domain_refusal(&report, product.product == "breg") =>
+        {
+            Err(ReviewToolFailure::Refused)
+        }
         _ => Err(ReviewToolFailure::Failed),
     }
+}
+
+fn valid_domain_refusal(report: &Value, breg: bool) -> bool {
+    let Some(fields) = report.as_object() else {
+        return false;
+    };
+    let Some(diagnostics) = report["diagnostics"].as_array() else {
+        return false;
+    };
+    fields.keys().all(|field| {
+        matches!(
+            field.as_str(),
+            "apiVersion"
+                | "kind"
+                | "command"
+                | "status"
+                | "ok"
+                | "version"
+                | "posture"
+                | "diagnostics"
+        )
+    }) && report["version"]
+        .as_str()
+        .is_some_and(|version| !version.trim().is_empty())
+        && fields.get("posture").is_none_or(|posture| {
+            posture.as_object().is_some_and(|fields| fields.len() == 2)
+                && matches!(
+                    posture["value"].as_str(),
+                    Some("development" | "production")
+                )
+                && matches!(
+                    posture["source"].as_str(),
+                    Some("flag" | "environment" | "default")
+                )
+        })
+        && diagnostics.iter().any(|entry| entry["severity"] == "error")
+        && diagnostics
+            .iter()
+            .all(|entry| valid_owner_diagnostic(entry, breg))
+}
+
+fn valid_owner_diagnostic(diagnostic: &Value, breg: bool) -> bool {
+    let Some(fields) = diagnostic.as_object() else {
+        return false;
+    };
+    let severity = diagnostic["severity"].as_str();
+    (matches!(severity, Some("error" | "warning")) || (breg && severity == Some("finding")))
+        && ["code", "path", "message", "suggestedAction"]
+            .into_iter()
+            .all(|key| diagnostic[key].is_string())
+        && fields.iter().all(|(field, value)| match field.as_str() {
+            "severity" | "code" | "path" | "message" | "suggestedAction" => true,
+            "artifact" | "acceptedReason" => value.is_string(),
+            "source" => valid_owner_location(value, false, breg),
+            "related" => value.as_array().is_some_and(|notes| {
+                notes
+                    .iter()
+                    .all(|note| valid_owner_location(note, true, breg))
+            }),
+            "scope" => value.as_object().is_some_and(|scope| {
+                scope.len() == 2
+                    && value["file"].as_str().is_some_and(|file| !file.is_empty())
+                    && value["path"].is_string()
+            }),
+            // BReg document diagnostics may rank warnings. Its command
+            // diagnostics use the compiler's `finding` severity without a rank.
+            "rank" => {
+                breg && severity == Some("warning")
+                    && matches!(
+                        value.as_str(),
+                        Some("widens-access" | "performance" | "hygiene")
+                    )
+            }
+            _ => false,
+        })
+}
+
+fn valid_owner_location(location: &Value, related: bool, breg: bool) -> bool {
+    let Some(fields) = location.as_object() else {
+        return false;
+    };
+    // BReg command diagnostics can cite another field without a source file.
+    (location["file"].is_string() || (related && breg && !fields.contains_key("file")))
+        && (!related || (location["path"].is_string() && location["message"].is_string()))
+        && fields.iter().all(|(field, value)| match field.as_str() {
+            "file" => value.is_string(),
+            "line" | "column" => value.as_u64().is_some_and(|position| position > 0),
+            "path" | "message" => related,
+            _ => false,
+        })
 }
 
 fn read(path: &Path, limit: u64) -> Option<Vec<u8>> {
     if !path.is_file() {
         return None;
     }
+    read_bounded(File::open(path).ok()?, limit)
+}
+
+fn read_bounded(file: File, limit: u64) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .ok()?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
@@ -500,7 +700,12 @@ enum Execution {
 #[serde(rename_all = "camelCase")]
 struct Proposal {
     review: Review,
-    review_context: Option<IgnoredAny>,
+    review_context: Option<BregReviewContext>,
+}
+
+#[derive(Deserialize)]
+struct BregReviewContext {
+    id: LocalId,
 }
 
 #[derive(Deserialize)]
@@ -554,6 +759,7 @@ struct BregContract {
     id: ExternalId,
     revision: Digest,
     digest: Digest,
+    path: String,
 }
 
 impl BregContract {
@@ -561,6 +767,52 @@ impl BregContract {
         self.id == contract.id
             && self.revision == contract.revision
             && self.digest == contract.schema_digest
+    }
+}
+
+struct GeneratedContracts {
+    contracts: BTreeMap<LocalId, BregContract>,
+    root: OwnedFd,
+    _scratch: tempfile::TempDir,
+}
+
+impl GeneratedContracts {
+    fn verified_contract(
+        &self,
+        action: &LocalId,
+        source: &ExternalId,
+        context_id: &LocalId,
+    ) -> Result<Option<&BregContract>, ReviewToolFailure> {
+        let Some(contract) = self.contracts.get(action) else {
+            return Ok(None);
+        };
+        let bytes = read_generated(&self.root, &contract.path)?;
+        if sha256_uri(&bytes) != contract.digest.as_str() {
+            return Err(ReviewToolFailure::Failed);
+        }
+        let mut schema = parse_json_strict(&bytes).map_err(|_| ReviewToolFailure::Failed)?;
+        let context = &schema["x-registry-review-context"];
+        if schema["$schema"] != "https://json-schema.org/draft/2020-12/schema"
+            || schema["$id"] != contract.id.as_str()
+            || context["actionId"] != action.as_str()
+            || context["sourceNamespace"] != source.as_str()
+            || context["contextId"] != context_id.as_str()
+        {
+            return Err(ReviewToolFailure::Failed);
+        }
+        let revision = schema
+            .as_object_mut()
+            .and_then(|object| object.remove(SCHEMA_REVISION));
+        if revision.as_ref().and_then(Value::as_str) != Some(contract.revision.as_str()) {
+            return Err(ReviewToolFailure::Failed);
+        }
+        // Native pairing derives the meaning revision from the schema without
+        // its revision member. The digest above covers the exact file bytes.
+        let canonical = canonicalize_json(&schema).map_err(|_| ReviewToolFailure::Failed)?;
+        if sha256_uri(&canonical) != contract.revision.as_str() {
+            return Err(ReviewToolFailure::Failed);
+        }
+        Ok(Some(contract))
     }
 }
 
@@ -620,4 +872,78 @@ struct Producer {
     issuer: Url,
     source_namespaces: Vec<ExternalId>,
     review_policies: Vec<LocalId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn timeout_reaps_the_owner_and_closes_its_descendants_pipes() {
+        let scratch = tempfile::tempdir().unwrap();
+        let tool = scratch.path().join("owner");
+        let retained_pipe = scratch.path().join("retained-pipe");
+        assert!(Command::new("mkfifo")
+            .args(["-m", "600"])
+            .arg(&retained_pipe)
+            .status()
+            .unwrap()
+            .success());
+        fs::write(
+            &tool,
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+exec 3>"$3"
+sleep 5 &
+printf '%s\n' "$$" >&3
+if [ "$4" = wait ]; then
+    wait
+fi
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+
+        for action in ["wait", "exit"] {
+            let mut pipe = File::from(
+                rustix::fs::open(
+                    &retained_pipe,
+                    OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .unwrap(),
+            );
+            let started = Instant::now();
+            let timeout = Duration::from_secs(1);
+            let result = run_review_tool_with_timeout(
+                &tool,
+                &[retained_pipe.as_os_str(), action.as_ref()],
+                timeout,
+            );
+            assert!(matches!(result, Err(ReviewToolFailure::Failed)));
+            assert!((timeout..Duration::from_secs(4)).contains(&started.elapsed()));
+
+            let mut pid_text = Vec::new();
+            let settling = Instant::now() + Duration::from_secs(1);
+            loop {
+                match pipe.read_to_end(&mut pid_text) {
+                    Ok(_) => break,
+                    Err(error)
+                        if error.kind() == ErrorKind::WouldBlock && Instant::now() < settling =>
+                    {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("a descendant still owns the test pipe: {error}"),
+                }
+            }
+            let pid_text = std::str::from_utf8(&pid_text).unwrap();
+            let pid = Pid::from_raw(pid_text.trim().parse().unwrap()).unwrap();
+            assert_eq!(
+                rustix::process::getpgid(Some(pid)),
+                Err(rustix::io::Errno::SRCH)
+            );
+        }
+    }
 }
