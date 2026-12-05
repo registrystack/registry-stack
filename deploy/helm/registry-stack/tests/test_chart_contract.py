@@ -1308,6 +1308,14 @@ class OneHostTest(ChartTest):
             with self.subTest(args=args):
                 self.assert_refused(args, fragment, values=(ONE_HOST,))
 
+    def test_cluster_run_probes_policy_from_an_unadmitted_pod(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        self.assertIn('reaches "$session_ip" 8130', script)
+        self.assertIn('run session-door-probe', script)
+        self.assertIn('sh -ec', script)
+        self.assertIn('"$session_ip" 8130\n', script)
+        self.assertNotIn("for port in 8121 8124", script)
+
     def test_cluster_run_merges_the_issuer_deployment_with_the_recipe_step(self):
         """The cluster run writes ThunderID's deployment file as the Compose recipe does."""
         script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()

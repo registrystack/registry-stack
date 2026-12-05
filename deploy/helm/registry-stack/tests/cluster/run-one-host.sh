@@ -443,11 +443,16 @@ reaches "$session_ip" 8130 || refuse 'The application Pod cannot reach the funct
 if reaches "$release-registry-stack-breg" "$breg_port"; then
   refuse 'The application Pod reaches BReg directly.'
 fi
-for port in 8121 8124; do
-  if reaches "$session_ip" "$port"; then
-    refuse "The application Pod reaches Session's check port $port."
-  fi
-done
+# This Pod has unrestricted egress and no application labels. Port 8130
+# listens on the Session Pod address, so only Session's ingress policy denies it.
+kubectl -n "$namespace" run session-door-probe \
+  --image "$busybox_repository@$busybox_digest" --restart=Never --attach --rm --command -- \
+  sh -ec '
+    if nc -w 3 "$1" "$2" -e /bin/true; then
+      printf "%s\n" "An unadmitted Pod reaches the functions door." >&2
+      exit 1
+    fi
+  ' probe "$session_ip" 8130
 
 phase 'write the receipt'
 gateway_sha256=$(sha256sum "$one_host/envoy.json" | cut -d' ' -f1)
