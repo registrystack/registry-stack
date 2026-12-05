@@ -389,3 +389,14 @@ test('the restore names the outside inputs the backup archives', () => {
   assert.ok(restore, 'The restore says which paths to set.')
   assert.deepEqual([...restore[1].matchAll(/`([A-Z_]+)`/gu)].map(match => match[1]), inputs)
 })
+
+// The candidate runner requires the staged workflow check, so a missing yaml package fails the
+// Coordinator suite instead of skipping that check.
+test('the Coordinator suite fails without the yaml package when a run requires it', () => {
+  const env = { ...process.env, REFERENCE_YAML_REQUIRED: '1' }
+  delete env.REFERENCE_YAML_MODULE
+  delete env.NODE_TEST_CONTEXT
+  const run = spawnSync(process.execPath, ['--test', join(recipe, 'tests/coordinator.test.mjs')], { env, encoding: 'utf8' })
+  assert.notEqual(run.status, 0, run.stdout)
+  assert.match(run.stdout, /Set REFERENCE_YAML_MODULE to the staged yaml package/u)
+})
