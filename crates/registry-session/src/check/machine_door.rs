@@ -26,7 +26,7 @@ use crate::grants::Grants;
 use crate::issuer::{jwt_claims, ID_TOKEN_ALGORITHMS};
 use crate::journal::{Action, CallFacts, Outcome};
 use crate::pass::{MintError, PassGrant, PassHolder};
-use crate::wire::{CALL_RUN_HEADERS, IDEMPOTENCY_KEY_HEADER, RUN_HEADERS};
+use crate::wire::{ProblemKind, CALL_RUN_HEADERS, IDEMPOTENCY_KEY_HEADER, RUN_HEADERS};
 
 pub(crate) const MACHINE_CHECK_PREFIX: &str = "/machine";
 
@@ -196,11 +196,7 @@ impl RunHeaders {
             .parse::<u32>()
             .ok()
             .filter(|value| *value > 0)?;
-        let milliseconds = number(RUN_HEADERS[3])?
-            .parse::<u64>()
-            .ok()?
-            .checked_sub(200)
-            .filter(|value| *value > 0)?;
+        let milliseconds = number(RUN_HEADERS[3])?.parse::<u64>().ok()?;
         Some(Self {
             id,
             step,
@@ -229,7 +225,7 @@ impl<G: Grants> Checker<G> {
         &self,
         function: &FunctionConfig,
         caller: Caller<'_>,
-        machine: MachineHeaders,
+        machine: Option<MachineHeaders>,
         started: std::time::Instant,
     ) -> Decision {
         let destination = &self.inner;
@@ -254,14 +250,42 @@ impl<G: Grants> Checker<G> {
         };
         let mut facts =
             CallFacts::machine_admission(function.id.as_str(), &call_id, caller.via, declaration);
+        let Some(machine) = machine else {
+            return machine_run_refusal(
+                journal,
+                &holder,
+                facts,
+                call_id,
+                ProblemKind::CoordinatorRunHeaders,
+            )
+            .await;
+        };
         let mut lifetime = Duration::from_secs(u64::from(function.timeout_seconds.get()));
-        if let MachineHeaders::Coordinator(run) = &machine {
-            lifetime = lifetime.min(Duration::from_millis(run.milliseconds));
+        let coordinator = if let MachineHeaders::Coordinator(run) = &machine {
+            lifetime = lifetime.min(Duration::from_millis(run.milliseconds.saturating_sub(200)));
             facts = facts.run(&run.id, &run.step, run.attempt);
-        }
+            true
+        } else {
+            false
+        };
         let deadline = started + lifetime;
-        if deadline <= destination.passes.now() {
-            return Decision::MachineRefused;
+        if deadline
+            .saturating_duration_since(destination.passes.now())
+            .as_millis()
+            == 0
+        {
+            return if coordinator {
+                machine_run_refusal(
+                    journal,
+                    &holder,
+                    facts,
+                    call_id,
+                    ProblemKind::CoordinatorTimeout,
+                )
+                .await
+            } else {
+                Decision::MachineRefused
+            };
         }
         let pass = destination.passes.mint(PassGrant {
             holder: holder.clone(),
@@ -287,7 +311,13 @@ impl<G: Grants> Checker<G> {
             }
         };
         if let Err(error) = journal
-            .record_holder(Action::FunctionAdmit, &holder, facts, outcome, reason)
+            .record_holder(
+                Action::FunctionAdmit,
+                &holder,
+                facts.clone(),
+                outcome,
+                reason,
+            )
             .await
         {
             tracing::error!(%error, "machine admission could not be audited");
@@ -303,7 +333,18 @@ impl<G: Grants> Checker<G> {
             .saturating_duration_since(destination.passes.now())
             .as_millis();
         if remaining == 0 {
-            return Decision::Unavailable;
+            return if coordinator {
+                machine_run_refusal(
+                    journal,
+                    &holder,
+                    facts,
+                    call_id,
+                    ProblemKind::CoordinatorTimeout,
+                )
+                .await
+            } else {
+                Decision::Unavailable
+            };
         }
         Decision::Call(Box::new(CallHeaders {
             pass: pass.keep(),
@@ -321,6 +362,37 @@ impl<G: Grants> Checker<G> {
             timeout_milliseconds: remaining,
             machine: Some(machine),
         }))
+    }
+}
+
+async fn machine_run_refusal(
+    journal: &crate::journal::Journal,
+    holder: &PassHolder,
+    facts: CallFacts,
+    call_id: String,
+    kind: ProblemKind,
+) -> Decision {
+    if let Err(error) = journal
+        .record_holder(
+            Action::FunctionAdmit,
+            holder,
+            facts,
+            Outcome::Refused,
+            Some(kind.suffix()),
+        )
+        .await
+    {
+        tracing::error!(%error, "machine refusal could not be audited");
+        return Decision::Unavailable;
+    }
+    let answer = if kind == ProblemKind::CoordinatorTimeout {
+        Decision::CoordinatorTimeout
+    } else {
+        Decision::CoordinatorRunHeaders
+    };
+    Decision::CallRefused {
+        call_id,
+        answer: Box::new(answer),
     }
 }
 
@@ -381,12 +453,9 @@ impl<G: Grants> Door<G> {
             return Decision::MissingMachineKey;
         }
         let machine = if caller.via == "coordinator" {
-            let Some(run) = RunHeaders::read(headers) else {
-                return Decision::MachineRefused;
-            };
-            MachineHeaders::Coordinator(run)
+            RunHeaders::read(headers).map(MachineHeaders::Coordinator)
         } else {
-            MachineHeaders::Caller
+            Some(MachineHeaders::Caller)
         };
         self.checker
             .machine_admission(function, caller, machine, started)

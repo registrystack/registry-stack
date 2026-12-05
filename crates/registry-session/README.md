@@ -114,6 +114,8 @@ code.
 | `session.upstream-timeout` | 504 | Casework did not answer within `deadlineSeconds`. |
 | `session.call-ended` | 403 | A pass-door call with a pass of this start that is unknown, given back or past its deadline. |
 | `session.declaration-mismatch` | 409 | A swap on a live pass whose `registry-declaration-digest` is not the hex of `functions.declarationDigest`, or is missing or repeated: the function's bundle was built from another declaration of the service. |
+| `session.coordinator-run-headers` | 400 | A verified Coordinator caller supplied missing or malformed run headers. |
+| `session.coordinator-timeout` | 504 | A verified Coordinator caller had no time left to start. |
 | `session.restarted` | 503 | A pass-door call with a pass from before the service restarted. Carries `Retry-After: 1`. |
 | `session.return-refused` | 400 | The sign-in return path is not an allowed local page. |
 | `session.rate-limited` | 429 | A sign-in or `/session/me` rate limit. |

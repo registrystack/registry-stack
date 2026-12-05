@@ -66,6 +66,10 @@ pub enum Decision {
     MachineRefused,
     /// A machine write did not carry its caller's idempotency key.
     MissingMachineKey,
+    /// A verified Coordinator caller sent malformed run headers.
+    CoordinatorRunHeaders,
+    /// A verified Coordinator caller had no time left to start.
+    CoordinatorTimeout,
     /// A function call exceeded its available capacity or service call budget.
     RateLimited { retry_after: u64 },
     /// 503 `session.unavailable`.
@@ -172,6 +176,12 @@ impl Decision {
                     Some("Machine requests other than GET or HEAD require one idempotency-key header."),
                 );
             }
+            Self::CoordinatorRunHeaders => {
+                return problem(ProblemKind::CoordinatorRunHeaders, StatusCode::BAD_REQUEST);
+            }
+            Self::CoordinatorTimeout => {
+                return problem(ProblemKind::CoordinatorTimeout, StatusCode::GATEWAY_TIMEOUT);
+            }
             Self::RateLimited { retry_after } => {
                 let mut answer = problem(ProblemKind::RateLimited, StatusCode::TOO_MANY_REQUESTS);
                 answer
@@ -250,7 +260,10 @@ impl Decision {
             Self::SignIn(_) => "sign-in",
             Self::Refused => "refused",
             Self::Expired => "expired",
-            Self::MachineRefused | Self::MissingMachineKey => "refused",
+            Self::MachineRefused
+            | Self::MissingMachineKey
+            | Self::CoordinatorRunHeaders
+            | Self::CoordinatorTimeout => "refused",
             Self::RateLimited { .. } => "rate-limited",
             Self::Unavailable => "unavailable",
             Self::Call(_) => "call",
@@ -4006,6 +4019,8 @@ pub(crate) mod tests {
             Decision::Expired,
             Decision::MachineRefused,
             Decision::MissingMachineKey,
+            Decision::CoordinatorRunHeaders,
+            Decision::CoordinatorTimeout,
             Decision::RateLimited { retry_after: 1 },
             Decision::Unavailable,
             Decision::Call(Box::new(CallHeaders {
@@ -4035,6 +4050,8 @@ pub(crate) mod tests {
                 | Decision::Refused
                 | Decision::MachineRefused
                 | Decision::MissingMachineKey
+                | Decision::CoordinatorRunHeaders
+                | Decision::CoordinatorTimeout
                 | Decision::RateLimited { .. }
                 | Decision::Expired
                 | Decision::Unavailable

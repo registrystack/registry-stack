@@ -331,5 +331,67 @@ async fn coordinator_gets_verified_run_headers_and_a_shorter_deadline() {
         .header("x-envoy-auth-headers-to-remove")
         .unwrap()
         .contains("registry-run-timeout"));
-    assert_refused(&call(&harness, "renew", &token, &headers[..3]).await);
+}
+
+#[tokio::test]
+async fn verified_coordinator_run_refusals_are_audited_and_keep_their_problem() {
+    let journal = AuditSink::default();
+    let harness = machine(Some(journal.clone())).await;
+    let token = harness
+        .issuer
+        .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
+    let run = [
+        ("registry-run-id", "00000000-0000-4000-8000-000000000001"),
+        ("registry-run-step", "review"),
+        ("registry-run-attempt", "2"),
+        ("registry-run-timeout", "200"),
+    ];
+    for (headers, status, code) in [
+        (
+            &run[..3],
+            StatusCode::BAD_REQUEST,
+            "session.coordinator-run-headers",
+        ),
+        (
+            &run[..],
+            StatusCode::GATEWAY_TIMEOUT,
+            "session.coordinator-timeout",
+        ),
+    ] {
+        let denied = call(&harness, "renew", &token, headers).await;
+        let effective = denied
+            .header("registry-session-status")
+            .map_or_else(|| denied.status, |carried| carried.parse().unwrap());
+        assert_eq!(effective, status);
+        assert_eq!(denied.header("registry-session-answer"), Some("1"));
+        assert_eq!(denied.header("www-authenticate"), None);
+        assert_eq!(denied.header("registry-call-pass"), None);
+        let problem: Value = serde_json::from_str(&denied.body).unwrap();
+        assert_eq!(problem["status"], status.as_u16());
+        assert_eq!(problem["code"], code);
+
+        let call_id = denied.header("registry-call-id").expect("call id");
+        let audit = journal.text();
+        let entry = audit
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|line| line["phase"] == "response" && line["record"]["callId"] == call_id)
+            .expect("refusal audited before answering");
+        let record = &entry["record"];
+        assert_eq!(record["action"], "function-admit");
+        assert_eq!(record["outcome"], "refused");
+        assert_eq!(record["reason"], code.strip_prefix("session.").unwrap());
+        assert_eq!(record["callerKind"], "service");
+        assert_eq!(record["via"], "coordinator");
+        assert!(record["clientPseudonym"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()));
+        assert!(!audit.contains("coordinator-client"));
+        if status == StatusCode::GATEWAY_TIMEOUT {
+            assert_eq!(denied.status, StatusCode::FAILED_DEPENDENCY);
+            assert_eq!(record["runId"], run[0].1);
+            assert_eq!(record["runStep"], run[1].1);
+            assert_eq!(record["runAttempt"], 2);
+        }
+    }
 }

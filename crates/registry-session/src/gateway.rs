@@ -2207,6 +2207,17 @@ fn local_reply(sender: Option<&Sender>, functions: bool, machine: bool) -> Strin
     };
     out.push_str("local_reply_config:\n  mappers:\n");
     check_mappers(&mut out);
+    if machine {
+        mapper_filter(
+            &mut out,
+            CARRIER_STATUS,
+            &["UAEX"],
+            Some(&answer_filter(&format!(
+                "response.headers['{SESSION_STATUS_HEADER}'] == '504'"
+            ))),
+        );
+        out.push_str("      status_code: 504\n");
+    }
     problem_mapper(
         &mut out,
         ProblemKind::Unavailable,
@@ -3693,6 +3704,28 @@ end
             .expect("header rules")
             .contains(&json!({"exact": "idempotency-key"})));
         assert!(file(&generated, "clusters.yaml").contains("registry-session-machine"));
+    }
+
+    #[test]
+    fn the_machine_gateway_restores_the_coordinators_504() {
+        let machine = GeneratedFile {
+            name: "local-reply.yaml",
+            content: local_reply(None, true, true),
+        };
+        let document = parse_fragment(&machine).expect("valid YAML");
+        assert!(document["local_reply_config"]["mappers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|mapper| {
+                mapper["status_code"] == 504
+                    && mapper.pointer("/filter/and_filter/filters/0/status_code_filter/comparison/value/default_value") == Some(&json!(CARRIER_STATUS))
+                    && mapper.pointer("/filter/and_filter/filters/1/response_flag_filter/flags") == Some(&json!(["UAEX"]))
+                    && mapper.pointer("/filter/and_filter/filters/2/extension_filter/typed_config/expression") == Some(&json!("response.headers['registry-session-status'] == '504'"))
+                    && mapper.get("body_format_override").is_none()
+            }));
+        assert!(!local_reply(None, true, false)
+            .contains("response.headers['registry-session-status'] == '504'"));
     }
 
     #[test]

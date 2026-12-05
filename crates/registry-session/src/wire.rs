@@ -154,11 +154,13 @@ pub enum ProblemKind {
     CallEnded,
     Restarted,
     DeclarationMismatch,
+    CoordinatorRunHeaders,
+    CoordinatorTimeout,
 }
 
 impl ProblemKind {
     /// Every kind, for tests that cover each one.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::Refused,
         Self::Expired,
         Self::Unavailable,
@@ -174,6 +176,8 @@ impl ProblemKind {
         Self::CallEnded,
         Self::Restarted,
         Self::DeclarationMismatch,
+        Self::CoordinatorRunHeaders,
+        Self::CoordinatorTimeout,
     ];
 
     /// The HTTP status used by the service for this problem, for the catalog.
@@ -184,13 +188,13 @@ impl ProblemKind {
             Self::DeclarationMismatch => 409,
             Self::Expired => 401,
             Self::Unavailable | Self::Busy | Self::Restarted => 503,
-            Self::ReturnRefused => 400,
+            Self::ReturnRefused | Self::CoordinatorRunHeaders => 400,
             Self::RateLimited => 429,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
             Self::Internal => 500,
             Self::UpstreamUnavailable => 502,
-            Self::UpstreamTimeout => 504,
+            Self::UpstreamTimeout | Self::CoordinatorTimeout => 504,
             Self::RequestTimeout => 408,
         }
     }
@@ -207,13 +211,13 @@ impl ProblemKind {
             Self::CallEnded => &[403],
             Self::DeclarationMismatch => &[409],
             Self::Unavailable | Self::Busy | Self::Restarted => &[503],
-            Self::ReturnRefused => &[400],
+            Self::ReturnRefused | Self::CoordinatorRunHeaders => &[400],
             Self::RateLimited => &[429],
             Self::NotFound => &[404],
             Self::MethodNotAllowed => &[405],
             Self::Internal => &[500],
             Self::UpstreamUnavailable => &[502],
-            Self::UpstreamTimeout => &[504],
+            Self::UpstreamTimeout | Self::CoordinatorTimeout => &[504],
             Self::RequestTimeout => &[408],
         }
     }
@@ -249,6 +253,10 @@ impl ProblemKind {
                 "The call pass is from before the session service restarted. Retry the call after \
                  the seconds Retry-After gives."
             }
+            Self::CoordinatorRunHeaders => {
+                "Coordinator must send one valid registry-run-id, registry-run-step, registry-run-attempt and registry-run-timeout header."
+            }
+            Self::CoordinatorTimeout => "The Coordinator call has no time left to start.",
             Self::DeclarationMismatch => {
                 "The function was built from another declaration of the service than the session \
                  service holds. Deploy the function and the session service's configuration from \
@@ -276,6 +284,8 @@ impl ProblemKind {
             Self::CallEnded => "call-ended",
             Self::Restarted => "restarted",
             Self::DeclarationMismatch => "declaration-mismatch",
+            Self::CoordinatorRunHeaders => "coordinator-run-headers",
+            Self::CoordinatorTimeout => "coordinator-timeout",
         }
     }
 
@@ -310,6 +320,8 @@ impl ProblemKind {
             Self::CallEnded => "Call ended",
             Self::Restarted => "Session service restarted",
             Self::DeclarationMismatch => "Declaration mismatch",
+            Self::CoordinatorRunHeaders => "Invalid Coordinator run headers",
+            Self::CoordinatorTimeout => "Coordinator call timed out",
         }
     }
 }
