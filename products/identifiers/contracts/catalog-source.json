@@ -191,6 +191,24 @@
       "reason": "The gateway tests append the expected problem suffix to this prefix. No problem catalog source exports the function problem family yet. The change that adds that family to the registry-session problem exporter regenerates the catalog and deletes this entry."
     },
     {
+      "path": "deploy/examples/business-registration/host.mjs",
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/",
+      "classification": "planned-resolution",
+      "reason": "This constant builds the type of each function problem the reference host answers itself. No problem catalog source exports the function problem family yet. The change that adds that family to the registry-session problem exporter regenerates the catalog and deletes this entry."
+    },
+    {
+      "path": "deploy/examples/business-registration/tests/host-pass.test.mjs",
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/answer-too-large",
+      "classification": "planned-resolution",
+      "reason": "The reference host test expects this function problem type. No problem catalog source exports the function problem family yet. The change that adds that family to the registry-session problem exporter regenerates the catalog and deletes this entry."
+    },
+    {
+      "path": "deploy/examples/business-registration/tests/host-pass.test.mjs",
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/failed",
+      "classification": "planned-resolution",
+      "reason": "The reference host test expects this function problem type. No problem catalog source exports the function problem family yet. The change that adds that family to the registry-session problem exporter regenerates the catalog and deletes this entry."
+    },
+    {
       "glob": "products/breg/generated/minimal/generated/action-contracts.schema.json",
       "classification": "generated-copy",
       "reason": "A second emitted copy of the Base Registry Engine Action contract export schema; the catalog reproduces it from the facility project's copy."
