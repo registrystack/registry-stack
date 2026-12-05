@@ -74,6 +74,27 @@ export default defineFunction(async request => {
 })
 `
 
+// A test-only page function that answers with the status the page asks for and a Location.
+const redirectAnswer = `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction(async request => {
+  const { status } = await request.json()
+  return new Response(null, { status, headers: { location: '/elsewhere' } })
+})
+`
+
+// The headers an HTTP client adds of its own accord, which transport-headers reports.
+export const transportHeaders = ['accept-encoding', 'accept-language', 'sec-fetch-mode', 'user-agent']
+
+const transportHeadersFunction = `import { defineFunction } from '../../generated/server.js'
+
+const names = ${JSON.stringify(transportHeaders)}
+
+export default defineFunction(async request => Response.json(
+  Object.fromEntries([...request.headers].filter(([name]) => names.includes(name))),
+))
+`
+
 const bregctl = `#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == --version ]]; then printf 'bregctl %s\\n' "$REFERENCE_FIXTURE_VERSION"; exit; fi
@@ -83,8 +104,8 @@ cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 `
 
 // permit-review's assess-permit for pages and digest-application for the
-// Coordinator only, plus list-records, echo-request, module-file, fail-always and sized-answer
-// for pages, as one exported bundle.
+// Coordinator only, plus list-records, echo-request, module-file, fail-always, sized-answer,
+// redirect-answer and transport-headers for pages, as one exported bundle.
 export async function permitReviewBundle(scratch) {
   if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
   // The permit-review example beside the client package in the same checkout.
@@ -96,7 +117,7 @@ export async function permitReviewBundle(scratch) {
   }
   for (const [name, source] of [
     ['list-records', listRecords], ['echo-request', echoRequest], ['module-file', moduleFile], ['fail-always', failAlways],
-    ['sized-answer', sizedAnswer],
+    ['sized-answer', sizedAnswer], ['redirect-answer', redirectAnswer], ['transport-headers', transportHeadersFunction],
   ]) {
     await mkdir(join(project, 'functions', name), { recursive: true })
     await writeFile(join(project, 'functions', name, 'index.ts'), source)
@@ -120,7 +141,8 @@ export async function permitReviewBundle(scratch) {
 
   const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
   const built = join(root, 'built')
-  const functions = ['assess-permit', 'digest-application', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer']
+  const functions = ['assess-permit', 'digest-application', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer', 'redirect-answer',
+        'transport-headers']
   await buildPreview({
     file: join(project, 'service.yaml'),
     workspaceRoot: root,
@@ -129,7 +151,8 @@ export async function permitReviewBundle(scratch) {
     ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
     functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
     preview: {
-      page: '/', breg: {}, functions: ['assess-permit', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer'],
+      page: '/', breg: {}, functions: ['assess-permit', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer', 'redirect-answer',
+        'transport-headers'],
       coordinatorFunctions: ['digest-application'],
     },
   }, built)
