@@ -180,10 +180,10 @@ reviewTaskStatus(held)   // 'open', 'held' or 'decided'
 - **Writes are safe to retry, and keep no state.** Every write sends the revision of the task copy
   it is given as `If-Match`, and an `Idempotency-Key`: the one passed in `idempotencyKey`, or one
   derived from the command, the task, that revision and the body. Retrying a call on the same copy,
-  after a reload too, sends the same request under the same key. If the first attempt landed and
-  Casework still has its answer, Casework replays that answer. Otherwise Casework answers the retry
-  as it would any request, so it may refuse it, for example on access, retention, the holder or the
-  revision (see the Casework API reference). A page that gets a refusal reads the task again.
+  after a reload too, sends the same request under the same key. Once the retry passes the
+  command's current checks, such as access, Casework replays the answer it kept for a first attempt
+  that landed. Otherwise Casework answers it as any request and may refuse it, so a page that gets a
+  refusal reads the task again.
 - **Chain writes on the task the last one returned.** Writes on one task run one at a time, in call
   order.
 - **Commands take a task or a supervision row.** They need only `taskId` and `revision`.
