@@ -507,21 +507,27 @@ class Installation:
                 self.apply_values(front_stopped, "Stop Session and the application host")
             if any(recorded.get(module, {}).get("enabled") for module in FRONT):
                 front = f"{self.selector},app.kubernetes.io/component in (session,application)"
-                self.refuse_surviving_front(front)
+                deadline = time.monotonic() + self.args.timeout
+                self.refuse_surviving_front(front, deadline)
                 # Helm's wait does not cover the Pods of removed Deployments,
                 # a terminating front Pod can still forward to BReg, and a
                 # ReplicaSet left by Helm's background deletion can start one.
                 self.wait_for_pods(
                     front, "Session and application host Pods did not terminate. The products still serve.",
-                    ("replicasets", "pods"),
+                    ("replicasets", "pods"), deadline,
                 )
             self.apply_values(stopped, "Stop the Helm release")
         self.wait_for_pods(self.selector, "Serving Pods did not terminate. The release is held in maintenance.")
 
-    def refuse_surviving_front(self, selector):
+    def refuse_surviving_front(self, selector, deadline):
         """Refuse a front Deployment of this release that a failed apply left behind."""
-        deployments = decode_json(self.kubectl("get", "deployments", "-l", selector, "-o", "json"), "Deployments")
-        for deployment in deployments["items"]:
+        message = "Could not check the front Deployments. The products still serve."
+        if (remaining := deadline - time.monotonic()) <= 0:
+            raise OperationError(message)
+        deployments = self.list_within("deployments", selector, remaining, message)
+        if deadline - time.monotonic() <= 0:
+            raise OperationError(message)
+        for deployment in deployments:
             annotations = deployment["metadata"].get("annotations") or {}
             owner = (annotations.get("meta.helm.sh/release-name"), annotations.get("meta.helm.sh/release-namespace"))
             # One Kubernetes is deleting is left to the ReplicaSet and Pod wait.
@@ -535,24 +541,29 @@ class Installation:
                     f"With the kubeconfig this operator used, run `{command}`, then retry stop."
                 )
 
-    def wait_for_pods(self, selector, message, resources=("pods",)):
-        deadline = time.monotonic() + self.args.timeout
+    def list_within(self, resource, selector, remaining, message):
+        """List resource by selector in the remaining budget; any failure names message's state."""
+        try:
+            listed = decode_json(self.kubectl(
+                "get", resource, "-l", selector, "-o", "json",
+                f"--request-timeout={math.ceil(remaining)}s", timeout=remaining,
+            ), resource)
+            if not isinstance(listed, dict) or not isinstance(listed.get("items"), list) or \
+                    not all(isinstance(item, dict) for item in listed["items"]):
+                raise OperationError(f"{resource} did not produce a list.")
+        except OperationError as error:
+            raise OperationError(f"{message} {error}") from error
+        return listed["items"]
+
+    def wait_for_pods(self, selector, message, resources=("pods",), deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + self.args.timeout
         while (remaining := deadline - time.monotonic()) > 0:
             items = []
             for resource in resources:
                 # Bound each request by the budget left, and accept no answer
                 # that arrives after it. An unusable answer also names the state.
-                try:
-                    listed = decode_json(self.kubectl(
-                        "get", resource, "-l", selector, "-o", "json",
-                        f"--request-timeout={math.ceil(remaining)}s", timeout=remaining,
-                    ), resource)
-                    if not isinstance(listed, dict) or not isinstance(listed.get("items"), list) or \
-                            not all(isinstance(item, dict) for item in listed["items"]):
-                        raise OperationError(f"{resource} did not produce a list.")
-                except OperationError as error:
-                    raise OperationError(f"{message} {error}") from error
-                items += listed["items"]
+                items += self.list_within(resource, selector, remaining, message)
                 if (remaining := deadline - time.monotonic()) <= 0:
                     raise OperationError(message)
             # A listed ReplicaSet has no phase, so it holds the wait.

@@ -881,13 +881,19 @@ class FrontStopStartTest(StopTest):
     front_replicasets = ()
     # Names of front Deployments Kubernetes is already deleting.
     deleting = ()
+    # Replaces the Deployment list answer when set.
+    deployments_answer = None
 
     def kubectl(self, command, *args, **kwargs):
         self.assertNotEqual(command, "delete", "The operator deletes no front workload.")
         if args[2] != self.FRONT_SELECTOR:
             return super().kubectl(command, *args, **kwargs)
         if args[0] == "deployments":
-            self.assertEqual((command, *args), ("get", "deployments", "-l", self.FRONT_SELECTOR, "-o", "json"))
+            self.assertEqual((command, *args[:5]), ("get", "deployments", "-l", self.FRONT_SELECTOR, "-o", "json"))
+            self.assertRegex(args[5], r"^--request-timeout=[1-9][0-9]*s$")
+            self.assertLessEqual(kwargs["timeout"], self.args.timeout)
+            if self.deployments_answer is not None:
+                return self.deployments_answer()
             items = [{"metadata": {"name": name, "annotations": annotations}} for name, annotations in self.front_deployments]
             for item in items:
                 if item["metadata"]["name"] in self.deleting:
@@ -947,6 +953,24 @@ class FrontStopStartTest(StopTest):
             self.assertRaisesRegex(OperationError, r"`kubectl --context 'staging east' --namespace pilot delete"),
         ):
             self.installation().stop()
+
+    def test_a_failed_front_deployment_list_says_the_products_still_serve(self):
+        self.front_off_recorded()
+
+        def failed():
+            raise OperationError("kubectl get failed with exit 1.")
+
+        for answer, cause in ((failed, "kubectl get failed"), (lambda: "banner", "deployments did not produce JSON")):
+            with self.subTest(cause=cause):
+                self.deployments_answer = answer
+                with (
+                    patch("stack_operator.time", fake_clock()),
+                    self.assertRaisesRegex(
+                        OperationError, rf"^Could not check the front Deployments\. The products still serve\. {cause}",
+                    ),
+                ):
+                    self.installation().stop()
+                self.assertEqual(self.applied, [])
 
     def test_an_owned_front_deployment_being_deleted_is_waited_on(self):
         # Helm's deletion is under way, so its Pod's exit is what the stop waits for.
