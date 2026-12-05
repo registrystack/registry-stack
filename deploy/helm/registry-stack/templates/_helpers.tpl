@@ -223,3 +223,19 @@ imagePullSecrets:
 {{- end }}
 {{- end }}
 {{- end }}
+
+
+{{- define "registry-stack.connectionName" -}}
+{{- $base := include "registry-stack.fullname" .root -}}
+{{- $name := printf "%s-conn-%s" $base .name -}}
+{{- if le (len $name) 63 -}}
+{{- $name -}}
+{{- else -}}
+{{- printf "%s-%s-conn-%s" ($base | trunc 18 | trimSuffix "-") ($base | sha256sum | trunc 8) .name -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "registry-stack.connectionSelector" -}}
+{{ include "registry-stack.selectorLabels" (dict "Chart" .root.Chart "Release" .root.Release "Values" .root.Values "component" "connection") }}
+registrystack.org/connection: {{ .name | quote }}
+{{- end -}}

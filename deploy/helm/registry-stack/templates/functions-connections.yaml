@@ -1,0 +1,193 @@
+{{- $root := . }}
+{{- $serve := and .Values.application.enabled .Values.application.serve }}
+{{- $mappings := .Values.functions.connections }}
+{{- if or $serve $mappings .Values.functions.manifest }}
+{{- $manifest := fromJson (required "Supply the exported bundle manifest.json as functions.manifest." .Values.functions.manifest) }}
+{{- if not (kindIs "slice" $manifest.functions) }}
+{{- fail "functions.manifest must hold manifest.json from the exported preview bundle." }}
+{{- end }}
+{{- if and (hasKey $manifest "connections") (not (kindIs "map" $manifest.connections)) }}
+{{- fail "functions.manifest connections must be an object." }}
+{{- end }}
+{{- $declared := $manifest.connections | default dict }}
+{{- range $name, $ref := $declared }}
+{{- if or (not (regexMatch "^[a-z][a-z0-9-]{0,29}$" $name)) (not (kindIs "map" $ref))
+          (not (has (get $ref "kind") (list "postgres" "tcp"))) (ne (len $ref) 1) }}
+{{- fail "functions.manifest has an invalid connection declaration." }}
+{{- end }}
+{{- if not (hasKey $mappings $name) }}
+{{- fail (printf "functions.connections.%s: missing deployment mapping." $name) }}
+{{- end }}
+{{- end }}
+{{- range $function := $manifest.functions }}
+{{- if or (not (kindIs "map" $function)) (and (hasKey $function "connections") (not (kindIs "slice" $function.connections))) }}
+{{- fail "functions.manifest has an invalid function connection list." }}
+{{- end }}
+{{- range $ref := $function.connections }}
+{{- if or (not (kindIs "map" $ref)) (not (kindIs "string" $ref.name)) (not (hasKey $declared $ref.name))
+          (not (deepEqual (get (get $declared $ref.name) "kind") $ref.kind)) }}
+{{- fail "functions.manifest has an invalid function connection reference." }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $blockedIPv4 := list "0.0.0.0/8" "127.0.0.0/8" "100.100.100.200/32" "168.63.129.16/32" "169.254.0.0/16" "224.0.0.0/4" "240.0.0.0/4" }}
+{{- $blockedIPv6 := list "::/128" "::1/128" "::ffff:0:0/96" "64:ff9b::/96" "64:ff9b:1::/48" "2002::/16" "fd00:ec2::/32" "fe80::/10" "ff00::/8" }}
+{{- $config := dict }}
+{{- range $name, $mapping := $mappings }}
+{{- if not (hasKey $declared $name) }}
+{{- fail (printf "functions.connections.%s: mapping for an undeclared connection." $name) }}
+{{- end }}
+{{- $kind := (get $declared $name).kind }}
+{{- if eq $kind "postgres" }}
+{{- if or (not $mapping.database) (gt (len (default "" $mapping.database)) 63) (regexMatch "[[:cntrl:]]" (default "" $mapping.database)) }}
+{{- fail (printf "functions.connections.%s.database: write a database name of 1 to 63 bytes without control characters." $name) }}
+{{- end }}
+{{- if not $mapping.secretName }}
+{{- fail (printf "functions.connections.%s.secretName: name the Kubernetes Secret for the database credential." $name) }}
+{{- end }}
+{{- else if or (hasKey $mapping "database") (hasKey $mapping "secretName") }}
+{{- fail (printf "functions.connections.%s: database and secretName are for postgres connections." $name) }}
+{{- end }}
+{{- $ipv4 := regexMatch "^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$" $mapping.host }}
+{{- $ipv6 := contains ":" $mapping.host }}
+{{- if or (regexMatch "^(0[.]|127[.]|169[.]254[.]|22[4-9][.]|23[0-9][.]|24[0-9][.]|25[0-5][.])" $mapping.host)
+          (has $mapping.host (list "100.100.100.200" "168.63.129.16"))
+          (and $ipv6 (regexMatch "^([0:]+1?$|[0:]+ffff:|0*64:ff9b:|2002:|fd00:0*ec2:|fe[89ab][0-9a-f]:|ff[0-9a-f]{2}:)" $mapping.host))
+          (regexMatch "(^|[.])localhost$|^metadata[.]|^metadata$" $mapping.host) }}
+{{- fail (printf "functions.connections.%s.host: use a destination outside loopback, link-local and metadata ranges." $name) }}
+{{- end }}
+{{- $dns := not (or $ipv4 $ipv6) }}
+{{- $ctx := dict "root" $root "name" $name }}
+{{- $service := include "registry-stack.connectionName" $ctx }}
+{{- $port := 15432 }}
+{{- $info := dict "kind" $kind "host" $service "port" $port }}
+{{- if eq $kind "postgres" }}
+{{- $_ := set $info "database" $mapping.database }}
+{{- end }}
+{{- $_ := set $config (printf "%s.json" $name) (toJson $info) }}
+{{- if $serve }}
+{{- $listener := include "registry-stack.envoyTcpListener" (dict "name" "destination" "address" "0.0.0.0" "port" $port "cluster" "destination") | fromYaml }}
+{{- $cluster := include "registry-stack.envoyCluster" (dict "name" "destination" "type" (ternary "STRICT_DNS" "STATIC" $dns) "address" $mapping.host "port" (int $mapping.port)) | fromYaml }}
+{{- $relay := dict "static_resources" (dict "listeners" (list $listener) "clusters" (list $cluster)) }}
+{{- $ids := $root.Values.application.securityContext }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $service }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: connection
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "registry-stack.connectionSelector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "registry-stack.connectionSelector" $ctx | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ $ids.runAsUser }}
+        runAsGroup: {{ $ids.runAsGroup }}
+        seccompProfile:
+          type: RuntimeDefault
+      {{- include "registry-stack.imagePullSecrets" $root | nindent 6 }}
+      containers:
+        - name: relay
+          image: {{ include "registry-stack.image" $root.Values.envoy.image | quote }}
+          imagePullPolicy: {{ $root.Values.envoy.image.pullPolicy }}
+          command: ["envoy", "--disable-hot-restart", "--log-level", "warning"]
+          args: ["--config-yaml", {{ toJson $relay | quote }}]
+          ports:
+            - name: tcp
+              protocol: TCP
+              containerPort: {{ $port }}
+          readinessProbe:
+            tcpSocket:
+              port: tcp
+          securityContext:
+            {{- include "registry-stack.oneHostContainerSecurityContext" $ids | nindent 12 }}
+          resources:
+            {{- toYaml $root.Values.application.relay.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $service }}
+  namespace: {{ $root.Release.Namespace }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "registry-stack.connectionSelector" $ctx | nindent 4 }}
+  ports:
+    - name: tcp
+      protocol: TCP
+      port: {{ $port }}
+      targetPort: tcp
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $service }}
+  namespace: {{ $root.Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "registry-stack.connectionSelector" $ctx | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" $root.Chart "Release" $root.Release "Values" $root.Values "component" "application") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+  egress:
+    {{- if $dns }}
+    - to:
+        - namespaceSelector:
+            {{- toYaml $root.Values.application.networkPolicy.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $root.Values.application.networkPolicy.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    - to:
+      {{- if $dns }}
+        # The relay's sole cluster selects the named host. NetworkPolicy
+        # also excludes metadata after DNS resolution.
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{ toJson $blockedIPv4 }}
+        - ipBlock:
+            cidr: "::/0"
+            except: {{ toJson $blockedIPv6 }}
+      {{- else }}
+        - ipBlock:
+            cidr: {{ printf "%s/%s" $mapping.host (ternary "32" "128" $ipv4) | quote }}
+      {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $mapping.port }}
+{{- end }}
+{{- end }}
+{{- if and $serve $config }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "registry-stack.applicationName" . }}-connections
+  namespace: {{ .Release.Namespace }}
+data:
+  {{- toYaml $config | nindent 2 }}
+{{- end }}
+{{- end }}

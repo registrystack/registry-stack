@@ -113,6 +113,38 @@
         "affinity": {"type": "object"}
       }
     },
+    "functions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manifest": {"type": "string", "maxLength": 1048576},
+        "connections": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z][a-z0-9-]{0,29}$": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["host", "port"],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "anyOf": [
+                    {"format": "ipv4"},
+                    {"format": "ipv6", "pattern": "^[0-9a-f:]+$"},
+                    {"pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"}
+                  ]
+                },
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "database": {"type": "string", "minLength": 1, "maxLength": 63},
+                "secretName": {"allOf": [{"$ref": "#/definitions/dnsName"}, {"minLength": 1}]}
+              }
+            }
+          }
+        }
+      }
+    },
     "application": {
       "type": "object",
       "additionalProperties": false,

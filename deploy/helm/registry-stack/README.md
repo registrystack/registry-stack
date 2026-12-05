@@ -578,6 +578,46 @@ rule an in-cluster issuer needs together.
 Each entry has `ip` and a non-empty `hostnames` list. Both default empty. Use
 normal DNS for production endpoint changes.
 
+## Configure function connections
+
+Set `functions.manifest` to the complete contents of `manifest.json` from
+the same frozen bundle that `application.bundle` mounts. For a direct Helm
+command, use `--set-file functions.manifest=/path/to/bundle/manifest.json`.
+For the Registry Stack operator, include the manifest as a string in your
+values file. The application checks that it starts with the same manifest.
+
+Add one `functions.connections` entry for every name in the manifest's
+`connections` map. Helm rejects missing and undeclared names.
+
+```yaml
+functions:
+  connections:
+    ledger:
+      host: ledger-db.example.test
+      port: 5432
+      database: ledger
+      secretName: ledger-db
+    mainframe:
+      host: 10.20.0.7
+      port: 3270
+```
+
+For a PostgreSQL mapping, create the Secret named by `secretName` in the
+release namespace. Its `credentials.json` key holds a JSON object with
+`user` and `password`. The chart mounts the file only in the application
+container. Restart the application after rotating a connection credential.
+
+The chart creates a separate relay Pod and ClusterIP Service per mapping.
+The application can reach the relays on their listen port. A numeric
+destination gives its relay an egress rule for that address and port.
+For a DNS destination, the relay resolves one configured name and the policy
+allows the configured port outside reserved ranges. Use a network plugin
+that enforces these policies and DNS you trust for your destinations.
+
+Use the relay endpoint from `ctx.connections` and configure the driver's
+expected certificate name for the upstream server. Keep normal CA and
+hostname verification enabled. The upstream server terminates TLS.
+
 ## Render one BReg operation
 
 No Job is rendered by a normal release. Render one named operation with the

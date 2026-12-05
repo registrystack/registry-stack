@@ -578,6 +578,12 @@ session:
   tolerations: []
   affinity: {}
 
+# The exact manifest.json from the frozen application bundle. Supply with
+# --set-file functions.manifest=... or as a string in the operator values.
+functions:
+  manifest: ""
+  connections: {}
+
 # The reference host's Node page and function host, built from
 # deploy/examples/business-registration/Dockerfile by the adopter and pinned by
 # digest. It serves the checked preview bundle on its Pod's loopback, reaches

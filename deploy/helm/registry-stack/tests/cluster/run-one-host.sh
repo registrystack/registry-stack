@@ -444,6 +444,7 @@ jq -n \
   --arg breg_digest "$breg_digest" --arg session_digest "$session_digest" --arg host_digest "$host_image_digest" \
   --arg casework_image_digest "$casework_image_digest" --arg casework_digest "$casework_digest" \
   --arg package_digest "$package_digest" --arg bundle_digest "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" \
+  --rawfile functions_manifest "$REGISTRY_FUNCTIONS_BUNDLE/manifest.json" \
   --arg edge "$edge_ip" --arg postgres "$postgres_ip" --arg release "$release" '
   def issuer: {ip: $edge, hostnames: ["identity.reference.test"]};
   def egress($ip; $port): {to: {ipBlock: {cidr: ($ip + "/32")}}, ports: [{protocol: "TCP", port: $port}]};
@@ -501,6 +502,7 @@ jq -n \
       hostAliases: [issuer],
       networkPolicy: {dependencyEgress: [egress($edge; 9443)]}
     },
+    functions: {manifest: $functions_manifest},
     application: {
       enabled: true, serve: true, publicOrigin: "https://127.0.0.1:8443",
       image: {repository: ($registry + "/host"), digest: $host_digest},

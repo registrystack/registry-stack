@@ -5,6 +5,9 @@
 {{- $tls := .Values.session.gateway.tls.secretName }}
 {{- $reviewDoor := .Values.session.reviewDoor.enabled }}
 {{- $functionsDoor := and .Values.application.enabled .Values.application.serve }}
+{{- if and $functionsDoor (or (eq $gatewayPort 8130) (eq $checkPort 8130)) }}
+{{- fail "session.gateway.listenPort and session.checkPort must differ from the functions door port (8130)." }}
+{{- end }}
 {{- if and $reviewDoor (or (eq $gatewayPort 8131) (eq $checkPort 8131)) }}
 {{- fail "session.gateway.listenPort and session.checkPort must differ from the review door port (8131)." }}
 {{- end }}
@@ -16,6 +19,9 @@ Session's check listener for the kubelet. */}}
 {{- $seen := dict }}
 {{- range .Values.session.upstreams }}
 {{- $port := int .listenPort }}
+{{- if and $functionsDoor (eq $port 8130) }}
+{{- fail (printf "session.upstreams: %s reuses the functions door port (8130)." .cluster) }}
+{{- end }}
 {{- if and $reviewDoor (eq $port 8131) }}
 {{- fail (printf "session.upstreams: %s reuses the review door port (8131)." .cluster) }}
 {{- end }}

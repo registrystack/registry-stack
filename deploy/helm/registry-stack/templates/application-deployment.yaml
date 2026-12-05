@@ -2,6 +2,16 @@
 {{- if not (and .Values.session.enabled .Values.session.serve) }}
 {{- fail "The application needs the Session gateway's functions door served in this release." }}
 {{- end }}
+{{- $mappings := .Values.functions.connections }}
+{{- $postgres := dict }}
+{{- range $name, $mapping := $mappings }}
+{{- if $mapping.secretName }}
+{{- $_ := set $postgres $name $mapping.secretName }}
+{{- end }}
+{{- end }}
+{{- if and $mappings (not .Values.application.networkPolicy.dns.enabled) }}
+{{- fail "Set application.networkPolicy.dns.enabled=true so the application can resolve its connection relays." }}
+{{- end }}
 {{- $session := printf "%s.%s.svc.cluster.local" (include "registry-stack.sessionName" .) .Release.Namespace }}
 {{- /* The relay publishes the page and function listeners on Pod ports and
 carries the host's product calls to the gateway's functions door. */}}
@@ -38,6 +48,9 @@ spec:
         {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "application") | nindent 8 }}
       annotations:
         registrystack.org/bundle-digest: {{ .Values.application.bundle.expectedDigest | quote }}
+        {{- if $mappings }}
+        registrystack.org/functions-connections-digest: {{ $mappings | toJson | sha256sum | quote }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -56,6 +69,8 @@ spec:
               value: {{ .Values.application.bundle.mountPath | quote }}
             - name: REGISTRY_FUNCTIONS_BUNDLE_SHA256
               value: {{ .Values.application.bundle.expectedDigest | quote }}
+            - name: REGISTRY_FUNCTIONS_MANIFEST_SHA256
+              value: {{ .Values.functions.manifest | sha256sum | quote }}
             - name: REGISTRY_FUNCTIONS_LISTEN
               value: "127.0.0.1:8300"
             - name: REGISTRY_FUNCTIONS_PRODUCTS_URL
@@ -79,6 +94,16 @@ spec:
             - name: bundle
               mountPath: {{ .Values.application.bundle.mountPath }}
               readOnly: true
+            {{- if $mappings }}
+            - name: connections
+              mountPath: /run/connections/functions
+              readOnly: true
+            {{- end }}
+            {{- if $postgres }}
+            - name: connection-credentials
+              mountPath: /run/secrets/functions
+              readOnly: true
+            {{- end }}
         - name: relay
           image: {{ include "registry-stack.image" .Values.envoy.image | quote }}
           imagePullPolicy: {{ .Values.envoy.image.pullPolicy }}
@@ -102,6 +127,24 @@ spec:
           persistentVolumeClaim:
             claimName: {{ .Values.application.bundle.existingClaim }}
             readOnly: true
+        {{- if $mappings }}
+        - name: connections
+          configMap:
+            name: {{ include "registry-stack.applicationName" . }}-connections
+        {{- end }}
+        {{- if $postgres }}
+        - name: connection-credentials
+          projected:
+            defaultMode: 0444
+            sources:
+              {{- range $name, $secret := $postgres }}
+              - secret:
+                  name: {{ $secret | quote }}
+                  items:
+                    - key: credentials.json
+                      path: connection-{{ $name }}
+              {{- end }}
+        {{- end }}
       {{- with .Values.application.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

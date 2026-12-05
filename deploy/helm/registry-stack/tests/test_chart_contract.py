@@ -5,6 +5,7 @@ mikefarah yq v4, and asserts on individual workloads. Run through
 chart-contract.sh, which passes HELM_BIN and checks that both tools exist.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -1100,6 +1101,24 @@ class FunctionsConnectionsTest(ChartTest):
                 self.assertIn(path, result.stderr)
                 self.assertIn(message, result.stderr)
 
+    def test_dns_relay_has_one_target_and_denies_metadata_ranges(self):
+        mappings = dict(self.MAPPINGS, **{
+            "unused-tcp": {"host": "mainframe.example.test", "port": 3270},
+        })
+        docs = render_one_host(self.arguments(mappings))
+        name = "pilot-registry-stack-conn-unused-tcp"
+        spec = named(docs, "NetworkPolicy", name)["spec"]
+        exclusions = {peer["ipBlock"]["cidr"]: peer["ipBlock"]["except"] for peer in spec["egress"][1]["to"]}
+        self.assertIn("169.254.0.0/16", exclusions["0.0.0.0/0"])
+        self.assertIn("168.63.129.16/32", exclusions["0.0.0.0/0"])
+        self.assertIn("fd00:ec2::/32", exclusions["::/0"])
+        self.assertEqual(spec["egress"][1]["ports"], [{"protocol": "TCP", "port": 3270}])
+        relay = container(named(docs, "Deployment", name), "relay")
+        config = relay_config(relay)
+        cluster, = config["static_resources"]["clusters"]
+        self.assertEqual(cluster["type"], "STRICT_DNS")
+        self.assertEqual(relay_routes(config), {("0.0.0.0", 15432): ("mainframe.example.test", 3270)})
+
     def test_relay_per_mapping_and_no_direct_application_egress(self):
         docs = render_one_host(self.arguments(self.MAPPINGS))
         host = "pilot-registry-stack-application"
@@ -1125,7 +1144,7 @@ class FunctionsConnectionsTest(ChartTest):
                 self.assertEqual(service["spec"]["ports"][0]["port"], address["port"])
                 self.assertEqual(service["spec"]["selector"], pod_labels(relay))
                 self.assertEqual(policy["podSelector"]["matchLabels"], pod_labels(relay))
-                self.assertEqual(relay_routes(json.loads(container(relay, "relay")["args"][1])), {
+                self.assertEqual(relay_routes(relay_config(container(relay, "relay"))), {
                     ("0.0.0.0", address["port"]): (mapping["host"], mapping["port"]),
                 })
                 self.assertEqual(policy["egress"], [{
@@ -1281,6 +1300,8 @@ class OneHostTest(ChartTest):
         self.assertEqual(host["image"], "registry.example/business-registration-host@sha256:" + "6" * 64)
         self.assertEqual(env(host), {"REGISTRY_FUNCTIONS_BUNDLE": "/run/bundle",
                                      "REGISTRY_FUNCTIONS_BUNDLE_SHA256": "7" * 64,
+                                     "REGISTRY_FUNCTIONS_MANIFEST_SHA256": hashlib.sha256(
+                                         b'{"connections":{},"functions":[]}').hexdigest(),
                                      "REGISTRY_FUNCTIONS_LISTEN": "127.0.0.1:8300",
                                      "REGISTRY_FUNCTIONS_PRODUCTS_URL": "127.0.0.1:8130",
                                      "REGISTRY_FUNCTIONS_PUBLIC_ORIGIN": "https://apply.registry.example"})
@@ -1358,6 +1379,25 @@ class OneHostTest(ChartTest):
                             values=(ONE_HOST,))
         self.assert_refused(["--set", "application.serve=false"], "session.upstreams", "pages",
                             values=(ONE_HOST,))
+
+    def test_functions_door_port_cannot_be_reused_on_session_loopback(self):
+        changes = [
+            ("session.gateway.listenPort=8130", "session.gateway.listenPort"),
+            ("session.checkPort=8130", "session.checkPort"),
+            ("session.upstreams[0].listenPort=8130", "session.upstreams"),
+        ]
+        for change, location in changes:
+            with self.subTest(change=change):
+                # --set-json preserves all the fields of the upstream fixture.
+                if change.startswith("session.upstreams"):
+                    upstreams = [{"cluster": "registry", "listenPort": 8130, "target": "breg"}]
+                    args = ["--set-json", "session.upstreams=" + json.dumps(upstreams)]
+                else:
+                    args = ["--set", change]
+                result = helm_template(args, values=(ONE_HOST,))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(location, result.stderr)
+                self.assertIn("functions door port (8130)", result.stderr)
 
     def test_application_needs_session_served(self):
         self.assert_refused(["--set", "session.serve=false"],
