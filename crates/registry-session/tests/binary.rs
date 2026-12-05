@@ -1646,7 +1646,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
                     ("registry-call-caller", "e30"),
                     ("registry-call-timeout", "10000"),
                     ("traceparent", &traceparent),
-                    ("x-envoy-auth-headers-to-remove", "cookie,authorization",),
+                    ("x-envoy-auth-headers-to-remove", "authorization"),
                 ],
             ),
             stub_route(
@@ -1862,6 +1862,10 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         http.get(format!("http://{address}{path}"))
             .header("host", "app.example")
             .header("registry-client", "page")
+            .header(
+                "cookie",
+                "__Host-registry-session=fixture; kept=1; __HOST-REGISTRY-SIGNIN = fixture",
+            )
             .header("registry-call-pass", "rcp_browser")
             .header("registry-call-id", forged.as_str())
             .header("authorization", "Bearer browser")
@@ -1909,6 +1913,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     }
     // A function may set its own cookies; never one of the service's.
     assert_eq!(header(&answer, "set-cookie"), ["kept=1; Path=/"]);
+    assert_eq!(header(&answer, "x-seen-cookie"), ["kept=1"]);
     assert_eq!(header(&answer, "x-content-type-options"), ["nosniff"]);
 
     // The service's refusal reaches the browser marked, with its call id.

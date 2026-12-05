@@ -427,6 +427,16 @@ fn own_cookies() -> [&'static str; 4] {
 /// as `;`: Envoy joins repeated `cookie` fields with `,`, and a cookie value
 /// cannot hold one.
 const LUA_BODY: &str = r#"
+-- The name a cookie pair sets, without the white space around it.
+local function cookie_name(value)
+  local name = string.match(value, "^%s*([^=]*)")
+  local last = #name
+  while last > 0 and string.find(string.sub(name, last, last), "%s") do
+    last = last - 1
+  end
+  return string.sub(name, 1, last)
+end
+
 -- Removes the service's own cookies from the request and keeps the rest.
 local function strip_cookies(handle)
   local headers = handle:headers()
@@ -438,8 +448,7 @@ local function strip_cookies(handle)
   for pair in string.gmatch(cookie, "[^;,]+") do
     local first = string.find(pair, "%S")
     if first ~= nil then
-      local name = string.match(pair, "^%s*([^=]*)")
-      if not own_cookies[string.lower(name)] then
+      if not own_cookies[string.lower(cookie_name(pair))] then
         local last = #pair
         while string.find(string.sub(pair, last, last), "%s") do
           last = last - 1
@@ -453,17 +462,6 @@ local function strip_cookies(handle)
   else
     headers:replace("cookie", table.concat(kept, "; "))
   end
-end
-
--- The name a set-cookie value sets: the text before its first "=", without
--- the white space around it.
-local function cookie_name(value)
-  local name = string.match(value, "^%s*([^=]*)")
-  local last = #name
-  while last > 0 and string.find(string.sub(name, last, last), "%s") do
-    last = last - 1
-  end
-  return string.sub(name, 1, last)
 end
 
 -- Removes every set-cookie that names one of the service's cookies from the
@@ -1186,10 +1184,10 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
                 }
             }
         }
-        out.push_str(&format!(
-            "  request_headers_to_remove:\n    - {}\n",
-            quoted(COOKIE_HEADER)
-        ));
+        out.push_str("  request_headers_to_remove:\n");
+        if route.kind != Guarded::Function {
+            out.push_str(&format!("    - {}\n", quoted(COOKIE_HEADER)));
+        }
         if route.kind != Guarded::Module {
             // The check adds no bearer for a page or a function, so a
             // browser-sent one would reach the upstream unless the route
@@ -2847,7 +2845,8 @@ mod tests {
             !filters.contains(".-"),
             "a lazy pattern backtracks quadratically over a long run of spaces"
         );
-        assert!(filters.contains("string.match(pair, \"^%s*([^=]*)\")"));
+        assert!(filters.contains("string.match(value, \"^%s*([^=]*)\")"));
+        assert!(filters.contains("string.lower(cookie_name(pair))"));
         assert!(
             filters.contains("string.gmatch(cookie, \"[^;,]+\")"),
             "repeated cookie fields joined with a comma are split too"
@@ -3415,10 +3414,7 @@ end
             json!({"cluster": FUNCTIONS_CLUSTER, "timeout": "22s",
                    "retry_policy": {"num_retries": 0}})
         );
-        assert_eq!(
-            route["request_headers_to_remove"],
-            json!(["cookie", "authorization"])
-        );
+        assert_eq!(route["request_headers_to_remove"], json!(["authorization"]));
         assert_eq!(
             route["response_headers_to_add"],
             json!([

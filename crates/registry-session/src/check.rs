@@ -213,13 +213,13 @@ impl Decision {
                 let mut response = Response::new(Body::empty());
                 let headers = response.headers_mut();
                 // The function's host is not a product: it never sees the
-                // person's token, the browser's bearer or the cookie.
+                // person's token, the browser's bearer or Session's cookies.
                 headers.insert(
                     HeaderName::from_static("x-envoy-auth-headers-to-remove"),
                     HeaderValue::from_static(if call.machine.is_some() {
                         crate::wire::MACHINE_REMOVES
                     } else {
-                        "cookie,authorization"
+                        "authorization"
                     }),
                 );
                 if let Some(machine) = &call.machine {
@@ -2837,7 +2837,7 @@ pub(crate) mod tests {
         assert_eq!(reply.authorization(), None);
         assert_eq!(
             reply.header("x-envoy-auth-headers-to-remove"),
-            Some("cookie,authorization")
+            Some("authorization")
         );
         let pass = pass_of(&reply);
         assert!(crate::pass::well_formed_pass(pass));

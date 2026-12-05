@@ -69,6 +69,16 @@
           ["registry-signin"] = true,
         }
 
+        -- The name a cookie pair sets, without the white space around it.
+        local function cookie_name(value)
+          local name = string.match(value, "^%s*([^=]*)")
+          local last = #name
+          while last > 0 and string.find(string.sub(name, last, last), "%s") do
+            last = last - 1
+          end
+          return string.sub(name, 1, last)
+        end
+
         -- Removes the service's own cookies from the request and keeps the rest.
         local function strip_cookies(handle)
           local headers = handle:headers()
@@ -80,8 +90,7 @@
           for pair in string.gmatch(cookie, "[^;,]+") do
             local first = string.find(pair, "%S")
             if first ~= nil then
-              local name = string.match(pair, "^%s*([^=]*)")
-              if not own_cookies[string.lower(name)] then
+              if not own_cookies[string.lower(cookie_name(pair))] then
                 local last = #pair
                 while string.find(string.sub(pair, last, last), "%s") do
                   last = last - 1
@@ -95,17 +104,6 @@
           else
             headers:replace("cookie", table.concat(kept, "; "))
           end
-        end
-
-        -- The name a set-cookie value sets: the text before its first "=", without
-        -- the white space around it.
-        local function cookie_name(value)
-          local name = string.match(value, "^%s*([^=]*)")
-          local last = #name
-          while last > 0 and string.find(string.sub(name, last, last), "%s") do
-            last = last - 1
-          end
-          return string.sub(name, 1, last)
         end
 
         -- Removes every set-cookie that names one of the service's cookies from the
