@@ -87,6 +87,15 @@ for mode in default allow-private; do
     -e REGISTRY_FUNCTIONS_EGRESS_PROXY=http://egress:3128 -e REGISTRY_FUNCTIONS_PRODUCTS_URL=127.0.0.1:8130 \
     -e NODE_EXTRA_CA_CERTS=/tls/cert.pem -v "$recipe:/app:ro" -v "$scratch:/tls:ro" \
     --entrypoint /bin/bash "$node_image" /app/function-node.sh /app/tests/egress-client.mjs "$mode"
+  # The decision log is stdout. Squid's diagnostic log is stderr.
+  if ! docker logs "$proxy" 2>/dev/null | awk '
+    /egress-access-marker/ { exposed=1 }
+    $2 ~ /\/200$/ && $3 == "GET" && NF == 3 { logged=1 }
+    END { exit !(logged && !exposed) }
+  '; then
+    printf 'Expected a GET decision with no request URL in the proxy access log.\n' >&2
+    exit 1
+  fi
   if [[ "$mode" == default ]]; then
     docker rm -f "$proxy" >/dev/null
     containers=("$name-target")

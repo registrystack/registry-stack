@@ -174,8 +174,9 @@ link-local, metadata and its own bridge addresses.
 
 A compromised function can send out what it reads through the proxy.
 Review function code and the data its product clients can read before
-deploying it. The proxy logs the HTTP method and decision, with no request
-URL.
+deploying it. The proxy access log records the HTTP method and decision.
+Squid's diagnostic log can include request URLs, including when its strict
+Host verification detects a mismatch.
 
 ### Named TCP destinations
 

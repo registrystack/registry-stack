@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { resolve4 } from 'node:dns/promises'
 import { readFileSync } from 'node:fs'
-import { createServer, get } from 'node:http'
+import { Agent as HttpAgent, createServer, get, request as httpRequest } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
 import { once } from 'node:events'
 
@@ -30,12 +31,25 @@ if (process.argv[2] === 'serve') {
     })
     sending.once('error', reject)
   })
+  const proxy = new URL(process.env.REGISTRY_FUNCTIONS_EGRESS_PROXY)
+  const connectStatus = target => new Promise((resolve, reject) => {
+    const sending = httpRequest(proxy, {
+      agent: new HttpAgent(), method: 'CONNECT', path: target,
+      headers: { host: target }, signal: AbortSignal.timeout(3_000),
+    })
+    sending.once('connect', (response, socket) => {
+      socket.destroy()
+      resolve(response.statusCode)
+    })
+    sending.once('error', reject)
+    sending.end()
+  })
   const door = createServer((_, response) => response.end('door')).listen(8130, '127.0.0.1')
   await once(door, 'listening')
   try {
     assert.equal(await (await request(publicTarget)).text(), 'synthetic destination', 'fetch HTTP')
     assert.equal(await (await request('https://public-egress.test')).text(), 'synthetic destination', 'fetch HTTPS')
-    assert.equal(await httpStatus(publicTarget), 200, 'node:http')
+    assert.equal(await httpStatus(publicTarget + '/egress-access-marker'), 200, 'node:http')
     assert.equal((await axios.get(publicTarget, { timeout: 3_000 })).data, 'synthetic destination', 'axios')
     assert.equal(await (await request('http://127.0.0.1:8130')).text(), 'door', 'direct functions door')
     const direct = new Agent()
@@ -46,12 +60,21 @@ if (process.argv[2] === 'serve') {
     } finally {
       await direct.close()
     }
-    for (const url of ['http://blocked.private.test/', 'http://mixed.public.test/', 'http://169.254.169.254/', publicTarget + '/redirect',
-      'http://127.0.0.1:80/', 'http://allowed.private.test:443/']) {
-      const response = await request(url)
-      assert.equal(response.status, 403, url)
-      await response.body.cancel()
+    await assert.rejects(() => resolve4('example.com'), 'external DNS has no route from the function network')
+    const deniedTunnels = ['blocked.private.test:443', 'public-egress.test:8443']
+    if (process.argv[2] === 'allow-private') deniedTunnels.push('allowed.private.test:443')
+    for (const target of deniedTunnels) {
+      assert.equal(await connectStatus(target), 403, target)
     }
+    const denied = ['http://blocked.private.test/', 'http://mixed.public.test/', 'http://169.254.169.254/',
+      'http://168.63.129.16/', 'http://[64:ff9b::a9fe:a9fe]/', 'http://[2002:a9fe:a9fe::]/',
+      publicTarget + '/redirect', 'http://127.0.0.1:80/']
+    const statuses = await Promise.all(denied.map(async url => {
+      const response = await request(url)
+      await response.body.cancel()
+      return [url, response.status]
+    }))
+    assert.deepEqual(statuses, denied.map(url => [url, 403]))
     const allowed = await request('http://allowed.private.test/')
     assert.equal(allowed.status, process.argv[2] === 'allow-private' ? 200 : 403, 'private exception')
     await allowed.body.cancel()
