@@ -271,7 +271,10 @@ function checkedModules(root, modules) {
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (sources.has(specifier)) return { url: specifier, format: 'module', shortCircuit: true }
-      if (sources.has(context.parentURL) && !isBuiltin(specifier)) {
+      // A function's own import, or a CommonJS loader made from its URL, which some Node 24
+      // releases name without the query.
+      const parent = context.parentURL
+      if (parent !== undefined && (sources.has(parent) || inBundle(parent)) && !isBuiltin(specifier)) {
         throw new HostError('A function imports a module other than a Node builtin.')
       }
       const resolved = nextResolve(specifier, context)
