@@ -169,6 +169,11 @@ pub(super) struct PreparedApplication {
     pub(super) client: Option<BrowserClient>,
 }
 
+pub(super) struct RunningPreview {
+    pub(super) origin: String,
+    pub(super) actors: Vec<(String, String)>,
+}
+
 fn application_run_input(
     input: &RunInput,
     urls: &BTreeMap<Product, String>,
@@ -1006,6 +1011,24 @@ impl<'a> ProductRunner<'a> {
             READINESS_WAIT,
         )?;
         Ok(origin)
+    }
+
+    pub(super) fn has_review_door(&self) -> bool {
+        self.review_door.is_some()
+    }
+
+    pub(super) fn start_preview_application(
+        &mut self,
+        urls: &BTreeMap<String, String>,
+        artifact: &Path,
+        authorization: &super::preview::PreviewAuthorization,
+    ) -> Result<RunningPreview> {
+        let prepared = self.prepare_application(urls, Some((artifact, authorization)))?;
+        let origin = self.start_application(prepared.launch)?;
+        Ok(RunningPreview {
+            origin,
+            actors: prepared.actors,
+        })
     }
 
     pub(super) fn build_preview(&self, root: &Path) -> Result<()> {
@@ -2875,12 +2898,14 @@ impl<'a> ProductRunner<'a> {
         issuer: &Issuer,
         urls: &BTreeMap<String, String>,
         journey: &plan::Journey,
+        preview: Option<&super::preview::PreviewAuthorization>,
     ) -> Result<super::journey::JourneyReport> {
         super::journey::run(
             &self.input,
             issuer,
             &self.singleton_urls(urls),
             journey,
+            preview,
             || self.ensure_active(),
         )
     }

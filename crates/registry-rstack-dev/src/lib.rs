@@ -1938,6 +1938,17 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             &mut docker,
             issuer.clone(),
         )?;
+        let early_preview = if let Some(artifact) = preview_artifact
+            .as_deref()
+            .filter(|_| products.has_review_door())
+        {
+            let authorization =
+                preview::authorization(root, &input, &issuer, clock()? + input.ttl_seconds)?;
+            let running = products.start_preview_application(&urls, artifact, &authorization)?;
+            Some((authorization, running))
+        } else {
+            None
+        };
         let scenario_state = project_state
             .as_ref()
             .map(|state| state.join("scenarios.json"));
@@ -1958,7 +1969,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             }
             let mut report = serde_json::to_value(
                 products
-                    .journey(&issuer, &urls, journey)
+                    .journey(
+                        &issuer,
+                        &urls,
+                        journey,
+                        early_preview.as_ref().map(|(auth, _)| auth),
+                    )
                     .context("cannot run the journey")?,
             )?;
             if report["result"] == "passed" {
@@ -1993,12 +2009,18 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             application_url = Some(products.start_application(prepared.launch)?);
         }
         if let Some(artifact) = &preview_artifact {
-            let authorization_file =
-                preview::authorization(root, &input, &issuer, clock()? + input.ttl_seconds)?;
-            let prepared =
-                products.prepare_application(&urls, Some((artifact, &authorization_file)))?;
-            let actors = prepared.actors.clone();
-            let origin = products.start_application(prepared.launch)?;
+            let products::RunningPreview { origin, actors } = match early_preview {
+                Some((_, running)) => running,
+                None => {
+                    let authorization = preview::authorization(
+                        root,
+                        &input,
+                        &issuer,
+                        clock()? + input.ttl_seconds,
+                    )?;
+                    products.start_preview_application(&urls, artifact, &authorization)?
+                }
+            };
             let page = &input
                 .plan
                 .preview

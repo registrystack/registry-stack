@@ -3,7 +3,7 @@
 
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use reqwest::header::{HeaderMap, ETAG};
+use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, ETAG};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -11,10 +11,12 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 use super::{
     issuer::Issuer,
     plan::{self, Capture, CapturedHeader, Check, Journey, Product, Step},
+    preview::PreviewAuthorization,
     RunInput,
 };
 
@@ -97,6 +99,7 @@ pub(super) fn run(
     issuer: &Issuer,
     urls: &BTreeMap<Product, String>,
     journey: &Journey,
+    preview: Option<&PreviewAuthorization>,
     active: impl Fn() -> Result<()>,
 ) -> Result<JourneyReport> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -123,6 +126,7 @@ pub(super) fn run(
             issuer,
             urls,
             step,
+            preview,
             &captures,
             &http,
             &runtime,
@@ -170,6 +174,7 @@ fn execute_step(
     issuer: &Issuer,
     urls: &BTreeMap<Product, String>,
     step: &Step,
+    preview: Option<&PreviewAuthorization>,
     captures: &BTreeMap<String, Value>,
     http: &reqwest::Client,
     runtime: &tokio::runtime::Runtime,
@@ -190,6 +195,11 @@ fn execute_step(
     let path = expand_text(&step.path, lookup)?;
     let mut url = request_url(&urls[&step.product], &path)?;
     let person = step.person.as_ref().map(|alias| &input.plan.people[alias]);
+    // Casework's review door matches the exact bearer issued to a preview actor.
+    let review_authorization = preview
+        .filter(|_| step.product == Product::Casework)
+        .and_then(|preview| preview.actors.get(step.person.as_ref()?))
+        .and_then(|products| products.get(Product::Casework.name()));
     if matches!(step.product, Product::Breg | Product::Casework) {
         if let Some(person) = person {
             let grant = &person.grants[&step.product];
@@ -247,7 +257,19 @@ fn execute_step(
         add_attempt(attempts)?;
         add_transfer(transferred, request_bytes)?;
         let mut request = http.request((&step.method).into(), url.clone());
-        if let Some(person) = person {
+        if let Some(file) = review_authorization {
+            let bytes = Zeroizing::new(
+                super::read_private(file)?.context("missing preview Casework credential")?,
+            );
+            let bearer = bytes
+                .strip_prefix(b"Authorization: ")
+                .and_then(|line| line.strip_suffix(b"\n"))
+                .filter(|line| line.starts_with(b"Bearer "))
+                .context("invalid preview Casework credential")?;
+            let mut value = HeaderValue::from_bytes(bearer)?;
+            value.set_sensitive(true);
+            request = request.header(AUTHORIZATION, value);
+        } else if let Some(person) = person {
             let token = issuer.startup_token(input, person, step.product)?;
             request = request.bearer_auth(&*token);
             if step.product == Product::Casework {
@@ -897,8 +919,8 @@ mod tests {
         }))
         .unwrap();
 
-        let first_report = run(&input, &issuer, &urls, &first, || Ok(())).unwrap();
-        let second_report = run(&input, &issuer, &urls, &second, || Ok(())).unwrap();
+        let first_report = run(&input, &issuer, &urls, &first, None, || Ok(())).unwrap();
+        let second_report = run(&input, &issuer, &urls, &second, None, || Ok(())).unwrap();
 
         assert_eq!(first_report.result, "passed");
         assert_eq!(second_report.result, "failed");
@@ -923,7 +945,7 @@ mod tests {
         let input = polling_input(1000, 50);
         let urls = BTreeMap::from([(Product::Breg, server.url.clone())]);
 
-        let report = run(&input, &issuer, &urls, &input.scenarios[0], || Ok(())).unwrap();
+        let report = run(&input, &issuer, &urls, &input.scenarios[0], None, || Ok(())).unwrap();
 
         assert_eq!(report.result, "failed");
         assert_eq!(report.steps[0].status, 202);
@@ -945,7 +967,7 @@ mod tests {
         let input = polling_input(1000, 1000);
         let urls = BTreeMap::from([(Product::Breg, server.url.clone())]);
 
-        let report = run(&input, &issuer, &urls, &input.scenarios[0], || Ok(())).unwrap();
+        let report = run(&input, &issuer, &urls, &input.scenarios[0], None, || Ok(())).unwrap();
 
         assert_eq!(report.result, "failed");
         assert_eq!(report.steps[0].status, 202);
@@ -1172,6 +1194,7 @@ mod tests {
             &issuer,
             &BTreeMap::from([(Product::Breg, server.url.clone())]),
             &input.scenarios[0],
+            None,
             || Ok(()),
         )
         .unwrap();
@@ -1262,6 +1285,7 @@ mod tests {
                 &issuer,
                 &BTreeMap::from([(Product::Breg, server.url.clone())]),
                 &step,
+                None,
                 &BTreeMap::new(),
                 &client,
                 &runtime,
@@ -1309,6 +1333,7 @@ mod tests {
             &issuer,
             &BTreeMap::from([(Product::Breg, server.url.clone())]),
             &input.scenarios[0],
+            None,
             || Ok(()),
         )
         .unwrap();
@@ -1448,7 +1473,7 @@ mod tests {
         }))
         .unwrap();
         let urls = BTreeMap::from([(Product::Casework, format!("http://{addr}/"))]);
-        let report = run(&input, &issuer, &urls, &journey, || Ok(())).unwrap();
+        let report = run(&input, &issuer, &urls, &journey, None, || Ok(())).unwrap();
         assert_eq!(report.result, "passed", "{:?}", report.steps[0].reason);
 
         let raw = captured.join().unwrap();

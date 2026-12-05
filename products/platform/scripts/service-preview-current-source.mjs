@@ -148,6 +148,31 @@ preview:
           queueId: facility-addresses
         expect:
           status: 200
+  - id: read-current-source
+    steps:
+      - id: wait-for-task
+        product: casework
+        as: reviewer
+        method: GET
+        path: /v1/review-tasks?queue=facility-addresses
+        expect:
+          status: 200
+        poll:
+          maximumWaitMilliseconds: 30000
+          pollIntervalMilliseconds: 250
+        capture:
+          task:
+            type: pointer
+            pointer: /items/0/taskId
+      - id: read-context
+        product: casework
+        as: reviewer
+        method: GET
+        path: "/v1/review-tasks/{{task}}/context"
+        expect:
+          status: 200
+          json:
+            /context/projection/display/currentAddressLine: 1 Example Road
 `)
   await writeFile(join(project, 'web/public/index.html'),
     '<!doctype html><html lang="en"><title>Facility proposal review</title><script type="module" src="app.js"></script></html>\n')
@@ -155,6 +180,11 @@ preview:
 }
 
 export async function currentSourceReview(browser, _url, _journey, report) {
+  const nativeReview = report.scenarios.find(journey => journey.id === 'read-current-source')
+  assert.deepEqual(nativeReview?.steps.map(({ id, status, result }) => ({ id, status, result })), [
+    { id: 'wait-for-task', status: 200, result: 'passed' },
+    { id: 'read-context', status: 200, result: 'passed' },
+  ])
   assert.ok(report.scenarios.every(journey => journey.result === 'passed'), 'The facility seed and review staffing must pass.')
   const reviewer = new URL(report.previewActors.reviewer)
   const author = new URL(report.previewActors.author)
