@@ -16,11 +16,12 @@ export const clientPackage = process.env.REFERENCE_CLIENT_PACKAGE
 
 
 // A test-only function beside permit-review's own, unchanged ones: it lists
-// records through the generated client, so a call reaches the stub BReg.
+// records through the binding's client for permits, which acts as the person who called, so
+// a call reaches the stub BReg through the functions door with the call's pass.
 const listRecords = `import { defineFunction } from '../../generated/server.js'
 
-export default defineFunction(async (_request, permits) => {
-  const page = await permits.list('licence', { accessProfile: 'licence-officer' })
+export default defineFunction('list-records', async (_request, ctx) => {
+  const page = await ctx.asCaller.permits.list('licence', { accessProfile: 'licence-officer' })
   return Response.json({ count: page.items.length }, { headers: { 'Cache-Control': 'no-store' } })
 })
 `
@@ -37,7 +38,7 @@ const echoRequest = `import { defineFunction } from '../../generated/server.js'
 
 const probes = ${JSON.stringify(probeHeaders)}
 
-export default defineFunction(async request => Response.json(
+export default defineFunction('echo-request', async request => Response.json(
   Object.fromEntries([...request.headers].filter(([name]) => probes.includes(name))),
   { headers: {
     'Set-Cookie': 'session=function', 'X-Function': 'internal', 'Cache-Control': 'public, max-age=60',
@@ -50,7 +51,7 @@ export default defineFunction(async request => Response.json(
 // of the module the host loaded it as. Under rstack dev that is its bundle file.
 const moduleFile = `import { defineFunction } from '../../generated/server.js'
 
-export default defineFunction(async () => {
+export default defineFunction('module-file', async () => {
   const url = new URL(import.meta.url)
   return Response.json({ protocol: url.protocol, file: url.pathname.split('/').slice(-2).join('/') })
 })
@@ -59,7 +60,7 @@ export default defineFunction(async () => {
 // A test-only page function whose error escapes its binding, so each host gives its own 500.
 const failAlways = `import { defineFunction } from '../../generated/server.js'
 
-export default defineFunction(async () => {
+export default defineFunction('fail-always', async () => {
   throw new Error('synthetic failure')
 })
 `
@@ -68,18 +69,20 @@ export default defineFunction(async () => {
 // can reach the rstack dev gateway's answer limit.
 const sizedAnswer = `import { defineFunction } from '../../generated/server.js'
 
-export default defineFunction(async request => {
+export default defineFunction('sized-answer', async request => {
   const { size } = await request.json()
   return new Response('x'.repeat(size), { headers: { 'content-type': 'text/plain' } })
 })
 `
 
-// A test-only page function that answers with the status the page asks for and a Location.
+// A test-only page function that answers with the status the page asks for, a Location and,
+// where the status allows one, a body.
 const redirectAnswer = `import { defineFunction } from '../../generated/server.js'
 
-export default defineFunction(async request => {
+export default defineFunction('redirect-answer', async request => {
   const { status } = await request.json()
-  return new Response(null, { status, headers: { location: '/elsewhere' } })
+  const body = [204, 205, 304].includes(status) ? null : 'moved'
+  return new Response(body, { status, headers: { location: '/elsewhere', 'content-type': 'text/plain' } })
 })
 `
 
@@ -89,7 +92,7 @@ export default defineFunction(async request => {
 // long once encoded, and a corrupt answer is not encoded at all.
 const encodedAnswer = `import { defineFunction } from '../../generated/server.js'
 
-export default defineFunction(async request => {
+export default defineFunction('encoded-answer', async request => {
   const { size, codings, raw, random, corrupt } = await request.json()
   const formats = new Map<string, CompressionFormat>([['gzip', 'gzip'], ['x-gzip', 'gzip'], ['deflate', raw ? 'deflate-raw' : 'deflate']])
   const bytes = new Uint8Array(size)
@@ -112,9 +115,38 @@ const transportHeadersFunction = `import { defineFunction } from '../../generate
 
 const names = ${JSON.stringify(transportHeaders)}
 
-export default defineFunction(async request => Response.json(
+export default defineFunction('transport-headers', async request => Response.json(
   Object.fromEntries([...request.headers].filter(([name]) => names.includes(name))),
 ))
+`
+
+// Test-only page functions whose plan gives them a 1-second timeout. slow-answer returns its
+// Response only after the deadline. endless-answer returns at once with a body that sends one
+// chunk and never ends by itself: the test ends it through referenceEndAnswer once it has
+// seen what the host does, unless the body was cancelled first.
+export const deadlineFunctions = ['slow-answer', 'endless-answer']
+
+const slowAnswer = `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction('slow-answer', async () => {
+  await new Promise(resolve => setTimeout(resolve, 1_500))
+  return Response.json({ late: true })
+})
+`
+
+const endlessAnswer = `import { defineFunction } from '../../generated/server.js'
+
+const hooks = globalThis as { referenceEndAnswer?: () => void }
+
+export default defineFunction('endless-answer', async () => new Response(new ReadableStream<Uint8Array>({
+  start(controller) {
+    controller.enqueue(new TextEncoder().encode('started'))
+    hooks.referenceEndAnswer = () => controller.close()
+  },
+  cancel() {
+    delete hooks.referenceEndAnswer
+  },
+}), { headers: { 'content-type': 'text/plain' } }))
 `
 
 const bregctl = `#!/usr/bin/env bash
@@ -125,9 +157,12 @@ mkdir -p "$5/generated"
 cp "$REFERENCE_FIXTURE_OPENAPI" "$5/generated/openapi.json"
 `
 
-// permit-review's assess-permit for pages and digest-application for the
-// Coordinator only, plus list-records, echo-request, module-file, fail-always, sized-answer,
-// encoded-answer, redirect-answer and transport-headers for pages, as one exported bundle.
+// permit-review's assess-permit for pages and digest-application for the Coordinator only, plus
+// list-records, echo-request, module-file, fail-always, sized-answer, encoded-answer,
+// redirect-answer, transport-headers, slow-answer and endless-answer for pages, as one
+// exported bundle. list-records declares permits, the one product a function acts on as its
+// caller, and a Coordinator may call it too. The plan's product profile is the one
+// list-records names, so the functions door that pins it admits the call.
 export async function permitReviewBundle(scratch) {
   if (!clientPackage) throw new Error('Set REFERENCE_CLIENT_PACKAGE to the installed and built client package.')
   // The permit-review example beside the client package in the same checkout.
@@ -140,7 +175,7 @@ export async function permitReviewBundle(scratch) {
   for (const [name, source] of [
     ['list-records', listRecords], ['echo-request', echoRequest], ['module-file', moduleFile], ['fail-always', failAlways],
     ['sized-answer', sizedAnswer], ['encoded-answer', encodedAnswer], ['redirect-answer', redirectAnswer],
-    ['transport-headers', transportHeadersFunction],
+    ['transport-headers', transportHeadersFunction], ['slow-answer', slowAnswer], ['endless-answer', endlessAnswer],
   ]) {
     await mkdir(join(project, 'functions', name), { recursive: true })
     await writeFile(join(project, 'functions', name, 'index.ts'), source)
@@ -164,20 +199,20 @@ export async function permitReviewBundle(scratch) {
 
   const { buildPreview } = await import(pathToFileURL(join(clientPackage, 'preview', 'build.mjs')).href)
   const built = join(root, 'built')
-  const functions = ['assess-permit', 'digest-application', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer', 'encoded-answer',
-        'redirect-answer', 'transport-headers']
+  const pageFunctions = ['assess-permit', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer',
+    'encoded-answer', 'redirect-answer', 'transport-headers', ...deadlineFunctions]
+  const functions = [...pageFunctions, 'digest-application']
   await buildPreview({
     file: join(project, 'service.yaml'),
     workspaceRoot: root,
     declarationDigest: createHash('sha256').update(service).digest('hex'),
-    product: { id: 'permits', member: 'permits', project: join(project, 'project'), audience: 'urn:example:permits', profile: 'permit-applicant' },
+    product: { id: 'permits', member: 'permits', project: join(project, 'project'), audience: 'urn:example:permits', profile: 'licence-officer' },
     ui: { project: join(project, 'web'), output: join(project, 'web', 'dist') },
     functions: Object.fromEntries(functions.map(name => [name, join(project, 'functions', name, 'index.ts')])),
-    preview: {
-      page: '/', breg: {}, functions: ['assess-permit', 'list-records', 'echo-request', 'module-file', 'fail-always', 'sized-answer', 'encoded-answer',
-        'redirect-answer', 'transport-headers'],
-      coordinatorFunctions: ['digest-application'],
-    },
+    preview: { page: '/', breg: {}, functions: pageFunctions, coordinatorFunctions: ['digest-application'] },
+    functionProducts: Object.fromEntries(functions.map(name => [name, name === 'list-records' ? ['permits'] : []])),
+    functionTimeouts: Object.fromEntries(deadlineFunctions.map(name => [name, 1])),
+    machineFunctions: ['digest-application', 'list-records'],
   }, built)
 
   const bundle = join(root, 'bundle')
@@ -203,4 +238,53 @@ export async function stubBreg() {
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   return { calls, origin: 'http://127.0.0.1:' + server.address().port, close: () => new Promise(resolve => server.close(resolve)) }
+}
+
+// Session's side of a page call, built from the client package's own stand-in for Session's
+// wire, preview/call-pass.mjs: the code rstack dev's run uses, so both sides of a parity test
+// speak one wire. For each call it mints a pass bound to the function, its declared products
+// and its deadline, and sets the platform headers as Session's check does, in place of any
+// the page sent. Its functions door admits a live pass only for the function's declared
+// products and forwards the call to BReg with the actor's own credential and BReg profile,
+// as rstack dev's gateway does, so BReg never sees the pass or anything the page sent.
+// Session bounds the live passes one person holds; this stand-in makes many calls in a row,
+// some of which no binding releases, so it holds more.
+export async function startSession({ manifest, breg, credential, person, passes }) {
+  const wire = await import(pathToFileURL(join(clientPackage, 'preview', 'call-pass.mjs')).href)
+  const store = passes ?? wire.createCallPasses({ limit: 256 })
+  const refusals = []
+  const door = await wire.startCallListener({ passes: store, log: message => refusals.push(message) })
+  const timeoutFor = wire.functionTimeoutFor(Object.fromEntries(
+    Object.entries(manifest.functionTimeouts).map(([name, seconds]) => [name, seconds * 1000])))
+  const caller = wire.callerHeader(wire.pageCaller(person))
+  const owner = Symbol('session')
+
+  async function forward(request, response, _product, path, rawQuery) {
+    const url = new URL(path + (rawQuery ? '?' + rawQuery : ''), breg)
+    url.searchParams.set('accessProfile', manifest.product.profile)
+    const upstream = await fetch(url, { method: request.method, headers: { authorization: credential }, redirect: 'error' })
+    const body = Buffer.from(await upstream.arrayBuffer())
+    response.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') }).end(body)
+  }
+
+  // One page call to a function host at url, as Session's check sends it.
+  function call(url, name, { method = 'POST', headers = {}, body, signal } = {}) {
+    const callId = wire.newCallId()
+    const timeout = timeoutFor(name)
+    const pass = store.mint({
+      owner, functionName: name, callId, products: manifest.functionProducts[name] ?? [],
+      deadline: performance.now() + timeout, forward,
+    })
+    if (pass === undefined) throw new Error('The stand-in Session holds its limit of live passes.')
+    const sent = new Headers(headers)
+    for (const header of [...sent.keys()]) if (wire.isCallHeader(header)) sent.delete(header)
+    sent.set(wire.functionCallHeaders.pass, pass)
+    sent.set(wire.functionCallHeaders.id, callId)
+    sent.set(wire.functionCallHeaders.timeout, String(timeout))
+    sent.set(wire.functionCallHeaders.caller, caller)
+    sent.set('traceparent', wire.callTraceparent(callId))
+    return fetch(url, { method, headers: sent, body, signal, redirect: 'manual' })
+  }
+
+  return { productsUrl: new URL(door.origin).host, passes: store, refusals, call, close: () => door.close() }
 }
