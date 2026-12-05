@@ -209,14 +209,19 @@ test('a page call answers alike through the rstack dev gateway and on the refere
   assert.deepEqual([...statuses].sort(), [200, 400])
 })
 
-// Every request header reaches the binding, which hides the credentials from the handler, and
-// every answer header reaches the browser, the function's own cookie included.
+// The handler reads the page's own cookie without Session's credentials, and the browser
+// receives the function's own response cookie.
 test('a page function sees the same headers on both hosts, and the browser gets its every answer header', { skip }, async () => {
-  const dev = await throughGateway('echo-request', '{}')
-  const ref = await throughSession('echo-request', '{}')
+  const headers = {
+    ...pageHeaders,
+    cookie: '__hOST-Registry-Session=fixture; session=browser; Registry-Signin=fixture',
+  }
+  const dev = await throughGateway('echo-request', '{}', headers)
+  const ref = await throughSession('echo-request', '{}', headers)
   const { accept, 'content-type': type, 'if-match': match, 'idempotency-key': key, 'sec-fetch-site': site,
     'x-forwarded-for': forwarded, 'x-page': custom } = pageHeaders
-  const shown = { accept, 'content-type': type, 'if-match': match, 'idempotency-key': key, 'sec-fetch-site': site,
+  const shown = { accept, 'content-type': type, cookie: pageHeaders.cookie,
+    'if-match': match, 'idempotency-key': key, 'sec-fetch-site': site,
     'x-forwarded-for': forwarded, 'x-page': custom }
   assert.deepEqual(JSON.parse(dev.body), { ...shown, origin: gateway.origin })
   assert.deepEqual(JSON.parse(ref.body), { ...shown, origin: publicOrigin })
@@ -451,8 +456,10 @@ test('a request past its manifest body limit answers alike on both hosts', { ski
     breg: [],
   }
   assert.deepEqual(await throughGateway('list-records', oversize), rejected)
-  assert.deepEqual(await throughSession('list-records', oversize), rejected)
-
+  // Preview rejects the upload at its gateway. The reference host forwards the binding's problem.
+  assert.deepEqual(await throughSession('list-records', oversize), {
+    ...rejected, headers: { ...rejected.headers, 'cache-control': 'private, no-store' },
+  })
 })
 
 test('a declared answer length over the function limit answers alike on both hosts', { skip }, async () => {
