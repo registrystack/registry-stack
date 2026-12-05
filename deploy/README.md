@@ -61,17 +61,18 @@ bregctl check "$PROJECT" --runtime-config "$PWD/runtime.yaml" --posture producti
 
 `bregctl test` needs two things this server does not have yet: a PostgreSQL 17 database you delete afterwards, and tokens for the journey's authorisation bindings. No issuer is running yet, so the test uses a copy of `runtime.yaml` whose issuer reads a static JWKS for a synthetic signing key. Keep that key, the copy and the database off the server, and never point them at the installation's database.
 
-Start a disposable PostgreSQL on the workstation's loopback, with the image the chart's PostgreSQL uses:
+Start a disposable PostgreSQL on the workstation's loopback, with the image the chart's PostgreSQL uses. Pick a free local port for `PG_PORT`:
 
 ```bash
 T="$PWD/schema-test"
 install -d -m 0700 "$T" "$T/secrets" "$T/package"
+PG_PORT=55432
 PG_PASSWORD=$(openssl rand -hex 24)
-docker run --detach --rm --name breg-schema-test -p 127.0.0.1:55432:5432 \
+docker run --detach --rm --name breg-schema-test -p "127.0.0.1:$PG_PORT:5432" \
   -e POSTGRES_PASSWORD="$PG_PASSWORD" \
   docker.io/library/postgres@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
 until docker exec breg-schema-test pg_isready -U postgres -h 127.0.0.1; do sleep 1; done
-DB=127.0.0.1:55432
+DB=127.0.0.1:$PG_PORT
 RUNTIME_ROLE=$(yq '.database.roles.runtime // "registry_runtime"' runtime.yaml)
 MIGRATION_ROLE=$(yq '.database.roles.migration // "registry_migration"' runtime.yaml)
 printf 'postgresql://postgres:%s@%s/postgres' "$PG_PASSWORD" "$DB" > "$T/admin-database-url"
