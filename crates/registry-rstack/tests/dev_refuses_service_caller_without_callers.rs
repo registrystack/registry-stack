@@ -3,7 +3,7 @@
 use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
 
 #[test]
-fn f11_dev_start_refuses_as_service_without_callers() {
+fn dev_start_refuses_as_service_without_callers() {
     let scratch = tempfile::tempdir().unwrap();
     let project = scratch.path().join("project");
     let state = scratch.path().join("state");
