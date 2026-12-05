@@ -372,6 +372,7 @@ export async function startPreviewGateway({
   const timeoutFor = functionTimeoutFor(functionTimeouts)
   const transportTimeout = Object.values(functionTimeouts ?? {}).reduce(
     (longest, budget) => Math.max(longest, budget + functionTransportMarginMs), timeout)
+  const bodyLimitFor = name => Object.hasOwn(functionLimits, name) ? functionLimits[name].bodyBytes : defaultFunctionBodyBytes
   const verifyMachine = machine === undefined ? undefined : machineCaller(machine)
   // The actor this gateway signs in as: its own in an actors preview, or the
   // plan's one actor.
@@ -454,7 +455,6 @@ export async function startPreviewGateway({
       sendFunctionProblem(response, machineCall ? 503 : status, callId, problem, outcomeUnknown,
         machineCall ? { 'retry-after': '1' } : {})
     }
-    const limit = Object.hasOwn(functionLimits, name) ? functionLimits[name].bodyBytes : defaultFunctionBodyBytes
     let body
     let abortUpload
     try {
@@ -463,7 +463,7 @@ export async function startPreviewGateway({
           abortUpload = () => reject(signal.reason)
           signal.addEventListener('abort', abortUpload, { once: true })
         })
-        body = await Promise.race([readRequestBody(request, limit, signal), interrupted])
+        body = await Promise.race([readRequestBody(request, bodyLimitFor(name), signal), interrupted])
       }
       checkDeadline()
     } catch (error) {
@@ -556,10 +556,9 @@ export async function startPreviewGateway({
   // the access profile the gateway pins. Each call carries the pass's trace
   // context. Refusals are marked, with no detail.
   async function forwardProductCall(name, callId, deadline, request, response, id, path, rawQuery, role) {
-    const plain = status => sendSessionProblem(response, status)
     const refuse = () => {
       log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' was refused.')
-      plain(403)
+      sendSessionProblem(response, 403)
     }
     const runtimeId = functionProductAliases.get(id) ?? id
     const roleProducts = role !== undefined && Object.hasOwn(serviceProducts, role) ? serviceProducts[role] : undefined
@@ -596,12 +595,12 @@ export async function startPreviewGateway({
         }
       }
       await relay(request, response, product.origin + path + url.search, credential, {
-        bodyLimit: defaultFunctionBodyBytes, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
+        bodyLimit: bodyLimitFor(name), timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
         traceparent: callTraceparent(callId),
       })
     } catch (error) {
-      if (error instanceof RequestError) {
-        plain(error.status)
+      if (error instanceof RequestError && error.status === 413) {
+        sendFunctionProblem(response, 413, callId, bodyTooLarge, false)
       } else {
         log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' could not complete.')
         const timedOut = error?.name === 'TimeoutError'

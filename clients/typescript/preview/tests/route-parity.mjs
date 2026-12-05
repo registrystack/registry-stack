@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
-import { createCallPasses, startCallListener, functionCallHeaders } from '../call-pass.mjs'
+import { createCallPasses, startCallListener, functionCallHeaders, functionDoorHeaders } from '../call-pass.mjs'
 import { deployments } from './route-parity-fixtures.mjs'
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -680,32 +680,83 @@ test('function doors return the Session statuses, codes and headers', async t =>
 
 })
 
-test('the preview admits a page HEAD without Origin just as Session does', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'registry-function-head-parity-'))
-  t.after(() => rm(root, { recursive: true }))
-  await writeFile(join(root, 'index.html'), '<p>Preview</p>')
+async function pageFunctionParity(t, options) {
+  const directory = await mkdtemp(join(tmpdir(), 'registry-page-function-parity-'))
+  t.after(() => rm(directory, { recursive: true }))
+  await writeFile(join(directory, 'index.html'), '<p>Preview</p>')
   const seen = []
   const peer = createServer((request, response) => {
-    seen.push(request.method)
+    seen.push({ method: request.method, url: request.url, headers: request.headers })
     response.writeHead(204).end()
   })
   peer.listen(0, '127.0.0.1')
   await once(peer, 'listening')
   t.after(() => new Promise(resolve => peer.close(resolve)))
   const gateway = await startPreviewGateway({
-    port: 0, application: 'http://127.0.0.1:' + peer.address().port, publicDirectory: root,
+    port: 0, application: 'http://127.0.0.1:' + peer.address().port, publicDirectory: directory,
     preview: { page: '/', breg: {}, functions: ['draft'] },
     products: { records: { origin: 'http://127.0.0.1:9', profile: null, allows: compileRoutes({}), authorization: () => 'unused' } },
     person: { subject: 'person', issuer: 'https://issuer.example', signInKind: 'reviewer' },
+    ...options,
   })
   t.after(() => gateway.close())
+  return { gateway, seen }
+}
+
+test('the preview admits a page HEAD without Origin just as Session does', async t => {
+  const { gateway, seen } = await pageFunctionParity(t)
   const call = headers => fetch(gateway.origin + '/api/functions/draft', { method: 'HEAD', headers })
   const allowed = await call({ 'registry-client': 'page' })
   assert.equal(allowed.status, 204)
   assert.match(allowed.headers.get('registry-call-id') ?? '', /^[0-9a-f]{32}$/u)
   assert.equal((await call({ 'registry-client': 'page', origin: 'https://other.example' })).status, 403)
   assert.equal((await call({})).status, 403)
-  assert.deepEqual(seen, ['HEAD'])
+  assert.deepEqual(seen.map(call => call.method), ['HEAD'])
+})
+
+test('the preview pass door uses the function body limit and preserves the 413 problem', async t => {
+  const seenBodies = []
+  const product = createServer(async (request, response) => {
+    let length = 0
+    for await (const chunk of request) length += chunk.length
+    seenBodies.push(length)
+    response.writeHead(204).end()
+  })
+  product.listen(0, '127.0.0.1')
+  await once(product, 'listening')
+  t.after(() => new Promise(resolve => product.close(resolve)))
+  const passes = createCallPasses()
+  const door = await startCallListener({ passes, log() {} })
+  t.after(() => door.close())
+  const declarationDigest = 'd'.repeat(64)
+  const bodyBytes = 1024 * 1024 + 32
+  const { gateway, seen } = await pageFunctionParity(t, {
+    passes, declarationDigest, functionProducts: { draft: ['records'] }, functionLimits: { draft: { bodyBytes } },
+    products: { records: { origin: 'http://127.0.0.1:' + product.address().port, profile: null,
+      allows: compileRoutes({}), authorization: () => 'synthetic' } },
+  })
+  const admitted = await fetch(gateway.origin + '/api/functions/draft', { headers: { 'registry-client': 'page' } })
+  assert.equal(admitted.status, 204)
+  const callId = admitted.headers.get(functionCallHeaders.id)
+  const swap = length => fetch(door.origin + '/products/records/v1/records', {
+    method: 'POST', body: Buffer.alloc(length), headers: {
+      authorization: 'Bearer ' + seen[0].headers[functionCallHeaders.pass],
+      [functionDoorHeaders.authority]: 'caller',
+      [functionDoorHeaders.declarationDigest]: declarationDigest,
+    },
+  })
+  const refused = await swap(bodyBytes + 1)
+  assert.deepEqual([refused.status, refused.headers.get('content-type'), refused.headers.get('cache-control'),
+    refused.headers.get(functionCallHeaders.id), refused.headers.get('registry-session-answer')],
+  [413, 'application/problem+json', 'no-store', callId, null])
+  assert.deepEqual(await refused.json(), {
+    type: 'https://id.registrystack.org/problems/registry-platform/function/body-too-large',
+    title: 'Function body too large', status: 413, code: 'function.body-too-large',
+    detail: 'The request body exceeds the function limit.', traceId: callId, outcomeUnknown: false,
+  })
+  assert.deepEqual(seenBodies, [])
+  assert.equal((await swap(bodyBytes)).status, 204)
+  assert.deepEqual(seenBodies, [bodyBytes])
 })
 
 test('the preview refuses the same pass release headers as Session and keeps the pass live', async t => {
