@@ -91,9 +91,9 @@ async fn a_page_call_gets_a_pass_the_pass_door_swaps_until_sign_out() {
     assert_eq!(ended.header("authorization"), None);
 
     let audit = sink.text();
-    assert!(audit.contains("\"action\":\"call-admitted\""), "{audit}");
+    assert!(audit.contains("\"action\":\"function-admit\""), "{audit}");
     assert_eq!(
-        audit.matches("\"action\":\"call-swap\"").count(),
+        audit.matches("\"action\":\"function-swap\"").count(),
         2,
         "{audit}"
     );

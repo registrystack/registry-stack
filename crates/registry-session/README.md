@@ -379,7 +379,7 @@ answer the gateway gives before the service decides carries none: the
 `registry-session.csrf` filter's plain 403, and the 503
 `session.unavailable` when the service cannot be reached.
 
-Each admission and each swap writes a `call-admitted` or `call-swap` audit
+Each admission and each swap writes a `function-admit` or `function-swap` audit
 record that names the sign-in kind, the client and person pseudonyms, the
 function, the call id and, for a swap, the module id. It names no path,
 query, pass, token or subject. The check and the pass door log one

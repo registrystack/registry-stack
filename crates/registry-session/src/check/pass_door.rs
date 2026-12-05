@@ -172,7 +172,7 @@ impl<G: Grants> Checker<G> {
             module: Some(module),
         };
         match journal
-            .record_call(Action::CallSwap, kind, Some(&person), facts)
+            .record_call(Action::FunctionSwap, kind, Some(&person), facts)
             .await
         {
             Ok(()) => allowed,
@@ -271,7 +271,7 @@ mod tests {
             Some("cookie,registry-source-authorization")
         );
         let audit = lines.text();
-        assert!(audit.contains("\"action\":\"call-swap\""), "{audit}");
+        assert!(audit.contains("\"action\":\"function-swap\""), "{audit}");
         assert!(audit.contains("\"module\":\"breg\""), "{audit}");
         for secret in [
             pass.as_str(),
@@ -519,7 +519,7 @@ mod tests {
                 "sign out: {sign_out}"
             );
             assert_eq!(reply.authorization(), None, "sign out: {sign_out}");
-            assert!(!lines.text().contains("call-swap"), "sign out: {sign_out}");
+            assert!(!lines.text().contains("function-swap"), "sign out: {sign_out}");
         }
     }
 

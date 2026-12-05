@@ -469,7 +469,7 @@ impl<G: Grants> Checker<G> {
             module: None,
         };
         if let Err(error) = journal
-            .record_call(Action::CallAdmitted, &live.kind, Some(&pseudonym), facts)
+            .record_call(Action::FunctionAdmit, &live.kind, Some(&pseudonym), facts)
             .await
         {
             tracing::error!(%error, "a function call was refused: it could not be audited");
@@ -2547,7 +2547,7 @@ pub(crate) mod tests {
             }
         );
         let audit = lines.text();
-        assert!(audit.contains("\"action\":\"call-admitted\""), "{audit}");
+        assert!(audit.contains("\"action\":\"function-admit\""), "{audit}");
         assert!(audit.contains(call_id));
         assert!(!audit.contains(pass));
         assert!(!audit.contains(&cookie));

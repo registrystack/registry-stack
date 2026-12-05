@@ -35,10 +35,10 @@ pub enum Action {
     /// A renewal the issuer refused ended the session.
     SessionEnded,
     /// A page's call to a service function was admitted and given a pass.
-    CallAdmitted,
+    FunctionAdmit,
     /// A function's host swapped its pass for the person's token to one
     /// module.
-    CallSwap,
+    FunctionSwap,
 }
 
 impl Action {
@@ -47,8 +47,8 @@ impl Action {
             Self::SignIn => "sign-in",
             Self::SignOut => "sign-out",
             Self::SessionEnded => "session-ended",
-            Self::CallAdmitted => "call-admitted",
-            Self::CallSwap => "call-swap",
+            Self::FunctionAdmit => "function-admit",
+            Self::FunctionSwap => "function-swap",
         }
     }
 }
@@ -373,7 +373,7 @@ mod tests {
         let (journal, writer) = journal(&lines);
         journal
             .record_call(
-                Action::CallAdmitted,
+                Action::FunctionAdmit,
                 "citizen",
                 Some("person-pseudonym"),
                 CallFacts {
@@ -386,7 +386,7 @@ mod tests {
             .expect("admission");
         journal
             .record_call(
-                Action::CallSwap,
+                Action::FunctionSwap,
                 "citizen",
                 Some("person-pseudonym"),
                 CallFacts {
@@ -401,12 +401,12 @@ mod tests {
         let entries = lines.entries();
         assert_eq!(entries.len(), 4, "{entries:?}");
         let records: Vec<&Value> = entries.iter().map(|entry| &entry["record"]).collect();
-        assert_eq!(records[1]["action"], "call-admitted");
+        assert_eq!(records[1]["action"], "function-admit");
         assert_eq!(records[1]["outcome"], "ok");
         assert_eq!(records[1]["function"], "renew");
         assert_eq!(records[1]["callId"], "call-1");
         assert!(records[1].get("module").is_none());
-        assert_eq!(records[3]["action"], "call-swap");
+        assert_eq!(records[3]["action"], "function-swap");
         assert_eq!(records[3]["module"], "breg");
         for record in records {
             let record = record.as_object().expect("record");
