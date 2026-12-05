@@ -5,7 +5,7 @@
 // entry point, as for the other recipe tests.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -19,9 +19,12 @@ import { staffTokensToFunctionHost } from './routes.mjs'
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const preview = fileURLToPath(new URL('../../../../products/platform/examples/service-previews/business-registration/',
   import.meta.url))
+const cluster = join(recipe, '../../helm/registry-stack/tests/cluster')
+const reviewedSource = fileURLToPath(new URL('../../../../products/breg/acceptance/reviewed-evidence-journey/',
+  import.meta.url))
 const yamlModule = process.env.REFERENCE_YAML_MODULE
 
-async function stage(t, profile) {
+async function stage(t, profile, { chartReview = false } = {}) {
   const { parse } = await import(pathToFileURL(yamlModule))
   const root = mkdtempSync(join(tmpdir(), `reference-${profile}-inputs-`))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -31,9 +34,20 @@ async function stage(t, profile) {
     mkdirSync(join(root, dir), { recursive: true })
   }
   writeFileSync(join(root, 'trust/postgres-ca.pem'), 'synthetic CA\n')
+  const previewProject = join(preview, 'project')
+  const project = chartReview ? join(root, 'chart-preview', 'project') : previewProject
+  if (chartReview) {
+    cpSync(previewProject, project, { recursive: true })
+    cpSync(join(preview, 'service.yaml'), join(project, '..', 'service.yaml'))
+  }
   const staged = spawnSync('node', [join(recipe, 'tests/prepare-inputs.mjs'), profile, root, yamlModule,
-    join(preview, 'project')], { encoding: 'utf8' })
+    project], { encoding: 'utf8' })
   assert.equal(staged.status, 0, staged.stderr)
+  if (chartReview) {
+    const review = spawnSync('node', [join(cluster, 'prepare-review.mjs'), yamlModule, recipe, reviewedSource,
+      project, root], { encoding: 'utf8' })
+    assert.equal(review.status, 0, review.stderr)
+  }
   return (path, decode = parse) => decode(readFileSync(join(root, path), 'utf8'))
 }
 
@@ -95,16 +109,25 @@ test('no profile sends the function host a staff or reviewer product token', { s
   const profiles = {
     breg: (await stage(t, 'breg'))('session.yaml'),
     casework: (await stage(t, 'casework'))('session.yaml'),
+    coordinator: (await stage(t, 'coordinator'))('session.yaml'),
+    chart: (await stage(t, 'casework', { chartReview: true }))('session.yaml'),
     'reviewed-notice': shipped('reviewed-notice/session.yaml'),
     'reviewed-source': shipped('reviewed-source/session.yaml'),
   }
-  // The Coordinator profile and the chart's cluster run serve the recipe's own file.
+  // BReg uses the shipped file. Casework, Coordinator and the chart use staged files.
   assert.deepEqual(profiles.breg, shipped('session.yaml'))
   const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
-  assert.match(runner, /session_file="\$recipe\/session\.yaml"\nif \[\[ "\$profile" == casework \]\]; then/u)
-  const chart = readFileSync(join(recipe, '../../helm/registry-stack/tests/cluster/run-one-host.sh'), 'utf8')
-  assert.match(chart, /--source "\$recipe\/session\.yaml"/u)
-  assert.match(chart, /cmp "\$one_host\/session\.yaml" "\$recipe\/session\.yaml"/u)
+  assert.ok(runner.includes([
+    'session_file="$recipe/session.yaml"',
+    'if [[ "$profile" == casework || "$profile" == coordinator ]]; then',
+    '  session_file="$REFERENCE_CONFIG/session.yaml"',
+    'fi',
+  ].join('\n')))
+  const chart = readFileSync(join(cluster, 'run-one-host.sh'), 'utf8')
+  const chartStage = chart.indexOf('node "$recipe/tests/prepare-inputs.mjs" casework "$REFERENCE_CONFIG"')
+  const chartReview = chart.indexOf('node "$here/prepare-review.mjs"')
+  const chartSource = chart.indexOf('--source "$REFERENCE_CONFIG/session.yaml"')
+  assert.ok(chartStage >= 0 && chartReview > chartStage && chartSource > chartReview)
   // Every profile's findings at once, so one failing profile hides no other.
   const findings = Object.entries(profiles).map(([profile, session]) => [profile, staffTokensToFunctionHost(session)])
   assert.deepEqual(Object.fromEntries(findings), Object.fromEntries(findings.map(([profile]) => [profile, []])))

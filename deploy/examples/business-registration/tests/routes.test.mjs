@@ -94,7 +94,7 @@ test('the reference readiness probe uses the public function path', async () => 
 // apart from the ones staff and reviewers use.
 const separated = {
   modules: [
-    { id: 'functions', product: 'breg', signIns: ['registrar'], upstream: { cluster: 'functions' } },
+    { id: 'functions', product: 'breg', signIns: ['registrar'], upstream: { cluster: 'registry-session-functions' } },
     { id: 'tasks', product: 'casework', signIns: ['reviewer'], upstream: { cluster: 'tasks' } },
   ],
   pages: [
@@ -123,7 +123,7 @@ test('no module that sends a product token to the function host admits a staff s
     reaches('registrar'))
   // A module on the function cluster counts, whatever product it names.
   assert.deepEqual(changed(session => session.modules.push(
-    { id: 'more', product: 'other', signIns: ['reviewer'], upstream: { cluster: 'functions' } })),
+    { id: 'more', product: 'other', signIns: ['reviewer'], upstream: { cluster: 'registry-session-functions' } })),
   reaches('reviewer'))
   // So does a module on a page cluster: the function host's namespace serves the pages.
   assert.deepEqual(changed(session => session.modules.push(
@@ -131,7 +131,9 @@ test('no module that sends a product token to the function host admits a staff s
   reaches('reviewer'))
   // A function route that carries no product token is not a module, so it passes.
   assert.deepEqual(changed(session => {
-    session.functions = [{ prefix: '/api/functions/review', signIns: ['reviewer'], upstream: { cluster: 'functions' } }]
+    session.functions = { entries: { review: {
+      prefix: '/api/functions/review', callers: { page: { signIns: ['reviewer'] } },
+    } } }
   }), [])
   assert.deepEqual(changed(session => { session.signIns.reviewer.clientId = 'business-registrar' }),
     ['registrar shares client business-registrar with reviewer'])

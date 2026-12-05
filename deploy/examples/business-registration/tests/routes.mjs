@@ -3,6 +3,7 @@
 // The gateway preserves the prefix and uses one upstream for every function.
 
 const PUBLIC_MOUNT = '/api/functions/'
+const FUNCTION_HOST_CLUSTER = 'registry-session-functions'
 const NAME = /^[a-z][a-z0-9-]*$/
 
 const pageCallable = declaration => declaration?.callers === undefined || declaration.callers?.page !== undefined
@@ -43,7 +44,7 @@ const APPLICANT_PAGES = new Set(['/apply/'])
 export function staffTokensToFunctionHost(session) {
   const modules = session?.modules ?? []
   const signIns = session?.signIns ?? {}
-  const hostClusters = new Set([CLUSTER, ...(session?.pages ?? []).map(page => page?.upstream?.cluster)])
+  const hostClusters = new Set([FUNCTION_HOST_CLUSTER, ...(session?.pages ?? []).map(page => page?.upstream?.cluster)])
   const onFunctions = new Set(modules.filter(module => hostClusters.has(module?.upstream?.cluster))
     .flatMap(module => module.signIns ?? []))
   const staff = new Set([
