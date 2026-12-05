@@ -398,10 +398,13 @@ class Installation:
             operation["operatorReference"] = reference
         # The chart renders an operation Job only while BReg does not serve,
         # and refuses a serving front whose upstream BReg does not serve.
+        # The release values keep every other product's operation Job off,
+        # because the chart validates the whole values document.
         # Values travel over standard input so the reference is never parsed
         # as a Helm --set expression.
+        release = release_values(self.target, serve=True)
         values = without_front(
-            {**self.target, "breg": {**self.target["breg"], **override, "serve": False, "operation": operation}}
+            {**release, "breg": {**self.target["breg"], **override, "serve": False, "operation": operation}}
         )
         manifest = command_output([
             *self.helm, "template", self.args.release, str(self.chart), "-f", "-",

@@ -575,6 +575,20 @@ class RenderJobTest(unittest.TestCase):
                 self.assertNotIn("--set", command)
                 self.assertNotIn("--set-string", command)
 
+    def test_operation_jobs_render_with_the_other_product_jobs_off(self):
+        # A values file may leave another product's operation on; the chart
+        # validates the whole values document, even for one template.
+        for module in ("coordinator", "messaging", "casework", "evidence"):
+            self.target[module] = {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}}
+        self.args.values.write_text(json.dumps(self.target))
+        _, values = self.render("status")
+        for module in ("coordinator", "messaging", "casework", "evidence"):
+            with self.subTest(module=module):
+                self.assertIs(values[module]["operation"]["enabled"], False)
+                self.assertEqual(values[module]["operation"]["kind"], "apply")
+        self.assertEqual((values["breg"]["operation"]["enabled"], values["breg"]["operation"]["kind"]), (True, "status"))
+        self.assertIs(values["breg"]["serve"], False)
+
     def test_operation_jobs_render_with_the_front_not_serving(self):
         # Session routes to BReg, and the chart refuses a serving front whose
         # upstream BReg does not serve, as it never does for a Job render.
