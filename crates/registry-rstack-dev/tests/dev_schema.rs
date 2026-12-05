@@ -36,6 +36,24 @@ const IDENTIFIERS: [&str; 3] = [
 ];
 
 #[test]
+fn dev_schema_checks_tcp_connection_names_and_addresses() {
+    let documents = documents().unwrap();
+    let schema = compile(&documents["dev.v1alpha1.schema.json"]);
+    let mut project = example("products/platform/examples/licensing/dev.yaml");
+    project["connections"] = json!({"mainframe": {"host": "::1", "port": 3270}});
+    assert!(schema.is_valid(&project));
+    for invalid in [
+        json!({"mainframe": {"host": "localhost", "port": 0}}),
+        json!({"mainframe": {"host": "localhost", "port": 65536}}),
+        json!({"mainframe": {"host": "localhost", "port": 3270, "database": "ledger"}}),
+        json!({"main_frame": {"host": "localhost", "port": 3270}}),
+    ] {
+        project["connections"] = invalid;
+        assert!(!schema.is_valid(&project), "{project}");
+    }
+}
+
+#[test]
 fn service_schema_accepts_role_free_public_projects_and_checks_role_members() {
     let documents = documents().expect("the development schemas generate");
     let schema = compile(&documents["service.v1alpha1.schema.json"]);

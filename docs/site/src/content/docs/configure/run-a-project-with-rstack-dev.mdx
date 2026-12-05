@@ -463,6 +463,28 @@ run reports `Function <function> declares secret <name>, which has no developmen
 
 {/* Evidence: crates/registry-rstack-dev/src/preview.rs check_secrets, crates/registry-rstack-dev/src/products.rs add_preview_function_secrets, clients/typescript/preview/config.mjs readFunctionSecrets. */}
 
+For each declared PostgreSQL connection, `rstack dev` starts a separate loopback PostgreSQL
+container. It derives the database and role names from the service ID and connection name.
+The URL in `ctx.connections` includes the run's TLS trust file. The database and its data
+are removed when the run stops.
+
+For each declared TCP connection, set a destination in the top-level `connections` map in
+`dev.yaml`. For example, a service that declares the TCP connection `mainframe` can reach
+a fixture on the local machine:
+
+```yaml
+connections:
+  mainframe: { host: localhost, port: 3270 }
+```
+
+`rstack dev check` names the missing connection and the key to set when you omit a TCP
+mapping. PostgreSQL connections need no development mapping.
+
+{/* Evidence: crates/registry-rstack-dev/src/connections.rs check_mappings, postgres_names;
+    crates/registry-rstack-dev/src/docker.rs start_function_postgres;
+    crates/registry-rstack-dev/src/lib.rs worker;
+    clients/typescript/preview/config.mjs readFunctionConnections. */}
+
 The function runs with the function host process's permissions. Its code can read
 the run host key and the actor credential files. The run key admits Coordinator
 to every function with a machine or Coordinator caller.
@@ -509,8 +531,9 @@ rstack dev export-preview . --output ../preview-bundle
 The bundle holds the preview's `manifest.json`, each compiled function under `functions/`, and
 every file of the manifest's `staticOutput` directory. The manifest names the service in
 `serviceId`, from `service.publicService`. It lists each function as an item: its `id`, its
-module as `entry` (`functions/ID.mjs`), the `secrets` it declares, and its `timeoutSeconds`,
-`bodyBytes` and `concurrency`. The export refuses a manifest without a valid `serviceId`, so a
+module as `entry` (`functions/ID.mjs`), the `secrets` and `connections` it declares, and its
+`timeoutSeconds`, `bodyBytes` and `concurrency`. The top-level `connections` map includes
+every service connection declaration. The export refuses a manifest without a valid `serviceId`, so a
 service that exports its preview names `service.publicService`.
 
 The report gives the bundle digest and

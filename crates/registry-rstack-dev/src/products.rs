@@ -502,6 +502,7 @@ pub(super) struct ProductRunner<'a> {
     jwks: Option<evidence::JwksServer>,
     coordinator_issuers: BTreeMap<String, evidence::JwksServer>,
     function_host: Option<FunctionHost>,
+    function_connections: BTreeMap<LocalId, super::connections::HostInput>,
     review_door: Option<PreviewReviewDoor>,
     /// The mock gateway Messaging's `http` providers send to, stopped with the
     /// run.
@@ -549,6 +550,7 @@ impl<'a> ProductRunner<'a> {
             jwks: None,
             coordinator_issuers: BTreeMap::new(),
             function_host: None,
+            function_connections: BTreeMap::new(),
             review_door: None,
             gateway: None,
             hook_sink: None,
@@ -820,6 +822,17 @@ impl<'a> ProductRunner<'a> {
         docker: &mut Option<Docker>,
         issuer: Arc<Issuer>,
     ) -> Result<BTreeMap<String, String>> {
+        if let Some(preview) = &self.input.preview {
+            self.function_connections = super::connections::start(
+                self.root,
+                &self.input.run_id,
+                &preview.plan,
+                &self.input.plan.connections,
+                docker,
+                || self.ensure_active(),
+            )?;
+            self.ensure_active()?;
+        }
         self.issuer = Some(issuer.clone());
         if self.input.plan.jwks_uri().is_none() {
             for entry in self
@@ -1175,6 +1188,10 @@ impl<'a> ProductRunner<'a> {
                 run_preview["functionServiceCredentials"] = Value::Object(credentials);
             }
             self.add_preview_function_secrets(&mut run_preview)?;
+            if !self.function_connections.is_empty() {
+                run_preview["functionConnections"] =
+                    serde_json::to_value(&self.function_connections)?;
+            }
             self.add_preview_people(&mut run_preview)?;
             if let Some(file) = &authorization.single {
                 run_preview["authorizationFile"] = json!(file);

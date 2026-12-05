@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
@@ -203,8 +204,69 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   }
   if (run.preview.reviewDoor !== undefined) checkReviewDoor(artifact, run)
   checkFunctionSecrets(artifact, run.preview.functionSecrets)
+  checkFunctionConnections(artifact, run.preview.functionConnections)
   checkPeople(artifact, run.preview.people)
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
+}
+
+function checkFunctionConnections(artifact, connections = {}) {
+  if (!plainObject(connections)) throw new Error('Expected the preview function connections by name.')
+  const used = new Map()
+  const inventory = artifact.connections ?? {}
+  for (const item of artifact.functions ?? []) {
+    const declared = item.connections === undefined ? [] : item.connections
+    if (!Array.isArray(declared) || new Set(declared.map(entry => entry?.name)).size !== declared.length) {
+      throw new Error('Expected each manifest connection once for function ' + item.id + '.')
+    }
+    for (const entry of declared) {
+      const { name, kind } = entry ?? {}
+      if (typeof name !== 'string' || !/^[a-z][a-z0-9-]{0,29}$/u.test(name)
+        || !['postgres', 'tcp'].includes(kind) || !Object.hasOwn(inventory, name) || inventory[name]?.kind !== kind) {
+        throw new Error('Invalid manifest connection for function ' + item.id + '.')
+      }
+      used.set(name, kind)
+    }
+  }
+  for (const [name, kind] of used) {
+    const connection = Object.hasOwn(connections, name) ? connections[name] : undefined
+    if (!plainObject(connection) || connection.kind !== kind) {
+      throw new Error('The preview needs a ' + kind + ' mapping for connection ' + name + '.')
+    }
+    const valid = kind === 'postgres'
+      ? Object.keys(connection).length === 2 && typeof connection.urlFile === 'string' && isAbsolute(connection.urlFile)
+      : Object.keys(connection).length === 3 && typeof connection.host === 'string' && connection.host.length <= 253
+        && (isIP(connection.host) !== 0 || connection.host.replace(/\.$/u, '').split('.')
+          .every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(label)))
+        && Number.isInteger(connection.port) && connection.port >= 1 && connection.port <= 65535
+    if (!valid) throw new Error('Invalid preview mapping for connection ' + name + '.')
+  }
+  if (Object.keys(connections).length !== used.size) {
+    throw new Error('The preview received a connection no served function declares.')
+  }
+}
+
+export async function readFunctionConnections(preview, item) {
+  const entries = await Promise.all((item.connections ?? []).map(async ({ name, kind }) => {
+    const connection = preview.functionConnections[name]
+    if (kind === 'tcp') {
+      return [name, Object.freeze({ kind, host: connection.host, port: connection.port })]
+    }
+    const invalid = () => new Error('Cannot read the local PostgreSQL URL for preview connection ' + name + '.')
+    let url
+    let parsed
+    try {
+      url = (await readFile(connection.urlFile, 'utf8')).trim()
+      parsed = new URL(url)
+    } catch {
+      throw invalid()
+    }
+    if (parsed.protocol !== 'postgresql:' || parsed.hostname !== '127.0.0.1' || !parsed.port
+      || !parsed.username || !parsed.password || parsed.pathname.length < 2 || parsed.hash) {
+      throw invalid()
+    }
+    return [name, Object.freeze({ kind, url })]
+  }))
+  return Object.freeze(Object.fromEntries(entries))
 }
 
 function checkReviewDoor(artifact, run) {
@@ -349,11 +411,11 @@ async function checkCredentialPath(path, runFile) {
 
 // A function secret is an owner-only regular file in the run directory, as a
 // credential is, and holds up to 64 KiB.
-async function checkSecretPath(path, runFile) {
+async function checkSecretPath(path, runFile, label = 'function secret files') {
   const file = await lstat(path).catch(() => undefined)
   if (file === undefined || dirname(path) !== dirname(runFile) || !file.isFile() || file.isSymbolicLink()
     || file.uid !== process.getuid() || (file.mode & 0o077) !== 0 || file.size > 64 * 1024) {
-    throw new Error('The preview needs owner-only function secret files in the run directory.')
+    throw new Error('The preview needs owner-only ' + label + ' in the run directory.')
   }
 }
 
@@ -389,6 +451,9 @@ export async function configure({ artifact, deployment, runFile }) {
     }
   }
   for (const file of secretFiles(config.preview)) await checkSecretPath(file, runFile)
+  for (const connection of Object.values(config.preview.functionConnections ?? {})) {
+    if (connection.kind === 'postgres') await checkSecretPath(connection.urlFile, runFile, 'connection URL files')
+  }
   return config
 }
 

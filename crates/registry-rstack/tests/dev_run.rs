@@ -5383,4 +5383,43 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
         );
         assert!(!state.exists());
     }
+
+    let connected = original.replace(
+        restricted,
+        "{renew: {asCaller: [demo], callers: {page: {roles: [operator]}}, connections: [ledger, mainframe]}}",
+    );
+    fs::write(
+        &service,
+        format!(
+            "{connected}connections:\n  ledger: {{kind: postgres}}\n  mainframe: {{kind: tcp}}\n"
+        ),
+    )
+    .unwrap();
+    let refused = check(project, &state, true);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["path"] == "/connections/mainframe"
+                    && item["source"]["file"] == utf8(&project.join("dev.yaml"))
+                    && item["message"] == "TCP connection mainframe has no development mapping."
+                    && item["suggestedAction"]
+                        .as_str()
+                        .unwrap()
+                        .contains("connections.mainframe")
+            }),
+        "{report}"
+    );
+    fs::write(
+        project.join("dev.yaml"),
+        format!("{dev}{preview}connections:\n  mainframe: {{host: localhost, port: 3270}}\n",),
+    )
+    .unwrap();
+    let checked = check(project, &state, true);
+    assert!(checked.status.success(), "{checked:?}");
+    assert!(!state.exists());
 }

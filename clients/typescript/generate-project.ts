@@ -179,6 +179,7 @@ function generateProject(): void {
     'preview-machine-function': { type: 'string', multiple: true },
     'preview-service-function': { type: 'string', multiple: true },
     'preview-function-secret': { type: 'string', multiple: true },
+    'preview-function-connections': { type: 'string', multiple: true },
     output: { type: 'string' },
     help: { type: 'boolean' },
   } })
@@ -219,7 +220,9 @@ function generateProject(): void {
   const machineOnlyFunctions = values['preview-machine-function'] ?? []
   const serviceFunctions = values['preview-service-function'] ?? []
   const functionSecrets = values['preview-function-secret'] ?? []
-  if (!values.preview && pageFunctions.length + machineOnlyFunctions.length + serviceFunctions.length + functionSecrets.length > 0) {
+  const functionConnections = values['preview-function-connections'] ?? []
+  if (!values.preview && pageFunctions.length + machineOnlyFunctions.length + serviceFunctions.length
+    + functionSecrets.length + functionConnections.length > 0) {
     throw new Error('Preview function options require --preview.')
   }
   const [previewMember, previewRegister] = [...requested][0]!
@@ -267,6 +270,22 @@ function generateProject(): void {
       throw new Error('Expected unique secret names for a declared preview function. Write id=secret,...')
     }
     entry.secrets = secrets
+  }
+  for (const value of functionConnections) {
+    const [id, declared] = assignment(value)
+    const entry = previewFunctions[id]
+    const invalid = () => new Error('Expected connection descriptors for a declared preview function. Write id=[{"name":"ledger","kind":"postgres"}].')
+    if (!entry || entry.connections !== undefined) throw invalid()
+    let connections: unknown
+    try {
+      connections = JSON.parse(declared)
+    } catch {
+      throw invalid()
+    }
+    if (!Array.isArray(connections) || connections.some(connection => !connection
+      || typeof connection.name !== 'string' || !['postgres', 'tcp'].includes(connection.kind)
+      || Object.keys(connection).length !== 2)) throw invalid()
+    entry.connections = connections
   }
   const previewServer = join(dirname(output), 'server.ts')
   const previewRoutes = join(dirname(output), 'routes.ts')

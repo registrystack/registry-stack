@@ -472,7 +472,7 @@ test('preview build and run serve a page only page functions, and Coordinator on
   }
 })
 
-test('a run gives each function only its own secrets and the products it declares', async t => {
+test('a run gives each function only its declared secrets, connections and products', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-secrets-')))
   t.after(() => rm(root, { recursive: true }))
   const file = join(root, 'service.yaml')
@@ -499,7 +499,7 @@ test('a run gives each function only its own secrets and the products it declare
     await writeFile(functions[name], 'export default { name: ' + JSON.stringify(name) + ','
       + ' notStarted: () => Response.json({ code: "function.not-started" }, { status: 503, headers: { "retry-after": "1" } }),'
       + ' handle: async (request: Request, host: { secrets: object; productsUrl: string; limits: object; declarationDigest: string;'
-      + ' bundleDigest: string; serviceId: string; dev?: object }) => {'
+      + ' bundleDigest: string; serviceId: string; connections: object; dev?: object }) => {'
       + ' const received = (await request.arrayBuffer()).byteLength;'
       + ' if (request.headers.get("x-fixture-hold") === "1") {'
       + ' const moduleName = "node:fs/promises";'
@@ -507,7 +507,7 @@ test('a run gives each function only its own secrets and the products it declare
       + ' await writeFile(' + JSON.stringify(entered) + ', "entered");'
       + ' while (!(await access(' + JSON.stringify(release) + ').then(() => true, () => false))) {'
       + ' await new Promise(resolve => setTimeout(resolve, 15)); } }'
-      + ' return Response.json({ secrets: host.secrets,'
+      + ' return Response.json({ secrets: host.secrets, connections: host.connections,'
       + ' productsUrl: host.productsUrl, limits: host.limits, digests: [host.declarationDigest, host.bundleDigest, host.serviceId],'
       + ' dev: host.dev, caller: request.headers.get("registry-call-caller"),'
       + ' timeout: Number(request.headers.get("registry-call-timeout")), path: new URL(request.url).pathname,'
@@ -525,9 +525,12 @@ test('a run gives each function only its own secrets and the products it declare
     functionProducts: { draft: ['permits', 'review'], publish: [] },
     machineFunctions: ['draft', 'publish'],
     serviceId: 'permit-service',
+    connections: { ledger: { kind: 'postgres' }, mainframe: { kind: 'tcp' }, unused: { kind: 'tcp' } },
     manifestFunctions: [
-      { ...manifestItem('draft'), secrets: ['sms-api-key'], timeoutSeconds: 20, bodyBytes: 2 * 1024 * 1024, concurrency: { perCaller: 1, total: 2 } },
-      { ...manifestItem('publish'), secrets: ['signing_key'], timeoutSeconds: 120 },
+      { ...manifestItem('draft'), secrets: ['sms-api-key'], timeoutSeconds: 20, bodyBytes: 2 * 1024 * 1024,
+        concurrency: { perCaller: 1, total: 2 }, connections: [{ name: 'ledger', kind: 'postgres' }] },
+      { ...manifestItem('publish'), secrets: ['signing_key'], timeoutSeconds: 120,
+        connections: [{ name: 'mainframe', kind: 'tcp' }] },
     ],
   }
   for (const [name, limits] of [
@@ -567,6 +570,9 @@ test('a run gives each function only its own secrets and the products it declare
     process.execPath = execPath
   }
   const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.connections, plan.connections)
+  assert.deepEqual(manifest.functions.map(item => item.connections),
+    [[{ name: 'ledger', kind: 'postgres' }], [{ name: 'mainframe', kind: 'tcp' }]])
   assert.deepEqual(manifest.functionProducts, { draft: ['permits', 'review'], publish: [] })
   assert.deepEqual(manifest.machineFunctions, ['draft', 'publish'])
   // Each served function's timeout, as the plan declares it.
@@ -577,6 +583,8 @@ test('a run gives each function only its own secrets and the products it declare
   assert.deepEqual(generatorArgs.filter((_, index) => generatorArgs[index - 1] === '--preview-function'),
     ['draft=permits:breg,review:casework'])
   assert.deepEqual(generatorArgs.filter((_, index) => generatorArgs[index - 1] === '--preview-machine-function'), ['publish'])
+  assert.deepEqual(generatorArgs.filter((_, index) => generatorArgs[index - 1] === '--preview-function-connections'),
+    plan.manifestFunctions.map(item => item.id + '=' + JSON.stringify(item.connections)))
 
   const reservations = [createServer(), createServer(), createServer()]
   await Promise.all(reservations.map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
@@ -592,6 +600,8 @@ test('a run gives each function only its own secrets and the products it declare
     await writeFile(path, value, { mode })
     return path
   }
+  const databaseUrl = 'postgresql://fixture:fixture@127.0.0.1:12345/ledger?sslmode=verify-full'
+  const tcp = { kind: 'tcp', host: '127.0.0.1', port: 3270 }
   const run = {
     schema: 'registry-stack.local-service-preview/v1',
     runId: 'fixture-run', origin, port, insecureLocal: true,
@@ -603,12 +613,24 @@ test('a run gives each function only its own secrets and the products it declare
         draft: { 'sms-api-key': await secret('draft-api-key', 'draft-secret\n') },
         publish: { signing_key: await secret('publish-signing-key', 'publish-secret') },
       },
+      functionConnections: {
+        ledger: { kind: 'postgres', urlFile: await secret('connection-ledger-url', databaseUrl + '\n') },
+        mainframe: tcp,
+      },
       people: { officer: { subject: 'officer-subject', issuer: 'https://issuer.example' } },
     },
   }
   try {
     await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
     await writeFile(keyFile, key + '\n', { mode: 0o600 })
+    for (const [functionConnections, message] of [
+      [{ ledger: run.preview.functionConnections.ledger }, /mainframe/u],
+      [{ ...run.preview.functionConnections, mainframe: { ...tcp, port: 0 } }, /mainframe/u],
+      [{ ...run.preview.functionConnections, ledger: { kind: 'postgres', urlFile: join(root, 'missing-ledger-url') } }, /owner-only/u],
+    ]) {
+      await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionConnections } }))
+      await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), message)
+    }
     const refusals = [
       [{ unlisted: { 'api-key': run.preview.functionSecrets.draft['sms-api-key'] } }, /secrets for a function the preview does not serve/u],
       [{ draft: { apiKey: run.preview.functionSecrets.draft['sms-api-key'] } }, /secret names/u],
@@ -688,9 +710,11 @@ test('a run gives each function only its own secrets and the products it declare
       limits: { timeoutSeconds: seconds, bodyBytes: name === 'draft' ? 2 * 1024 * 1024 : 1024 * 1024 }, digests: [plan.declarationDigest, '', 'permit-service'],
       dev: { showErrors: true }, path: '/api/functions/' + name, module: 'file:',
     })
-    assert.deepEqual(await coordinator('draft'), { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' }, timeout: 20_000 })
+    const ledger = { ledger: { kind: 'postgres', url: databaseUrl } }
+    assert.deepEqual(await coordinator('draft'),
+      { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' }, connections: ledger, timeout: 20_000 })
     assert.deepEqual(await coordinator('publish'),
-      { ...host('publish', 120), secrets: { signing_key: 'publish-secret' }, timeout: 120_000 })
+      { ...host('publish', 120), secrets: { signing_key: 'publish-secret' }, connections: { mainframe: tcp }, timeout: 120_000 })
     // A page call through the gateway names the person the run names for its actor.
     const page = await fetch(origin + '/api/functions/draft', { method: 'POST', headers: { origin, 'registry-client': 'page' } })
     assert.equal(page.status, 200)
@@ -700,7 +724,7 @@ test('a run gives each function only its own secrets and the products it declare
     assert.deepEqual(decode(caller), { kind: 'person', via: 'page', person: {
       subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer', claims: {},
     } })
-    assert.deepEqual(rest, { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' } })
+    assert.deepEqual(rest, { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' }, connections: ledger })
     const call = (body, headers) => fetch(origin + '/api/functions/draft', {
       method: 'POST', headers: { origin, 'registry-client': 'page', connection: 'close', ...headers }, body,
     })

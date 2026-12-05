@@ -832,6 +832,29 @@
       ],
       "type": "object"
     },
+    "TcpAddress": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "description": "A DNS name or an IP address of the development service.",
+          "maxLength": 253,
+          "minLength": 1,
+          "type": "string"
+        },
+        "port": {
+          "description": "The destination TCP port.",
+          "format": "uint32",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "host",
+        "port"
+      ],
+      "type": "object"
+    },
     "TokenFixture": {
       "additionalProperties": false,
       "properties": {
@@ -924,6 +947,17 @@
       "$ref": "#/$defs/Bindings",
       "default": {},
       "description": "Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`."
+    },
+    "connections": {
+      "additionalProperties": {
+        "$ref": "#/$defs/TcpAddress"
+      },
+      "description": "Addresses for the service's declared TCP connections when running a preview.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9-]{0,29}$",
+        "type": "string"
+      },
+      "type": "object"
     },
     "externalBreg": {
       "$ref": "#/$defs/ExternalBreg",

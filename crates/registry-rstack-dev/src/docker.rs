@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The PostgreSQL server of a managed run: one Docker container per run,
-//! published on loopback only, serving verified TLS from a CA the run draws,
-//! and removed by its run label when the run stops, expires or is recovered.
+//! PostgreSQL containers published on loopback, serving verified TLS and
+//! removed by run label when the run stops, expires or is recovered.
 
 use registry_platform_provision::sql::{quote_identifier, quote_literal};
 
@@ -337,6 +336,117 @@ impl Docker {
         let mount = format!("{volume}:{PG_VOLUME_PATH}");
         let name = container_name(run_id);
         let label = format!("{LABEL}={run_id}");
+        let (id, password) = self.launch_postgres(root, image, &name, &label, Some(&mount))?;
+
+        let attached_generation = self.volume_generation(key).with_context(|| {
+            format!("Cannot inspect the attached PostgreSQL volume {volume}. Start with --clean")
+        })?;
+        ensure!(
+            attached_generation == generation,
+            "Attached PostgreSQL volume {volume} lacks the expected generation. Start with --clean"
+        );
+
+        let port = self.postgres_port(&id, &name)?;
+        self.await_ready(&id, &name, &label)?;
+        let verifier = Zeroizing::new(postgres_protocol::password::scram_sha_256(
+            password.as_bytes(),
+        ));
+        self.sql(
+            &id,
+            &format!(
+                "ALTER ROLE {} PASSWORD {};",
+                quote_identifier("postgres"),
+                quote_literal(verifier.as_str())
+            ),
+        )?;
+        let tls = self.secure_postgres(root, &id, &name, &label)?;
+
+        Ok(Server {
+            admin_url: Zeroizing::new(format!(
+                "postgresql://postgres:{}@127.0.0.1:{port}/postgres?sslmode=verify-full",
+                password.as_str()
+            )),
+            ca_pem: tls.ca_pem,
+        })
+    }
+
+    /// Start a separate loopback PostgreSQL for one function connection. The
+    /// image's anonymous data volume is removed with the labelled container.
+    pub(super) fn start_function_postgres(
+        &self,
+        root: &Path,
+        run_id: &str,
+        service: &str,
+        connection: &str,
+    ) -> Result<Zeroizing<String>> {
+        self.start_function_postgres_inner(root, run_id, service, connection)
+            .map_err(operational)
+    }
+
+    fn start_function_postgres_inner(
+        &self,
+        root: &Path,
+        run_id: &str,
+        service: &str,
+        connection: &str,
+    ) -> Result<Zeroizing<String>> {
+        let root = root.join(format!("function-postgres-{connection}"));
+        super::private_directory(&root)?;
+        let name = format!("rstack-dev-{run_id}-function-{connection}");
+        let label = format!("{LABEL}={run_id}");
+        let (id, _) = self.launch_postgres(&root, Image::for_plan(false), &name, &label, None)?;
+        let port = self.postgres_port(&id, &name)?;
+        self.await_ready(&id, &name, &label)?;
+        let tls = self.secure_postgres(&root, &id, &name, &label)?;
+        let ca = root.join("postgres-ca.crt");
+        write_private(&ca, &tls.ca_pem)?;
+
+        let (database, role) = super::connections::postgres_names(service, connection);
+        let password = database::random_password()?;
+        let verifier = Zeroizing::new(postgres_protocol::password::scram_sha_256(
+            password.as_bytes(),
+        ));
+        let role_sql = quote_identifier(&role);
+        let sql = Zeroizing::new(format!(
+            "CREATE ROLE {role_sql} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD {};\nCREATE DATABASE {} OWNER {role_sql};\n",
+            quote_literal(verifier.as_str()),
+            quote_identifier(&database),
+        ));
+        self.sql(&id, &sql)
+            .map_err(|_| anyhow!("cannot create the function connection database and role; inspect the local PostgreSQL container"))?;
+
+        let mut url = url::Url::parse("postgresql://127.0.0.1/").expect("fixed PostgreSQL URL");
+        url.set_port(Some(port))
+            .map_err(|_| anyhow!("cannot set the connection URL port"))?;
+        url.set_username(&role)
+            .map_err(|_| anyhow!("cannot set the connection URL role"))?;
+        url.set_password(Some(password.as_str()))
+            .map_err(|_| anyhow!("cannot set the connection URL password"))?;
+        url.set_path(&database);
+        url.query_pairs_mut()
+            .append_pair("sslmode", "verify-full")
+            .append_pair(
+                "sslrootcert",
+                ca.to_str()
+                    .context("the run directory is not valid UTF-8")?,
+            );
+        // libpq's URI parser expects percent encoding for spaces in a path.
+        let query = url
+            .query()
+            .expect("the TLS query parameters")
+            .replace('+', "%20");
+        url.set_query(Some(&query));
+        Ok(Zeroizing::new(url.into()))
+    }
+
+    fn launch_postgres(
+        &self,
+        root: &Path,
+        image: Image,
+        name: &str,
+        label: &str,
+        mount: Option<&str>,
+    ) -> Result<(String, Zeroizing<String>)> {
         // The password reaches Docker in an owner-only file, never in an
         // argument another local user could read.
         let password = database::random_password()?;
@@ -353,16 +463,17 @@ impl Docker {
             "run",
             "--detach",
             "--name",
-            &name,
+            name,
             "--label",
-            &label,
+            label,
             "--publish",
             "127.0.0.1::5432",
             "--env-file",
             env_file,
-            "-v",
-            &mount,
         ];
+        if let Some(mount) = mount {
+            arguments.extend(["-v", mount]);
+        }
         if let Some(platform) = image.platform {
             arguments.extend(["--platform", platform]);
         }
@@ -376,16 +487,12 @@ impl Docker {
             "docker run did not report the ID of container {name}"
         );
 
-        let attached_generation = self.volume_generation(key).with_context(|| {
-            format!("Cannot inspect the attached PostgreSQL volume {volume}. Start with --clean")
-        })?;
-        ensure!(
-            attached_generation == generation,
-            "Attached PostgreSQL volume {volume} lacks the expected generation. Start with --clean"
-        );
+        Ok((id, password))
+    }
 
-        let published = self.run(&["port", &id, "5432/tcp"], None, COMMAND_DEADLINE)?;
-        let port = published
+    fn postgres_port(&self, id: &str, name: &str) -> Result<u16> {
+        let published = self.run(&["port", id, "5432/tcp"], None, COMMAND_DEADLINE)?;
+        published
             .lines()
             .filter_map(|line| line.trim().strip_prefix("127.0.0.1:"))
             .find_map(|port| port.parse::<u16>().ok().filter(|port| *port != 0))
@@ -394,22 +501,12 @@ impl Docker {
                     "Docker did not publish the PostgreSQL port of container {name} on 127.0.0.1 (it answered {:?}); refusing to use it",
                     published.trim()
                 )
-            })?;
+            })
+    }
 
-        self.await_ready(&id, &name, &label)?;
-        let verifier = Zeroizing::new(postgres_protocol::password::scram_sha_256(
-            password.as_bytes(),
-        ));
-        self.sql(
-            &id,
-            &format!(
-                "ALTER ROLE {} PASSWORD {};",
-                quote_identifier("postgres"),
-                quote_literal(verifier.as_str())
-            ),
-        )?;
+    fn secure_postgres(&self, root: &Path, id: &str, name: &str, label: &str) -> Result<RunTls> {
         let tls = RunTls::generate()?;
-        let hba_file = self.sql(&id, "SHOW hba_file;")?;
+        let hba_file = self.sql(id, "SHOW hba_file;")?;
         let hba_file = hba_file.trim();
         ensure!(
             hba_file.starts_with('/') && !hba_file.contains(char::is_whitespace),
@@ -438,7 +535,7 @@ impl Docker {
         }
         let installed = [SERVER_CERTIFICATE, SERVER_KEY, hba_file];
         for change in [["chown", "postgres:postgres"], ["chmod", "600"]] {
-            let mut arguments = vec!["exec", "--user", "root", &id];
+            let mut arguments = vec!["exec", "--user", "root", id];
             arguments.extend(change);
             arguments.extend(installed);
             self.run(&arguments, None, COMMAND_DEADLINE)?;
@@ -446,25 +543,19 @@ impl Docker {
         // The new pg_hba.conf only allows TLS over TCP. Confirm the old
         // TLS configuration has been disabled before enabling the new one.
         self.sql(
-            &id,
+            id,
             "ALTER SYSTEM SET ssl = 'off';\nSELECT pg_reload_conf();\n",
         )?;
-        self.await_tls(&id, &name, &label, "off")?;
+        self.await_tls(id, name, label, "off")?;
         self.sql(
-            &id,
+            id,
             &format!(
                 "ALTER SYSTEM SET ssl_cert_file = '{SERVER_CERTIFICATE}';\nALTER SYSTEM SET ssl_key_file = '{SERVER_KEY}';\nALTER SYSTEM SET ssl = 'on';\nSELECT pg_reload_conf();\n"
             ),
         )?;
-        self.await_tls(&id, &name, &label, "on")?;
+        self.await_tls(id, name, label, "on")?;
 
-        Ok(Server {
-            admin_url: Zeroizing::new(format!(
-                "postgresql://postgres:{}@127.0.0.1:{port}/postgres?sslmode=verify-full",
-                password.as_str()
-            )),
-            ca_pem: tls.ca_pem,
-        })
+        Ok(tls)
     }
 
     /// Start the run's Mailpit container, published on loopback only and
@@ -918,6 +1009,78 @@ mod tests {
             self.docker
                 .start_server(&root, self.scratch.path(), RUN_ID, image, RUN_ID, RUN_ID)
         }
+    }
+
+    #[test]
+    fn function_databases_have_distinct_labelled_containers_and_no_retained_volume() {
+        let fake = Fake::new();
+        for name in ["ledger", "reports"] {
+            let url = fake
+                .docker
+                .start_function_postgres(&fake.root(), RUN_ID, "review-service", name)
+                .unwrap();
+            let url = url::Url::parse(&url).unwrap();
+            let (database, role) =
+                super::super::connections::postgres_names("review-service", name);
+            assert_eq!(url.host_str(), Some("127.0.0.1"));
+            assert_eq!(url.path(), format!("/{database}"));
+            assert_eq!(url.username(), role);
+            assert!(url.password().is_some());
+            assert!(!fake.argv().contains(url.password().unwrap()));
+        }
+        assert_eq!(fake.containers().len(), 2);
+        assert!(fake.invocations("volume").is_empty());
+        assert_eq!(fake.docker.remove(RUN_ID).unwrap().len(), 2);
+        assert!(fake.containers().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires local Docker and psql"]
+    fn function_postgres_accepts_the_issued_role_over_verified_tls() -> Result<()> {
+        let root = tempfile::Builder::new()
+            .prefix("function connection ")
+            .tempdir()?;
+        let docker = Docker::connect()?;
+        docker.ensure_image(Image::for_plan(false))?;
+        let run_id = uuid::Uuid::new_v4().simple().to_string();
+        let verify = || -> Result<()> {
+            let url =
+                docker.start_function_postgres(root.path(), &run_id, "review-service", "ledger")?;
+            let mut endpoint = url::Url::parse(&url)?;
+            let password = Zeroizing::new(
+                endpoint
+                    .password()
+                    .context("missing connection password")?
+                    .to_owned(),
+            );
+            endpoint
+                .set_password(None)
+                .map_err(|_| anyhow!("cannot remove the password from the test URL"))?;
+            let output = Command::new("psql")
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").context("missing PATH")?)
+                .env("PGPASSWORD", password.as_str())
+                .args(["--dbname", endpoint.as_str(), "-XAtw", "-c",
+                    "CREATE TABLE fixture (id integer); SELECT current_database(), current_user, rolsuper, rolcreatedb, ssl FROM pg_roles, pg_stat_ssl WHERE rolname = current_user AND pid = pg_backend_pid();",
+                ])
+                .output()?;
+            ensure!(
+                output.status.success(),
+                "the function role could not connect with verified TLS or create its table"
+            );
+            let (database, role) =
+                super::super::connections::postgres_names("review-service", "ledger");
+            assert_eq!(
+                String::from_utf8(output.stdout)?.lines().last(),
+                Some(format!("{database}|{role}|f|f|t").as_str())
+            );
+            Ok(())
+        };
+        let checked = verify();
+        let removed = docker.remove(&run_id);
+        checked?;
+        assert_eq!(removed?.len(), 1);
+        Ok(())
     }
 
     #[test]

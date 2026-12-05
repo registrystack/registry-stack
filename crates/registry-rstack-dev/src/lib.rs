@@ -14,6 +14,7 @@ mod bindings;
 mod breg_run;
 pub use breg_run::{breg_test_actor_token, BregRun};
 mod browser;
+mod connections;
 mod database;
 mod dev_facts;
 mod docker;
@@ -1289,6 +1290,12 @@ fn start(
     }
     if products::needs_mailpit(&project, &plan)? {
         Docker::connect()?.ensure_image(Image::mailpit())?;
+    }
+    if preview
+        .as_ref()
+        .is_some_and(|preview| preview.plan.has_postgres_connections())
+    {
+        Docker::connect()?.ensure_image(Image::for_plan(false))?;
     }
     let binaries = plan
         .products
@@ -2713,7 +2720,8 @@ fn recover_run(run_id: &str) -> Result<Value> {
             &serde_json::to_vec(&simple_report(run_id, "stopping"))?,
         )
         .context("cannot mark the run as stopping")?;
-        let mailpit = root.join(MAILPIT_MARKER).exists();
+        let auxiliary_containers = root.join(MAILPIT_MARKER).exists()
+            || root.join(connections::DATABASES_MARKER).exists();
         let input = captured_input(&root)?;
         if input.managed_database {
             // The container's local administrator socket needs no supplied
@@ -2767,7 +2775,7 @@ fn recover_run(run_id: &str) -> Result<Value> {
             dropped = database.pending_names();
             database.cleanup()?;
         }
-        let containers = if mailpit {
+        let containers = if auxiliary_containers {
             Docker::connect()?.remove(run_id)?
         } else {
             Vec::new()

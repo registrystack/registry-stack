@@ -429,6 +429,13 @@ pub(super) struct Plan<Person = TestPerson> {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub function_identities: BTreeMap<String, TestPerson>,
+    /// Addresses for the service's declared TCP connections when running a preview.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(
+        schema_with = "keyed_schema::<LocalId, super::connections::TcpAddress>",
+        extend("propertyNames" = {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,29}$"})
+    ))]
+    pub connections: BTreeMap<LocalId, super::connections::TcpAddress>,
     /// Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.
     pub journey_file: PathBuf,
     /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
@@ -1633,6 +1640,12 @@ impl<Person> Plan<Person> {
     }
 
     fn validate_structure(&self, root: &Path) -> SemanticResult<BTreeSet<Product>> {
+        require(
+            self.connections.is_empty() || self.preview.is_some(),
+            "/connections",
+            "Development TCP connections require a browser preview.",
+            "Declare preview in dev.yaml, or remove connections.",
+        )?;
         let path = &self.journey_file;
         require(
             !path.as_os_str().is_empty()

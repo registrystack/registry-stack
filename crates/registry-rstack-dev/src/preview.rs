@@ -178,6 +178,9 @@ pub(super) struct BuildPlan {
     /// A service without functions may name none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     service_id: Option<LocalId>,
+    /// The service inventory, including names no served function uses.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) connections: BTreeMap<LocalId, service::CompiledConnection>,
     /// Each served function as the bundle manifest lists it, sorted by ID.
     #[serde(default)]
     manifest_functions: Vec<ManifestFunction>,
@@ -200,6 +203,8 @@ struct ManifestFunction {
     /// The compiled module, `functions/<id>.mjs`.
     entry: String,
     secrets: Vec<LocalId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    connections: Vec<service::ManifestConnection>,
     timeout_seconds: u32,
     body_bytes: u32,
     concurrency: ManifestConcurrency,
@@ -240,6 +245,24 @@ pub(super) fn coordinator_client(project: &str) -> String {
 impl BuildPlan {
     pub(super) fn service_id(&self) -> Option<&LocalId> {
         self.service_id.as_ref()
+    }
+
+    pub(super) fn has_postgres_connections(&self) -> bool {
+        self.connections
+            .values()
+            .any(|connection| connection.kind == service::ConnectionKind::Postgres)
+    }
+
+    pub(super) fn function_connection_names(&self) -> BTreeSet<&LocalId> {
+        self.manifest_functions
+            .iter()
+            .flat_map(|function| {
+                function
+                    .connections
+                    .iter()
+                    .map(|connection| &connection.name)
+            })
+            .collect()
     }
 
     pub(super) fn product_for_reference<'a>(
@@ -477,6 +500,7 @@ fn serve_functions(
             id: id.clone(),
             entry: format!("functions/{name}.mjs"),
             secrets: function.secrets.clone(),
+            connections: service.manifest_connections(function),
             timeout_seconds: function.limits.timeout_seconds,
             body_bytes: function.limits.body_bytes,
             concurrency: ManifestConcurrency {
@@ -611,6 +635,20 @@ impl Preview {
                 ..Default::default()
             },
         )?;
+        super::connections::check_mappings(&service.connections, &native.connections)?;
+        if service.service_id().is_none()
+            && service
+                .connections
+                .values()
+                .any(|connection| connection.kind == service::ConnectionKind::Postgres)
+        {
+            return plan::refuse(
+                "/preview",
+                "Development PostgreSQL needs the service ID for its database and role.",
+                "Set service.publicService in service.yaml.",
+            )
+            .map_err(Into::into);
+        }
         // A function the preview cannot serve is named before the service
         // as a whole is refused.
         let named_breg = native
@@ -940,6 +978,7 @@ impl Preview {
             route_products,
             adapter_project,
             service_id,
+            connections: service.connections,
             manifest_functions: served.manifest,
         })
     }
@@ -1549,6 +1588,31 @@ functions:
             .downcast_ref::<plan::SemanticRefusal>()
             .unwrap_or_else(|| panic!("not a semantic refusal: {error:#}"))
             .to_string()
+    }
+
+    #[test]
+    fn the_preview_projects_the_service_inventory_and_each_functions_connections() {
+        let built = build_with(actors(), |root| {
+            let declaration = SERVICE
+                .replace("functions:\n", "connections:\n  ledger: {kind: postgres}\n  archive: {kind: postgres}\nfunctions:\n")
+                .replace("    asCaller: [permits]", "    asCaller: [permits]\n    connections: [ledger]");
+            fs::write(root.join("service.yaml"), declaration).unwrap();
+        })
+        .unwrap();
+        let plan = serde_json::to_value(built).unwrap();
+        assert_eq!(
+            plan["connections"],
+            json!({
+                "archive": {"kind": "postgres"},
+                "ledger": {"kind": "postgres"}
+            })
+        );
+        assert_eq!(
+            plan["manifestFunctions"][0]["connections"],
+            json!([
+                {"name": "ledger", "kind": "postgres"}
+            ])
+        );
     }
 
     #[test]

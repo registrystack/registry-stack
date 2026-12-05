@@ -78,6 +78,8 @@ export function generatorArguments(plan, staged) {
       name + '=' + entry.products.map(product => product + ':' + kinds.get(product)).join(',')]),
     ...(plan.manifestFunctions ?? []).flatMap(({ id: name, secrets }) => secrets?.length
       ? ['--preview-function-secret', name + '=' + secrets.join(',')] : []),
+    ...(plan.manifestFunctions ?? []).flatMap(({ id: name, connections }) => connections?.length
+      ? ['--preview-function-connections', name + '=' + JSON.stringify(connections)] : []),
     '--output', join(staged, 'generated', 'service.ts'),
   ]
 }
@@ -236,6 +238,7 @@ export function previewManifest(plan, functions, staticOutput) {
     version: versionLine,
     declarationDigest: plan.declarationDigest,
     serviceId: plan.serviceId,
+    ...(plan.connections && { connections: plan.connections }),
     product,
     routeProducts: plan.routeProducts ?? [],
     preview: plan.preview,

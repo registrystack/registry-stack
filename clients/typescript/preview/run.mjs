@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { createCallPasses, startCallListener } from './call-pass.mjs'
 import {
   artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionServiceProducts, localId, manifestFunctionLimits,
-  machineFunctions, readArtifact, readAuthorization, readFunctionSecrets, readHostKey,
+  machineFunctions, readArtifact, readAuthorization, readFunctionConnections, readFunctionSecrets, readHostKey,
 } from './config.mjs'
 import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
@@ -77,13 +77,15 @@ async function run() {
       if (artifact.functions.length && !localId.test(artifact.serviceId ?? '')) {
         throw new Error('The preview bundle names no service ID for its functions.')
       }
-      for (const { id: name, timeoutSeconds, bodyBytes } of artifact.functions) {
+      for (const item of artifact.functions) {
+        const { id: name, timeoutSeconds, bodyBytes } = item
         // What a host gives the binding: the internal listener, the function's
         // own secrets and limits, the digests the build names and the service
         // ID its manifest names.
         const hostCall = Object.freeze({
           productsUrl: new URL(internal.origin).host,
           secrets: Object.freeze(await readFunctionSecrets(config.preview, name)),
+          connections: await readFunctionConnections(config.preview, item),
           bundleDigest: config.preview.bundleDigest ?? '',
           declarationDigest: artifact.declarationDigest,
           serviceId: artifact.serviceId,
