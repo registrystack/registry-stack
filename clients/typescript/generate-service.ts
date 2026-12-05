@@ -815,6 +815,25 @@ function notStarted(request: Request): Response {
     id !== null && callIdPattern.test(id) ? id : undefined, false, { "retry-after": "1" })
 }
 
+async function releasePass(name: string, callId: string, pass: string, host: HostCall, status: number): Promise<void> {
+  const log = hostLog(host, name, callId)
+  try {
+    const door = doorAt(host.productsUrl)
+    const ending = await sendDoorRequest(door, callId, door.base + "/registry-call-pass", {
+      method: "DELETE",
+      headers: {
+        authorization: "Bearer " + pass, [functionDoorHeaders.bundleDigest]: host.bundleDigest,
+        [functionDoorHeaders.status]: String(status),
+      },
+      signal: AbortSignal.timeout(2_000), redirect: "error",
+    })
+    await ending.body?.cancel()
+    if (ending.status !== 204) log.warn("The platform did not confirm the end of the call (" + ending.status + ").")
+  } catch (error) {
+    log.warn("The platform did not confirm the end of the call: " + failureText(error))
+  }
+}
+
 // The function's answer body as its caller reads it: the same bytes, until the call's hard
 // deadline. A body that has not ended by then errors there, so the call ends on time.
 function cutAtDeadline(body: ReadableStream<Uint8Array>, ended: Promise<unknown>, log: CallContext["log"]): ReadableStream<Uint8Array> {
@@ -1179,21 +1198,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   void Promise.race([settled, ended]).then(async () => {
     for (const timer of timers) clearTimeout(timer)
     early.abort(new DOMException("The call has ended.", "AbortError"))
-    if (pass === null) return
-    try {
-      const ending = await sendDoorRequest(door, callId, door.base + "/registry-call-pass", {
-        method: "DELETE",
-        headers: {
-          authorization: "Bearer " + pass, [functionDoorHeaders.bundleDigest]: host.bundleDigest,
-          [functionDoorHeaders.status]: String(final.status),
-        },
-        signal: AbortSignal.timeout(2_000), redirect: "error",
-      })
-      await ending.body?.cancel()
-      if (ending.status !== 204) log.warn("The platform did not confirm the end of the call (" + ending.status + ").")
-    } catch (error) {
-      log.warn("The platform did not confirm the end of the call: " + failureText(error))
-    }
+    if (pass !== null) await releasePass(name, callId, pass, host, final.status)
   })
   return final
 }
@@ -1215,6 +1220,13 @@ export function defineFunction<N extends FunctionName>(
     name,
     handle: (request: Request, host: HostCall) => serveCall(name, declared, serve, request, host),
     notStarted,
+    async releaseNotStarted(request: Request, host: HostCall) {
+      const callId = request.headers.get(functionCallHeaders.id)
+      const pass = request.headers.get(functionCallHeaders.pass)
+      if (callId !== null && callIdPattern.test(callId) && pass !== null && passPattern.test(pass)) {
+        await releasePass(name, callId, pass, host, 503)
+      }
+    },
   })
 }
 registerFunctionBinding(defineFunction)

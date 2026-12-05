@@ -884,6 +884,55 @@ assert.deepEqual(writes, [])
 `, compile())
 })
 
+test('the host can release a declined pass without ending an admitted call', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const { createCallPasses, startCallListener } = await import(pathToFileURL(process.argv[3]))
+const passes = createCallPasses({ limit: 2 })
+const listener = await startCallListener({ passes, log() {} })
+const owner = Symbol()
+const makePass = id => passes.mint({
+  owner, callId: id, functionName: 'renew', deadline: performance.now() + 10000, declarationDigest: 'd'.repeat(64),
+  products: [], forward: () => assert.fail('release is not a product call'),
+})
+const activeId = 'a'.repeat(32)
+const admitted = makePass(activeId)
+const declined = makePass(callId)
+const makeRequest = (id, credential) => new Request('https://app.example/api/functions/renew', {
+  headers: platformHeaders({ 'registry-call-id': id, 'registry-call-pass': credential }),
+})
+const host = hostCall({ productsUrl: new URL(listener.origin).host })
+const began = Promise.withResolvers()
+const finish = Promise.withResolvers()
+const handler = defineFunction('renew', async () => {
+  began.resolve()
+  await finish.promise
+  return new Response(null, { status: 204 })
+})
+const running = handler.handle(makeRequest(activeId, admitted), host)
+try {
+  await began.promise
+  assert.equal(makePass('b'.repeat(32)), undefined)
+  assert.equal(handler.notStarted(makeRequest(callId, declined)).status, 503)
+  await handler.releaseNotStarted(makeRequest('bad-id', declined), host)
+  assert.ok(passes.find(declined))
+  await handler.releaseNotStarted(makeRequest(callId, declined), host)
+  assert.equal(passes.find(declined), undefined)
+  assert.ok(passes.find(admitted))
+  assert.ok(makePass('b'.repeat(32)))
+} finally {
+  finish.resolve()
+  await running
+  await settle()
+  await listener.close()
+}
+`, compile(), join(root, 'preview', 'call-pass.mjs'))
+})
+
 test('a door-refused generated write does not count against another live handler', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',

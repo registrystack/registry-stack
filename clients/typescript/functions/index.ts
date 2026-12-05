@@ -40,6 +40,8 @@ export interface FunctionModule {
   /** Pass the live request and its signal before reading the body. The upload spends the call's remaining time and body limit. */
   handle(request: Request, host: HostCall): Promise<Response>
   notStarted(request: Request): Response
+  /** Best-effort release of the call pass when the host declines a call before handle. */
+  releaseNotStarted(request: Request, host: HostCall): Promise<void>
 }
 
 type Binding = (name: never, handler: never) => FunctionModule
