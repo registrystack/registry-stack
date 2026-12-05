@@ -42,6 +42,20 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
 
+  # Waits until the host's Coordinator listener refuses a call without the
+  # host key, from the namespace the Coordinator calls it from.
+  function-host-ready:
+    image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+    user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+    network_mode: service:upstreams
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    profiles: [setup]
+    entrypoint: [node, /run/reference/function-host-ready.mjs]
+    volumes:
+      - ./coordinator/function-host-ready.mjs:/run/reference/function-host-ready.mjs:ro
+
   coordinator-proof:
     image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"

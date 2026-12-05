@@ -399,8 +399,8 @@ test('the Coordinator readiness probe passes once the listener refuses a call wi
 
 test('the Coordinator readiness probe fails within its deadline for a listener that never answers 401', async t => {
   const { host } = await start(t, await fixture(t))
-  // The page listener answers this call 200, and a closed port answers nothing.
-  for (const origin of [host.functionsOrigin, 'http://127.0.0.1:9']) {
+  // The static page listener answers this call 404, and a closed port answers nothing.
+  for (const origin of [host.pagesOrigin, 'http://127.0.0.1:9']) {
     const started = Date.now()
     const result = await probe(origin, 1)
     assert.equal(result.code, 1, origin)

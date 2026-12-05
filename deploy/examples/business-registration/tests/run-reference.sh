@@ -495,6 +495,10 @@ if [[ "$profile" == coordinator ]]; then
   # when the bundle serves it, and a valid status, to show which side answered.
   coordinator_outcome_fields='[.[] | {function: (.function | select(. == "register-business") // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
   coordinator_outcomes() { coordinator_calls | jq -c "$coordinator_outcome_fields"; }
+  if ! timeout --kill-after=5s 45s "${run[@]}" --no-deps function-host-ready; then
+    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
+    refuse "The reference host's Coordinator listener did not answer."
+  fi
   if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
     printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
     refuse 'The Coordinator proof failed.'
@@ -505,8 +509,9 @@ if [[ "$profile" == coordinator ]]; then
       and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
     {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
     "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
-  # The run's one function call reached the host's Coordinator listener.
-  [[ "$(coordinator_calls)" == '[{"function":"register-business","caller":"coordinator","status":400}]' ]] ||
+  # The probe's one call, refused without the host key, then the run's one
+  # function call reached the host's Coordinator listener.
+  [[ "$(coordinator_calls)" == '[{"function":"register-business","caller":"coordinator","status":401},{"function":"register-business","caller":"coordinator","status":400}]' ]] ||
     refuse 'The Coordinator run did not call register-business once on the reference host.'
 fi
 

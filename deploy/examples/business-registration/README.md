@@ -702,8 +702,14 @@ coordinator_admin=("${compose[@]}" run -T --rm coordinator-admin \
 "${coordinator_admin[@]}" apply
 "${coordinator_admin[@]}" deployment-status
 "${compose[@]}" up --wait --wait-timeout 60 --no-build session coordinator application
+timeout --kill-after=5s 45s "${compose[@]}" run -T --rm --no-deps function-host-ready
 timeout --kill-after=5s 90s "${compose[@]}" run -T --rm --no-deps coordinator-proof
 ```
+
+`function-host-ready` waits up to 30 seconds, from the products' namespace,
+until the host's Coordinator listener refuses a call without the function host
+key with 401. It holds no key, so the call runs no function, and the host logs
+it as a 401 Coordinator call. The proof starts only once the listener serves.
 
 The setup uses the existing private PostgreSQL server and creates a separate
 `reference_coordinator` database with distinct migration and runtime roles
