@@ -35,5 +35,11 @@ for (const [area, secrets] of Object.entries({
   await write(runtime, area, 'runtime.yaml')
   for (const [name, value] of Object.entries(secrets)) await write(value, area, 'secrets', name)
 }
+// One function host key: the host reads it from its own mount, and only the serving
+// Coordinator holds it, for a service function connection's hostKeyRef.
+const functionHostKey = randomBytes(32).toString('base64url')
+await mkdir(path('function-host'), { mode: 0o700 })
+await write(functionHostKey, 'function-host', 'key')
+await write(functionHostKey, 'runtime', 'secrets', 'function-host-key')
 for (const area of ['audit', 'proof']) await mkdir(path(area), { mode: 0o700 })
 await write(privateKey.export({ type: 'pkcs8', format: 'pem' }), 'proof', 'signing-key.pem')

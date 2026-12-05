@@ -6,6 +6,15 @@ x-coordinator: &coordinator
   security_opt: [no-new-privileges:true]
 
 services:
+  # The function host opens its Coordinator listener with this key. The
+  # Coordinator presents the same key, from its own secrets, as the bearer of
+  # a service function call to 127.0.0.1:8301 in the products' namespace.
+  application:
+    environment:
+      FUNCTION_HOST_KEY_FILE: /run/function-host/key
+    volumes:
+      - ${REFERENCE_CONFIG}/coordinator/function-host:/run/function-host:ro
+
   coordinator:
     <<: *coordinator
     network_mode: service:upstreams
