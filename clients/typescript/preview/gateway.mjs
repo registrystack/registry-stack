@@ -866,7 +866,10 @@ export async function startPreviewGateway({
         try {
           const bearer = await product.authorization()
           credential = () => bearer
-        } catch {
+        } catch (error) {
+          const cause = ['ENOENT', 'EACCES', 'EPERM', 'EIO'].includes(error?.code) ? error.code : 'invalid authorization file'
+          log('Function ' + name + ' call ' + callId + ': could not read the credential for service role '
+            + role + ' and audience ' + product.audience + ' (' + cause + ').')
           sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
           return
         }

@@ -101,9 +101,11 @@ async function run() {
       shared.functionServiceProducts = functionServiceProducts(artifact)
       shared.declarationDigest = config.preview.bundleDigest === undefined ? undefined : artifact.declarationDigest
       shared.machine = config.preview.machine
+      const audiences = new Map((artifact.routeProducts ?? []).map(product => [product.functionReference ?? product.id, product.audience]))
+      audiences.set(artifact.product.id, artifact.product.audience)
       shared.serviceProducts = Object.fromEntries(Object.entries(config.preview.functionServiceCredentials ?? {})
         .map(([role, products]) => [role, Object.fromEntries(Object.entries(products).map(([id, product]) =>
-          [id, { ...product, authorization: () => readAuthorization(product.authorizationFile) }]))]))
+          [id, { ...product, audience: audiences.get(id), authorization: () => readAuthorization(product.authorizationFile) }]))]))
       shared.functionLimits = functionLimits
       shared.functionTimeouts = timeouts
     }

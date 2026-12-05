@@ -62,6 +62,7 @@ async function product(t, answer = () => ({ status: 200, body: '{}' })) {
 // A run with one officer gateway, its function host and the internal listener.
 async function functionRun(t, {
   handlers, products, functionProducts, functionProductAliases, functionTimeouts, functionActors, person = officer, passes = createCallPasses(),
+  functionServiceProducts, serviceProducts, declarationDigest,
 }) {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-call-pass-'))
   t.after(() => rm(root, { recursive: true }))
@@ -80,6 +81,7 @@ async function functionRun(t, {
       page: '/', functions: Object.keys(handlers), actors: { officer: {}, applicant: {} }, ...(functionActors && { functionActors }),
     },
     actor: 'officer', products, passes, functionProducts, functionProductAliases, functionTimeouts, person, log,
+    functionServiceProducts, serviceProducts, declarationDigest,
   })
   t.after(() => gateway.close())
   const page = (path, { method = 'POST', headers = {}, body, redirect } = {}) => fetch(gateway.origin + path, {
@@ -91,6 +93,32 @@ async function functionRun(t, {
   const release = (pass, headers = {}) => internalCall(pass, '/registry-call-pass', { method: 'DELETE', headers })
   return { gateway, internal, host, page, internalCall, release, logs }
 }
+
+test('a service identity read failure logs its cause and audience without the credential', async t => {
+  const declarationDigest = 'd'.repeat(64)
+  const unavailable = Object.assign(new Error('synthetic-credential-should-stay-private'), { code: 'EACCES' })
+  const product = { origin: 'http://127.0.0.1:9', profile: null, allows: () => true, authorization: () => 'synthetic' }
+  const run = await functionRun(t, {
+    handlers: { draft: async request => {
+      const refused = await fetch(run.internal.origin + '/products/permits/v1/records', {
+        headers: {
+          authorization: 'Bearer ' + request.headers.get(functionCallHeaders.pass),
+          'registry-function-authority': 'service', 'registry-declaration-digest': declarationDigest,
+          'registry-bundle-digest': 'b'.repeat(64),
+        },
+      })
+      assert.deepEqual(await refusal(refused), [503, '1', 'session.unavailable'])
+      return new Response(null, { status: 204 })
+    } },
+    products: { permits: product }, functionProducts: {}, declarationDigest,
+    functionServiceProducts: { draft: { role: 'writer', products: ['permits'] } },
+    serviceProducts: { writer: { permits: { ...product, audience: 'urn:example:permits',
+      authorization: () => { throw unavailable } } } },
+  })
+  assert.equal((await run.page('/api/functions/draft')).status, 204)
+  assert.match(run.logs.join('\n'), /writer.*urn:example:permits.*EACCES/u)
+  assert.doesNotMatch(run.logs.join('\n'), /synthetic-credential-should-stay-private/u)
+})
 
 const officerProducts = (bregOrigin, caseworkOrigin, extra = {}) => ({
   permits: { origin: bregOrigin, profile: 'permit-reader', authorization: () => officerToken, allows: compileRoutes({}) },
