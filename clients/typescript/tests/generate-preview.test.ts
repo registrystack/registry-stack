@@ -140,7 +140,7 @@ import { pathToFileURL } from 'node:url'
 globalThis.fetch = async () => new Response(null, { status: 204 })
 const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const user = ['fixture', 'user'].join(' @')
-const password = ['fixture', 'pass'].join(' /')
+const password = ['fixture', 'pass'].join('@:/%')
 const credential = ['fixture', 'value'].join(' +')
 const multilineSecret = 'canary-first-line\ncanary-second-line'
 const url = 'postgresql://' + [user, password].map(encodeURIComponent).join(':') + '@ledger.example/db'
@@ -180,6 +180,13 @@ const problem = await (await failure.handle(request(), hostCall({ ...diagnostics
 assert.equal(canaries.some(value => JSON.stringify({ logs, problem }).includes(value)), false)
 assert.equal(problem.detail, 'Cannot open [redacted] as ' + user + ' (' + canaries.slice(1).map(() => '[redacted]').join(', ') + ')')
 assert.deepEqual(logs.filter(entry => entry.level === 'warn').slice(-2).map(entry => entry.message), ['[redacted]', '[redacted]'])
+const driverAuthority = ['fixture-adapter', 'fixture-user-info'].join('@')
+const driverFailure = defineFunction('assess', () => {
+  throw new Error('Cannot open postgresql://' + driverAuthority + '@ledger.example/db')
+})
+const rewritten = await (await driverFailure.handle(request(), hostCall({ ...diagnostics, dev: { showErrors: true } }))).json()
+assert.equal(JSON.stringify({ logs, rewritten }).includes('fixture-user-info'), false)
+assert.equal(rewritten.detail, 'Cannot open postgresql://[redacted]@ledger.example/db')
 for (const showErrors of [false, true]) {
   const authored = defineFunction('assess', (_request, ctx) => {
     throw new FunctionProblem(422, 'application.ledger-refused', 'Cannot open ' + ctx.connections.ledger, {
