@@ -410,6 +410,9 @@ fn serve_functions(
     };
     // The preview gateway uses the same default per-function pass cap as Session.
     let pass_cap = PassCaps::default().per_function.get();
+    // Let preview actor validation diagnose missing identities first.
+    let known_actors =
+        !actors.is_empty() && actors.iter().all(|actor| people_roles.contains_key(*actor));
     for function in &service.compiled_functions {
         let id = &function.id;
         let name = id.as_str();
@@ -490,7 +493,7 @@ fn serve_functions(
                 })
                 .map(|actor| (*actor).to_owned())
                 .collect();
-            if !page.roles.is_empty() && admitted.is_empty() {
+            if known_actors && !page.roles.is_empty() && admitted.is_empty() {
                 findings.push(finding(
                     &format!("{at}/callers/page/roles"),
                     "rstack.service.function-role-no-sign-in",
@@ -1791,6 +1794,27 @@ functions:
                 )
             ])
         );
+    }
+
+    #[test]
+    fn a_restricted_function_keeps_the_unknown_actor_diagnostic() {
+        let mut preview = actors();
+        let named = preview["actors"].as_object_mut().unwrap();
+        named.remove("officer");
+        let applicant = named.remove("applicant").unwrap();
+        named.insert("typo".into(), applicant);
+        let error = refusal(build_with(preview, |root| {
+            declare(
+                root,
+                "",
+                "functions:
+  assess-permit:
+    callers: {page: {roles: [officer]}}
+",
+                &[],
+            );
+        }));
+        assert!(error.contains("/preview/actors/typo"), "{error}");
     }
 
     #[test]
