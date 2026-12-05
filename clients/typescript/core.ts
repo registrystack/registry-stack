@@ -871,9 +871,9 @@ export class Transport {
       const size = bodySize(body)
       if (transfer) wait(this.#timeout + uploadAllowanceMs(size))
       const moved = () => { if (transfer) wait(this.#timeout) }
-      // A session answer is small, so a page 401 or 503 is read up to the larger of the
-      // call's cap and the client default.
-      const answerLimit = (head: ResponseHead) => pageMode && (head.status === 401 || head.status === 503)
+      // Allow a page to read the gateway's dispatch outcome even under a small call cap.
+      const answerLimit = (head: ResponseHead) => pageMode && (head.status === 401 || head.status === 503
+        || ((head.status === 502 || head.status === 504) && head.headers.get('registry-session-answer') === '1'))
         ? Math.max(cap ?? 0, this.#limit) : cap ?? (transfer ? Number.POSITIVE_INFINITY : this.#limit)
       const Xhr = xhrConstructor()
       if (pageMode && progress && body !== undefined && Xhr !== undefined) {
