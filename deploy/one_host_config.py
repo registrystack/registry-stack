@@ -20,6 +20,7 @@ the old one is refused. The BReg copy also binds the chart's fixed paths.
 """
 
 import argparse
+import ipaddress
 import re
 import subprocess
 import sys
@@ -30,7 +31,9 @@ from urllib.parse import urlsplit
 OUTPUTS = ("session.yaml", "envoy.json")
 BREG_OUTPUT = "breg-runtime.yaml"
 IDENTITY_OUTPUT = "identity-deployment.yaml"
-ORIGIN = re.compile(r"https://[a-z0-9.-]+(:[0-9]{1,5})?")
+# A DNS name or dotted IPv4 address of labels up to 63 characters, and an optional port.
+LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+ORIGIN = re.compile(rf"https://(?P<host>{LABEL}(?:\.{LABEL})*)(?::(?P<port>[0-9]{{1,5}}))?")
 TOP_LEVEL = re.compile(r"[A-Za-z]")
 KEY = re.compile(r"([A-Za-z][A-Za-z0-9_-]*):(?: (.*))?$")
 # The container paths the chart's BReg input contract fixes.
@@ -46,9 +49,23 @@ class ConfigError(Exception):
     """The source or an argument was refused."""
 
 
+def valid_authority(host, port):
+    """A host name of at most 253 characters, a dotted IPv4 address if all numeric, and a port from 1 to 65535."""
+    if len(host) > 253 or (port is not None and not 1 <= int(port) <= 65535):
+        return False
+    if all(label.isdigit() for label in host.split(".")):
+        try:
+            ipaddress.IPv4Address(host)
+        except ValueError:
+            return False
+    return True
+
+
 def bare_origin(value, flag):
-    if not ORIGIN.fullmatch(value):
-        raise ConfigError(f"{flag} must be a lower-case https origin with no path, for example https://apply.example.org.")
+    origin = ORIGIN.fullmatch(value)
+    if not origin or not valid_authority(origin["host"], origin["port"]):
+        raise ConfigError(f"{flag} must be a lower-case https origin with a valid host, an optional port from 1 "
+                          "to 65535 and no path, for example https://apply.example.org.")
     return value
 
 

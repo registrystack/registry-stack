@@ -212,7 +212,9 @@ class GeneratorTest(unittest.TestCase):
         drifted.write_text(COMPOSE_BREG.read_text().replace("identity.reference.test", "other.reference.test"))
         missing = self.scratch / "missing.yaml"
         for flag in ("--public-origin", "--issuer-origin"):
-            for origin in ("https://bad\\1", "https://bad\\g<0>.example", "https://Apply.example.org"):
+            for origin in ("https://bad\\1", "https://bad\\g<0>.example", "https://Apply.example.org",
+                           "https://identity.example.org:65536", "https://identity.example.org:0",
+                           "https://identity..example.org", "https://-identity.example.org"):
                 for companion in (str(drifted), str(missing)):
                     with self.subTest(flag=flag, origin=origin, companion=companion):
                         result = self.generate("--breg-runtime", companion, "--identity-deployment", companion,
@@ -405,7 +407,10 @@ class OverrideTest(unittest.TestCase):
 
     def test_origins_must_be_bare_https_origins(self):
         for origin in ("http://apply.example.org", "https://apply.example.org/", "https://apply.example.org/x",
-                       "https://Apply.example.org", "apply.example.org", "https://apply.example.org?x"):
+                       "https://Apply.example.org", "apply.example.org", "https://apply.example.org?x",
+                       "https://apply.example.org:65536", "https://apply.example.org:0", "https://apply.example.org:",
+                       "https://.example.org", "https://apply.example.org.", "https://apply-.example.org",
+                       "https://" + "a" * 64 + ".example.org"):
             with self.subTest(origin=origin):
                 with self.assertRaises(ConfigError):
                     override_origins(self.SOURCE, origin, None)
