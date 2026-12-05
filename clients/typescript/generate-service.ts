@@ -841,7 +841,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     headers.set(functionDoorHeaders.bundleDigest, host.bundleDigest)
     const requestSignal = init?.signal ? AbortSignal.any([init.signal, signal]) : signal
     requestSignal.throwIfAborted()
-    const write = operation?.mutating === true && headers.has("idempotency-key")
+    const write = operation?.mutating === true
     if (write) dispatch.writes++
     const send = () => door.fetch(input, { ...init, headers, signal: requestSignal })
     const response = await (dispatchContext === undefined ? send() : dispatchContext.exit(send))

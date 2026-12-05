@@ -492,6 +492,10 @@ globalThis.fetch = async (input, init) => {
   const headers = new Headers(init.headers)
   if (headers.get('registry-function-authority') === 'caller') {
     assert.equal(init.method, 'POST')
+    if (url.pathname.startsWith('/products/notifications/v1/provider-callbacks/')) {
+      assert.equal(headers.has('idempotency-key'), false)
+      return new Response(null, { status: 204 })
+    }
     assert.ok(headers.has('idempotency-key'))
     return Response.json(receipt, { status: url.pathname.endsWith('/receipt') ? 200 : 202 })
   }
@@ -508,6 +512,9 @@ const submit = client => client.call('submitMessage', message)
 const module = defineFunction('renew', async (request, ctx) => {
   const kind = new URL(request.url).searchParams.get('write')
   if (kind === 'keyed') await submit(ctx.asCaller.messaging)
+  if (kind === 'unkeyed') await ctx.asCaller.messaging.call('receiveProviderCallback', {
+    path: { providerId: 'example' }, contentType: 'application/json', body: {},
+  })
   if (kind === 'receipt') await ctx.asCaller.messaging.call('readMessageReceipt', message)
   if (kind === 'outbound') await fetch(new Request('https://outbound.example/', { method: 'POST' }))
   if (kind === 'read') await fetch('https://outbound.example/')
@@ -519,7 +526,7 @@ const call = write => module.handle(new Request('http://127.0.0.1:8080/api/funct
   headers: platformHeaders(),
 }), hostCall())
 for (const [write, status, outcomeUnknown] of [['none', 429, false], ['read', 429, false], ['receipt', 429, false],
-  ['keyed', 503, true], ['outbound', 503, true]]) {
+  ['keyed', 503, true], ['unkeyed', 503, true], ['outbound', 503, true]]) {
   const answer = await call(write)
   if (answer.status === 500) assert.fail(JSON.stringify(logs))
   assert.equal(answer.status, status, write)
