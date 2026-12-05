@@ -1,45 +1,39 @@
 #!/usr/bin/env bash
+# Start or bootstrap ThunderID with every owner-only file in
+# /run/identity-secrets exported under its own name, so the identity
+# deployment's people and session apps need no launcher change.
 set -euo pipefail
+shopt -s nullglob
 
-read_secret() {
-  local name=$1 value
-  value=$(<"/run/identity-secrets/$name")
+for path in /run/identity-secrets/*; do
+  name=${path##*/}
+  if [[ ! "$name" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+    printf 'Unexpected ThunderID input name.\n' >&2
+    exit 1
+  fi
+  value=$(<"$path")
   if [[ -z "$value" ]]; then
     printf 'Missing ThunderID input %s.\n' "$name" >&2
     exit 1
   fi
   printf -v "$name" '%s' "$value"
   export "${name?}"
-}
-
-read_secret DB_CONFIG_PASSWORD
+done
+if [[ -z "${DB_CONFIG_PASSWORD:-}" ]]; then
+  printf 'Missing ThunderID input DB_CONFIG_PASSWORD.\n' >&2
+  exit 1
+fi
 export DB_RUNTIME_TRANSIENT_PASSWORD="$DB_CONFIG_PASSWORD"
 export DB_ENTITY_PASSWORD="$DB_CONFIG_PASSWORD"
 export DB_RUNTIME_PERSISTENT_PASSWORD="$DB_CONFIG_PASSWORD"
 
-read_casework_secrets() {
-  read_secret CASEWORK_ADMIN_CLIENT_SECRET
-  read_secret ADMIN_REVIEW_PASSWORD
-}
-
 case "${1:-}" in
   serve)
-    read_secret REGISTRAR_CLIENT_SECRET
-    read_secret REGISTRAR_PASSWORD
-    read_secret SECOND_REGISTRAR_PASSWORD
-    if [[ -f /run/identity-secrets/CASEWORK_ADMIN_CLIENT_SECRET ]]; then
-      read_casework_secrets
-    fi
     exec ./start.sh
     ;;
+  # The Casework profile names its bootstrap setup-casework. It is the same
+  # bootstrap: the inputs it needs are the files it is given.
   setup | setup-casework)
-    read_secret ADMIN_PASSWORD
-    if [[ "$1" == setup-casework ]]; then
-      read_secret REGISTRAR_CLIENT_SECRET
-      read_secret REGISTRAR_PASSWORD
-      read_secret SECOND_REGISTRAR_PASSWORD
-      read_casework_secrets
-    fi
     # Suppress the upstream bootstrap's credential notices.
     if ./setup.sh >/dev/null 2>&1; then
       printf 'ThunderID bootstrap completed.\n'

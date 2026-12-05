@@ -26,13 +26,6 @@ services:
   gateway-check:
     command: [/opt/native/registry-session, /run/reference, /run/gateway-input/envoy.json, /run/gateway, applications]
 
-  thunderid:
-    volumes:
-      - ./reviewed-notice/thunderid.sh:/run/reference/thunderid.sh:ro
-  thunderid-setup:
-    volumes:
-      - ./reviewed-notice/thunderid.sh:/run/reference/thunderid.sh:ro
-
   # The staff desk page Session signs reviewers into. It serves one fixed
   # page; the staff application replaces it.
   desk:
