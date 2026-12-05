@@ -503,53 +503,29 @@ numeric loopback HTTPS public origin, so TLS mode suits a port-forward or a
 TCP pass-through. Behind an ingress controller that terminates TLS, generate
 without TLS and with the public HTTPS origin.
 
-`session.caseworkSender`, off by default, serves the Session sender, which
-sends the Casework staff calls that carry a source credential itself, through
-Casework's own TLS ingress rather than the gateway. Enabling the slot does
-two things only: it adds `egress`, which admits the ingress controller serving
-the peer host (for example the K3s Traefik Pods on port 8443), and it records
-`peer` and the CA path from `caBundleKey` as Deployment annotations. It writes
-nothing into the Session runtime file and generates no gateway. When the peer
-host resolves only outside the cluster, map it to the ingress controller's
-ClusterIP with `session.hostAliases`.
+Set `session.reviewDoor.enabled: true` for a Casework deployment that reads
+live BReg context through Session. The chart then adds port 8131 to the
+Session Service and admits that port only from this release's Casework Pods.
+Both `session.networkPolicy.enabled` and `casework.networkPolicy.enabled`
+must be true. The public Ingress keeps using the Service's HTTP port.
 
-For a paired deployment you also supply, yourself:
+Supply the Session runtime file with `sourceReads` on the Casework module,
+`reviewCheckListener: 127.0.0.1:8125`, `gateway.service.reviewCheckPort: 8125`
+and `gateway.internalDoors.review: 0.0.0.0:8131` under
+`container-private` network exposure. Generate and verify the gateway from
+that runtime file. Pass `--chart-review-door` to `deploy/one_host_config.py` to
+translate a Compose review socket to this port.
 
-- a Session runtime file whose Casework module has a `sourcePair`, with `peer`
-  set to the same https URL as `caseworkSender.peer` and
-  `caBundleRef: secret:file/<caBundleKey>`, the PEM roots stored under that
-  key in `session.runtimeSecrets` (the chart mounts that Secret at
-  `/run/session-secrets`, so declare that path as
-  `secretProviders.file.root`);
-- `senderListener` on the Pod's loopback, for example `127.0.0.1:8122`, and
-  `gateway.service.senderPort` set to the same port, beside the public and
-  check listeners. The chart opens no container port for it, so only the
-  gateway in the Pod reaches it;
-- the standalone gateway generated from that file with `registry-session
-  gateway envoy --standalone-out`, which then carries the sender routes, the
-  sender cluster and the runtime layer they need.
+In the Casework runtime provider, set `humanSourceReads.mode: session`,
+`humanSourceReads.readUrl` to
+`http://<Session Service>.<namespace>.svc.cluster.local:8131/source/`
+and `humanSourceReads.accessProfile` to the matching BReg source profile.
+Keep the provider's BReg `baseUrl` and the corresponding operator-configured
+Casework egress for service-identity reads.
 
-Put both files in the ConfigMaps that `session.runtimeConfig` and
-`session.gateway.config` name, as for an unpaired deployment. The init
-containers check the runtime file with `--deny-warnings` and verify the
-gateway against it in the Pod, so a gateway generated before the
-`sourcePair` was added fails there. Nothing compares the annotations with the
-runtime file: keep `caseworkSender.peer` and `caBundleKey` equal to what the
-file says. `deploy/one_host_config.py` has no handling of its own for a
-`sourcePair` and has not been run on a paired file. A paired chart
-deployment has not been run live.
-
-The sender can hold `maximumConcurrentSends` x (`maximumRequestBytes` +
-4 MiB) in flight: about 136 MiB at the defaults and about 320 MiB at the
-largest values the runtime file accepts. Session's default memory limit of
-512 MiB covers the defaults. Raise `session.resources.limits.memory` if you
-raise the sender's caps towards their maxima.
-
-`session.networkPolicy` admits ingress on port 8080 from the listed peers and
-egress to DNS, to each upstream target, and to `dependencyEgress`, which must
-admit the issuer. The application Pod admits only the Session Pod and reaches
-only BReg. BReg's policy admits the Session and application Pods when they are
-served.
+The Session Pod can reach its named upstreams, and its dependency egress
+must admit the issuer. The application reaches products through the
+functions door.
 
 ## Ingress and network policy
 

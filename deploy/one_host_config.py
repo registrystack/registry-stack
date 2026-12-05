@@ -357,15 +357,24 @@ def run_session(session_bin, runtime, *arguments):
 
 def check_session(args, runtime):
     check = ["check", "--posture", "production"]
-    check += ["--format", "json"] if args.chart_functions_door else ["--deny-warnings"]
+    chart_door = args.chart_functions_door or args.chart_review_door
+    check += ["--format", "json"] if chart_door else ["--deny-warnings"]
     if args.identity_receipt:
         check += ["--identity-receipt", args.identity_receipt]
     report = run_session(args.session_bin, runtime, *check)
-    if args.chart_functions_door:
-        # The port is private to the application under the chart's network policy.
+    if chart_door:
+        # The chart requires a NetworkPolicy for its private door ports.
         diagnostics = json.loads(report)["diagnostics"]
-        expected = "platform.session-runtime.internal-door-unspecified"
-        if any(diagnostic["severity"] != "warning" or diagnostic["code"] != expected
+        wildcard = "platform.session-runtime.internal-door-unspecified"
+        allowed = set()
+        if args.chart_functions_door:
+            allowed.add(("/gateway/internalDoors/functions", wildcard))
+        if args.chart_review_door:
+            allowed.update({
+                ("/gateway/internalDoors/review", wildcard),
+                ("/gateway/internalDoors/review", "platform.session-runtime.review-door-unspecified"),
+            })
+        if any(diagnostic["severity"] != "warning" or (diagnostic["path"], diagnostic["code"]) not in allowed
                for diagnostic in diagnostics):
             sys.stderr.write(report)
             raise ConfigError("registry-session reported an unexpected diagnostic for the chart.")
@@ -382,12 +391,18 @@ def generate(args, stage):
         (stage / name).write_text(text, encoding="utf-8")
     runtime = stage / "session.yaml"
     runtime_text = override_origins(source, args.public_origin, args.issuer_origin)
+    addresses = {}
+    if args.chart_functions_door or args.chart_review_door:
+        addresses[("listener", "networkExposure")] = "container-private"
     if args.chart_functions_door:
-        runtime_text = set_members(runtime_text, {
-            ("listener", "networkExposure"): "container-private",
+        addresses.update({
             ("gateway", "functionHost", "address"): "127.0.0.1:8300",
             ("gateway", "internalDoors", "functions"): "0.0.0.0:8130",
-        }, "Session chart doors")
+        })
+    if args.chart_review_door:
+        addresses[("gateway", "internalDoors", "review")] = "0.0.0.0:8131"
+    if addresses:
+        runtime_text = set_members(runtime_text, addresses, "Session chart doors")
     runtime.write_text(runtime_text, encoding="utf-8")
     check_session(args, runtime)
     gateway = stage / "envoy.json"
@@ -412,6 +427,8 @@ def parse(argv):
     parser.add_argument("--issuer-origin", help="the issuer origin, when it differs from the source")
     parser.add_argument("--chart-functions-door", action="store_true",
                         help="replace the Compose functions sockets with the chart gateway and relay ports")
+    parser.add_argument("--chart-review-door", action="store_true",
+                        help="replace the Compose review socket with the chart gateway port")
     parser.add_argument("--listen", required=True, help="gateway loopback listener, 127.0.0.1:<session.gateway.listenPort>")
     parser.add_argument("--upstream", action="append", default=[], help="CLUSTER=127.0.0.1:<listenPort>, one per session.upstreams entry")
     parser.add_argument("--tls-certificate", help="certificate path inside the gateway container, under /run/tls")

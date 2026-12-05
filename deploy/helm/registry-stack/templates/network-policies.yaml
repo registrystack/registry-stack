@@ -170,7 +170,8 @@ spec:
   {{- else }}
   ingress: []
   {{- end }}
-  {{- if or .Values.casework.networkPolicy.dns.enabled .Values.casework.networkPolicy.dependencyEgress .Values.casework.networkPolicy.bregContextEgress $coordinator }}
+  {{- $reviewDoor := and .Values.session.enabled .Values.session.serve .Values.session.reviewDoor.enabled }}
+  {{- if or .Values.casework.networkPolicy.dns.enabled .Values.casework.networkPolicy.dependencyEgress .Values.casework.networkPolicy.bregContextEgress $coordinator $reviewDoor }}
   egress:
     {{- if .Values.casework.networkPolicy.dns.enabled }}
     - to:
@@ -189,6 +190,15 @@ spec:
         - {{- toYaml .to | nindent 10 }}
       ports:
         {{- toYaml .ports | nindent 8 }}
+    {{- end }}
+    {{- if $reviewDoor }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "session") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8131
     {{- end }}
     {{- if $coordinator }}
     # Casework's review-completion hook wakes Coordinator.

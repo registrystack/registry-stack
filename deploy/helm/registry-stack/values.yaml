@@ -502,21 +502,10 @@ session:
     mountPath: /var/lib/session
   # The loopback port of the runtime file's checkListener.
   checkPort: 8121
-  # For the Session sender, which calls Casework directly through Casework's
-  # TLS ingress. Off by default. Enabling it only admits egress to the ingress
-  # controller and records the peer and CA path on the Deployment. The chart
-  # writes nothing into the runtime file: supply a runtime file with
-  # sourcePair, senderListener and gateway.service.senderPort, and the gateway
-  # generated from it (see the chart README).
-  caseworkSender:
+  # Publish the review door only to the Casework Pod, for a Session runtime
+  # configured with sourceReads and gateway.internalDoors.review.
+  reviewDoor:
     enabled: false
-    # https URL of Casework's ingress host.
-    peer: ""
-    # Key in runtimeSecrets holding the PEM roots that verify that ingress.
-    caBundleKey: ""
-    # Egress rules, like networkPolicy.dependencyEgress, that admit the ingress
-    # controller serving the peer host.
-    egress: []
   gateway:
     # The standalone Envoy file the matching Session CLI generated and verified.
     config:
@@ -561,8 +550,7 @@ session:
     pathType: Prefix
     tls:
       secretName: ""
-  # The Session sender can hold about 136 MiB in flight at its defaults and
-  # about 320 MiB at its maxima, on top of the session store.
+  # Keep enough memory for Session's in-process state and concurrent checks.
   resources:
     requests:
       cpu: 50m

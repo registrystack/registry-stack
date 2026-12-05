@@ -44,7 +44,12 @@ FAKE_SESSION = textwrap.dedent("""\
         sys.exit(1)
     if "check" in args and "json" in args:
         code = os.environ.get("FAKE_SESSION_WARNING", "platform.session-runtime.internal-door-unspecified")
-        print(json.dumps({"diagnostics": [{"severity": "warning", "code": code}]}))
+        path = "/gateway/internalDoors/functions" if b"0.0.0.0:8130" in runtime else "/gateway/internalDoors/review"
+        diagnostics = []
+        if b"0.0.0.0:8130" in runtime or b"0.0.0.0:8131" in runtime:
+            diagnostics.append({"severity": "warning", "code": code,
+                                "path": os.environ.get("FAKE_SESSION_WARNING_PATH", path)})
+        print(json.dumps({"diagnostics": diagnostics}))
     if "--standalone-out" in args:
         out = args[args.index("--standalone-out") + 1]
         rest = [a for a in args[2:] if a != out]
@@ -115,6 +120,23 @@ class GeneratorTest(unittest.TestCase):
                          .replace("networkExposure: private-address", "networkExposure: container-private")
                          .replace("unix:/run/registry/functions/host.sock", "127.0.0.1:8300")
                          .replace("unix:/run/registry/doors/functions.sock", "0.0.0.0:8130"))
+
+    def test_review_door_address_is_translated_for_the_chart(self):
+        source = COMPOSE_SESSION.parent / "reviewed-source" / "session.yaml"
+        result = self.generate("--source", str(source), "--chart-review-door")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.scratch / "out" / "session.yaml").read_text()
+        self.assertIn("  networkExposure: container-private", written)
+        self.assertIn("    review: 0.0.0.0:8131", written)
+        self.assertNotIn("functions:", written)
+        self.assertIn("--format", self.calls()[0])
+
+    def test_the_chart_review_door_does_not_accept_an_unrelated_door_warning(self):
+        source = COMPOSE_SESSION.parent / "reviewed-source" / "session.yaml"
+        result = self.generate("--source", str(source), "--chart-review-door",
+                               env={**self.env, "FAKE_SESSION_WARNING_PATH": "/gateway/internalDoors/functions"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unexpected diagnostic", result.stderr)
 
     def test_the_chart_functions_door_allows_only_its_own_warning(self):
         result = self.generate("--chart-functions-door",

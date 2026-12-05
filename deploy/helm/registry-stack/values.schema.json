@@ -55,14 +55,11 @@
           }
         },
         "checkPort": {"$ref": "#/definitions/loopbackPort"},
-        "caseworkSender": {
+        "reviewDoor": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": {"type": "boolean"},
-            "peer": {"type": "string", "pattern": "^$|^https://[a-z0-9.-]+(:[0-9]{1,5})?(/.*)?$", "maxLength": 2048},
-            "caBundleKey": {"$ref": "#/definitions/optionalSecretKey"},
-            "egress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
+            "enabled": {"type": "boolean"}
           }
         },
         "gateway": {
@@ -628,17 +625,6 @@
           "session": {"$ref": "#/definitions/requiredSession"}
         }
       }
-    },
-    {
-      "if": {"properties": {"session": {"properties": {"caseworkSender": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}}, "required": ["caseworkSender"]}}},
-      "then": {"properties": {"session": {"properties": {"caseworkSender": {
-        "required": ["peer", "caBundleKey", "egress"],
-        "properties": {
-          "peer": {"minLength": 1},
-          "caBundleKey": {"minLength": 1},
-          "egress": {"minItems": 1}
-        }
-      }}}}}
     },
     {
       "if": {"properties": {"application": {"properties": {"serve": {"const": true}}}}},

@@ -1438,7 +1438,7 @@ class OneHostDoorTest(ChartTest):
         cls.docs = render_one_host()
         cls.renders = {
             "one host": cls.docs,
-            "one host with casework sender": render(values=(ONE_HOST, CASEWORK_SENDER)),
+            "one host with Casework review door": render(("--set", "session.reviewDoor.enabled=true"), values=(FIXTURE, ONE_HOST)),
             "complete": render(),
             "workflow": render(values=(FIXTURE, WORKFLOW)),
         }
@@ -1585,70 +1585,70 @@ class OneHostDoorTest(ChartTest):
                         self.assertIn(address, door, "the relay's only way out is the door")
 
 
-class CaseworkSenderSlotTest(ChartTest):
-    """The values slot for Session's direct calls to Casework's TLS ingress."""
+class CaseworkReviewDoorTest(ChartTest):
+    VALUES = (FIXTURE, ONE_HOST)
+    ENABLE_REVIEW = ("--set", "session.reviewDoor.enabled=true")
+    SESSION = OneHostTest.SESSION
+    CASEWORK = "pilot-registry-stack-casework"
+    REVIEW_DOOR = 8131
 
-    SESSION = "pilot-registry-stack-session"
-    VALUES = (ONE_HOST, CASEWORK_SENDER)
-    INGRESS_PEER = {
-        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
-        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}},
-    }
+    def test_review_door_is_off_by_default(self):
+        docs = render(values=self.VALUES)
+        ports = named(docs, "Service", self.SESSION)["spec"]["ports"]
+        self.assertNotIn(self.REVIEW_DOOR, [port["port"] for port in ports])
 
-    @classmethod
-    def setUpClass(cls):
-        cls.docs = render(values=cls.VALUES)
+    def test_review_door_is_private_to_casework(self):
+        docs = render(self.ENABLE_REVIEW, values=self.VALUES)
+        self.assert_invariants(docs, "Casework review door")
+        session = named(docs, "Service", self.SESSION)
+        ports = service_target_ports(session, docs)
+        self.assertEqual(ports[self.REVIEW_DOOR], {self.REVIEW_DOOR})
+        labels = pod_labels(named(docs, "Deployment", self.CASEWORK))
+        ingress = named(docs, "NetworkPolicy", self.SESSION)["spec"]["ingress"]
+        rules = [rule for rule in ingress if rule_may_admit(rule, labels)]
+        self.assertEqual([rule_port_numbers(rule) for rule in rules], [{self.REVIEW_DOOR}])
+        self.assertEqual([rule for rule in ingress if self.REVIEW_DOOR in rule_port_numbers(rule)], rules)
+        peer, = rule_peers(rules[0], "ingress")
+        self.assertEqual(set(peer), {"podSelector"})
+        self.assertEqual(peer["podSelector"]["matchLabels"]["app.kubernetes.io/component"], "casework")
+        self.assertEqual(peer["podSelector"]["matchLabels"]["app.kubernetes.io/instance"], RELEASE)
+        casework = named(docs, "NetworkPolicy", self.CASEWORK)["spec"]
+        session_labels = pod_labels(named(docs, "Deployment", self.SESSION))
+        session_egress = [rule for rule in casework["egress"]
+                          if rule_may_admit(rule, session_labels, direction="egress")]
+        self.assertEqual([rule_port_numbers(rule) for rule in session_egress if 53 not in rule_port_numbers(rule)],
+                         [{self.REVIEW_DOOR}])
+        public = named(docs, "Ingress", self.SESSION)
+        for backend in find_keys(public, "service"):
+            self.assertNotIn(backend.get("port", {}), ({"number": self.REVIEW_DOOR}, {"name": "review-door"}))
 
-    def sender_egress(self, docs):
-        policy = named(docs, "NetworkPolicy", self.SESSION)
-        return [rule for rule in policy["spec"]["egress"] if rule["to"] == [self.INGRESS_PEER]]
+    def test_review_door_keeps_runtime_check_and_gateway_verification(self):
+        docs = render(self.ENABLE_REVIEW, values=self.VALUES)
+        session = named(docs, "Deployment", self.SESSION)["spec"]["template"]["spec"]
+        casework = named(docs, "Deployment", self.CASEWORK)["spec"]["template"]["spec"]
+        self.assertFalse(session.get("hostNetwork", False))
+        self.assertFalse(casework.get("hostNetwork", False))
+        init = {container["name"]: container["args"] for container in session["initContainers"]}
+        self.assertEqual(init["check-runtime"][-3:], ["check", "--posture", "production"])
+        self.assertIn("--verify-assembled", init["verify-gateway"])
 
-    def test_lint_and_invariants(self):
-        command = [HELM, "lint", str(CHART)]
-        for path in self.VALUES:
-            command += ["--values", str(path)]
-        result = run(command)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_invariants(self.docs, "casework sender slot")
-
-    def test_slot_is_off_by_default(self):
-        docs = render(values=(ONE_HOST,))
-        session = named(docs, "Deployment", self.SESSION)
-        self.assertFalse(any(key.startswith("registrystack.org/casework-sender")
-                             for key in session["metadata"].get("annotations", {})))
-        self.assertEqual(self.sender_egress(docs), [])
-
-    def test_enabled_slot_admits_the_ingress_and_records_the_peer(self):
-        self.assertEqual(self.sender_egress(self.docs),
-                         [{"to": [self.INGRESS_PEER], "ports": [{"protocol": "TCP", "port": 8443}]}])
-        annotations = named(self.docs, "Deployment", self.SESSION)["metadata"]["annotations"]
-        self.assertEqual(annotations["registrystack.org/casework-sender-peer"], "https://casework.registry.example")
-        self.assertEqual(annotations["registrystack.org/casework-sender-ca"],
-                         "/run/session-secrets/casework-ingress-ca.pem")
-
-    def test_casework_pod_gains_nothing(self):
-        docs = render(values=(FIXTURE, ONE_HOST, CASEWORK_SENDER))
-        casework = named(docs, "Deployment", "pilot-registry-stack-casework")
-        self.assertEqual([c["name"] for c in containers(casework)], ["casework"])
-        self.assertEqual([p["port"] for p in named(docs, "Service", "pilot-registry-stack-casework")["spec"]["ports"]],
-                         [8100])
-
-    def test_session_memory_holds_the_sender_headroom(self):
-        session = named(render(values=(ONE_HOST,)), "Deployment", self.SESSION)
-        resources = container(session, "session")["resources"]
-        self.assertEqual(resources["requests"]["memory"], "256Mi")
-        self.assertEqual(resources["limits"]["memory"], "512Mi")
-
-    def test_refusals(self):
-        cases = [
-            (["--set-string", "session.caseworkSender.peer="], "caseworkSender"),
-            (["--set-string", "session.caseworkSender.peer=http://casework.registry.example"], "caseworkSender"),
-            (["--set-string", "session.caseworkSender.caBundleKey="], "caseworkSender"),
-            (["--set-json", "session.caseworkSender.egress=[]"], "caseworkSender"),
-        ]
-        for args, fragment in cases:
+    def test_review_door_refuses_a_reused_listener(self):
+        cases = (
+            ("--set", "session.gateway.listenPort=8131"),
+            ("--set-json", 'session.upstreams=[{"cluster":"registry","listenPort":8131,"target":"breg"}]'),
+        )
+        for args in cases:
             with self.subTest(args=args):
-                self.assert_refused(args, fragment, values=self.VALUES)
+                self.assert_refused(self.ENABLE_REVIEW + args, "review door port (8131)", values=self.VALUES)
+
+    def test_review_door_refuses_missing_policies_or_casework(self):
+        for setting in ("session.networkPolicy.enabled", "casework.networkPolicy.enabled", "casework.serve"):
+            with self.subTest(setting=setting):
+                self.assert_refused(self.ENABLE_REVIEW + ("--set", f"{setting}=false"),
+                                    setting, values=self.VALUES)
+
+    def test_chart_refuses_the_sender_slot(self):
+        self.assert_refused((), "caseworkSender", values=(*self.VALUES, CASEWORK_SENDER))
 
 
 class WorkflowModulesTest(ChartTest):

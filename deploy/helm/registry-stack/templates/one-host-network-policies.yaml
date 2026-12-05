@@ -1,6 +1,7 @@
 {{- if and .Values.session.enabled .Values.session.serve .Values.session.networkPolicy.enabled }}
 {{- $root := . }}
 {{- $functionsDoor := and .Values.application.enabled .Values.application.serve }}
+{{- $reviewDoor := .Values.session.reviewDoor.enabled }}
 {{- /* Egress to each served component the Session upstreams name, at its Pod port. */}}
 {{- $targets := dict }}
 {{- range .Values.session.upstreams }}
@@ -23,7 +24,7 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  {{- if or .Values.session.networkPolicy.ingress $functionsDoor }}
+  {{- if or .Values.session.networkPolicy.ingress $functionsDoor $reviewDoor }}
   ingress:
     {{- with .Values.session.networkPolicy.ingress }}
     - from:
@@ -42,6 +43,15 @@ spec:
       ports:
         - protocol: TCP
           port: 8130
+    {{- end }}
+    {{- if $reviewDoor }}
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "casework") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8131
     {{- end }}
   {{- else }}
   ingress: []
@@ -72,11 +82,7 @@ spec:
         {{- end }}
     {{- end }}
     {{- end }}
-    {{- $egress := .Values.session.networkPolicy.dependencyEgress }}
-    {{- if .Values.session.caseworkSender.enabled }}
-    {{- $egress = concat $egress .Values.session.caseworkSender.egress }}
-    {{- end }}
-    {{- range $egress }}
+    {{- range .Values.session.networkPolicy.dependencyEgress }}
     - to:
         - {{- toYaml .to | nindent 10 }}
       ports:

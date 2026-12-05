@@ -1,3 +1,14 @@
+{{- if .Values.session.reviewDoor.enabled }}
+{{- if not (and .Values.session.enabled .Values.session.serve) }}
+{{- fail "Set session.enabled=true and session.serve=true to serve the review door." }}
+{{- end }}
+{{- if not (and .Values.casework.enabled .Values.casework.serve) }}
+{{- fail "Set casework.enabled=true and casework.serve=true to use the review door." }}
+{{- end }}
+{{- if not (and .Values.session.networkPolicy.enabled .Values.casework.networkPolicy.enabled) }}
+{{- fail "Set session.networkPolicy.enabled=true and casework.networkPolicy.enabled=true to restrict the review door." }}
+{{- end }}
+{{- end }}
 {{- if and .Values.session.enabled .Values.session.serve }}
 apiVersion: v1
 kind: Service
@@ -30,6 +41,15 @@ spec:
     - name: functions-door
       port: 8130
       targetPort: 8130
+      protocol: TCP
+    {{- end }}
+    {{- if .Values.session.reviewDoor.enabled }}
+    {{- if eq (int .Values.session.service.port) 8131 }}
+    {{- fail "session.service.port must differ from the review door port (8131)." }}
+    {{- end }}
+    - name: review-door
+      port: 8131
+      targetPort: 8131
       protocol: TCP
     {{- end }}
 {{- end }}
