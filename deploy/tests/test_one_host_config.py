@@ -453,8 +453,10 @@ class GeneratorTest(unittest.TestCase):
                     app = second.replace(line, f"    {member}:\n      -{separator}\n")
                     text = identity.replace("users:\n", app + "users:\n")
                     dash = 1 + text.split("\n").index(f"      -{separator}")
-                    self.refused("--identity-deployment", text,
-                                 f"line {dash}, write a URI after the dash of this sessionApps.{member} item.")
+                    # origin holds one value, so an item there is the wrong shape, not a missing URI.
+                    expected = (f"write sessionApps.{member} as one value, not a list." if member == "origin"
+                                else f"write a URI after the dash of this sessionApps.{member} item.")
+                    self.refused("--identity-deployment", text, f"line {dash}, {expected}")
 
     def test_a_comment_only_item_is_an_empty_item(self):
         identity = COMPOSE_IDENTITY.read_text()

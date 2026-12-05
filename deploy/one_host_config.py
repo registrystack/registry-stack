@@ -237,8 +237,9 @@ def rewrite_members(text, rules, name):
         seen = False
         for index, path, raw, item in events:
             if item and raw == "" and matches(path, pattern):
-                raise ConfigError(f"{name}: line {index + 1}, write a URI after the dash of this "
-                                  f"{'.'.join(path)} item.")
+                raise ConfigError(f"{name}: line {index + 1}, " + (
+                    f"write a URI after the dash of this {'.'.join(path)} item." if is_list
+                    else f"write {'.'.join(path)} as {shape}"))
             # A block list's own line holds no value: its items follow.
             if not raw or not matches(path, pattern):
                 continue
