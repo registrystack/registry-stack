@@ -60,6 +60,35 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}
+      {{- if $postgres }}
+      initContainers:
+        - name: stage-connection-credentials
+          image: {{ include "registry-stack.image" .Values.staging.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              mkdir -p /work/private
+              chmod 0700 /work/private
+              for source in /staging/connection-*; do
+                [ -f "$source" ]
+                target="/work/private/${source##*/}"
+                [ ! -e "$target" ] || chmod 0600 "$target"
+                cp "$source" "$target"
+                chmod 0400 "$target"
+              done
+          securityContext:
+            {{- include "registry-stack.oneHostContainerSecurityContext" $ids | nindent 12 }}
+          resources:
+            {{- toYaml .Values.staging.resources | nindent 12 }}
+          volumeMounts:
+            - name: connection-credential-source
+              mountPath: /staging
+              readOnly: true
+            - name: connection-credentials
+              mountPath: /work
+      {{- end }}
       containers:
         - name: application
           image: {{ include "registry-stack.image" .Values.application.image | quote }}
@@ -102,6 +131,7 @@ spec:
             {{- if $postgres }}
             - name: connection-credentials
               mountPath: /run/secrets/functions
+              subPath: private
               readOnly: true
             {{- end }}
         - name: relay
@@ -134,6 +164,9 @@ spec:
         {{- end }}
         {{- if $postgres }}
         - name: connection-credentials
+          emptyDir:
+            medium: Memory
+        - name: connection-credential-source
           projected:
             defaultMode: 0444
             sources:

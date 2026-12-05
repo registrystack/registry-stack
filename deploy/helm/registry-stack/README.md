@@ -604,8 +604,9 @@ functions:
 
 For a PostgreSQL mapping, create the Secret named by `secretName` in the
 release namespace. Its `credentials.json` key holds a JSON object with
-`user` and `password`. The chart mounts the file only in the application
-container. Restart the application after rotating a connection credential.
+`user` and `password`. The chart stages each credential in memory. It mounts
+the `0400` file owned by the host user under `/run/secrets/functions` in the
+application container. Restart the application after rotating a credential.
 
 The chart creates a separate relay Pod and headless Service per mapping.
 The application can reach the relays on their listen port. A numeric

@@ -1129,9 +1129,20 @@ class FunctionsConnectionsTest(ChartTest):
         self.assertEqual(set(config), {"ledger.json", "unused-tcp.json"})
         self.assertEqual(mounts(container(app, "application"))["connections"]["mountPath"],
                          "/run/connections/functions")
-        self.assertNotIn("connection-credentials", mounts(container(app, "relay")))
-        projection = next(volume["projected"] for volume in pod_spec(app)["volumes"]
-                          if volume["name"] == "connection-credentials")
+        credentials = mounts(container(app, "application"))["connection-credentials"]
+        self.assertEqual(credentials, {"name": "connection-credentials", "mountPath": "/run/secrets/functions",
+                                       "subPath": "private", "readOnly": True})
+        self.assertFalse({"connection-credentials", "connection-credential-source"}
+                         & mounts(container(app, "relay")).keys())
+        self.assertNotIn("connection-credential-source", mounts(container(app, "application")))
+        staging, = init_containers(app)
+        self.assertEqual(staging["name"], "stage-connection-credentials")
+        self.assertEqual(staging["securityContext"]["runAsUser"], pod_spec(app)["securityContext"]["runAsUser"])
+        self.assertTrue(mounts(staging)["connection-credential-source"]["readOnly"])
+        self.assertIn('chmod 0400 "$target"', staging["args"][0])
+        volumes = {volume["name"]: volume for volume in pod_spec(app)["volumes"]}
+        self.assertEqual(volumes["connection-credentials"]["emptyDir"], {"medium": "Memory"})
+        projection = volumes["connection-credential-source"]["projected"]
         self.assertEqual(projection["sources"], [{"secret": {"name": "ledger-credentials",
                          "items": [{"key": "credentials.json", "path": "connection-ledger"}]}}])
         for name, mapping in self.MAPPINGS.items():
