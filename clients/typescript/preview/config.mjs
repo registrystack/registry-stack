@@ -201,9 +201,29 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   } else if (functionHost !== undefined) {
     throw new Error('A preview without functions takes no function host.')
   }
+  if (run.preview.reviewDoor !== undefined) checkReviewDoor(artifact, run)
   checkFunctionSecrets(artifact, run.preview.functionSecrets)
   checkPeople(artifact, run.preview.people)
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
+}
+
+function checkReviewDoor(artifact, run) {
+  const { reviewDoor, actors, functionHost } = run.preview
+  const casework = (artifact.routeProducts ?? []).find(product => product.kind === 'casework')
+  const origin = 'http://127.0.0.1:' + reviewDoor?.port
+  const products = actors?.flatMap(actor => Object.values(actor.products)) ?? []
+  if (!casework || !Number.isInteger(reviewDoor?.port) || reviewDoor.port < 1 || reviewDoor.port > 65535
+    || reviewDoor.port === run.port || reviewDoor.port === functionHost?.port || origin === run.breg.baseUrl
+    || actors?.some(actor => actor.port === reviewDoor.port) || products.some(product => product.baseUrl === origin)
+    || typeof reviewDoor.profile !== 'string' || !localId.test(reviewDoor.profile) || !plainObject(reviewDoor.actors)
+    || !Object.values(reviewDoor.actors).includes(true)
+    || Object.entries(reviewDoor.actors).some(([name, hasSource]) => {
+      const actor = actors?.find(candidate => candidate.name === name)
+      return !actor || !Object.hasOwn(actor.products, casework.id) || typeof hasSource !== 'boolean'
+        || (hasSource && actor.products[artifact.product.id]?.profile !== reviewDoor.profile)
+    })) {
+    throw new Error('The preview review door needs its own loopback address and checked actor credentials.')
+  }
 }
 
 // The person behind each actor, as the run names them: a subject and the

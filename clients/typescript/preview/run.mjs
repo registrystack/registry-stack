@@ -7,6 +7,7 @@ import {
 } from './config.mjs'
 import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
+import { liveReviewSource, reviewAuthorization, startReviewDoor } from './review-door.mjs'
 
 // One line of a function's log, as rstack dev shows it. A line never shows a
 // call's credential.
@@ -32,6 +33,27 @@ async function run() {
     const shared = {
       publicDirectory: join(artifactDirectory, artifact.staticOutput),
       preview: artifact.preview,
+    }
+    const reviewDoor = config.preview.reviewDoor
+    const casework = artifact.routeProducts?.find(product => product.kind === 'casework')
+    const reviewCredentials = new Map()
+    if (reviewDoor) {
+      const reviewActors = actors.filter(actor => Object.hasOwn(reviewDoor.actors, actor.name)).map(actor => {
+        const credential = reviewAuthorization(() => readAuthorization(actor.products[casework.id].authorizationFile))
+        reviewCredentials.set(actor.name, credential)
+        return {
+          name: actor.name,
+          casework: credential.has,
+          breg: reviewDoor.actors[actor.name] ? () => liveReviewSource(
+            () => readAuthorization(actor.products[artifact.product.id].authorizationFile)) : undefined,
+        }
+      })
+      listeners.push(await startReviewDoor({
+        port: reviewDoor.port,
+        source: config.breg.baseUrl,
+        profile: reviewDoor.profile,
+        actors: reviewActors,
+      }))
     }
     const host = config.preview.functionHost
     if (host) {
@@ -105,7 +127,7 @@ async function run() {
       audiences.set(artifact.product.id, artifact.product.audience)
       shared.serviceProducts = Object.fromEntries(Object.entries(config.preview.functionServiceCredentials ?? {})
         .map(([role, products]) => [role, Object.fromEntries(Object.entries(products).map(([id, product]) =>
-          [id, { ...product, audience: audiences.get(id), authorization: () => readAuthorization(product.authorizationFile) }]))]))
+          [id, { ...product, sourcePair: !reviewDoor && product.sourcePair, audience: audiences.get(id), authorization: () => readAuthorization(product.authorizationFile) }]))]))
       shared.functionLimits = functionLimits
       shared.functionTimeouts = timeouts
     }
@@ -125,7 +147,13 @@ async function run() {
       // bytes, carrying only that actor's credentials and routes.
       // The run checks readiness on the first actor's origin, so that
       // gateway starts last, once every other actor's gateway listens.
-      for (const options of actorGatewayOptions(artifact, actors).reverse()) {
+      const routes = reviewDoor ? {
+        ...artifact,
+        routeProducts: artifact.routeProducts.map(product => ({ ...product, sourcePair: false })),
+      } : artifact
+      for (const options of actorGatewayOptions(routes, actors).reverse()) {
+        const review = reviewCredentials.get(options.actor)
+        if (review) options.products[casework.id].authorization = review.read
         listeners.push(await startPreviewGateway({ ...shared, ...options, person: functionPerson(config.preview, options.actor) }))
       }
     }

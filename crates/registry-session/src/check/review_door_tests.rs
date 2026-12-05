@@ -38,51 +38,25 @@ async fn the_review_door_swaps_only_the_three_profile_bound_reads() {
     let casework = harness.bearer(&staff, CASEWORK);
     let breg = harness.bearer(&staff, PERSON);
     let authorization = casework.to_str().expect("bearer");
-    for method in ["GET", "HEAD"] {
-        for path in [
-            REGISTRY,
-            "/review/source/v1/proposals/proposal-123/review-context?include=answers&accessProfile=reviewer&include=messages",
-            "/review/source/v1/proposals/review-context?accessProfile=reviewer&ids=proposal-123%2Cproposal-456",
-        ] {
-            let answer = review(&harness, method, path, authorization).await;
-            assert_eq!(answer.status, StatusCode::OK, "{method} {path}");
+    let cases: Vec<(String, String, u16)> =
+        serde_json::from_str(include_str!("../../tests/fixtures/review-door.json")).unwrap();
+    for (method, path, status) in cases {
+        let answer = review(&harness, &method, &format!("/review{path}"), authorization).await;
+        assert_eq!(answer.status.as_u16(), status, "{method} {path}");
+        if status == 200 {
             assert!(answer.authorization() == Some(breg.clone()));
-            assert_eq!(answer.header("x-envoy-auth-headers-to-remove"), Some("cookie"));
-            assert_eq!(check_headers(&answer), ["authorization", "x-envoy-auth-headers-to-remove"]);
+            assert_eq!(
+                answer.header("x-envoy-auth-headers-to-remove"),
+                Some("cookie")
+            );
+            assert_eq!(
+                check_headers(&answer),
+                ["authorization", "x-envoy-auth-headers-to-remove"]
+            );
+        } else {
+            assert_eq!(answer.code(), "session.refused", "{method} {path}");
+            assert!(answer.authorization().is_none());
         }
-    }
-
-    let too_many = format!(
-        "/review/source/v1/proposals/review-context?accessProfile=reviewer&ids={}",
-        (0..101)
-            .map(|id| id.to_string())
-            .collect::<Vec<_>>()
-            .join("%2C")
-    );
-    for (method, path) in [
-        ("POST", REGISTRY),
-        ("GET", "/review/source/v1/records?accessProfile=reviewer"),
-        ("GET", "/review/source/v1/registry"),
-        ("GET", "/review/source/v1/registry?accessProfile=other"),
-        ("GET", "/review/source/v1/registry?accessProfile=reviewer&accessProfile=reviewer"),
-        ("GET", "/review/source/v1/registry?accessProfile=reviewer&include=answers"),
-        ("GET", "/review/source/v1/proposals/proposal-123/review-context?accessProfile=reviewer&include=progress"),
-        ("GET", "/review/source/v1/proposals/proposal-123/review-context?accessProfile=reviewer&ids=something"),
-        ("GET", "/review/source/v1/proposals/review-context?accessProfile=reviewer&include=answers"),
-        ("GET", "/review/source/v1/proposals/a/b/review-context?accessProfile=reviewer"),
-        ("GET", "/review/source/v1/proposals/a%2Fb/review-context?accessProfile=reviewer"),
-        ("GET", "/review/source/v1/proposals/../review-context?accessProfile=reviewer"),
-        ("GET", "/review/source/v1//registry?accessProfile=reviewer"),
-        ("GET", "/review/source/v1/registry/?accessProfile=reviewer"),
-        ("GET", "/review/source/v1/registry?accessProfile=reviewer&&unused=value"),
-        ("GET", "/review/source/v1/registry?accessProfile=reviewer&"),
-        ("GET", "/review/source/v1/registry?AccessProfile=reviewer"),
-        ("GET", "/review/v1/registry?accessProfile=reviewer"),
-        ("GET", too_many.as_str()),
-    ] {
-        let answer = review(&harness, method, path, authorization).await;
-        assert_eq!(answer.code(), "session.refused", "{method} {path}");
-        assert!(answer.authorization().is_none());
     }
     let swaps = lines.responses("source-swap");
     assert_eq!(swaps.len(), 25);

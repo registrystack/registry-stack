@@ -364,6 +364,116 @@ test('the current-source preview sends a pair on exactly the Casework source-pai
   }
 })
 
+test('preview review authorization keeps a replaced Casework bearer only until its expiry', async () => {
+  const { reviewAuthorization } = await import('../review-door.mjs')
+  let now = 1_000
+  const signed = exp => 'Bearer header.' + Buffer.from(JSON.stringify({ exp })).toString('base64url') + '.signature'
+  const previous = signed(2)
+  let current = previous
+  const credentials = reviewAuthorization(async () => current, () => now)
+  assert.equal(await credentials.read(), previous)
+  current = signed(4)
+  assert.equal(await credentials.read(), current)
+  assert.equal(await credentials.has(previous), true)
+  now = 2_000
+  assert.equal(await credentials.has(previous), false)
+  assert.equal(await credentials.has(current), true)
+  assert.equal(await credentials.has('Bearer unknown'), false)
+})
+
+test('the private preview review door applies the 25 checked Session shapes and swaps the actor credential', async t => {
+  const { startReviewDoor } = await import('../review-door.mjs')
+  const cases = JSON.parse(await readFile(join(root, 'crates/registry-session/tests/fixtures/review-door.json'), 'utf8'))
+  assert.equal(cases.length, 25)
+  const seen = []
+  const breg = createServer((req, res) => {
+    seen.push({ method: req.method, path: req.url, headers: req.headers })
+    res.writeHead(200, {
+      'content-type': 'application/json', 'registry-session-answer': '1',
+      'registry-source-authorization': 'Bearer forged', 'x-source-version': '1',
+    }).end('{}')
+  })
+  breg.listen(0, '127.0.0.1')
+  await once(breg, 'listening')
+  t.after(() => new Promise(resolve => breg.close(resolve)))
+  const door = await startReviewDoor({
+    port: 0,
+    source: 'http://127.0.0.1:' + breg.address().port,
+    profile: 'reviewer',
+    actors: [
+      { name: 'reviewer', casework: async authorization => authorization === 'Bearer casework-person', breg: async () => 'Bearer breg-reviewer' },
+      { name: 'other', casework: async authorization => authorization === 'Bearer casework-other' },
+    ],
+    log: () => {},
+  })
+  t.after(() => door.close())
+  // Use the raw request target, including for paths WHATWG URL normalizes.
+  const send = (method, path, authorization = 'Bearer casework-person') => new Promise((resolve, reject) => {
+    const outgoing = request(door.origin, { method, path, headers: {
+      ...(authorization === null ? {} : { authorization }),
+      cookie: 'review-test=1',
+      'proxy-authorization': 'Bearer proxy',
+      'registry-source-authorization': 'Bearer forged',
+      'registry-source-profile': 'forged',
+      'registry-function-authority': 'forged',
+      'registry-run-id': 'forged',
+      'registry-call-id': 'forged',
+      'registry-access-reason': 'review',
+      'x-source-client': 'casework',
+    } }, res => {
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', chunk => { body += chunk })
+      res.on('error', reject)
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }))
+    })
+    outgoing.on('error', reject)
+    outgoing.end()
+  })
+  const problem = (reply, status, kind, title) => {
+    assert.equal(reply.status, status)
+    assert.equal(reply.headers['registry-session-answer'], '1')
+    assert.equal(reply.headers['cache-control'], 'no-store')
+    assert.equal(reply.headers['content-type'], 'application/problem+json')
+    assert.deepEqual(JSON.parse(reply.body), {
+      type: 'https://id.registrystack.org/problems/registry-platform/session/' + kind,
+      status, code: 'session.' + kind, title,
+    })
+  }
+  for (const [method, path, status] of cases) {
+    const reply = await send(method, path)
+    assert.equal(reply.status, status, method + ' ' + path)
+    if (status === 200) {
+      assert.equal(reply.headers['registry-session-answer'], undefined)
+      assert.equal(reply.headers['registry-source-authorization'], undefined)
+      assert.equal(reply.headers['x-source-version'], '1')
+      assert.equal(seen.length, 1)
+      const [actual] = seen.splice(0)
+      assert.equal(actual.method, method)
+      assert.equal(actual.path, path.slice('/source'.length))
+      assert.equal(actual.headers.authorization, 'Bearer breg-reviewer')
+      assert.equal(actual.headers['registry-access-reason'], 'review')
+      assert.equal(actual.headers['x-source-client'], 'casework')
+      for (const forbidden of ['cookie', 'proxy-authorization', 'registry-source-authorization', 'registry-source-profile',
+        'registry-function-authority', 'registry-run-id', 'registry-call-id']) {
+        assert.equal(actual.headers[forbidden], undefined)
+      }
+    } else {
+      assert.equal(seen.length, 0)
+      problem(reply, 403, 'refused', 'Forbidden')
+    }
+  }
+  const registry = cases[0][1]
+  for (const authorization of [null, ['Bearer casework-person', 'Bearer casework-person'], 'Bearer one, Bearer two', 'Basic token']) {
+    problem(await send('GET', registry, authorization), 403, 'refused', 'Forbidden')
+  }
+  for (const authorization of ['Bearer breg-reviewer', 'Bearer service-identity', 'Bearer other-run']) {
+    problem(await send('GET', registry, authorization), 401, 'expired', 'Session expired')
+  }
+  problem(await send('GET', registry, 'Bearer casework-other'), 403, 'refused', 'Forbidden')
+  assert.equal(seen.length, 0)
+})
+
 test('route parity rejects a seeded extra module in a checked Session inventory', async () => {
   const deployment = structuredClone(deployments['medical-renewal'])
   deployment.modules.push({ id: 'extra', product: 'breg', prefix: '/registry/extra/', rewrite: '/' })

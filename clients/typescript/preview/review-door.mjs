@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import { createServer, request as httpRequest } from 'node:http'
+
+const sourcePrefix = '/source'
+const registry = '/v1/registry'
+const batch = '/v1/proposals/review-context'
+const context = '/v1/proposals/{id}/review-context'
+const problems = {
+  401: ['expired', 'Session expired'],
+  403: ['refused', 'Forbidden'],
+  503: ['unavailable', 'Session service unavailable'],
+}
+
+function problem(response, status) {
+  const [kind, title] = problems[status]
+  response.writeHead(status, {
+    'cache-control': 'no-store',
+    'content-type': 'application/problem+json',
+    'registry-session-answer': '1',
+  }).end(JSON.stringify({
+    type: 'https://id.registrystack.org/problems/registry-platform/session/' + kind,
+    title, status, code: 'session.' + kind,
+  }))
+}
+
+function sourceRead(path) {
+  if (!path.startsWith(sourcePrefix + '/') || /[\\;]|%(?:2f|5c|2e|25|00)/iu.test(path)) return
+  const source = path.slice(sourcePrefix.length)
+  if (source === registry || source === batch) return source
+  const [, id] = /^\/v1\/proposals\/([^/]+)\/review-context$/u.exec(source) ?? []
+  if (id && id !== '.' && id !== '..') return context
+}
+
+function permitsQuery(query, route, profile) {
+  const seen = new Set()
+  for (const pair of query.split('&')) {
+    if (!pair.includes('=')) return false
+    // The initial question mark belongs to the query value here, just as in
+    // Session's form decoder. A synthetic first pair prevents its removal.
+    const [, [name, value]] = new URLSearchParams('=&' + pair)
+    const valid = name === 'accessProfile' && value === profile
+      || name === 'include' && route === context && ['answers', 'messages'].includes(value)
+      || name === 'ids' && route === batch && value.split(',', 101).length <= 100
+    const key = name === 'include' ? name + ':' + value : name
+    if (!valid || seen.has(key)) return false
+    seen.add(key)
+  }
+  return seen.has('accessProfile')
+}
+
+const hopHeaders = ['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te',
+  'trailer', 'transfer-encoding', 'upgrade']
+const requestHeadersToRemove = [
+  'host', 'authorization', 'cookie', 'expect', 'content-length',
+  'registry-source-authorization', 'registry-source-profile', 'registry-function-authority',
+  'registry-declaration-digest', 'registry-bundle-digest', 'registry-function-status',
+  'registry-run-id', 'registry-run-step', 'registry-run-attempt', 'registry-run-timeout',
+]
+const responseHeadersToRemove = ['registry-session-answer', 'registry-source-authorization']
+
+function forwardedHeaders(headers, removed, stripCall = false) {
+  const excluded = new Set([...hopHeaders, ...removed,
+    ...(headers.connection ?? '').toLowerCase().split(',').map(part => part.trim())])
+  return Object.fromEntries(Object.entries(headers)
+    .filter(([name]) => !excluded.has(name) && !(stripCall && name.startsWith('registry-call-'))))
+}
+
+// The peer address is supplied by the run. Keep the admitted request target
+// byte-for-byte after prefix removal. Do not follow upstream redirects.
+function relay(request, response, target, path, authorization, unavailable) {
+  const outgoing = httpRequest(target, {
+    method: request.method,
+    path,
+    headers: { ...forwardedHeaders(request.headers, requestHeadersToRemove, true), authorization },
+    signal: AbortSignal.timeout(10_000),
+  }, upstream => {
+    response.writeHead(upstream.statusCode, forwardedHeaders(upstream.headers, responseHeadersToRemove))
+    upstream.on('error', unavailable)
+    upstream.pipe(response)
+  })
+  response.on('close', () => outgoing.destroy())
+  outgoing.on('error', unavailable)
+  outgoing.end()
+}
+
+// Inspect expiry only on the exact bearers from the run's own file.
+async function issuedCredential(load) {
+  const authorization = await load()
+  const { exp } = JSON.parse(Buffer.from(authorization.split('.')[1], 'base64url').toString('utf8'))
+  if (!Number.isSafeInteger(exp)) throw new Error('Expected a preview credential expiry.')
+  return { authorization, expires: exp * 1000 }
+}
+
+export async function liveReviewSource(load) {
+  const { authorization, expires } = await issuedCredential(load)
+  return expires > Date.now() ? authorization : undefined
+}
+
+// The gateway records the Casework credential it actually uses. Its old
+// entries stay usable until their own expiry, including across a refresh
+// during an in-flight Casework request.
+export function reviewAuthorization(load, now = Date.now) {
+  const entries = new Map()
+  const read = async () => {
+    const { authorization, expires } = await issuedCredential(load)
+    const current = now()
+    for (const [bearer, expiry] of entries) {
+      if (expiry <= current) entries.delete(bearer)
+    }
+    if (expires <= current) return undefined
+    entries.set(authorization, expires)
+    return authorization
+  }
+  return {
+    read,
+    async has(authorization) {
+      await read()
+      return entries.has(authorization)
+    },
+  }
+}
+
+export async function startReviewDoor({ port, source, profile, actors, log = console.error }) {
+  async function review(request, response) {
+    const [authorization, duplicate] = request.headersDistinct.authorization ?? []
+    if (!authorization || duplicate !== undefined || !/^Bearer [\x21-\x2b\x2d-\x7e]+$/u.test(authorization)) {
+      return problem(response, 403)
+    }
+    let actor
+    const unavailable = () => {
+      log('Preview review door unavailable' + (actor ? ' for ' + actor.name : '') + '.')
+      if (response.destroyed) return
+      if (response.headersSent) response.destroy()
+      else problem(response, 503)
+    }
+    try {
+      const hits = await Promise.all(actors.map(candidate => candidate.casework(authorization)))
+      const matching = actors.filter((_, index) => hits[index])
+      if (matching.length === 0) return problem(response, 401)
+      if (matching.length !== 1) {
+        log('Preview review source-swap refused: ambiguous Casework credential.')
+        return problem(response, 403)
+      }
+      actor = matching[0]
+      const target = request.url
+      const question = target.indexOf('?')
+      const route = question < 0 ? undefined : sourceRead(target.slice(0, question))
+      if (!actor.breg || !['GET', 'HEAD'].includes(request.method) || !route ||
+        !permitsQuery(target.slice(question + 1), route, profile)) {
+        log('Preview review source-swap refused for ' + actor.name + '.')
+        return problem(response, 403)
+      }
+      const swapped = await actor.breg()
+      if (!await actor.casework(authorization)) return problem(response, 401)
+      if (!swapped) return unavailable()
+      log('Preview review source-swap for ' + actor.name + ' ' + route + '.')
+      relay(request, response, source, target.slice(sourcePrefix.length), swapped, unavailable)
+    } catch {
+      unavailable()
+    }
+  }
+  const server = createServer((request, response) => {
+    request.resume()
+    void review(request, response)
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, '127.0.0.1', resolve)
+  })
+  return {
+    origin: 'http://127.0.0.1:' + server.address().port,
+    close: () => new Promise((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve())
+      server.closeAllConnections()
+    }),
+  }
+}
