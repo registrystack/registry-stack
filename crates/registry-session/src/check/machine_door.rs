@@ -25,7 +25,7 @@ use crate::config::{FunctionConfig, RuntimeConfig, MACHINE_FUNCTIONS_PREFIX};
 use crate::grants::Grants;
 use crate::issuer::{jwt_claims, ID_TOKEN_ALGORITHMS};
 use crate::journal::{Action, CallFacts, Outcome};
-use crate::pass::{MintError, PassGrant, PassHolder};
+use crate::pass::{MintError, PassGrant, PassHolder, RunCorrelation};
 use crate::wire::{ProblemKind, CALL_RUN_HEADERS, IDEMPOTENCY_KEY_HEADER, RUN_HEADERS};
 
 pub(crate) const MACHINE_CHECK_PREFIX: &str = "/machine";
@@ -171,9 +171,7 @@ pub(super) enum MachineHeaders {
 }
 
 pub(super) struct RunHeaders {
-    id: String,
-    step: String,
-    attempt: u32,
+    correlation: RunCorrelation,
     milliseconds: u64,
 }
 
@@ -198,9 +196,7 @@ impl RunHeaders {
             .filter(|value| *value > 0)?;
         let milliseconds = number(RUN_HEADERS[3])?.parse::<u64>().ok()?;
         Some(Self {
-            id,
-            step,
-            attempt,
+            correlation: RunCorrelation { id, step, attempt },
             milliseconds,
         })
     }
@@ -210,9 +206,9 @@ impl MachineHeaders {
     pub(super) fn attach(&self, headers: &mut HeaderMap) {
         if let Self::Coordinator(run) = self {
             for (name, value) in CALL_RUN_HEADERS.into_iter().zip([
-                run.id.as_str(),
-                run.step.as_str(),
-                &run.attempt.to_string(),
+                run.correlation.id.as_str(),
+                run.correlation.step.as_str(),
+                &run.correlation.attempt.to_string(),
             ]) {
                 headers.insert(name, header_value(value));
             }
@@ -244,6 +240,10 @@ impl<G: Grants> Checker<G> {
         let holder = PassHolder::Service {
             client,
             role: caller.role.map(str::to_owned),
+            run: match &machine {
+                Some(MachineHeaders::Coordinator(run)) => Some(run.correlation.clone()),
+                _ => None,
+            },
         };
         let Some(declaration) = destination.config.declaration_digest() else {
             return Decision::Unavailable;
@@ -263,7 +263,7 @@ impl<G: Grants> Checker<G> {
         let mut lifetime = Duration::from_secs(u64::from(function.timeout_seconds.get()));
         let coordinator = if let MachineHeaders::Coordinator(run) = &machine {
             lifetime = lifetime.min(Duration::from_millis(run.milliseconds.saturating_sub(200)));
-            facts = facts.run(&run.id, &run.step, run.attempt);
+            facts = facts.run(&run.correlation);
             true
         } else {
             false

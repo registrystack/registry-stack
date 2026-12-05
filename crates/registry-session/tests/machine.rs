@@ -284,11 +284,12 @@ async fn machine_admission_uses_the_declared_role_and_audits_the_caller() {
         "\"door\":\"machine\"",
         "\"callerKind\":\"service\"",
         "\"via\":\"machine\"",
-        "\"serviceRole\":\"scheduler\"",
+        "\"callerRole\":\"scheduler\"",
     ] {
         assert!(audit.contains(value));
     }
     assert!(!audit.contains("scheduler-client"));
+    assert!(!audit.contains("\"serviceRole\""));
 }
 
 fn assert_caller_golden(answer: &Page, variant: &str) {
@@ -305,7 +306,8 @@ fn assert_caller_golden(answer: &Page, variant: &str) {
 
 #[tokio::test]
 async fn coordinator_gets_verified_run_headers_and_a_shorter_deadline() {
-    let harness = machine(None).await;
+    let journal = AuditSink::default();
+    let harness = machine(Some(journal.clone())).await;
     let token = harness
         .issuer
         .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
@@ -331,6 +333,23 @@ async fn coordinator_gets_verified_run_headers_and_a_shorter_deadline() {
         .header("x-envoy-auth-headers-to-remove")
         .unwrap()
         .contains("registry-run-timeout"));
+    harness
+        .calls
+        .end_all(std::time::Duration::from_secs(5))
+        .await;
+    let audit = journal.text();
+    let end = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["phase"] == "response" && line["record"]["action"] == "function-end")
+        .expect("machine admission has an end");
+    let record = &end["record"];
+    assert_eq!(record["callId"], answer.header("registry-call-id").unwrap());
+    assert_eq!(record["via"], "coordinator");
+    assert_eq!(record["runId"], headers[0].1);
+    assert_eq!(record["runStep"], headers[1].1);
+    assert_eq!(record["runAttempt"], 2);
+    assert!(record.get("serviceRole").is_none());
 }
 
 #[tokio::test]

@@ -26,7 +26,7 @@ use time::macros::format_description;
 use time::OffsetDateTime;
 
 use crate::clock::Clock;
-use crate::pass::EndedPass;
+use crate::pass::{EndedPass, RunCorrelation};
 use crate::route_value::route_value;
 
 /// Opens a writer over the configured audit destination again, after the one
@@ -212,10 +212,10 @@ impl CallFacts {
             .with("declarationDigest", declaration)
     }
 
-    pub(crate) fn run(self, id: &str, step: &str, attempt: u32) -> Self {
-        self.with("runId", id)
-            .with("runStep", step)
-            .with("runAttempt", attempt)
+    pub(crate) fn run(self, run: &RunCorrelation) -> Self {
+        self.with("runId", run.id.as_str())
+            .with("runStep", run.step.as_str())
+            .with("runAttempt", run.attempt)
     }
 
     pub(crate) fn service_role(self, role: Option<&str>) -> Self {
@@ -259,6 +259,12 @@ impl CallFacts {
         let mut facts = Self::call(&ended.function, &ended.call_id, door)
             .with("ended", ended.ended.as_str())
             .with("swaps", swaps);
+        if let crate::pass::PassHolder::Service { run, .. } = &ended.holder {
+            facts = match run {
+                Some(run) => facts.with("via", "coordinator").run(run),
+                None => facts.with("via", "machine"),
+            };
+        }
         if let Some(status) = ended.status {
             facts = facts.with("status", status);
         }
@@ -492,14 +498,13 @@ impl Journal {
                 self.record_call(action, kind, Some(principal), facts, outcome, reason)
                     .await
             }
-            PassHolder::Service { client, role } => {
+            PassHolder::Service { client, role, .. } => {
                 let facts = facts
                     .with("callerKind", "service")
                     .with("clientPseudonym", client.as_str());
-                let facts = if facts.0.contains_key("serviceRole") {
-                    facts
-                } else {
-                    facts.service_role(role.as_deref())
+                let facts = match (action, role) {
+                    (Action::FunctionAdmit, Some(role)) => facts.with("callerRole", role.as_str()),
+                    _ => facts,
                 };
                 self.begin_with(action, None, None, facts.0)
                     .await?
@@ -876,7 +881,7 @@ mod tests {
 
     /// The keys a function call record may carry: nothing that names a
     /// path, a query, a token, a pass or a record.
-    const CALL_KEYS: [&str; 21] = [
+    const CALL_KEYS: [&str; 26] = [
         "event",
         "action",
         "outcome",
@@ -888,7 +893,12 @@ mod tests {
         "callId",
         "door",
         "callerKind",
+        "callerRole",
+        "serviceRole",
         "via",
+        "runId",
+        "runStep",
+        "runAttempt",
         "authority",
         "module",
         "product",

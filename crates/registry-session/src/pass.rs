@@ -147,7 +147,17 @@ pub enum PassHolder {
         client: String,
         /// The role named in the function's caller declaration.
         role: Option<String>,
+        /// Coordinator's validated run fields.
+        run: Option<RunCorrelation>,
     },
+}
+
+/// Coordinator run fields carried through the pass's end.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RunCorrelation {
+    pub id: String,
+    pub step: String,
+    pub attempt: u32,
 }
 
 /// A product a pass reaches as the caller, and the module that reaches it.

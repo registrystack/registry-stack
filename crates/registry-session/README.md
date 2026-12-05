@@ -566,9 +566,12 @@ cannot fill the audit disk. Records for a signed-in person name the
 | --- | --- | --- |
 | `reason` | admit, swap | When `outcome` is not `ok`: the suffix of the problem code the caller got, such as `refused` or `busy`. |
 | `function`, `callId` | all three | The function's id, and the call id the page and the host were given. |
-| `door` | all three | `cookie` for an admission and the call's end, `pass` for a swap. |
-| `callerKind` | all three | `person`. |
-| `via` | admit | `page`. |
+| `door` | all three | `cookie` for page admissions and ends, `machine` for machine and Coordinator admissions and ends, and `pass` for swaps. |
+| `callerKind` | all three | `person` or `service`. |
+| `via` | admit, machine end | `page`, `machine` or `coordinator`. |
+| `callerRole` | admit | The caller's declared machine role, when present. |
+| `serviceRole` | swap | The declared role used under service authority. |
+| `runId`, `runStep`, `runAttempt` | Coordinator admit and end | The caller's validated run fields, when present. |
 | `authority` | swap | The authority the binding named, when it named `caller` or `service`. |
 | `module`, `product` | swap | The module the product is reached through, and the kind of product it declares, when the pass reaches the product. |
 | `route` | swap | The route value of the path below `/products/<product>`, without the query, as the access log writes it: `/products/permits/records/bn-20261` gives `/records/{id}`. |
