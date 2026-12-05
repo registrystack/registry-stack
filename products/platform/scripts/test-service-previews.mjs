@@ -693,14 +693,19 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
 
   const { bundleDigest, startHost } = await import(pathToFileURL(join(host, 'host.mjs')).href)
   assert.equal(await bundleDigest(first.output), first.report.bundleDigest)
-  const served = await startHost(first.output, first.report.bundleDigest,
-    { functionsPort: 0, pagesPort: 0, report: () => {} })
+  // These checks serve static bytes and refuse anonymous calls. No request
+  // reaches the product door.
+  const referenceOptions = {
+    functionsPort: 0, pagesPort: 0, publicOrigin: 'https://preview.example', productsUrl: '127.0.0.1:1',
+    report: () => {},
+  }
+  const served = await startHost(first.output, first.report.bundleDigest, referenceOptions)
   try {
     const page = await fetch(served.pagesOrigin, { signal: AbortSignal.timeout(2_000) })
     assert.equal(page.status, 200)
     const staticOutput = JSON.parse(manifest).staticOutput
     assert.ok(Buffer.from(await page.arrayBuffer()).equals(await readFile(join(first.output, staticOutput, 'index.html'))))
-    const anonymous = await fetch(new URL('/functions/register-business', served.functionsOrigin), {
+    const anonymous = await fetch(new URL('/api/functions/register-business', served.functionsOrigin), {
       method: 'POST',
       signal: AbortSignal.timeout(2_000),
     })
@@ -715,8 +720,7 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
   })
   const medicalManifest = JSON.parse(await readFile(join(medicalOutput, 'manifest.json'), 'utf8'))
   assert.equal(medicalManifest.preview.page, '/check.html')
-  const medicalHost = await startHost(medicalOutput, medicalReport.bundleDigest,
-    { functionsPort: 0, pagesPort: 0, report: () => {} })
+  const medicalHost = await startHost(medicalOutput, medicalReport.bundleDigest, referenceOptions)
   try {
     const page = await fetch(medicalHost.pagesOrigin, { signal: AbortSignal.timeout(2_000) })
     assert.equal(page.status, 200)
@@ -727,7 +731,7 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
       assert.equal(asset.status, 200, path)
       await asset.body?.cancel()
     }
-    const anonymous = await fetch(new URL('/functions/renew', medicalHost.functionsOrigin), {
+    const anonymous = await fetch(new URL('/api/functions/renew', medicalHost.functionsOrigin), {
       method: 'POST',
       signal: AbortSignal.timeout(2_000),
     })
