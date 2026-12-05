@@ -105,14 +105,7 @@ const identity = await read(new URL('identity-deployment.yaml', recipe))
 // come from the preview's own service.yaml, so the issuer cannot drift from it.
 const declaration = await read(join(previewProject, '..', 'service.yaml'))
 const { apiVersion, kind, roles } = declaration
-const service = profile === 'coordinator' ? structuredClone(declaration) : { apiVersion, kind, roles }
-if (profile === 'coordinator') {
-  // The preview export exercises a local role. The deployed run uses its separate fixture issuer.
-  delete service.roles['coordinator-preview']
-  // ThunderID reads the caller and service-identity bindings. Session uses asCaller.
-  service.functions = Object.fromEntries(Object.entries(service.functions).map(([id, { callers, asService }]) =>
-    [id, { callers, asService }]))
-}
+const service = { apiVersion, kind, roles }
 const session = await read(new URL('session.yaml', recipe))
 if (profile === 'coordinator') {
   const config = await read(new URL('coordinator/session-functions.yaml', recipe))
@@ -184,7 +177,12 @@ if (profile === 'casework') {
   })
   await write('session/secrets/admin-client', secretFiles.CASEWORK_ADMIN_CLIENT_SECRET)
 }
-await yaml('service.yaml', service)
+if (profile === 'coordinator') {
+  // The identity receipt and bundle must name the same declaration digest.
+  await copyFile(join(previewProject, '..', 'service.yaml'), join(root, 'service.yaml'))
+} else {
+  await yaml('service.yaml', service)
+}
 await yaml('identity-deployment.yaml', identity)
 await yaml('session.yaml', session)
 

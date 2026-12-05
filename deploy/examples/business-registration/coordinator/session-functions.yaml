@@ -2,6 +2,14 @@ machineCheckListener: 127.0.0.1:8123
 functions:
   serviceId: register-business
   machineAudience: urn:registry:service:register-business:functions
+  passes:
+    perSession: 16
+    perFunction: 64
+    total: 1024
+  serviceCallsPerPerson:
+    requestsPerMinute: 120
+    burst: 30
+  serviceIdentities: []
   entries:
     register-business:
       prefix: /api/functions/register-business
@@ -20,3 +28,4 @@ functions:
           - clientId: reference-coordinator-functions
         machine:
           - clientId: register-business-functions-caller
+      asCaller: []

@@ -33,7 +33,7 @@ async function stage(t, profile) {
   const staged = spawnSync('node', [join(recipe, 'tests/prepare-inputs.mjs'), profile, root, yamlModule,
     join(preview, 'project')], { encoding: 'utf8' })
   assert.equal(staged.status, 0, staged.stderr)
-  return path => parse(readFileSync(join(root, path), 'utf8'))
+  return (path, decode = parse) => decode(readFileSync(join(root, path), 'utf8'))
 }
 
 test('the issuer roles come from the preview service, never a recipe copy', { skip: !yamlModule }, async t => {
@@ -48,6 +48,13 @@ test('the issuer roles come from the preview service, never a recipe copy', { sk
     ['casework-administrator', 'casework-requester', 'casework-staff'])
 })
 
+test('the Coordinator issuer receipt hashes the exact service declaration exported with the bundle', {
+  skip: !yamlModule,
+}, async t => {
+  const read = await stage(t, 'coordinator')
+  assert.equal(read('service.yaml', text => text), readFileSync(join(preview, 'service.yaml'), 'utf8'))
+})
+
 test('the Casework profile relays pages through the function host and seeding apart from it', {
   skip: !yamlModule,
 }, async t => {
@@ -59,7 +66,7 @@ test('the Casework profile relays pages through the function host and seeding ap
   assert.deepEqual(functionHostRoutes(read('casework/function-relay.yaml').static_resources),
     allowedFunctionHostRoutes)
   assert.deepEqual(names('casework/upstreams.yaml'), ['from_backend_casework',
-    'from_registry', 'reviewer-tasks', 'to_function_host'])
+    'from_registry', 'reviewer-tasks'])
   // The seeding client's relay listens only on its own loopback and reaches
   // Casework through its own owner-only socket, never the function host's.
   const backend = read('casework/backend-relay.yaml').static_resources

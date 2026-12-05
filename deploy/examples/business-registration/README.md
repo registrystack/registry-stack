@@ -709,10 +709,12 @@ passes TLS through to the public edge without publishing a port.
 
 The automated profile exports the bundle with that function, stages
 [Session's function entries](coordinator/session-functions.yaml), generates
-the issuer configuration and provisions Coordinator's own PostgreSQL
-database. It runs `machine-door-proof` to prove Session refuses Coordinator
+the issuer configuration and checks the staged functions against the identity
+receipt and exact exported declaration. It provisions Coordinator's own
+PostgreSQL database. It runs `machine-door-proof` to prove Session refuses Coordinator
 on the page-only function and refuses an ordinary machine write without
-an idempotency key. It then runs `coordinator-proof` to start and separately
+an idempotency key. A second machine write with the key proves the binding
+receives the default caller's verified client ID. It then runs `coordinator-proof` to start and separately
 read back one finished workflow. The two refusals produce no invocation at
 the host. The run must produce exactly one host outcome with HTTP 200.
 

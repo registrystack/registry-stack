@@ -374,6 +374,10 @@ session_file="$recipe/session.yaml"
 if [[ "$profile" == casework || "$profile" == coordinator ]]; then
   session_file="$REFERENCE_CONFIG/session.yaml"
 fi
+if [[ "$profile" == coordinator ]]; then
+  "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
+    --identity "$generated/identity-receipt.json" --check
+fi
 session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$session_file")
 "${session[@]}" gateway envoy --posture production \
   --standalone-out "$REFERENCE_CONFIG/gateway/envoy.json" --listen 127.0.0.1:8443 \
