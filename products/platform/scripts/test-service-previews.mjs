@@ -123,6 +123,12 @@ async function renewal(page, url) {
     try {
       const request = route.request()
       const headers = await request.allHeaders()
+      if (calls.length === 1) {
+        calls.push({ body: request.postDataJSON(), key: headers['idempotency-key'],
+          authorization: Boolean(headers.authorization), method: request.method(), status: 422 })
+        await route.fulfill({ status: 422, json: { title: 'Renewal refused' }, contentType: 'application/problem+json' })
+        return
+      }
       const response = await route.fetch({ timeout: 8_000 })
       calls.push({
         body: request.postDataJSON(),
@@ -158,6 +164,12 @@ async function renewal(page, url) {
   assert.equal(committed.domainData.renewableUntil, '2031-06-30')
 
   await page.getByRole('button', { name: 'Renew licence' }).click()
+  await Promise.race([
+    page.getByRole('alert').getByText('We could not tell whether your licence was renewed.').waitFor(),
+    page.waitForURL('**/confirmation.html'),
+  ])
+  assert.equal(new URL(page.url()).pathname, '/check.html', 'The refusal replaced the unresolved renewal.')
+  await page.getByRole('button', { name: 'Renew licence' }).click()
   await page.waitForURL('**/confirmation.html')
   await page.getByRole('heading', { name: 'Licence renewed' }).waitFor()
   await page.locator('time[datetime="2028-06-30"]').waitFor()
@@ -166,17 +178,19 @@ async function renewal(page, url) {
   const after = await licence()
   assert.deepEqual(after, committed, 'Retry must recover the committed Record.')
   assert.deepEqual(routeErrors, [])
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 3)
   assert.ok(calls[0].key)
-  assert.deepEqual(calls[1].body, calls[0].body)
-  assert.equal(calls[1].key, calls[0].key)
+  assert.equal(calls[1].status, 422)
   assert.equal(calls[0].body.licenceId, before.recordId)
   assert.equal(calls[0].body.reviewedExpiresOn, '2027-06-30')
   for (const call of calls) {
+    assert.deepEqual(call.body, calls[0].body)
+    assert.equal(call.key, calls[0].key)
     assert.equal(call.authorization, false)
     assert.equal(call.method, 'POST')
-    assert.ok(call.status >= 200 && call.status < 300)
   }
+  assert.ok(calls[0].status >= 200 && calls[0].status < 300)
+  assert.ok(calls[2].status >= 200 && calls[2].status < 300)
   return { revisions: [before, committed, after].map(record => Number(record.revisionId)) }
 }
 
@@ -191,12 +205,40 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
     return items.filter(record => record.domainData.registrationNumber === registrationNumber)
   }
   assert.equal((await matching()).length, 0)
+  const calls = []
+  await page.route('**/api/functions/register-business', async route => {
+    const request = route.request()
+    calls.push({ key: (await request.allHeaders())['idempotency-key'], body: request.postDataJSON() })
+    if (calls.length === 2 || calls.length === 3) {
+      await route.fulfill({ status: 503, headers: {
+        'content-type': 'application/problem+json', 'registry-session-answer': '1', 'retry-after': '1',
+      }, body: JSON.stringify({ type: 'https://id.registrystack.org/problems/registry-platform/session/busy',
+        status: 503, code: 'session.busy', title: 'Busy' }) })
+      return
+    }
+    const response = await route.fetch({ timeout: 8_000 })
+    if (calls.length === 1) {
+      await response.body()
+      await route.abort('failed')
+    } else {
+      await route.fulfill({ response })
+    }
+  })
   await page.goto(url.href)
   await page.getByRole('heading', { name: 'Register a business' }).waitFor()
   await page.getByLabel('Business name').fill(legalName)
   await page.getByLabel('Registration number').fill(registrationNumber)
-  await page.getByRole('button', { name: 'Register business' }).click()
+  const register = page.getByRole('button', { name: 'Register business' })
+  for (const count of [1, 3]) {
+    await register.click()
+    await page.getByRole('alert').getByText('We could not confirm the business registration.').waitFor()
+    assert.equal(calls.length, count)
+  }
+  await register.click()
   await page.getByRole('heading', { name: 'Business registered' }).waitFor()
+  assert.equal(calls.length, 4)
+  assert.ok(calls[0].key)
+  assert.deepEqual(calls, Array(4).fill(calls[0]))
   await page.getByText(expectedName, { exact: true }).waitFor()
   await page.getByText(registrationNumber, { exact: true }).waitFor()
   const recordId = (await page.locator('#record-id').textContent())?.trim()

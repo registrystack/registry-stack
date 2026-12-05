@@ -1,8 +1,8 @@
-import { RegistryError } from '@registrystack/client/core'
 import { createRegistryClient } from '../../generated/service.js'
 import { functions } from '../../generated/routes.js'
 
 const { licences } = createRegistryClient()
+const renew = functions.attempt('renew')
 const profile = { accessProfile: 'licence-holder' } as const
 const receiptKey = 'medical-licence-renewal.record'
 const newExpiresOn = '2028-06-30'
@@ -16,7 +16,6 @@ type RenewalAttempt = {
   }
   data: Awaited<ReturnType<typeof licences.read>>['data']
   expiry: string
-  idempotencyKey: string
 }
 
 class RenewalFunctionError extends Error {
@@ -51,24 +50,13 @@ async function loadRenewal() {
     body: { licenceId: licence.id, reviewedExpiresOn: data.expiresOn, preconditions },
     data,
     expiry: data.expiresOn,
-    idempotencyKey: crypto.randomUUID(),
   } satisfies RenewalAttempt
 }
 
 async function renewLicence(attempt: RenewalAttempt): Promise<string | undefined> {
-  let result: unknown
-  try {
-    // The same key for every try of this renewal, so trying again cannot renew twice.
-    const answer = await functions.invoke('renew', {
-      body: attempt.body, idempotencyKey: attempt.idempotencyKey, headers: { Accept: 'application/json' },
-    })
-    result = answer.data
-  } catch (error) {
-    const status = error instanceof RegistryError ? error.status : undefined
-    // A successful response confirms the write even when its receipt cannot be read.
-    if (status !== undefined && status >= 200 && status < 300) return undefined
-    throw new RenewalFunctionError(!(error instanceof RegistryError) || error.outcomeUnknown)
-  }
+  const answer = await renew({ body: attempt.body, headers: { Accept: 'application/json' } })
+  if (!answer.ok) throw new RenewalFunctionError(answer.outcomeUnknown)
+  const result = answer.data
   if (typeof result === 'object' && result !== null &&
       typeof (result as { recordId?: unknown }).recordId === 'string') {
     return (result as { recordId: string }).recordId
@@ -82,6 +70,7 @@ function checkPage() {
   const alert = element('error')
   const button = element<HTMLButtonElement>('renew')
   let attempt: RenewalAttempt | undefined
+  let unresolved = false
 
   function confirm(id: string) {
     status.textContent = 'Your licence was renewed.'
@@ -130,7 +119,8 @@ function checkPage() {
       recordId = await renewLicence(attempt)
     } catch (error) {
       status.textContent = ''
-      if (error instanceof RenewalFunctionError && error.outcomeUnknown) {
+      unresolved ||= !(error instanceof RenewalFunctionError) || error.outcomeUnknown
+      if (unresolved) {
         alert.textContent = 'We could not tell whether your licence was renewed. Try again to check the same renewal.'
         button.disabled = false
         return
@@ -139,6 +129,7 @@ function checkPage() {
       if (attempt) alert.textContent = 'We could not renew your licence. Check the latest details before you try again.'
       return
     }
+    unresolved = false
     if (recordId) confirm(recordId)
     else status.textContent = 'Your licence was renewed. Reload this page to read its new expiry.'
   })

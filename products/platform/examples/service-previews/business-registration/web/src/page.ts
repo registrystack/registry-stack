@@ -1,8 +1,8 @@
-import { RegistryError } from '@registrystack/client/core'
 import { createRegistryClient } from '../../generated/service.js'
 import { functions } from '../../generated/routes.js'
 
 const { businesses } = createRegistryClient()
+const registerBusiness = functions.attempt('register-business')
 const profile = { accessProfile: 'business-registrar' } as const
 
 function element<T extends HTMLElement>(id: string): T {
@@ -21,8 +21,6 @@ const form = element<HTMLFormElement>('registration')
 const submit = element<HTMLButtonElement>('submit')
 const status = element('status')
 const alert = element('error')
-// The key of a registration whose outcome is unknown, so submitting it again cannot register twice.
-let unsettledKey: string | undefined
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault()
@@ -38,17 +36,11 @@ form.addEventListener('submit', async (event) => {
   submit.disabled = true
   status.textContent = 'Registering the business.'
   try {
-    let result: unknown
-    try {
-      const answer = await functions.invoke('register-business', {
-        body: { legalName, registrationNumber }, idempotencyKey: unsettledKey, headers: { Accept: 'application/json' },
-      })
-      result = answer.data
-      unsettledKey = undefined
-    } catch (error) {
-      unsettledKey = error instanceof RegistryError && error.outcomeUnknown ? error.idempotencyKey : undefined
-      throw error
-    }
+    const answer = await registerBusiness({
+      body: { legalName, registrationNumber }, headers: { Accept: 'application/json' },
+    })
+    if (!answer.ok) throw new Error('The registration could not be confirmed.')
+    const result = answer.data
     const recordId = typeof result === 'object' && result !== null
       ? (result as { recordId?: unknown }).recordId
       : undefined
