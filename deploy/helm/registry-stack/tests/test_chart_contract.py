@@ -1545,5 +1545,84 @@ class WorkflowModulesTest(ChartTest):
                 self.assert_refused(args, fragment, values=self.VALUES)
 
 
+class OperatorRenderTest(ChartTest):
+    """The operator's own values render with Session and the host enabled."""
+
+    def setUp(self):
+        import sys
+        import tempfile
+        from types import SimpleNamespace
+
+        sys.path.insert(0, str(CHART.parent.parent))
+        self.addCleanup(sys.path.remove, str(CHART.parent.parent))
+        import stack_operator
+
+        self.operator = stack_operator
+        converted = run([YQ, "-o=json", ".", str(ONE_HOST)])
+        self.assertEqual(converted.returncode, 0, converted.stderr)
+        self.target = json.loads(converted.stdout)
+        self.assertTrue(self.target["session"]["enabled"] and self.target["application"]["enabled"])
+        # Operation Jobs also mount the migration Secret, which serving values may omit.
+        self.target["breg"].setdefault("migrationSecrets", {"secretName": "pilot-migration-v1"})
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        values = Path(directory.name) / "values.json"
+        values.write_text(json.dumps(self.target))
+        self.args = SimpleNamespace(
+            namespace=NAMESPACE, release=RELEASE, kube_context="contract", kubectl_bin="kubectl",
+            helm_bin=HELM, chart=CHART, values=values, timeout=60, operator_reference="CHANGE-1",
+        )
+
+    def installation(self):
+        installation = self.operator.Installation(self.args)
+
+        def kubectl(*args, data=None, timeout=60):
+            # Stands in for "kubectl create --dry-run=client -o json".
+            self.assertEqual(args[:2], ("create", "--dry-run=client"))
+            converted = run([YQ, "-o=json", "-I=0", "."], input=data)
+            self.assertEqual(converted.returncode, 0, converted.stderr)
+            return converted.stdout
+
+        installation.kubectl = kubectl
+        return installation
+
+    def test_every_operation_job_renders(self):
+        digest = self.target["breg"]["package"]["expectedDigest"]
+        for kind in ("status", "doctor", "plan", "claim-status", "claim-adopt", "apply-initial"):
+            with self.subTest(kind=kind):
+                job, _, rendered = self.installation().render_job(kind)
+                self.assertEqual(rendered, digest)
+                self.assertEqual(job["kind"], "Job")
+
+    def test_every_release_state_renders(self):
+        serving = self.operator.release_values(self.target, serve=True)
+        states = {
+            "stopped": self.operator.release_values(self.target, serve=False),
+            "front off": self.operator.without_front(serving),
+            "serving": serving,
+        }
+        for label, values in states.items():
+            with self.subTest(state=label), tempfile_values(values) as path:
+                result = helm_template((), values=(path,))
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class tempfile_values:
+    """A JSON values file for one render."""
+
+    def __init__(self, values):
+        import tempfile
+
+        self.file = tempfile.NamedTemporaryFile("w", suffix=".json")
+        json.dump(values, self.file)
+        self.file.flush()
+
+    def __enter__(self):
+        return Path(self.file.name)
+
+    def __exit__(self, *exc):
+        self.file.close()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
