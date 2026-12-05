@@ -11,7 +11,8 @@ use registry_platform_yaml::{
     MAXIMUM_DOCUMENT_BYTES,
 };
 use rustix::{
-    fs::{fcntl_getfl, fcntl_setfl, openat, Mode, OFlags},
+    fs::{fcntl_getfl, fcntl_setfl, open, openat, statat, AtFlags, FileType, Mode, OFlags},
+    io::Errno,
     process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions},
 };
 use serde::{Deserialize, Deserializer};
@@ -35,7 +36,7 @@ const REVIEW_PROTOCOL: &str = "id.registrystack.org/protocols/review/v1";
 const REVIEW_INDEX: &str = "generated/review-context-schemas/index.json";
 const SCHEMA_REVISION: &str = "x-registry-definition-revision";
 const PAIR_INPUT_LIMIT: u64 = 1024 * 1024;
-const GENERATED_DIR_FLAGS: OFlags = OFlags::RDONLY
+const NOFOLLOW_DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
@@ -273,19 +274,10 @@ pub fn inspect_review(
                     "Use a provider limited to those capabilities for the local pair, or configure the provider and its separate credentials outside automatic wiring.",
                 ));
             }
-            // Mirror the native provider pair destination rule. The owner
-            // already checked the authored file, if present, within its project.
             let description = provider
                 .description
                 .clone()
                 .unwrap_or_else(|| format!("context-providers/{}.json", provider.id));
-            if !description.starts_with("context-providers/") || description.contains("..") {
-                return Err(problem(
-                    service, "rstack.service.review-provider-description", casework.source_pointer(),
-                    "The selected Casework provider description is outside the paths allowed by native pairing.",
-                    "Use a normalized description path below context-providers/ without double dots, or omit description to use the native pairing default.",
-                ));
-            }
             if actions.iter().any(|&(other_action, other_authority, ..)| {
                 other_action != action && other_authority == authority
             }) {
@@ -381,6 +373,20 @@ pub fn inspect_review(
     let Some((pair, description)) = wiring else {
         return Ok(None);
     };
+    if LocalId::new(pair.deployment_ref.as_str()).is_err() {
+        return Err(problem(
+            service, "rstack.service.review-deployment-ref-invalid", casework.source_pointer(),
+            "The selected Casework provider's deploymentRef must be a local identifier to serve as a runtime contextProviders key.",
+            "Set deploymentRef to a local identifier of at most 64 characters, starting with a lowercase ASCII letter and using lowercase ASCII letters, digits, hyphens, or underscores.",
+        ));
+    }
+    if !usable_pair_description(&casework.project, &description) {
+        return Err(problem(
+            service, "rstack.service.review-provider-description", casework.source_pointer(),
+            "The selected Casework provider description cannot be written in the development copy.",
+            "Choose a file path below context-providers/ without double dots, or omit description to use the native default. Use directories for existing parents and leave the destination absent or a regular file. Remove any symlinks along that path.",
+        ));
+    }
     let cases = casework_facts.expect("the Casework project was inspected");
     let mut retained = cases
         .context_providers
@@ -411,6 +417,43 @@ pub fn inspect_review(
         ));
     }
     Ok(Some(pair))
+}
+
+fn usable_pair_description(project: &Path, relative: &str) -> bool {
+    // Native pairing writes below context-providers. A trailing slash or dot
+    // makes the OS require a directory even though Path::components strips it.
+    if !relative.starts_with("context-providers/")
+        || relative.contains("..")
+        || relative.contains('\0')
+        || relative.ends_with('/')
+        || relative.ends_with("/.")
+    {
+        return false;
+    }
+    let mut components = Path::new(relative).components();
+    let Some(Component::Normal(filename)) = components.next_back() else {
+        return false;
+    };
+    let Ok(mut directory) = open(project, NOFOLLOW_DIR_FLAGS, Mode::empty()) else {
+        return false;
+    };
+    // The runner copies only files and directories. Inspect the selected path
+    // without following links and let native pairing create missing parents.
+    for component in components {
+        let Component::Normal(name) = component else {
+            return false;
+        };
+        match openat(&directory, name, NOFOLLOW_DIR_FLAGS, Mode::empty()) {
+            Ok(child) => directory = child,
+            Err(Errno::NOENT) => return true,
+            Err(_) => return false,
+        }
+    }
+    match statat(&directory, filename, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(metadata) => FileType::from_raw_mode(metadata.st_mode) == FileType::RegularFile,
+        Err(Errno::NOENT) => true,
+        Err(_) => false,
+    }
 }
 
 fn has_review_authority(service: &Document, product: &Product) -> Result<bool, Report> {
@@ -479,7 +522,7 @@ fn breg_contracts(
     if report["revision"] != revision.as_str() || report["version"] != version {
         return Err(ReviewToolFailure::Failed);
     }
-    let root = openat(&scratch_root, "schemas", GENERATED_DIR_FLAGS, Mode::empty())
+    let root = openat(&scratch_root, "schemas", NOFOLLOW_DIR_FLAGS, Mode::empty())
         .map_err(|_| ReviewToolFailure::Failed)?;
     let bytes = read_generated(&root, REVIEW_INDEX)?;
     let contracts =
@@ -507,7 +550,7 @@ fn read_generated(root: &OwnedFd, relative: &str) -> Result<Vec<u8>, ReviewToolF
         let directory = openat(
             parent.as_ref().unwrap_or(root),
             name,
-            GENERATED_DIR_FLAGS,
+            NOFOLLOW_DIR_FLAGS,
             Mode::empty(),
         )
         .map_err(|_| ReviewToolFailure::Failed)?;

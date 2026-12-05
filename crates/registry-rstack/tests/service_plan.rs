@@ -678,6 +678,8 @@ fn refuses_local_review_wiring_for_a_description_native_pairing_rejects() {
     for path in [
         "providers/job-summary.json",
         "context-providers/job-summary..json",
+        "context-providers/job-summary.json/",
+        "context-providers/job-summary.json/.",
     ] {
         describe(path);
         for settings in [&[][..], &["--dev-config", "dev.yaml"][..]] {
@@ -696,13 +698,124 @@ fn refuses_local_review_wiring_for_a_description_native_pairing_rejects() {
         }
     }
 
-    describe("context-providers/native/job-summary.json");
+    let description = "context-providers/native/job-summary.json";
+    describe(description);
     let output = fixture.run(&["--dev-config", "dev.yaml"]);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(plan["reviewWiring"]["contextProvider"], "job-summary");
     assert!(!fixture.root().join("casework/context-providers").exists());
+
+    fixture.write_provider_description(description, "workshop", "accept-repair", "tool-desk");
+    let destination = fixture.root().join("casework").join(description);
+    let original = fs::read(&destination).unwrap();
+    let output = fixture.run(&["--dev-config", "dev.yaml"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(fs::read(destination).unwrap(), original);
+}
+
+#[test]
+fn refuses_local_review_wiring_for_an_occupied_default_description() {
+    let destination = "context-providers/job-summary.json";
+    for (obstruction, directory) in [(destination, true), ("context-providers", false)] {
+        let fixture = strict_review_fixture();
+        let casework = fixture.root().join("casework");
+        let blocked = casework.join(obstruction);
+        if directory {
+            fs::create_dir_all(&blocked).unwrap();
+        } else {
+            fs::write(&blocked, b"synthetic obstruction").unwrap();
+        }
+        let original = fs::read(casework.join("casework.yaml")).unwrap();
+
+        for settings in [&[][..], &["--dev-config", "dev.yaml"][..]] {
+            let refusal = assert_refusal(
+                fixture.run(settings),
+                "rstack.service.review-provider-description",
+                "/products/casework/path",
+            );
+            assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+            assert!(refusal.get("devPlan").is_none(), "{refusal}");
+            assert!(refusal["diagnostics"][0]["suggestedAction"]
+                .as_str()
+                .unwrap()
+                .contains("regular file"));
+            assert!(!refusal.to_string().contains(destination));
+        }
+        if directory {
+            assert!(blocked.is_dir());
+        } else {
+            assert_eq!(fs::read(blocked).unwrap(), b"synthetic obstruction");
+        }
+        assert_eq!(fs::read(casework.join("casework.yaml")).unwrap(), original);
+    }
+}
+
+#[test]
+fn refuses_local_review_wiring_for_symlinks_on_the_description_path() {
+    use std::os::unix::fs::symlink;
+
+    let destination = "context-providers/job-summary.json";
+    for link in ["context-providers", destination] {
+        let fixture = strict_review_fixture();
+        let casework = fixture.root().join("casework");
+        let link_path = casework.join(link);
+        let target = casework.join("synthetic-link-target");
+        if link == "context-providers" {
+            fs::create_dir(&target).unwrap();
+        } else {
+            fs::create_dir_all(link_path.parent().unwrap()).unwrap();
+        }
+        symlink(&target, &link_path).unwrap();
+
+        let refusal = assert_refusal(
+            fixture.run(&[]),
+            "rstack.service.review-provider-description",
+            "/products/casework/path",
+        );
+        assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+        assert!(!refusal.to_string().contains(destination));
+        assert!(!refusal.to_string().contains("synthetic-link-target"));
+        assert_eq!(fs::read_link(link_path).unwrap(), target);
+        if link == "context-providers" {
+            assert!(fs::read_dir(target).unwrap().next().is_none());
+        } else {
+            assert!(!target.exists());
+        }
+    }
+}
+
+#[test]
+fn refuses_local_review_wiring_for_a_deployment_ref_outside_the_runtime_key_grammar() {
+    let fixture = strict_review_fixture();
+    let mut report = fixture.read_json("casework/explanation.json");
+    let overlong = "s".repeat(65);
+    for deployment_ref in [
+        "urn:synthetic:provider-slot",
+        "SyntheticSlot",
+        overlong.as_str(),
+    ] {
+        report["contextProviders"][0]["deploymentRef"] = json!(deployment_ref);
+        fixture.write_casework(report.clone());
+
+        for settings in [&[][..], &["--dev-config", "dev.yaml"][..]] {
+            let refusal = assert_refusal(
+                fixture.run(settings),
+                "rstack.service.review-deployment-ref-invalid",
+                "/products/casework/path",
+            );
+            assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
+            assert!(refusal.get("devPlan").is_none(), "{refusal}");
+            let action = refusal["diagnostics"][0]["suggestedAction"]
+                .as_str()
+                .unwrap();
+            assert!(action.contains("deploymentRef"));
+            assert!(action.contains("local identifier"));
+            assert!(!refusal.to_string().contains(deployment_ref));
+        }
+    }
 }
 
 #[test]
@@ -1365,6 +1478,26 @@ fn review_wiring_refuses_a_stale_contract_and_two_independent_pairs() {
     fixture.write_provider_description(description, "withdrawals", "withdraw-entry", "withdrawals");
     report["contextProviders"][1]["description"] = json!(description);
     fixture.write_casework(report);
+    assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-ambiguous",
+        "/products",
+    );
+
+    let mut report = fixture.read_json("casework/explanation.json");
+    report["contextProviders"][0]["deploymentRef"] = json!("urn:synthetic:provider-slot");
+    report["contextProviders"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("description")
+        .unwrap();
+    fixture.write_casework(report);
+    fs::create_dir(
+        fixture
+            .root()
+            .join("casework/context-providers/withdrawal-details.json"),
+    )
+    .unwrap();
     assert_refusal(
         fixture.run(&[]),
         "rstack.service.review-ambiguous",
