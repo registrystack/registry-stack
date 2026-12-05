@@ -2,7 +2,9 @@
 
 Run the business-registration preview's compiled function and static page with
 Registry Session, Envoy, ThunderID, BReg and PostgreSQL. The Node host serves
-the function as a holder binding from `@registrystack/client/holder-function`. The application opens
+every function the preview bundle's manifest names, through the
+`defineFunction` binding each compiled function exports, as `rstack dev`
+serves it. The application opens
 at `https://127.0.0.1:8443/apply/`. Use a disposable project and synthetic
 registrars. The example uses production posture and loopback host bindings.
 Product, Session and database connections use verified TLS. Two issuer hops on
@@ -11,28 +13,49 @@ internal Docker networks are plain HTTP, as described in
 
 The browser receives an opaque Session cookie. Envoy checks it and supplies
 the registrar's access token on the private function and registry routes.
-The Node host checks the request against its binding and runs only the
-bundle's `prepare` export, over the two registration fields. The host then
-calls the existing `register-business` Action with the registrar's token,
-through a client generated from the sealed project. The function never
-receives the token, the Request or a product client, and its result may name
-only the two fields, so it cannot choose another Action or target, or name
-who registers the business. The Action declares only those two inputs. Its
-plan writes the registering office, `central`, and BReg refuses a registrar
-whose verified `registry_office` claim names another office. BReg also applies
-its own access profile, issuer and scope rules. The Node host has read-only
-bundle files and no database or issuer credentials.
+The Node host hands each page call to the function's binding with that token.
+The binding gives the function a product client that carries the token, and a
+copy of the request without its `Authorization`, `Cookie` and
+`Proxy-Authorization` headers. `register-business` calls the existing
+`register-business` Action through that client. The Action declares only the
+two registration fields. Its plan writes the registering office, `central`, and
+BReg refuses a registrar whose verified `registry_office` claim names another
+office. BReg also applies its own access profile, issuer and scope rules. The
+Node host has read-only bundle files and no database or issuer credentials.
 
-The binding minimises the function's arguments. It does not isolate the
-function: `prepare` runs in the host's process, and the bundle's top-level
-code runs when the host imports it, before the host loads its client. Such
-code could read the token on its way to BReg. Serve only reviewed function
-code this way.
+The binding does not isolate the function. Function code runs in the host's
+process, and its product client carries the registrar's token, so it can make
+any call that token and its access profile allow, as under `rstack dev`. BReg's
+access profile, not the host, bounds what a function can do. Serve only
+reviewed function code this way.
 
-For each answer the host logs one line with the outcome class, the attempt key
-and the HTTP status, for example
-`{"event":"holder-outcome","class":"succeeded","attemptKey":"...","status":200}`.
-The line carries no submitted value, Record value or token.
+Each function gets the same prepared run as under `rstack dev`: the BReg
+connection at `http://127.0.0.1:8100` for the manifest's product, and no
+credential or secret. The host checks the manifest's shape before it imports
+anything: distinct function names of 1 to 64 lowercase letters, digits, `-` or
+`_`, starting with a letter, exactly the page and Coordinator-only functions
+the preview selects, a relative `staticOutput`, and every named module present
+and covered by the bundle digest. It imports each module from the bytes it
+hashed, never from the file again. Request bodies are limited to 32 KiB, as
+under `rstack dev`.
+
+With the [Coordinator overlay](coordinator/compose.yaml), the host also opens a
+Coordinator listener on private loopback port 8301. It admits only
+`Authorization: Bearer` with the function host key, compared in constant time,
+removes that header, and runs the function as a Coordinator call: its product
+client carries no registry authority, and a registry call answers 403 with
+`preview.coordinator-registry-authority-denied`. A function the preview selects
+for the Coordinator only answers 404 to a page. `FUNCTION_HOST_KEY_FILE` names
+the key file, and the key never enters the environment. Without that variable
+the host opens no Coordinator listener, and a bundle with Coordinator-only
+functions refuses to start.
+
+For each call the host logs one line naming the function, the caller kind and
+the HTTP status, for example
+`{"function":"register-business","caller":"page","status":200}`. A path that
+names no function in the bundle logs `"function":null`. The line carries no
+submitted value, Record value, header or token. A function that fails answers
+a generic 500 with no error text.
 
 ## Plain HTTP issuer hops
 
@@ -58,8 +81,10 @@ The function host runs in its own network namespace, held by the
 `function-relay` Envoy, which joins no network. It does not share BReg's
 namespace and cannot reach PostgreSQL. Its relay serves the host's page and
 function ports to Session's Envoy over owner-only Unix sockets, and forwards
-`127.0.0.1:8100` in the host's namespace to BReg, the address the holder
-binding uses. With the Casework overlay, the namespace also joins the internal
+`127.0.0.1:8100` in the host's namespace to BReg, the address each function's
+product client uses. A third owner-only socket carries the products'
+namespace's `127.0.0.1:8301` to the host's Coordinator listener, which admits
+only the function host key. With the Casework overlay, the namespace also joins the internal
 `issuer` network, so the seeding client can fetch its token, and a second
 relay reaches Casework at `127.0.0.1:8500`.
 
@@ -70,7 +95,10 @@ the overlays, `casework`, `coordinator` and `messaging`. The reviewed-notice
 overlay adds `mail-relay`, the Mailpit sink that stands in for the
 institution's mail relay, because Messaging's plaintext SMTP transport
 requires a loopback relay. A deployment points Messaging at the institution's
-relay with `starttls` or `implicit` TLS instead.
+relay with `starttls` or `implicit` TLS instead. With the Coordinator
+overlay, the Coordinator sends the function host key over that namespace's
+loopback to `127.0.0.1:8301`, so any of these processes that binds the port
+first could read the key.
 
 Other reach is wider than the function needs:
 
@@ -79,14 +107,14 @@ Other reach is wider than the function needs:
 - The `ingress` network is not internal, so the Session and gateway namespace
   has outbound internet access.
 - The gateway check for the function route is the network path, not a shared
-  secret. The host's function listener binds private loopback inside the
+  secret. The host's page listener binds private loopback inside the
   function host's namespace. From outside that namespace, only Session's
-  Envoy reaches it, through the owner-only relay socket. The host serves only
-  `POST /functions/register-business`, hands it to the binding as
-  `/api/functions/register-business`, and refuses every other path and method.
-  It checks only the token's shape: BReg verifies the token when the Action is
-  called, after `prepare` has run. Any host process running as `REFERENCE_UID`
-  can connect to the relay sockets directly and make the host run `prepare`.
+  Envoy reaches it, through the owner-only relay socket. The host serves
+  `POST /functions/<name>` for each page function the bundle declares, and
+  refuses every other path, query and method. It checks only the bearer's
+  shape: BReg verifies the token when the function calls it, after function
+  code has run. Any host process running as `REFERENCE_UID` can connect to the
+  relay sockets directly and make the host run a page function.
   With the Casework overlay, `casework-seed` shares the host's namespace and
   can call the listener directly too. BReg still verifies every token, so such
   a caller gains no registry authority. Session cannot yet add a secret header
@@ -652,6 +680,26 @@ and verified TLS. The administrator and migration URLs are mounted only for
 setup. The proof's signing key is mounted only for the one-shot proof. The
 Coordinator listener binds loopback inside the private upstream namespace,
 with no edge route or host port. Use the extended Compose command for teardown.
+
+`prepare.mjs` also writes one function host key: to
+`REFERENCE_CONFIG/coordinator/function-host/key`, which the overlay mounts
+read-only into the application and names in `FUNCTION_HOST_KEY_FILE`, and to the
+serving Coordinator's `function-host-key` secret. The application then opens its
+Coordinator listener. This proof's workflow calls no service function. A
+workflow that calls one, such as the permit-review example's `assess-permit`,
+declares a service function connection to the host through the products'
+relay:
+
+```yaml
+connections:
+  assessor:
+    type: service-function
+    baseUrl: http://127.0.0.1:8301/
+    function: assess-permit
+    hostKeyRef: secret:file/function-host-key
+    responseSchema:
+      type: object
+```
 
 For a source-checkout run, build `registry-coordinator` with the same build
 command as the other reference binaries, and pass `coordinator` in place of
