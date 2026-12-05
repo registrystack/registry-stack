@@ -411,6 +411,8 @@ test('a failed Coordinator proof prints only the validated outcome fields', () =
     { function: 'register-business', caller: 'coordinator', status: 400, input: 'synthetic value' },
     { function: 'Bearer synthetic', caller: 'coordinator', status: '401 synthetic' },
     { function: null, caller: 'coordinator', status: 404 },
+    // A well-formed name the bundle does not serve, which function code could log.
+    { function: 'synthetic-value', caller: 'coordinator', status: 200 },
   ]
   const run = spawnSync('jq', ['-c', program], { input: JSON.stringify(logged), encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr)
@@ -418,6 +420,7 @@ test('a failed Coordinator proof prints only the validated outcome fields', () =
     { function: 'register-business', caller: 'coordinator', status: 400 },
     { function: null, caller: 'coordinator', status: null },
     { function: null, caller: 'coordinator', status: 404 },
+    { function: null, caller: 'coordinator', status: 200 },
   ])
   assert.match(runner, /printf 'Coordinator calls the reference host logged: %s\\n' "\$\(coordinator_outcomes\)" >&2/u)
   assert.doesNotMatch(runner, /"\$\(coordinator_calls\)" >&2/u)
