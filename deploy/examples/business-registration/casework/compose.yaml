@@ -5,14 +5,6 @@ x-native: &native
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
 
-x-envoy: &envoy
-  image: envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed
-  user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
-  entrypoint: [envoy, --disable-hot-restart]
-  read_only: true
-  cap_drop: [ALL]
-  security_opt: [no-new-privileges:true]
-
 services:
   edge:
     volumes:
@@ -26,12 +18,16 @@ services:
   # The machine clients' namespace. The clients stand in for an institution's
   # backends and fetch their tokens from the issuer, so this namespace, not
   # the function host's, joins the issuer network. Its relay reaches the
-  # products only through owner-only sockets.
+  # products only through owner-only sockets. It is the base file's relay,
+  # with that file's one Envoy pin, given its own network and configuration.
   backend-relay:
-    <<: *envoy
+    extends:
+      file: ./compose.yaml
+      service: function-relay
+    network_mode: !reset null
     networks: [issuer]
     command: [-c, /run/reference/backend-relay.yaml]
-    volumes:
+    volumes: !override
       - ${REFERENCE_CONFIG}/casework/backend-relay.yaml:/run/reference/backend-relay.yaml:ro
       - ${REFERENCE_CONFIG}/relay:/run/relay:ro
   gateway-check:
