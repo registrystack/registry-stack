@@ -308,7 +308,14 @@ fn assert_caller_golden(answer: &Page, variant: &str) {
 #[tokio::test]
 async fn coordinator_gets_verified_run_headers_and_a_shorter_deadline() {
     let journal = AuditSink::default();
-    let harness = machine(Some(journal.clone())).await;
+    let harness = Harness::start_with(Options {
+        functions: true,
+        machine: true,
+        audit_sink: Some(journal.clone()),
+        clock: Some(TestClock::new()),
+        ..Options::default()
+    })
+    .await;
     let token = harness
         .issuer
         .machine_jwt("at+jwt", claims(&harness, "coordinator-client", "renew"));
@@ -329,7 +336,7 @@ async fn coordinator_gets_verified_run_headers_and_a_shorter_deadline() {
         .expect("timeout")
         .parse()
         .unwrap();
-    assert!((1..=1000).contains(&timeout));
+    assert_eq!(timeout, 1000);
     assert!(answer
         .header("x-envoy-auth-headers-to-remove")
         .unwrap()
