@@ -4463,6 +4463,10 @@ on:
                 "node", "--test", "$recipe/tests/build-host-client.test.mjs",
             ],
             [
+                "REFERENCE_CLIENT_PACKAGE=$client",
+                "python3", "-B", "-m", "unittest", "discover", "-s", "$recipe/tests", "-p", "test_host_node.py",
+            ],
+            [
                 "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
                 "$RUNNER_TEMP/ci-binaries",
                 "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",

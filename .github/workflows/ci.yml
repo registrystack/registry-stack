@@ -4660,6 +4660,9 @@ jobs:
             "$recipe/tests/operator-steps.test.mjs"
           REFERENCE_ESBUILD_PACKAGE="$client/node_modules/esbuild" \
             node --test "$recipe/tests/build-host-client.test.mjs"
+          # Service functions on the reference host, and their parity with rstack dev.
+          REFERENCE_CLIENT_PACKAGE="$client" \
+            python3 -B -m unittest discover -s "$recipe/tests" -p test_host_node.py
           bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
             "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
             "$RUNNER_TEMP/reference-host-receipt.json"
