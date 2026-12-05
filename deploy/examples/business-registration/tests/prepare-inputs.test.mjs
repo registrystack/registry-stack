@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { allowedFunctionHostRoutes, functionHostRoutes } from './function-host-routes.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const preview = fileURLToPath(new URL('../../../../products/platform/examples/service-previews/business-registration/',
@@ -50,9 +51,12 @@ test('the Casework profile relays pages through the function host and seeding ap
   const read = await stage(t, 'casework')
   const names = file => read(file).static_resources.listeners.map(item => item.name).sort()
   assert.deepEqual(names('casework/function-relay.yaml'),
-    ['admin-pages', 'from_coordinator', 'from_functions', 'from_pages', 'to_casework', 'to_registry'])
-  assert.deepEqual(names('casework/upstreams.yaml'), ['from_backend_casework', 'from_function_casework',
-    'from_function_host', 'from_registry', 'reviewer-tasks', 'to_function_host'])
+    ['admin-pages', 'from_coordinator', 'from_functions', 'from_pages', 'to_registry'])
+  // Casework adds no route out of the function host.
+  assert.deepEqual(functionHostRoutes(read('casework/function-relay.yaml').static_resources),
+    allowedFunctionHostRoutes)
+  assert.deepEqual(names('casework/upstreams.yaml'), ['from_backend_casework', 'from_function_host',
+    'from_registry', 'reviewer-tasks', 'to_function_host'])
   // The seeding client's relay listens only on its own loopback and reaches
   // Casework through its own owner-only socket, never the function host's.
   const backend = read('casework/backend-relay.yaml').static_resources

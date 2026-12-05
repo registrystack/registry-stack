@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { allowedFunctionHostRoutes, functionHostRoutes } from './function-host-routes.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const service = fileURLToPath(new URL('../../../../products/coordinator/examples/reviewed-notice-service', import.meta.url))
@@ -64,6 +65,7 @@ test('reviewed-notice inputs keep secrets private and relays exact', { skip: !ya
   // The desk pages run beside the function host and come in through relays.
   const functionRelay = parse(read('casework/function-relay.yaml')).static_resources
   assert.deepEqual(functionRelay.listeners.map(item => item.name).sort(), ['admin-pages', 'from_pages', 'to_registry'])
+  assert.deepEqual(functionHostRoutes(functionRelay), allowedFunctionHostRoutes)
   // The intake backend runs apart from the function host and reaches only
   // BReg and Coordinator, each through its own owner-only socket.
   const backendRelay = parse(read('casework/backend-relay.yaml')).static_resources

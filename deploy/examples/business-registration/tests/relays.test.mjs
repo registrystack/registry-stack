@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
+import { allowedFunctionHostRoutes, functionHostRoutes } from './function-host-routes.mjs'
 
 const yamlModule = process.env.REFERENCE_YAML_MODULE
 
@@ -33,6 +34,8 @@ test('the function host reaches BReg through its own relay only', { skip: !yamlM
     ['from_coordinator', 'pipe:/run/relay/coordinator-functions.sock', '127.0.0.1:8301'],
     ['to_registry', '127.0.0.1:8100', 'pipe:/run/relay/function-registry.sock'],
   ])
+  const functionRelay = parse(readFileSync(new URL('../function-relay.yaml', import.meta.url), 'utf8'))
+  assert.deepEqual(functionHostRoutes(functionRelay.static_resources), allowedFunctionHostRoutes)
   assert.deepEqual(relays(parse, 'upstreams.yaml'), [
     ['from_registry', 'pipe:/run/relay/registry.sock', '127.0.0.1:8100'],
     ['from_function_host', 'pipe:/run/relay/function-registry.sock', '127.0.0.1:8100'],
