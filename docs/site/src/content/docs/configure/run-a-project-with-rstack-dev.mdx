@@ -274,6 +274,9 @@ its publication manifest in `service.manifest` and itself in `service.publicServ
 service:
   manifest: manifest.yaml
   publicService: review-a-permit
+connections:
+  ledger:
+    kind: postgres
 functions:
   assess-permit:
     asCaller: [permits]
@@ -281,6 +284,7 @@ functions:
       page:
         roles: [officer]
     secrets: [scoring-key]
+    connections: [ledger]
     limits:
       timeoutSeconds: 20
   digest-application:
@@ -295,6 +299,8 @@ functions:
   kind of each product. A function that declares `asService` must name its `callers`.
 - `secrets`: the secret names the function receives in `ctx.secrets`. A name has 1 to 63
   characters: a lowercase letter, then lowercase letters, digits and `-`.
+- `connections` under a function lists the names it receives from the service's top-level
+  `connections` map.
 - `outbound`: the host names the function calls outside the service, such as `api.example.org`,
   without scheme, port or path. It records the function's reach. Nothing enforces it yet.
 - `callers.page`: people may call the function from a page. With `roles`, only people who hold
@@ -310,8 +316,20 @@ has nobody to act as, so it reaches products with `asService` instead.
 A function without `callers` and without `asService` has a page caller with no `roles`, so any
 signed-in person of the service may call it. The check warns about such a function, and about
 `callers.page` without `roles`. A function may declare neither `asCaller` nor `asService`. It
-then uses only its secrets and its outbound calls. A list that is present must not be empty:
-leave the key out instead.
+can still use its declared secrets and connections and make outbound calls. Omit a list when it
+has no items.
+
+Declare each connection as a name mapped to `{kind: postgres}` or `{kind: tcp}`.
+Use 1 to 30 characters for the name. Start with a lowercase letter and use only lowercase
+letters, digits and hyphens. The deployment supplies the destination address and any credentials.
+`rstack service check` refuses an undeclared name and warns about a connection that no function
+lists. Functions in a service share a process and network. Each function's list controls which
+connections it receives in `ctx.connections`. The `functionAccess` section of
+`rstack service plan FILE --format json` shows those names alongside the function's products and
+secrets. Keep `store` and connection `migrations` out of the declaration.
+
+{/* Evidence: crates/registry-platform-config/src/service_compiler.rs resolve_connections, resolve_functions;
+    crates/registry-platform-config/src/service_compiler/tests.rs fd11_connections_are_projected_and_unused_names_warn, fd11_connections_are_resolved_and_reserved_fields_refused. */}
 
 | Limit | Default | Allowed |
 | --- | --- | --- |

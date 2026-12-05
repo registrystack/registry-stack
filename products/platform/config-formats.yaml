@@ -1038,6 +1038,8 @@ formats:
         whenOmitted: refused
       - pointer: /functions/*/secrets
         whenOmitted: closed
+      - pointer: /functions/*/connections
+        whenOmitted: closed
     restrictingMembers: [/functions/*/callers, /functions/*/callers/page/roles, /functions/*/callers/machine/roles, /functions/*/asCaller, /functions/*/asService/products]
   - id: breg/example-scenarios
     product: breg

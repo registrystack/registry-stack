@@ -51,6 +51,26 @@
       },
       "type": "object"
     },
+    "ConnectionDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ConnectionKind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ConnectionKind": {
+      "description": "The private connection protocols a service can declare.",
+      "enum": [
+        "postgres",
+        "tcp"
+      ],
+      "type": "string"
+    },
     "CoordinatorCallersDeclaration": {
       "additionalProperties": false,
       "type": "object"
@@ -78,6 +98,15 @@
             "page": {}
           },
           "description": "Who may invoke the function. Omitted, any signed-in person may call it from a page of this service. A function with `asService` must name its callers."
+        },
+        "connections": {
+          "description": "Names from the service's connections map that the function receives.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "limits": {
           "$ref": "#/$defs/LimitsDeclaration",
@@ -340,6 +369,17 @@
       "const": "id.registrystack.org/formats/rstack/service/v1alpha1",
       "description": "The format and version this file is written in.",
       "type": "string"
+    },
+    "connections": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ConnectionDeclaration"
+      },
+      "description": "Private connections by name. The deployment supplies locations and credentials.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId",
+        "pattern": "^[a-z][a-z0-9-]{0,29}$"
+      },
+      "type": "object"
     },
     "functions": {
       "additionalProperties": {
