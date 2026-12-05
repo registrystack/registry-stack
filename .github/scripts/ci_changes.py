@@ -2031,6 +2031,8 @@ def classify(
             "products/breg/acceptance/reviewed-evidence-journey/**",
             "clients/typescript/*.ts",
             "clients/typescript/tsconfig*.json",
+            # The service function tests compile their bundle against this contract.
+            "clients/typescript/tests/fixtures/breg-list.openapi.json",
             "products/casework/examples/standalone-decision/**",
             "products/platform/scripts/prepare-service-preview-locks.mjs",
             ".github/workflows/ci.yml",
