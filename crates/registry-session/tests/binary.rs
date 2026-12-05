@@ -1011,6 +1011,33 @@ fn stub_answer(
 /// Stops the container when the test ends, passed or not.
 struct Container(String);
 
+impl Container {
+    fn pinned_envoy(config: &std::path::Path, networking: &[&str]) -> Self {
+        let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
+        let mount = format!("type=bind,source={},target=/envoy.json,readonly", config.display());
+        let output = Command::new("docker")
+            .args(["run", "--detach", "--rm", "--pull=never"])
+            .args(networking)
+            .args([
+                "--mount", &mount, "--entrypoint", "/usr/local/bin/envoy",
+                image, "--config-path", "/envoy.json", "--log-level", "warn",
+            ])
+            .output()
+            .expect("start pinned Envoy");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Self(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    fn published_address(&self, port: &str) -> String {
+        let output = Command::new("docker")
+            .args(["port", &self.0, port])
+            .output()
+            .expect("look up the published port");
+        assert!(output.status.success(), "Envoy did not publish port {port}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+}
+
 impl Drop for Container {
     fn drop(&mut self) {
         let stopped = Command::new("docker")
@@ -1020,6 +1047,60 @@ impl Drop for Container {
             eprintln!("could not stop container {}: {stopped:?}", self.0);
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn envoy_marks_an_unreachable_function_check_and_removes_the_carrier_header() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = functions_standalone_runtime()
+        .replace("functions: 10.0.0.9:8130", "functions: unix:/tmp/envoy-unused-functions.sock");
+    let (config, mut document) = functions_standalone_from(root.path(), &runtime);
+    let public = &mut document["static_resources"]["listeners"][0];
+    public["address"]["socket_address"]["address"] = json!("0.0.0.0");
+    let manager = &mut public["filter_chains"][0]["filters"][0]["typed_config"];
+    for mapper in manager["local_reply_config"]["mappers"].as_array_mut().expect("mappers") {
+        if mapper["body_format_override"]["json_format"]["code"] == "session.unavailable" {
+            // An unreachable check cannot send the carrier. Inject a canary
+            // into the local reply to make removal observable on this path.
+            mapper["headers_to_add"].as_array_mut().expect("response headers").push(json!({
+                "header": {"key": "registry-session-status", "value": "503"},
+                "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"
+            }));
+        }
+    }
+    std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
+    // This container serves no Session listener, including the configured
+    // check endpoint on 8121. Nothing can supply a call id for either reply.
+    let container = Container::pinned_envoy(&config, &["--publish", "127.0.0.1::8080"]);
+    let address = container.published_address("8080/tcp");
+    let url = format!("http://{address}/api/functions/renew");
+    let http = reqwest::Client::new();
+    let mut answer = None;
+    for _ in 0..100 {
+        if let Ok(response) = http.get(&url).header("host", "app.example").send().await {
+            answer = Some(response);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let answer = answer.expect("Envoy answers");
+    assert_eq!(answer.status(), 503);
+    assert_eq!(answer.headers()["content-type"], "application/problem+json");
+    assert_eq!(answer.headers()["registry-session-answer"], "1");
+    assert!(!answer.headers().contains_key("registry-session-status"));
+    assert!(!answer.headers().contains_key("registry-call-id"));
+    let problem: serde_json::Value = answer.json().await.expect("Session problem");
+    assert_eq!(problem["status"], 503);
+    assert_eq!(problem["code"], "session.unavailable");
+
+    let csrf = http.post(&url)
+        .header("host", "app.example")
+        .header("origin", "https://elsewhere.example")
+        .send().await.expect("Envoy refuses a cross-site POST");
+    assert_eq!(csrf.status(), 403);
+    assert!(!csrf.headers().contains_key("registry-call-id"));
+    assert!(!csrf.headers().contains_key("registry-session-answer"));
 }
 
 fn review_standalone_runtime(address: &str) -> String {
