@@ -1218,7 +1218,9 @@ class Workspace:
             return None
         return max(matches, key=lambda item: len(item[0]))[1]
 
-    def affected_packages(self, seeds: Iterable[str]) -> set[str]:
+    def affected_packages(
+        self, seeds: Iterable[str], *, include_dev: bool = True
+    ) -> set[str]:
         affected = set(seeds)
         propagating = set(seeds)
         queue = deque(propagating)
@@ -1232,7 +1234,8 @@ class Workspace:
             # A dev-dependency must schedule the immediate consumer's tests,
             # but it is not linked into that consumer's library. Do not let
             # this test-only edge fan out through the consumer's dependents.
-            affected.update(self.dev_reverse_dependencies.get(dependency, ()))
+            if include_dev:
+                affected.update(self.dev_reverse_dependencies.get(dependency, ()))
         return affected
 
 
@@ -1607,7 +1610,7 @@ def classify(
     )
     complete = run_all or force_all
 
-    # The heavy integration tier: PostgreSQL suites, the WebAssembly build and
+    # The heavy integration tier: PostgreSQL suites, the WASM executor and
     # the tutorial and composition journeys. Each keeps its path gate below.
     # A pull request runs it only when labeled `ci:full`. Every other event
     # runs it: the merge queue, the nightly sweep, manual runs and main
@@ -2052,6 +2055,14 @@ def classify(
         # Evidence, BReg, and the Scheduling authorization probe, so it runs on
         # every input of the BReg product gate and of the Scheduling runtime.
         "breg_integration": breg_integration,
+        # The nested SDK builds its own guests and links these root workspace
+        # libraries for admission. Their dev-dependencies are outside that build.
+        "breg_wasm_sdk": complete
+        or any(path.startswith("products/breg/wasm-handler-sdk/") for path in paths)
+        or bool(
+            workspace.affected_packages(seeds, include_dev=False)
+            & {"registry-breg", "registry-platform-script"}
+        ),
         "bregctl_wasm_in_rust": bregctl_wasm_in_rust,
         "breg_contracts_lanes": list(
             BREG_CONTRACTS_LANES if integration else BREG_CONTRACTS_LANES[:2]

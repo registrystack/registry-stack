@@ -773,6 +773,7 @@ class CiChangesTest(unittest.TestCase):
         self,
     ) -> None:
         selectors = {
+            "breg-wasm-sdk": "needs.changes.outputs.breg_wasm_sdk == 'true'",
             "casework-postgres": "needs.changes.outputs.casework_postgres == 'true'",
             "scheduling-postgres": (
                 "needs.changes.outputs.scheduling_postgres == 'true'"
@@ -880,6 +881,7 @@ class CiChangesTest(unittest.TestCase):
         for name in (
             "platform_coverage",
             "breg_integration",
+            "breg_wasm_sdk",
             "breg_contracts_lanes",
             "full_sweep",
             "casework_tutorial",
@@ -939,6 +941,7 @@ class CiChangesTest(unittest.TestCase):
             "breg-contracts",
             "breg-postgres-18",
             "breg-wasm",
+            "breg-wasm-sdk",
             "identifiers",
             "config-conformance",
             "rust-result",
@@ -996,6 +999,7 @@ class CiChangesTest(unittest.TestCase):
                 "breg-contracts",
                 "breg-postgres-18",
                 "breg-wasm",
+                "breg-wasm-sdk",
                 "identifiers",
                 "casework-postgres",
                 "scheduling-postgres",
@@ -1033,6 +1037,7 @@ class CiChangesTest(unittest.TestCase):
                 "breg-contracts",
                 "breg-postgres-18",
                 "breg-wasm",
+                "breg-wasm-sdk",
                 "identifiers",
                 "casework-postgres",
                 "scheduling-postgres",
@@ -1121,7 +1126,7 @@ class CiChangesTest(unittest.TestCase):
                 rust_needs, {"typescript-live", "reference-host-smoke"}
             ),
         )
-        self.assertEqual(52, len(final_needs))
+        self.assertEqual(53, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -1190,7 +1195,7 @@ class CiChangesTest(unittest.TestCase):
                 )
                 self.assertEqual(expected, completed.returncode, completed.stderr)
 
-    def test_aggregates_require_rust_tests_when_they_cover_bregctl_wasm(
+    def test_aggregates_require_the_selected_wasm_proofs(
         self,
     ) -> None:
         for job_name, variable in (
@@ -1207,21 +1212,49 @@ class CiChangesTest(unittest.TestCase):
                     name: {"result": "success"}
                     for name in self.normalized_needs(job)
                 }
-                results["changes"]["outputs"] = self.routing_outputs(
-                    bregctl_wasm_in_rust="true"
-                )
-                results["rust-tests"]["result"] = "skipped"
+                for proof, selector in (
+                    ("rust-tests", "bregctl_wasm_in_rust"),
+                    ("breg-wasm-sdk", "breg_wasm_sdk"),
+                ):
+                    with self.subTest(proof=proof):
+                        results["changes"]["outputs"] = self.routing_outputs(
+                            **{selector: "true"}
+                        )
+                        results[proof]["result"] = "skipped"
+                        completed = subprocess.run(
+                            (sys.executable, "-c", script),
+                            env=self.aggregate_env(variable, results),
+                            check=False,
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertEqual(1, completed.returncode)
+                        self.assertIn(proof, completed.stderr)
+                        self.assertIn("skipped", completed.stderr)
+                        results[proof]["result"] = "success"
 
-                completed = subprocess.run(
-                    (sys.executable, "-c", script),
-                    env=self.aggregate_env(variable, results),
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(1, completed.returncode)
-                self.assertIn("rust-tests", completed.stderr)
-                self.assertIn("skipped", completed.stderr)
+    def test_breg_wasm_sdk_runs_the_nested_preinit_proof(self) -> None:
+        job = self.workflow_jobs["breg-wasm-sdk"]
+        self.assertNotIn("services", job)
+        self.assertIn("timeout-minutes", job)
+        self.assertFalse(job.get("continue-on-error", False))
+        steps = {step["name"]: step for step in job["steps"]}
+        checkout = steps["Checkout"]
+        install = steps["Install pinned Rust toolchain"]
+        proof = steps["Build and prove the ordinary and pre-initialized modules"]
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+        self.assertIs(checkout["with"]["submodules"], False)
+        toolchain = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]
+        self.assertEqual(
+            f"rustup toolchain install {toolchain['channel']} "
+            "--profile minimal --target wasm32-unknown-unknown",
+            install["run"],
+        )
+        self.assertEqual("products/breg/wasm-handler-sdk", proof["working-directory"])
+        self.assertEqual("scripts/build.sh --preinit", proof["run"])
+        self.assertNotIn("if", proof)
+        self.assertFalse(proof.get("continue-on-error", False))
 
     def test_breg_wasm_keeps_an_independent_bregctl_fallback(self) -> None:
         steps = {
@@ -1592,6 +1625,36 @@ class CiChangesTest(unittest.TestCase):
                 self.assertEqual(
                     covered_in_rust, outputs["bregctl_wasm_in_rust"]
                 )
+
+    def test_breg_wasm_sdk_routes_on_ordinary_pull_requests(self) -> None:
+        self.assertNotIn("products/breg/wasm-handler-sdk", self.workspace.roots.values())
+        for path, selected in (
+            ("products/breg/wasm-handler-sdk/sdk/src/abi.rs", True),
+            ("products/breg/wasm-handler-sdk/template/src/lib.rs", True),
+            ("products/breg/wasm-handler-sdk/preinit/src/main.rs", True),
+            ("products/breg/wasm-handler-sdk/admission/tests/admission.rs", True),
+            ("products/breg/wasm-handler-sdk/scripts/build.sh", True),
+            ("products/breg/wasm-handler-sdk/fixtures/normalize-phone-cases.json", True),
+            ("products/breg/wasm-handler-sdk/Cargo.lock", True),
+            ("products/breg/wasm-handler-sdk/Cargo.toml", True),
+            ("crates/registry-breg/src/compiler.rs", True),
+            ("products/breg/contracts/odrl-profile.jsonld", True),
+            ("crates/registry-platform-script/src/wasm.rs", True),
+            ("crates/registry-platform-hooks/Cargo.toml", True),
+            ("Cargo.toml", True),
+            ("rust-toolchain.toml", True),
+            (".cargo/config.toml", True),
+            ("crates/registry-evidence-authoring/src/lib.rs", False),
+            ("crates/registry-scheduling/src/lib.rs", False),
+            ("docs/site/src/content/docs/reference/glossary.mdx", False),
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertEqual(selected, outputs["breg_wasm_sdk"])
+                self.assertFalse(outputs["breg_integration"])
+
+    def test_full_sweep_selects_breg_wasm_sdk_without_changed_paths(self) -> None:
+        self.assertTrue(classify(self.workspace, (), full_sweep=True)["breg_wasm_sdk"])
 
     def test_bregctl_wasm_coverage_fails_safe_on_manifest_drift(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -5787,6 +5850,7 @@ class LockfileSelectionTest(unittest.TestCase):
         self.assertFalse(outputs["platform_hygiene"])
         self.assertFalse(outputs["docs_archives"])
         self.assertFalse(outputs["breg_contracts"])
+        self.assertFalse(outputs["breg_wasm_sdk"])
         # registry-render's command tree is in the CLI catalog. The snapshot
         # test covers it; the docs job reads the catalog, not the lock.
         self.assertIn("registry-cli-docs", outputs["rust_packages"])
@@ -5823,6 +5887,10 @@ class LockfileSelectionTest(unittest.TestCase):
         self.assertTrue(outputs["adapter_contracts"])
         self.assertTrue(outputs["platform"])
         self.assertTrue(outputs["breg_contracts"])
+        review = classify(
+            self.workspace, ("Cargo.lock",), pull_request=True, lock_change=change
+        )
+        self.assertTrue(review["breg_wasm_sdk"])
         self.assertTrue(outputs["evidence_contracts"])
         self.assertTrue(outputs["messaging_contracts"])
 
