@@ -90,7 +90,7 @@ T="$T" yq '.identity.databaseId = "directory-schema-test"
   | .listener.bind = "127.0.0.1:0"
   | .database.transport = "loopback-plaintext" | del(.database.caBundleRef)
   | .secretProviders.file.root = strenv(T) + "/secrets"
-  | .package.root = strenv(T) + "/package"
+  | .package.root = strenv(T) + "/package" | del(.package.expectedDigest)
   | .audit.path = strenv(T) + "/audit.jsonl"
   | .authentication.oidc.issuers[].jwksSource = {"type": "static", "documentRef": "secret:file/oidc-jwks"}' \
   runtime.yaml > "$T/runtime.yaml"
@@ -125,7 +125,7 @@ yq -o=json "$PROJECT/tests/journeys.yaml" | jq '{
     credential: {type: "bearer", tokenRef: "secret:file/test-token"}}]}' > "$T/credentials.yaml"
 ```
 
-Provision the test database, run the test, then build the package from its receipt. `bregctl package --format json` reports the digest as `packageDigest`. Save it next to the package as `package-digest`:
+Provision the test database, run the test, then build the package from its receipt. `bregctl package --format json` reports the digest as `packageDigest`. Save it next to the package as `package-digest`, and pin it as `package.expectedDigest` in the serving `runtime.yaml`, which the chart requires to equal `breg.package.expectedDigest`:
 
 ```bash
 bregctl provision --posture production --runtime-config "$T/runtime.yaml" --admin-url-file "$T/admin-database-url"
@@ -135,6 +135,7 @@ bregctl package "$PROJECT" --posture production --test-receipt "$T/receipt.json"
   --output "$PWD/build" --format json > package-report.json
 cp -R build/package package
 jq -er '.packageDigest' package-report.json > package-digest
+DIGEST=$(cat package-digest) yq -i '.package.expectedDigest = strenv(DIGEST)' runtime.yaml
 docker stop breg-schema-test
 ```
 
