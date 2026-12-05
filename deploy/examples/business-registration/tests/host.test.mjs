@@ -697,6 +697,88 @@ test('a function imports only Node builtins, however it names a bundle file', as
   assert.equal(await call('builtin'), 'loaded')
 })
 
+// The functions of one host share the query of their entry URLs, so a function can name
+// another's exact entry URL.
+test('a function imports no other function, even by its exact entry URL', async t => {
+  const module = `
+    export default () => async () => {
+      const other = import.meta.url.replace('/first.mjs?', '/second.mjs?')
+      try {
+        await import(other)
+        return Response.json('loaded')
+      } catch (error) {
+        return Response.json(error.message)
+      }
+    }
+  `
+  const { host } = await start(t, await fixture(t, { module, manifest: manifestFor(['first', 'second']) }))
+  assert.equal(await (await post(host.functionsOrigin, { path: '/functions/first' })).json(),
+    'A function imports a module other than a Node builtin.')
+})
+
+// A CommonJS loader takes any parent its caller names. A request that names a bundle file is
+// refused before Node resolves it, so a link swapped into the bundle leads nowhere.
+test('a loader with a parent outside the bundle cannot reach code through a bundle path', async t => {
+  const root = await realpath(await fixture(t))
+  const outside = await mkdtemp(join(tmpdir(), 'reference-host-outside-'))
+  t.after(() => rm(outside, { recursive: true }))
+  await writeFile(join(outside, 'helper.cjs'), 'globalThis.referenceOutside = true\n')
+  const variant = join(dirname(root), basename(root).toUpperCase())
+  const module = `
+    import { createRequire } from 'node:module'
+    const load = createRequire(${JSON.stringify(pathToFileURL(join(outside, 'parent.cjs')).href)})
+    export default () => async request => {
+      try {
+        load(await request.text())
+        return Response.json('loaded')
+      } catch (error) {
+        return Response.json(error.message)
+      }
+    }
+  `
+  await writeFile(join(root, 'functions/register-business.mjs'), module)
+  const { host } = await start(t, root)
+  await symlink(join(outside, 'helper.cjs'), join(root, 'functions/helper.cjs'))
+  const call = async body => (await post(host.functionsOrigin, { body })).json()
+  const refused = 'A function imports a bundle file the host did not check.'
+  delete globalThis.referenceOutside
+  assert.equal(await call(join(root, 'functions/helper.cjs')), refused)
+  // The bundle named in other letter case: the same files on a case-insensitive file system.
+  const caseInsensitive = existsSync(join(variant, 'functions'))
+  assert.match(await call(join(variant, 'functions/helper.cjs')),
+    caseInsensitive ? /^A function imports a bundle file the host did not check\.$/u : /Cannot find module/u)
+  assert.equal(globalThis.referenceOutside, undefined)
+})
+
+// Hosts in one process share Node's module hooks. A host that starts while another is still
+// loading its functions leaves the other's entries alone.
+test('hosts that start at once in one process each load their own functions', async t => {
+  const module = `
+    export default async () => {
+      globalThis.referenceArrived += 1
+      await globalThis.referenceGate
+      return () => new Response(new URL(import.meta.url).pathname.split('/').pop())
+    }
+  `
+  const root = await fixture(t, { module, manifest: manifestFor(['first', 'second']) })
+  let release
+  globalThis.referenceGate = new Promise(resolve => { release = resolve })
+  globalThis.referenceArrived = 0
+  t.after(() => { delete globalThis.referenceGate })
+  const starting = [start(t, root), start(t, root)]
+  // Both hosts wait in their first function's factory, with their hooks registered.
+  for (let tries = 0; globalThis.referenceArrived < 2 && tries < 500; tries += 1) {
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.equal(globalThis.referenceArrived, 2)
+  release()
+  for (const { host } of await Promise.all(starting)) {
+    for (const name of ['first', 'second']) {
+      assert.equal(await (await post(host.functionsOrigin, { path: '/functions/' + name })).text(), name + '.mjs')
+    }
+  }
+})
+
 test('refuses a bundle without a file the host serves', async t => {
   for (const missing of ['functions/register-business.mjs', 'project/web/dist/index.html']) {
     const root = await fixture(t)
