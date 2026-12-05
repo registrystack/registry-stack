@@ -77,9 +77,13 @@ const platformHeaders = (overrides = {}) => Object.fromEntries(Object.entries({
   'registry-call-caller': encode(person), ...overrides,
 }).filter(([, value]) => value !== undefined))
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
-// A synthetic peer publishes the same dispatch event as Node's real HTTP transport.
-const peerDispatch = method => process.getBuiltinModule('node:diagnostics_channel')
-  .channel('undici:request:create').publish({ request: { method } })
+// A synthetic peer publishes the same events as a completed Undici request.
+const peerDispatch = method => {
+  const { channel } = process.getBuiltinModule('node:diagnostics_channel')
+  const request = { method }
+  channel('undici:request:create').publish({ request })
+  channel('undici:request:trailers').publish({ request })
+}
 `
 
 test('preview generation splits page and function bindings and keeps request credentials out of handlers', t => {
@@ -520,7 +524,9 @@ import { pathToFileURL } from 'node:url'
 const receipt = { id: '00000000-0000-4000-8000-000000000001', status: 'queued', links: { cancel: '/cancel', self: '/message' } }
 const nativeFetch = globalThis.fetch
 let marked = true
+let liveGateway = false
 globalThis.fetch = async (input, init) => {
+  if (liveGateway) return nativeFetch(input, init)
   const url = new URL(input instanceof Request ? input.url : input)
   if (url.pathname === '/registry-call-pass') return new Response(null, { status: 204 })
   if (url.hostname === 'outbound.example') {
@@ -544,7 +550,7 @@ globalThis.fetch = async (input, init) => {
     'content-type': 'application/problem+json', 'retry-after': '13', ...(marked ? { 'registry-session-answer': '1' } : {}),
   } })
 }
-const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 const message = { idempotencyKey: 'test-key', body: {
   senderProfile: 'notifier', to: { email: 'holder@example.test' }, content: { text: 'Application received' },
 } }
@@ -579,7 +585,7 @@ for (const [write, status, outcomeUnknown] of [['none', 429, false], ['read', 42
 marked = false
 assert.equal((await call('none')).status, 204)
 
-globalThis.fetch = nativeFetch
+liveGateway = true
 const preview = pathToFileURL(process.argv[3] + '/')
 const { createCallPasses, startCallListener } = await import(new URL('call-pass.mjs', preview))
 const { startPreviewGateway } = await import(new URL('gateway.mjs', preview))
@@ -598,6 +604,8 @@ const localProduct = { origin, profile: null, allows: () => true, authorization:
 const passes = createCallPasses({ serviceCallsPerPerson: { requestsPerMinute: 1, burst: 1 } })
 const listener = await startCallListener({ passes, log() {} })
 const functionKey = 'synthetic-rate-fixture-key-0123456789'
+const atDoor = Promise.withResolvers()
+const allowRelay = Promise.withResolvers()
 const seed = defineFunction('renew', async (_request, ctx) => {
   await submit(ctx.asService.messaging)
   return new Response(null, { status: 204 })
@@ -614,13 +622,34 @@ const gateway = await startPreviewGateway({
   person: { subject: person.person.subject, issuer: person.person.issuer, signInKind: person.person.signInKind },
   products: { notifications: localProduct }, passes, functionKey, declarationDigest: 'd'.repeat(64),
   functionProducts: { renew: ['notifications'] }, functionServiceProducts: { renew: { role: 'writer', products: ['notifications'] } },
-  serviceProducts: { writer: { notifications: { ...localProduct, authorization: () => 'Bearer synthetic-service' } } },
+  serviceProducts: { writer: { notifications: { ...localProduct, authorization: async () => {
+    atDoor.resolve()
+    await allowRelay.promise
+    return 'Bearer synthetic-service'
+  } } } },
 })
 try {
   const page = query => fetch(gateway.origin + '/api/functions/renew?' + query, {
     method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page' },
   })
-  assert.equal((await page('')).status, 204)
+  const writer = page('')
+  await atDoor.promise
+  const live = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const other = defineFunction('renew', async () => {
+    live.resolve()
+    await finish.promise
+    throw new FunctionProblem(429, 'application.limited', 'Try again later')
+  }).handle(new Request(gateway.origin + '/api/functions/renew', {
+    headers: platformHeaders({ 'registry-call-id': 'b'.repeat(32) }),
+  }), hostCall({ productsUrl: new URL(listener.origin).host }))
+  await live.promise
+  allowRelay.resolve()
+  const written = await writer
+  finish.resolve()
+  const bystander = await other
+  assert.equal(written.status, 204)
+  assert.deepEqual([bystander.status, (await bystander.json()).outcomeUnknown], [429, false])
   handler = module
   for (const [write, status, unknown] of [['none', 429, false], ['keyed', 503, true]]) {
     const answer = await page('write=' + write)
@@ -635,6 +664,7 @@ try {
   }
   assert.deepEqual(reached, [['POST', 'Bearer synthetic-service'], ['POST', 'Bearer synthetic-page']])
 } finally {
+  allowRelay.resolve()
   await gateway.close()
   await host.close()
   await listener.close()
@@ -721,6 +751,12 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const originalFetch = globalThis.fetch
+let replacementCalls = 0
+globalThis.fetch = (...args) => {
+  replacementCalls++
+  return originalFetch(...args)
+}
 const live = Promise.withResolvers()
 const finish = Promise.withResolvers()
 const released = Promise.withResolvers()
@@ -767,6 +803,7 @@ try {
   assert.deepEqual(seen, ['POST'])
   assert.deepEqual([bystander.status, (await bystander.json()).outcomeUnknown], [429, false])
   assert.deepEqual([refused.status, refusal.outcomeUnknown], [429, false])
+  assert.equal(replacementCalls, 0, 'the author fetch replacement never sees door requests')
 } finally {
   finish.resolve()
   await other
@@ -967,16 +1004,20 @@ const { Pool } = createRequire(process.argv[3] + '/package.json')('undici')
 globalThis.fetch = async () => new Response(null, { status: 204 })
 const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
 let blocked
+let posts = 0
 const peer = createServer((incoming, response) => {
   if (incoming.method === 'GET') blocked.resolve(() => response.writeHead(204).end())
-  else response.writeHead(204).end()
+  else {
+    posts++
+    response.writeHead(204).end()
+  }
 })
 peer.listen(0, '127.0.0.1')
 await once(peer, 'listening')
 const origin = 'http://127.0.0.1:' + peer.address().port
 const pool = new Pool(origin, { connections: 1, pipelining: 1 })
-const call = run => defineFunction('renew', async () => {
-  await run()
+const call = run => defineFunction('renew', async (_request, ctx) => {
+  await run(ctx)
   return new Response(null, { status: 429 })
 }).handle(new Request(origin + '/api/functions/renew', { headers: platformHeaders() }), hostCall())
 const send = async method => { await (await pool.request({ path: '/', method })).body.dump() }
@@ -1011,6 +1052,36 @@ try {
     assert.equal((await readAnswer.json()).outcomeUnknown, true)
     assert.equal((await call(() => {})).status, 429)
   }
+  blocked = Promise.withResolvers()
+  const started = send('GET')
+  const release = await blocked.promise
+  const completedPosts = posts
+  let write
+  let queuedAnswer
+  try {
+    queuedAnswer = await call(ctx => { ctx.afterResponse(write = send('POST')) })
+    assert.equal(posts, completedPosts)
+  } finally {
+    release()
+    await Promise.all([started, write])
+  }
+  assert.equal(posts, completedPosts + 1)
+  blocked = Promise.withResolvers()
+  let read
+  let finishRead
+  try {
+    const answer = await call(async () => {
+      read = send('GET')
+      finishRead = await blocked.promise
+    })
+    assert.equal(answer.status, 503, 'an observed request is still in flight')
+    assert.equal((await answer.json()).outcomeUnknown, true)
+  } finally {
+    finishRead?.()
+    await read
+  }
+  assert.equal(queuedAnswer.status, 503, 'a registered write can still be queued when the handler answers')
+  assert.equal((await queuedAnswer.json()).outcomeUnknown, true)
 } finally {
   await settle()
   await pool.destroy()

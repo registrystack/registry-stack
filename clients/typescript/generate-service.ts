@@ -599,7 +599,7 @@ type NodeHttp = {
     answer: (answer: NodeAnswer) => void): { on(event: "error", listener: (error: Error) => void): unknown; end(body?: Uint8Array): unknown }
 }
 
-type Dispatch = { writes: number }
+type Dispatch = { writes: number; pending: number }
 type DispatchContext = {
   getStore(): Dispatch | undefined
   run<T>(dispatch: Dispatch, invoke: () => T): T
@@ -612,14 +612,17 @@ const AsyncLocalStorage = (node?.getBuiltinModule?.("node:async_hooks") as
 type OutboundTracking = {
   context: DispatchContext
   active: Set<Dispatch>
-  doorTraces: Set<string>
+  capturedFetch: typeof fetch
+  sendOwned<T>(trace: string, send: () => Promise<T>, owner?: Dispatch): Promise<T>
   wrapFetch(): void
 }
 const dispatchContextKey = Symbol.for("@registrystack/client/functions/dispatch")
 const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: OutboundTracking }
 
-type DiagnosticRequest = { method?: string; headers?: unknown; getHeader?(name: string): unknown }
-type RequestStarted = { request?: DiagnosticRequest }
+type DiagnosticRequest = {
+  method?: string; headers?: unknown; getHeader?(name: string): unknown; once?(event: "close", listener: () => void): void
+}
+type RequestEvent = { request?: DiagnosticRequest }
 
 function diagnosticTrace(request: DiagnosticRequest): unknown {
   if (request.getHeader !== undefined) return request.getHeader("traceparent")
@@ -660,19 +663,45 @@ function fetchMayWrite(input: RequestInfo | URL, init?: RequestInit): boolean {
 
 function installOutboundTracking(): OutboundTracking | undefined {
   const diagnostics = node?.getBuiltinModule?.("node:diagnostics_channel") as {
-    subscribe(name: string, listener: (message: RequestStarted) => void): void
+    subscribe(name: string, listener: (message: RequestEvent) => void): void
   } | undefined
   if (AsyncLocalStorage === undefined || diagnostics === undefined) return undefined
   const context = new AsyncLocalStorage()
   const active = new Set<Dispatch>()
-  const doorTraces = new Set<string>()
-  const trackWrite = ({ request }: RequestStarted) => {
-    if (request?.method === undefined || !isWriteMethod(request.method)) return
+  const capturedFetch = globalThis.fetch.bind(globalThis)
+  const ownedTraces = new Map<string, Dispatch | null>()
+  const pending = new WeakMap<DiagnosticRequest, Dispatch[]>()
+  const finish = ({ request }: RequestEvent) => {
+    if (request === undefined) return
+    const dispatches = pending.get(request)
+    if (dispatches === undefined) return
+    pending.delete(request)
+    for (const dispatch of dispatches) dispatch.pending--
+  }
+  const start = ({ request }: RequestEvent) => {
+    if (request?.method === undefined || pending.has(request)) return
     const trace = diagnosticTrace(request)
-    if (typeof trace === "string" && doorTraces.delete(trace)) return
-    // A pool can dispatch a queued write in the async context of a
-    // different request. Conservatively count it against every live handler.
-    for (const dispatch of active) dispatch.writes++
+    const owner = typeof trace === "string" ? ownedTraces.get(trace) : undefined
+    if (typeof trace === "string" && owner !== undefined) ownedTraces.delete(trace)
+    if (owner === null || (owner === undefined && active.size === 0)) return
+    // A pool can dispatch a queued request in a different handler's context.
+    // Charge every handler active when Node first reports the request.
+    const dispatches = owner === undefined ? [...active] : [owner]
+    pending.set(request, dispatches)
+    const write = owner === undefined && isWriteMethod(request.method)
+    for (const dispatch of dispatches) {
+      dispatch.pending++
+      if (write) dispatch.writes++
+    }
+    request.once?.("close", () => finish({ request }))
+  }
+  const sendOwned: OutboundTracking["sendOwned"] = async (trace, send, owner) => {
+    ownedTraces.set(trace, owner ?? null)
+    try {
+      return await context.exit(send)
+    } finally {
+      ownedTraces.delete(trace)
+    }
   }
   let trackedFetch: typeof fetch | undefined
   const wrapFetch = () => {
@@ -680,16 +709,22 @@ function installOutboundTracking(): OutboundTracking | undefined {
     if (typeof original !== "function" || original === trackedFetch) return
     trackedFetch = function (this: unknown, ...args: Parameters<typeof fetch>) {
       const current = context.getStore()
-      if (current !== undefined && fetchMayWrite(...args)) current.writes++
-      return Reflect.apply(original, this, args)
+      if (current === undefined) return Reflect.apply(original, this, args)
+      if (fetchMayWrite(...args)) current.writes++
+      const response = Reflect.apply(original, this, args)
+      current.pending++
+      return response.finally(() => { current.pending-- })
     }
     globalThis.fetch = trackedFetch
   }
-  diagnostics.subscribe("undici:request:create", trackWrite)
+  diagnostics.subscribe("undici:request:create", start)
+  diagnostics.subscribe("undici:request:trailers", finish)
+  diagnostics.subscribe("undici:request:error", finish)
   // A native request can send body chunks before request.start fires.
-  diagnostics.subscribe("http.client.request.created", trackWrite)
+  diagnostics.subscribe("http.client.request.created", start)
+  diagnostics.subscribe("http.client.response.finish", finish)
   wrapFetch()
-  return { context, active, doorTraces, wrapFetch }
+  return { context, active, capturedFetch, sendOwned, wrapFetch }
 }
 
 // Each function bundle has a copy of the binding. They share the host's tracker.
@@ -702,7 +737,7 @@ function runHandler(dispatch: Dispatch, invoke: () => Response | Promise<Respons
 }
 
 async function sendDoorRequest(door: Door, callId: string, input: RequestInfo | URL,
-    init: RequestInit & { headers: Headers | Record<string, string> }): Promise<Response> {
+    init: RequestInit & { headers: Headers | Record<string, string> }, owner?: Dispatch): Promise<Response> {
   if (outboundTracking === undefined) return door.fetch(input, init)
   // Only this hop uses this span. The gateway sets the product's trace
   // context after the swap. A diagnostic can consume this marker once.
@@ -710,13 +745,7 @@ async function sendDoorRequest(door: Door, callId: string, input: RequestInfo | 
   const trace = "00-" + callId + "-" + span + "-01"
   if (init.headers instanceof Headers) init.headers.set("traceparent", trace)
   else init.headers.traceparent = trace
-  const { context, doorTraces } = outboundTracking
-  doorTraces.add(trace)
-  try {
-    return await context.exit(() => door.fetch(input, init))
-  } finally {
-    doorTraces.delete(trace)
-  }
+  return await outboundTracking.sendOwned(trace, () => door.fetch(input, init), owner)
 }
 
 // A fetch over a Unix socket, which Node.js's own fetch cannot reach.
@@ -766,7 +795,7 @@ function socketFetch(socketPath: string): typeof fetch {
 function doorAt(address: string): Door {
   if (/^unix:\/[^\u0000]*$/u.test(address)) return { base: "http://localhost", fetch: socketFetch(address.slice(5)) }
   if (/^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}$/u.test(address)) {
-    return { base: "http://" + address, fetch: (input, init) => globalThis.fetch(input, init) }
+    return { base: "http://" + address, fetch: outboundTracking?.capturedFetch ?? globalThis.fetch }
   }
   throw new TypeError("The host's productsUrl must be <host>:<port>, or unix: and an absolute path.")
 }
@@ -885,7 +914,9 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     Math.max(0, timeLeft - margin))]
   const ended = new Promise<"ended">(resolve => { timers.push(setTimeout(resolve, timeLeft, "ended")) })
   const signal = early.signal
-  const dispatch = { writes: 0 }
+  const dispatch = { writes: 0, pending: 0 }
+  const work: Promise<unknown>[] = []
+  const outcomeUnknown = () => dispatch.writes > 0 || dispatch.pending > 0 || work.length > 0
   const suppliedKey = read("idempotency-key")
   const callKey = suppliedKey || (caller.kind === "person" ? callId : undefined)
   const callerKey = caller.kind === "person"
@@ -913,14 +944,14 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     extra: Record<string, unknown> = {}) => {
     const serviceRetry = caller.kind === "service" && ["upstream-failed", "timeout", "busy"].includes(suffix)
     const retry = retryAfter ?? (serviceRetry || suffix === "busy" || suffix === "not-started" ? "1" : undefined)
-    return problem(serviceRetry ? 503 : status, suffix, title, detail, callId, dispatch.writes > 0,
+    return problem(serviceRetry ? 503 : status, suffix, title, detail, callId, outcomeUnknown(),
       retry === undefined ? {} : { "retry-after": retry }, extra)
   }
   const timeoutAnswer = () => failureAnswer(504, "timeout", "Function timed out", "The function did not answer in time.")
   const swapAnswer = ({ kind, retryAfter }: FailedSwap) => {
     const { status, suffix, title, detail } = doorProblems[kind]
-    if (kind === "declaration-mismatch" && dispatch.writes === 0) return notStarted(request)
-    const limited = kind === "rate-limited" && dispatch.writes > 0
+    if (kind === "declaration-mismatch" && !outcomeUnknown()) return notStarted(request)
+    const limited = kind === "rate-limited" && outcomeUnknown()
     return failureAnswer(limited ? 503 : status, suffix, title, detail,
       kind === "rate-limited" || suffix === "busy" ? retryAfter : undefined)
   }
@@ -951,7 +982,9 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     requestSignal.throwIfAborted()
     const write = operation?.mutating === true
     if (write) dispatch.writes++
-    const response = await sendDoorRequest(door, callId, input, { ...init, headers, signal: requestSignal })
+    dispatch.pending++
+    const response = await sendDoorRequest(door, callId, input, { ...init, headers, signal: requestSignal }, dispatch)
+      .finally(() => { dispatch.pending-- })
     if (response.headers.get("registry-session-answer") === "1" && response.body !== null
       && response.headers.get("content-type")?.split(";", 1)[0]?.trim() === "application/problem+json") {
       const body = await readBody(response.clone().body!, 4096, ended, requestSignal)
@@ -1001,7 +1034,6 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     && runStep !== null && /^[a-zA-Z0-9_-]{1,128}$/u.test(runStep)
     && runAttempt !== null && /^[1-9][0-9]{0,9}$/u.test(runAttempt) && Number(runAttempt) <= 0xffffffff
     ? Object.freeze({ id: runId, step: runStep, attempt: Number(runAttempt) }) : undefined
-  const work: Promise<unknown>[] = []
   const digest = /^(?:sha256:)?([0-9a-f]{64})$/u.exec(host.bundleDigest)?.[1]
   const ctx = Object.freeze({
     ...(declared.page ? { asCaller } : {}),
@@ -1055,9 +1087,9 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       if (length !== null && /^[0-9]+$/u.test(length) && Number(length) > host.limits.bodyBytes) {
         void result.body?.cancel().catch(() => undefined)
         answer = failureAnswer(500, "answer-too-large", "Function answer too large", "The declared answer length exceeds the function limit.")
-      } else if (result.status === 429 && dispatch.writes > 0) {
+      } else if (result.status === 429 && outcomeUnknown()) {
         void result.body?.cancel().catch(() => undefined)
-        log.warn("The function returned 429 after a write. The answer status was changed to 503.")
+        log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
         answer = failureAnswer(503, "busy", "Function busy", "The function may have made a change.", result.headers.get("retry-after") ?? "1")
       } else {
         answer = new Response(result.body === null ? null : cutAtDeadline(result.body, ended, log),
@@ -1073,13 +1105,14 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       try {
         const { type, title, traceId: _traceId, status: _status, code: _code, outcomeUnknown: _outcome,
           detail: _detail, toJSON: _toJSON, ...extras } = error.extras
-        const status = error.status === 429 && dispatch.writes > 0 ? 503 : error.status
+        const unknown = outcomeUnknown()
+        const status = error.status === 429 && unknown ? 503 : error.status
         answer = new Response(JSON.stringify({
           ...extras, type: typeof type === "string" ? type : problemType + error.code.replace(/^function[.]/u, ""),
           title: typeof title === "string" ? title : "Function refused", status, code: error.code,
-          ...(error.detail !== undefined && { detail: error.detail }), traceId: callId, outcomeUnknown: dispatch.writes > 0,
+          ...(error.detail !== undefined && { detail: error.detail }), traceId: callId, outcomeUnknown: unknown,
         }), { status, headers: answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId) })
-        if (status !== error.status) log.warn("The function returned 429 after a write. The answer status was changed to 503.")
+        if (status !== error.status) log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
       } catch {
         log.error("The function problem could not be encoded as JSON.")
         answer = failureAnswer(500, "failed", "Function failed", "The function failed.")
@@ -1127,7 +1160,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
           authorization: "Bearer " + pass, [functionDoorHeaders.bundleDigest]: host.bundleDigest,
           [functionDoorHeaders.status]: String(final.status),
         },
-        signal: AbortSignal.timeout(2_000),
+        signal: AbortSignal.timeout(2_000), redirect: "error",
       })
       await ending.body?.cancel()
       if (ending.status !== 204) log.warn("The platform did not confirm the end of the call (" + ending.status + ").")

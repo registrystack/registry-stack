@@ -604,13 +604,18 @@ export async function startPreviewGateway({
       if (typeof value === 'string') headers.set(name, value)
     }
     if (traceparent !== undefined) headers.set('traceparent', traceparent)
-    const upstream = await fetch(target, {
+    const init = {
       method: request.method,
       body: ['POST', 'PUT', 'PATCH'].includes(request.method) ? await readRequestBody(request, bodyLimit) : undefined,
       headers,
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
-    })
+    }
+    // In the shared preview process the binding already accounts for this
+    // function product call. Page relays have no function-owned trace.
+    const tracker = traceparent === undefined ? undefined : globalThis[Symbol.for('@registrystack/client/functions/dispatch')]
+    const upstream = await (tracker === undefined ? fetch(target, init)
+      : tracker.sendOwned(traceparent, () => tracker.capturedFetch(target, init)))
     const body = await readResponseBody(upstream)
     const result = { ...responseSecurity }
     for (const name of ['content-type', 'etag', 'retry-after']) {

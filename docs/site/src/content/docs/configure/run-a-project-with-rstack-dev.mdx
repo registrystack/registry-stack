@@ -233,13 +233,16 @@ error and stack shown in `rstack dev`.
 
 A call that runs out of time receives `function.timeout`. Machine and Coordinator callers
 receive 503 with `Retry-After` for timeout, upstream failure and busy problems. For binding
-problems, `outcomeUnknown` reflects whether a counted write may have left the function.
-The binding counts product mutations and outbound HTTP methods other than GET and HEAD
-sent through Node.js fetch, Undici, or Node.js HTTP and HTTPS clients.
-When Node.js reports a write through its HTTP diagnostics, the binding counts it for every handler running at that point.
+problems, `outcomeUnknown` is true after a counted write, while an observed request is still in flight,
+or when the handler registered work with `ctx.afterResponse`.
+The binding tracks its generated product calls and counts other outbound HTTP methods besides GET and HEAD as writes.
+When the Node.js fetch, Undici, HTTP or HTTPS diagnostics report another outbound request,
+the binding counts it for every handler running at that point.
 If the binding cannot tell which method a fetch will use, it counts it as a write.
 It cannot count traffic sent directly over sockets or through other transports.
-After a counted write, a 429 answer becomes a 503 and the binding logs the change.
+Await your writes before you answer because the binding cannot count requests still queued in a separately imported HTTP client.
+A global Undici dispatcher interceptor can see generated requests, so do not copy their headers onto other requests.
+When the outcome is unknown, a 429 answer becomes a 503 and the binding logs the change.
 
 If the handler sets `Content-Length` above `limits.bodyBytes`, the binding answers 500
 `function.answer-too-large`.

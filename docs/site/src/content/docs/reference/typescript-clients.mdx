@@ -321,6 +321,7 @@ The block also covers equivalent IPv4-mapped, NAT64 and IPv4-compatible IPv6 spe
   A [byte transfer](#byte-transfers) uses it as an idle deadline.
 - `maxResponseBytes` defaults to 8 MiB.
   A call can set its own cap. See [byte transfers](#byte-transfers) for transfer limits.
+  The client-wide cap also bounds marked problem bodies unless the call sets a larger cap.
 - `fetch` selects the Fetch function. The default is `globalThis.fetch`.
 
 The base URL must not carry credentials, a query, a fragment, or a `.` or `..` segment, plain or percent-encoded.
