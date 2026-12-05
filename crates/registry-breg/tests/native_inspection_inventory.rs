@@ -61,26 +61,22 @@ fn action_mut<'a>(source: &'a mut Value, id: &str) -> &'a mut Value {
 }
 
 fn validates(subject: &str, mut value: Value) {
-    let (schema, kind, version) = match subject {
+    let (schema, kind) = match subject {
         "model" => (
             include_str!("../../../products/breg/contracts/explain/ModelExplanation.schema.json"),
             "BRegModelExplanation",
-            "v1alpha8",
         ),
         "actions" => (
             include_str!("../../../products/breg/contracts/explain/ActionsExplanation.schema.json"),
             "BRegActionsExplanation",
-            "v1alpha7",
         ),
         "access" => (
             include_str!("../../../products/breg/contracts/explain/AccessExplanation.schema.json"),
             "BRegAccessExplanation",
-            "v1alpha9",
         ),
         "events" => (
             include_str!("../../../products/breg/contracts/explain/EventsExplanation.schema.json"),
             "BRegEventsExplanation",
-            "v1alpha6",
         ),
         _ => unreachable!(),
     };
@@ -99,7 +95,7 @@ fn validates(subject: &str, mut value: Value) {
         value["requiresPostgis"] = json!(false);
     }
     value["apiVersion"] = json!(format!(
-        "id.registrystack.org/formats/breg/{subject}-explanation/{version}"
+        "id.registrystack.org/formats/breg/{subject}-explanation/v1"
     ));
     value["kind"] = json!(kind);
     let schema: Value = serde_json::from_str(schema).unwrap();
