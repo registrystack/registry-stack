@@ -544,10 +544,9 @@ pub fn write_standalone<'a>(
     Ok(loaded.posture)
 }
 
-/// A standalone gateway's internal door and function host are each a Unix
-/// socket, which no TCP socket can be, or a numeric loopback socket of its
-/// own: no other gateway listener, Session listener or upstream uses it, so
-/// only a function host on the same machine reaches the door.
+/// A standalone gateway's functions door follows the runtime's private
+/// listener policy. Every socket is distinct from the other listeners and
+/// upstreams. The function host remains on a Unix or numeric loopback socket.
 fn standalone_internal_listener(
     config: &RuntimeConfig,
     listen: SocketAddr,
@@ -562,21 +561,49 @@ fn standalone_internal_listener(
         .chain([listen])
         .chain(upstreams.values().copied())
         .collect();
-    for (address, member) in [
-        (config.internal_door(), "gateway.internalDoors.functions"),
-        (config.review_door(), "gateway.internalDoors.review"),
-        (config.function_host(), "gateway.functionHost.address"),
+    for (address, member, functions) in [
+        (
+            config.internal_door(),
+            "gateway.internalDoors.functions",
+            true,
+        ),
+        (config.review_door(), "gateway.internalDoors.review", false),
+        (
+            config.function_host(),
+            "gateway.functionHost.address",
+            false,
+        ),
     ] {
         let Some(address) = address.filter(|address| address.unix_path().is_none()) else {
             continue;
         };
+        let valid = |socket: SocketAddr| {
+            if functions {
+                config.private_door_socket(socket)
+            } else {
+                loopback_socket(socket)
+            }
+        };
+        let distinct = |socket: SocketAddr| {
+            !taken.iter().any(|other| {
+                other.port() == socket.port()
+                    && (other.ip().to_canonical() == socket.ip().to_canonical()
+                        || other.ip().is_unspecified()
+                        || socket.ip().is_unspecified())
+            })
+        };
         match address.socket_addr() {
-            Some(socket) if loopback_socket(socket) && !taken.contains(&socket) => {
+            Some(socket) if valid(socket) && distinct(socket) => {
                 taken.push(socket);
             }
             _ => {
+                let numeric = if functions {
+                    "private numeric"
+                } else {
+                    "numeric loopback"
+                };
                 return Err(standalone_refusal(format!(
-                    "Set {member} to a Unix socket, or to a numeric loopback socket no other \
+                    "Set {member} to a Unix socket, or to a {numeric} socket no other \
                      listener or upstream uses."
                 )));
             }

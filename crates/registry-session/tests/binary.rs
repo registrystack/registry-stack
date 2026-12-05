@@ -763,7 +763,37 @@ fn a_standalone_configuration_with_a_function_holds_the_internal_listener() {
 }
 
 #[test]
-fn a_standalone_internal_listener_is_loopback_and_its_own() {
+fn a_standalone_functions_door_can_bind_in_a_private_container_network() {
+    for (address, exposure) in [
+        ("0.0.0.0", "container-private"),
+        ("10.0.0.9", "private-address"),
+    ] {
+        let root = tempfile::tempdir().expect("directory");
+        let text = functions_standalone_runtime()
+            .replace(
+                "  tlsTermination:",
+                &format!("  networkExposure: {exposure}\n  tlsTermination:"),
+            )
+            .replace(
+                "functions: 127.0.0.1:8130",
+                &format!("functions: {address}:8130"),
+            );
+        let (config, document) = functions_standalone_from(root.path(), &text);
+        assert_eq!(
+            document["static_resources"]["listeners"][1]["address"],
+            json!({"socket_address": {"address": address, "port_value": 8130}})
+        );
+        let (exit, _, stderr) = run_command(
+            runtime_command(&root.path().join("runtime.yaml"))
+                .args(["gateway", "envoy", "--verify-assembled"])
+                .arg(config),
+        );
+        assert_eq!(exit, 0, "{stderr}");
+    }
+}
+
+#[test]
+fn a_standalone_internal_listener_is_private_and_its_own() {
     let door = |address: &str| {
         functions_standalone_runtime().replace(
             "internalDoors: {functions: 127.0.0.1:8130}",
@@ -777,7 +807,28 @@ fn a_standalone_internal_listener_is_loopback_and_its_own() {
         )
     };
     for (text, member) in [
-        (door("10.0.0.9:8130"), "internalDoors"),
+        (door("0.0.0.0:8130"), "internalDoors"),
+        (
+            door("0.0.0.0:8130").replace(
+                "  tlsTermination:",
+                "  networkExposure: private-address\n  tlsTermination:",
+            ),
+            "internalDoors",
+        ),
+        (
+            door("192.0.2.3:8130").replace(
+                "  tlsTermination:",
+                "  networkExposure: container-private\n  tlsTermination:",
+            ),
+            "internalDoors",
+        ),
+        (
+            door("0.0.0.0:8100").replace(
+                "  tlsTermination:",
+                "  networkExposure: container-private\n  tlsTermination:",
+            ),
+            "internalDoors",
+        ),
         (door("127.0.0.1:8080"), "internalDoors"),
         (door("127.0.0.1:8100"), "internalDoors"),
         (host("10.0.0.9:8300"), "functionHost"),

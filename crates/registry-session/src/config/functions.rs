@@ -436,6 +436,14 @@ impl RuntimeConfig {
             .iter()
             .any(FunctionConfig::has_machine_caller)
     }
+
+    pub(crate) fn private_door_socket(&self, socket: std::net::SocketAddr) -> bool {
+        (PrivateListenerConfig {
+            bind: ListenerBind(socket),
+            ..self.listener
+        })
+        .is_valid()
+    }
 }
 
 /// Every refusal and warning about the functions, their listener and their
@@ -560,11 +568,7 @@ fn internal_door_findings(
         return;
     };
     let internal = ListenerBind(socket);
-    let listener = PrivateListenerConfig {
-        bind: internal,
-        ..config.listener
-    };
-    if !listener.is_valid() {
+    if !config.private_door_socket(socket) {
         findings.push(Finding::new(
             "platform.session-runtime.internal-door-public-bind",
             POINTER,
