@@ -1151,7 +1151,7 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttempt
   let answer = await send(attempt.budget)
   if (answer instanceof RegistryError) {
     const notStarted = isFunctionProblem(answer, 'not-started', 503) && answer.problem?.outcomeUnknown === false
-    const readInterrupted = !attempt.mayWrite && answer.reason === 'network' && answer.status === undefined
+    const readInterrupted = !attempt.mayWrite && answer.reason === 'network'
     if ((notStarted || readInterrupted) && !attempt.signal?.aborted) {
       const delay = notStarted ? (answer.retryAfterSeconds ?? 0) * 1000 : 0
       if (Math.floor(deadline - performance.now()) > delay) {

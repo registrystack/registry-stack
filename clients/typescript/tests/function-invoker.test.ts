@@ -313,3 +313,24 @@ test('overlapping page invocations keep the key of an in-flight or uncertain cal
   assert.deepEqual(keys.slice(0, 4), Array(4).fill(keys[0]))
   assert.notEqual(keys[4], keys[0])
 })
+
+test('a read whose answer stream fails retries once with the same key', async t => {
+  const interrupted = () => new Response(new ReadableStream({
+    pull(controller) { controller.error(new TypeError('answer connection closed')) },
+  }), { status: 200 })
+  for (const [method, second, status, attempts] of [
+    ['GET', () => new Response(null, { status: 204 }), 204, 2],
+    ['HEAD', () => new Response(null, { status: 204 }), 204, 2],
+    ['GET', interrupted, 200, 2],
+    ['POST', interrupted, 200, 1],
+  ] as const) {
+    const { functions, seen } = invoker(t, [interrupted, second])
+    const answer = await functions.attempt('renew')({ method })
+    assert.deepEqual([answer.ok, answer.status, seen.length], [status === 204, status, attempts])
+    assert.equal(new Set(seen.map(call => call.headers.get('idempotency-key'))).size, 1)
+  }
+  const interruptedAfterBudget = () => new Response(new ReadableStream({ pull() { return new Promise(() => {}) } }), { status: 200 })
+  const expired = invoker(t, [interruptedAfterBudget, () => new Response(null, { status: 204 })], { timeoutMs: 25 })
+  assert.equal((await expired.functions.attempt('renew')({ method: 'GET' })).ok, false)
+  assert.equal(expired.seen.length, 1)
+})
