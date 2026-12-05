@@ -672,6 +672,13 @@ databases, the issuer's keys and the audit files describe the same moment.
 | Inputs, packages, secrets, keys and TLS material | `REFERENCE_CONFIG` | Yes, as secret material |
 | Session sign-ins | Session's memory | No. Every restart of `session`, including through `edge`, signs people out |
 | Relay sockets and the checked gateway file | `relay/` and `gateway-checked/` | Recreated at start |
+| The preview bundle, the host client and the executables | `BUSINESS_BUNDLE`, `REFERENCE_HOST_CLIENT` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts the bundle and executables, and builds the application image from the host client |
+| The Compose environment file | `REFERENCE_ENV` | Yes, as private material: it names where every secret lives, and the digests and paths the instance needs |
+
+Copy the four inputs outside `REFERENCE_CONFIG` into the backup directory as
+they are, or record where a verified copy is kept. A restore on another host
+needs them at the same absolute paths, because the environment file names
+them.
 
 The volume copies restore only into the same PostgreSQL major version as the
 pinned `postgres` image. Keep the backup directory private: it holds every
@@ -694,16 +701,19 @@ sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" -cpzf "$backup/reference-c
 
 To restore, start from no instance and an empty `REFERENCE_CONFIG` at the
 same path, with the same `REFERENCE_UID`, Compose environment file and recipe
-release. Stop any other copy of the instance first, so two copies never serve
+release, and with `BUSINESS_BUNDLE`, `REFERENCE_HOST_CLIENT` and
+`REFERENCE_ARTIFACTS` restored at their paths. Stop any other copy of the instance first, so two copies never serve
 the same databases. Keep the audit files of an instance you replace: they can
-hold entries newer than the backup. `docker compose create` makes the empty
-project volumes without starting a service. Do not run the setup jobs: the
+hold entries newer than the backup. `docker compose create --build` makes the empty
+project volumes and builds the application image without starting a service.
+Removing the instance deletes that image, and a new host never had it. Run the
+host client `--check` from the manual steps before the build. Do not run the setup jobs: the
 restored databases are already provisioned and activated, and PostgreSQL skips
 its initialization scripts on a restored data directory.
 
 ```bash
 sudo tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"
-"${compose[@]}" create --no-build
+"${compose[@]}" create --build
 for volume in postgres-data issuer-certs issuer-secrets; do
   docker run --rm --network none --volume "${PROJECT}_${volume}:/to" --volume "$backup:/from:ro" \
     ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8 \

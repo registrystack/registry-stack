@@ -56,8 +56,9 @@ for volume in postgres-data issuer-certs issuer-secrets; do
 done
 as_root_tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" -cpzf "$backup/reference-config.tgz" .
 
-# Destroy the instance and keep the replaced configuration aside.
-"${compose[@]}" --profile setup down --volumes --remove-orphans
+# Destroy the instance as the README removes it, locally built images included,
+# and keep the replaced configuration aside.
+"${compose[@]}" --profile setup down --volumes --remove-orphans --rmi local
 [[ -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT")" ]] ||
   refuse 'The project volumes survived teardown.'
 mv "$REFERENCE_CONFIG" "$scratch/replaced-config"
@@ -65,7 +66,7 @@ install -d -m 0700 "$REFERENCE_CONFIG"
 
 # The README's restore.
 as_root_tar -C "$REFERENCE_CONFIG" -xpzf "$backup/reference-config.tgz"
-"${compose[@]}" create --no-build
+"${compose[@]}" create --build
 for volume in postgres-data issuer-certs issuer-secrets; do
   docker run --rm --network none --volume "${PROJECT}_${volume}:/to" --volume "$backup:/from:ro" \
     "$ubuntu" tar -C /to -xpzf "/from/$volume.tgz"

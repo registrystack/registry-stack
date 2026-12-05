@@ -151,3 +151,17 @@ test('the reviewed-notice runner never globs or reads a directory it handed to a
   const runner = readFileSync(join(recipe, 'tests/run-reviewed-notice.sh'), 'utf8')
   assert.deepEqual(readsOfServiceOwnedPaths(runner), [])
 })
+
+test('the restore check tears down and recreates the instance with the README commands', () => {
+  const readme = readFileSync(join(recipe, 'README.md'), 'utf8')
+  const script = readFileSync(join(recipe, 'tests/backup-restore.sh'), 'utf8')
+  const teardown = '"${compose[@]}" --profile setup down --volumes --remove-orphans --rmi local'
+  assert.ok(readme.includes('\n' + teardown + '\n'), 'The README removes the instance with this command.')
+  assert.ok(script.includes('\n' + teardown + '\n'),
+    'The restore check removes the locally built image as the README does, so a restore must rebuild it.')
+  const create = /\n("\$\{compose\[@\]\}" create[^\n]*)\n/
+  const restored = create.exec(readme.slice(readme.indexOf('To restore, start from no instance')))
+  assert.ok(restored, 'The README restore creates the project.')
+  assert.ok(script.includes('\n' + restored[1] + '\n'), 'The restore check creates the project as the README does.')
+  assert.doesNotMatch(restored[1], /--no-build/, 'A restore on a new host has no application image to reuse.')
+})
