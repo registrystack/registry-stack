@@ -189,8 +189,8 @@ cover BReg.
 
 Use Linux amd64 with Docker Engine, the Compose v2 plugin, `openssl`, `curl`,
 `jq` and root access through `sudo` for the ownership step. Exporting the
-preview and generating the host client require Node.js 24 with npm. The
-two-person browser check needs Playwright.
+preview requires Node.js 24 with npm. The two-person browser check needs
+Playwright.
 Set `RECIPE` to the absolute path of this directory and prepare a fresh private
 directory for `REFERENCE_CONFIG`.
 
@@ -226,7 +226,6 @@ per host: the host ports 8443 and 9443 are fixed.
 | `REFERENCE_SESSION_DIGEST` | `sha256:` digest of the `registry-session` image in the verified release manifest |
 | `BUSINESS_BUNDLE` | Build output of the business-registration preview |
 | `BUSINESS_BUNDLE_SHA256` | Bundle digest `rstack dev export-preview` printed for the reviewed export |
-| `REFERENCE_HOST_CLIENT` | Generated `host-client.mjs` and its `host-client.json` record |
 
 Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
 `products/platform/examples/service-previews/business-registration` directory
@@ -234,8 +233,8 @@ of the release source. Place the matching client archive pinned by the
 preview's `package-lock.json` there as `registry-preview-client.tgz`. Set
 `BUSINESS_BUNDLE` to a path that does not exist yet. The commands set
 `RSTACK_BREGCTL_BIN` to `$REFERENCE_ARTIFACTS/bregctl` for running without a
-managed rstack installation, and the host client step below uses it too. The command checks and builds the preview without starting a
-service, and refuses an existing output path.
+managed rstack installation. The command checks and builds the preview
+without starting a service, and refuses an existing output path.
 
 ```bash
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
@@ -245,31 +244,9 @@ rstack --format json dev export-preview "$PREVIEW" --output "$BUSINESS_BUNDLE" \
 BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' export.json)
 ```
 
-Generate the host's `register-business` client. The host image copies it in,
-so the image digest binds its bytes, but it never comes from the function
-bundle. The host does not load it: each function runs through its
-own `defineFunction` binding from the bundle. `tests/build-host-client.mjs` runs `registry-generate` from the
-`@registrystack/client` package the preview's `package-lock.json` pins, over
-the sealed project in `$PREVIEW/project`, using `bregctl` from the same release
-as the serving BReg. It bundles the server client and the holder binding into
-`host-client.mjs`. It writes `host-client.json` beside it. The record holds
-the client version with the lock's source and integrity, a digest of the
-installed client files that ran, the project's file-tree digest, the
-`bregctl --version` line and the output digest. Set `REFERENCE_HOST_CLIENT` to
-a new private directory.
-
-```bash
-node "$RECIPE/tests/build-host-client.mjs" "$PREVIEW" "$REFERENCE_HOST_CLIENT"
-node "$RECIPE/tests/build-host-client.mjs" --check "$PREVIEW" "$REFERENCE_HOST_CLIENT"
-```
-
-The `--check` run regenerates into a scratch directory and refuses a missing or
-stale `host-client.mjs` or `host-client.json`. It proves the client is what
-this install, project and `bregctl` generate now. It does not prove where the
-install came from beyond the lock's integrity check at `npm ci`, and nothing
-compares the image's copy with the record. Run the check again immediately
-before every image build. Compose passes the directory to the image build as
-the `host-client` build context.
+The host image holds only `host.mjs` and its locked dependencies. Every
+function it serves comes from the bundle, through the function's own
+`defineFunction` binding.
 
 The bundle holds exactly the preview's `manifest.json`, the compiled
 `functions/register-business.mjs` and every file of the manifest's
@@ -284,7 +261,7 @@ the instance's input file. The host recomputes the same digest and refuses a
 bundle that differs from it:
 
 ```bash
-bundle_host=$(docker build --quiet --build-context host-client="$REFERENCE_HOST_CLIENT" "$RECIPE")
+bundle_host=$(docker build --quiet "$RECIPE")
 docker run --rm --network none \
   --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
   "$bundle_host" --digest /run/bundle
@@ -724,10 +701,10 @@ databases, the issuer's keys and the audit files describe the same moment.
 | Inputs, packages, secrets, keys and TLS material | `REFERENCE_CONFIG` | Yes, as secret material |
 | Session sign-ins | Session's memory | No. Every restart of `session`, including through `edge`, signs people out |
 | Relay sockets and the checked gateway file | `relay/` and `gateway-checked/` | Recreated at start |
-| The preview bundle, the host client and the executables | `BUSINESS_BUNDLE`, `REFERENCE_HOST_CLIENT` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts the bundle and executables, and builds the application image from the host client |
+| The preview bundle and the executables | `BUSINESS_BUNDLE` and `REFERENCE_ARTIFACTS`, outside `REFERENCE_CONFIG` | Yes. The instance mounts both |
 | The Compose environment file | `REFERENCE_ENV` | Yes, as private material: it names where every secret lives, and the digests and paths the instance needs |
 
-The backup below archives the four inputs outside `REFERENCE_CONFIG` with
+The backup below archives the three inputs outside `REFERENCE_CONFIG` with
 their absolute paths, because the environment file names them and a restore
 on another host needs them at the same paths. Both archives use
 `--dereference`, so a link is stored as its contents: a service's
@@ -754,27 +731,27 @@ for volume in postgres-data issuer-certs issuer-secrets; do
     tar -C /from -cpzf "/to/$volume.tgz" .
 done
 sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
-sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${BUSINESS_BUNDLE#/}" "${REFERENCE_HOST_CLIENT#/}" \
+sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${BUSINESS_BUNDLE#/}" \
   "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
 sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz
 "${compose[@]}" up --detach --wait --no-build
 ```
 
 To restore, start from no instance, an empty `REFERENCE_CONFIG` at the same
-path, the same `REFERENCE_UID` and `REFERENCE_GID`, this recipe from the same
-release, and the preview source as `PREVIEW` with its `npm ci` done. Set
-`RECIPE`, `REFERENCE_CONFIG`, `REFERENCE_ENV` and the four input paths as
+path, the same `REFERENCE_UID` and `REFERENCE_GID`, and this recipe from the
+same release. Set `RECIPE`, `REFERENCE_CONFIG`, `REFERENCE_ENV` and the three
+input paths as
 before, and the `compose` array as in the manual steps. Stop any other copy of
 the instance first, so two copies never serve the same databases. Keep the
 audit files of an instance you replace: they can hold entries newer than the
 backup.
 
-The restore first makes any missing parent directory of the four inputs, owned
+The restore first makes any missing parent directory of the three inputs, owned
 by `REFERENCE_UID` and `REFERENCE_GID` (1000 unless you set them, as for
 Compose) and private, and leaves an existing one as it is. Otherwise
 `sudo tar` would create it owned by root, and with the caller's umask on hosts
-where `sudo` keeps it. It then puts the inputs back at their paths, checks the
-host client again and rebuilds the application image: removing the instance
+where `sudo` keeps it. It then puts the inputs back at their paths and
+rebuilds the application image: removing the instance
 deletes that image, and a new host never had it.
 `docker compose create --build` makes the empty project volumes and builds the
 image without starting a service. Do not run the setup jobs: the restored
@@ -782,13 +759,11 @@ databases are already provisioned and activated, and PostgreSQL skips its
 initialization scripts on a restored data directory.
 
 ```bash
-for dir in "${BUSINESS_BUNDLE%/*}" "${REFERENCE_HOST_CLIENT%/*}" "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
+for dir in "${BUSINESS_BUNDLE%/*}" "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
   [[ -d "$dir" ]] || sudo install -d -m 0700 -o "${REFERENCE_UID:-1000}" -g "${REFERENCE_GID:-1000}" "$dir"
 done
 sudo tar -C / --numeric-owner -xpzf "$backup/outside-inputs.tgz"
 sudo tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"
-export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
-node "$RECIPE/tests/build-host-client.mjs" --check "$PREVIEW" "$REFERENCE_HOST_CLIENT"
 "${compose[@]}" create --build
 for volume in postgres-data issuer-certs issuer-secrets; do
   docker run --rm --network none --volume "${PROJECT}_${volume}:/to" --volume "$backup:/from:ro" \
@@ -812,8 +787,8 @@ for anything other than a compatible addition.
 
 1. Verify and stage the target release's executables in a new
    `REFERENCE_ARTIFACTS` directory, set `REFERENCE_SESSION_DIGEST` from its
-   manifest, and use this recipe from the same release. Regenerate the host
-   client and export the preview again when the release changes them. Keep the
+   manifest, and use this recipe from the same release. Export the preview
+   again when the release changes the preview or its client. Keep the
    previous directory, digest and recipe for a rollback.
 2. Take a backup as above.
 3. Stop serving with `"${compose[@]}" stop`. Put the successor package in

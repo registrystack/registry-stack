@@ -69,7 +69,6 @@ release=reference
 scratch=$(realpath -- "$(mktemp -d)")
 export REFERENCE_ARTIFACTS="$artifacts"
 export REFERENCE_CONFIG="$scratch/input"
-export REFERENCE_HOST_CLIENT="$scratch/host-client"
 export BUSINESS_BUNDLE="$scratch/bundle"
 export BUSINESS_BUNDLE_SHA256=preparing
 # Compose interpolates the Session digest. The cluster run never starts the
@@ -168,8 +167,6 @@ install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/https-ca.pem"
 install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
 chmod 0755 "$REFERENCE_CONFIG/trust"
 node "$recipe/tests/prepare-inputs.mjs" breg "$REFERENCE_CONFIG" "$yaml" "$preview/project"
-node "$recipe/tests/build-host-client.mjs" "$preview" "$REFERENCE_HOST_CLIENT"
-node "$recipe/tests/build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"
 
 phase 'generate the Session runtime file and gateway from the Compose source'
 one_host="$scratch/one-host"
@@ -261,7 +258,7 @@ EOF
 }
 native_image breg bregctl
 native_image registry-session
-docker build --quiet --tag "one-host-host-$suffix" --build-context host-client="$REFERENCE_HOST_CLIENT" "$recipe" >/dev/null
+docker build --quiet --tag "one-host-host-$suffix" "$recipe" >/dev/null
 built_images+=("one-host-host-$suffix")
 host_digest=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
   "one-host-host-$suffix" --digest /run/bundle)

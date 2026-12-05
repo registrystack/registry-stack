@@ -616,7 +616,7 @@ async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch })
 // and require identical bytes, one digest, no host path in any exported file,
 // a refused existing output, and a reference host that serves the bundle as
 // exported under the digest rstack printed.
-export async function exportPreview({ rstack, devArgs, env, project, copy, scratch, bregctl }) {
+export async function exportPreview({ rstack, devArgs, env, project, copy, scratch }) {
   const before = await treeDigest(project)
   const exports = []
   for (const [name, source, state] of [
@@ -659,10 +659,6 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, scrat
     await cp(join(referenceHost, name), join(host, name))
   }
   await command('npm', ['ci', '--prefix', host, '--ignore-scripts', '--no-audit', '--no-fund'])
-  const generated = join(scratch, 'reference-host-client')
-  await command(process.execPath, [join(referenceHost, 'tests', 'build-host-client.mjs'), project, generated],
-    { ...env, RSTACK_BREGCTL_BIN: bregctl })
-  await cp(join(generated, 'host-client.mjs'), join(host, 'host-client.mjs'))
 
   const { bundleDigest, startHost } = await import(pathToFileURL(join(host, 'host.mjs')).href)
   assert.equal(await bundleDigest(first.output), first.report.bundleDigest)
@@ -801,10 +797,7 @@ async function main() {
     const medicalProject = await installProject('medical-renewal')
     const businessProject = await installProject('business-registration')
     const businessCopy = await installProject('business-registration', join('copies', 'elsewhere', 'business-registration'))
-    const bregctl = managed
-      ? join(roots[0], 'current', 'components', 'breg', 'bregctl', 'bregctl')
-      : env.RSTACK_BREGCTL_BIN ?? 'bregctl'
-    const exported = await exportPreview({ rstack, devArgs, env, project: businessProject, copy: businessCopy, scratch, bregctl })
+    const exported = await exportPreview({ rstack, devArgs, env, project: businessProject, copy: businessCopy, scratch })
     const medical = await runProject(medicalProject, 'renew', renewal)
     const registered = await runProject(businessProject, 'register-business', business)
     assert.notEqual(medical.volume, registered.volume)
