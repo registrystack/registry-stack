@@ -1604,6 +1604,40 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         .expect("listeners");
     listeners[0]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8080}});
     listeners[1]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8130}});
+    listeners[0]["per_connection_buffer_limit_bytes"] = json!(1024);
+    let ingress = &mut listeners[0]["filter_chains"][0]["filters"][0]["typed_config"];
+    for logger in ingress["access_log"].as_array_mut().expect("ingress logs") {
+        logger["typed_config"]["log_format"]["json_format"]["responseDetails"] =
+            json!("%RESPONSE_CODE_DETAILS%");
+    }
+    let filters = ingress["http_filters"]
+        .as_array_mut()
+        .expect("ingress filters");
+    let router = filters.len() - 1;
+    // The test filters hold selected request or response bodies so Envoy
+    // can time out before dispatch or exhaust a buffer after dispatch.
+    filters.splice(
+        router..router,
+        [
+            json!({
+                "name": "envoy.filters.http.buffer",
+                "disabled": true,
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer",
+                    "max_request_bytes": 1024,
+                },
+            }),
+            json!({
+                "name": "envoy.filters.http.lua",
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua",
+                    "default_source_code": {
+                        "inline_string": "function envoy_on_response(handle) if handle:headers():get('x-test-overflow') then handle:body() end end",
+                    },
+                },
+            }),
+        ],
+    );
     // Reach the actual Unix listener from a host that may run Docker in a VM.
     listeners.push(stub_listener(
         "test-review-relay",
@@ -1772,17 +1806,34 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         8125,
         json!([accepted_review, stub_route("/", 401, &problem),]),
     ));
-    // Function hosts that are down: copies of the generated function route,
-    // each to its own host. One has nothing listening, one closes every
-    // connection it takes, and one answers after the route's timeout.
-    listeners.push(json!({
-        "name": "stub-reset",
-        "address": {"socket_address": {"address": "127.0.0.1", "port_value": 8301}},
-        "filter_chains": [{"filters": [{
-            "name": "envoy.filters.network.direct_response",
-            "typed_config": {"@type": "type.googleapis.com/envoy.extensions.filters.network.direct_response.v3.Config"},
-        }]}],
-    }));
+    // Function hosts that close the connection, send an invalid response,
+    // answer after a deadline, or overflow an encoder's response buffer.
+    for (name, port, response) in [
+        ("stub-reset", 8301, ""),
+        ("stub-protocol", 8303, "invalid HTTP response\r\n\r\n"),
+    ] {
+        listeners.push(json!({
+            "name": name,
+            "address": {"socket_address": {"address": "127.0.0.1", "port_value": port}},
+            "filter_chains": [{"filters": [{
+                "name": "envoy.filters.network.direct_response",
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.network.direct_response.v3.Config",
+                    "response": {"inline_string": response},
+                },
+            }]}],
+        }));
+    }
+    listeners.push(stub_listener(
+        "stub-overflow",
+        8304,
+        json!([stub_answer(
+            "/",
+            200,
+            &[("x-test-overflow", "1")],
+            &"x".repeat(4096)
+        )]),
+    ));
     let mut slow = stub_listener("stub-slow", 8302, json!([stub_route("/", 200, &[])]));
     slow["filter_chains"][0]["filters"][0]["typed_config"]["http_filters"]
         .as_array_mut()
@@ -1805,6 +1856,12 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         ("down", 8999, "22s"),
         ("reset", 8301, "22s"),
         ("slow", 8302, "1s"),
+        ("protocol", 8303, "22s"),
+        ("idle", 8302, "22s"),
+        ("deadline", 8302, "22s"),
+        ("upstream-duration", 8302, "22s"),
+        ("overflow", 8304, "22s"),
+        ("before", 8302, "22s"),
     ];
     let clusters = document
         .pointer_mut("/static_resources/clusters")
@@ -1828,6 +1885,15 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         cluster["load_assignment"]["cluster_name"] = json!(format!("stub-{name}"));
         cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"] =
             json!({"socket_address": {"address": "127.0.0.1", "port_value": port}});
+        if name == "upstream-duration" {
+            cluster["typed_extension_protocol_options"] = json!({
+                "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
+                    "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+                    "common_http_protocol_options": {"max_stream_duration": "1s"},
+                    "explicit_http_config": {"http_protocol_options": {}},
+                },
+            });
+        }
         clusters.push(cluster);
     }
     let routes = document
@@ -1841,12 +1907,32 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             .iter()
             .position(|route| route["match"]["path_separated_prefix"] == prefix)
             .expect("the function route");
+        let function_route = routes[at].clone();
         for (name, _, timeout) in down {
-            let mut route = routes[at].clone();
+            let mut route = function_route.clone();
             route["name"] = json!(format!("{prefix}/{name}"));
             route["match"] = json!({"path_separated_prefix": format!("{prefix}/{name}")});
             route["route"]["cluster"] = json!(format!("stub-{name}"));
             route["route"]["timeout"] = json!(timeout);
+            if matches!(name, "idle" | "before") {
+                route["route"]["idle_timeout"] = json!("1s");
+            }
+            match name {
+                "deadline" => {
+                    route["route"]["max_stream_duration"] = json!({"max_stream_duration": "1s"});
+                }
+                // Let the upstream timer win without a downstream duration cap.
+                "upstream-duration" => {
+                    route["route"]["max_stream_duration"] = json!({"max_stream_duration": "0s"});
+                }
+                _ => {}
+            }
+            if name == "before" {
+                route["typed_per_filter_config"]["envoy.filters.http.buffer"] = json!({
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute",
+                    "buffer": {"max_request_bytes": 1024},
+                });
+            }
             routes.insert(at, route);
         }
     }
@@ -2034,6 +2120,11 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         ("down", 503, "function.not-started", false),
         ("reset", 502, "function.upstream-failed", true),
         ("slow", 502, "function.upstream-failed", true),
+        ("protocol", 502, "function.upstream-failed", true),
+        ("idle", 502, "function.upstream-failed", true),
+        ("deadline", 502, "function.upstream-failed", true),
+        ("upstream-duration", 502, "function.upstream-failed", true),
+        ("overflow", 502, "function.upstream-failed", true),
     ] {
         let answer = get(&format!("/api/functions/renew/{name}"))
             .await
@@ -2066,6 +2157,12 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         );
         let retry: &[&str] = if unknown { &[] } else { &["1"] };
         assert_eq!(header(&answer, "retry-after"), retry, "{name}");
+        let marker: &[&str] = if unknown { &["unknown"] } else { &[] };
+        assert_eq!(
+            header(&answer, "registry-function-outcome"),
+            marker,
+            "{name}"
+        );
         let problem: serde_json::Value = answer.json().await.expect("a problem");
         assert_eq!(problem["code"], code, "{name}");
         assert_eq!(problem["status"], status, "{name}");
@@ -2085,6 +2182,11 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         ("down", "function.not-started", Some(false)),
         ("reset", "function.upstream-failed", Some(true)),
         ("slow", "function.upstream-failed", Some(true)),
+        ("protocol", "function.upstream-failed", Some(true)),
+        ("idle", "function.upstream-failed", Some(true)),
+        ("deadline", "function.upstream-failed", Some(true)),
+        ("upstream-duration", "function.upstream-failed", Some(true)),
+        ("overflow", "function.upstream-failed", Some(true)),
         ("busy", "session.busy", None),
     ] {
         let answer = http
@@ -2098,10 +2200,70 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             .expect("machine function answer");
         assert_eq!(answer.status(), 503, "{name}");
         assert_eq!(header(&answer, "retry-after"), ["1"], "{name}");
+        let marker: &[&str] = if unknown == Some(true) {
+            &["unknown"]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            header(&answer, "registry-function-outcome"),
+            marker,
+            "{name}"
+        );
         let problem: serde_json::Value = answer.json().await.expect("a problem");
         assert_eq!(problem["code"], code, "{name}");
         assert_eq!(problem["status"], 503, "{name}");
         assert_eq!(problem["outcomeUnknown"].as_bool(), unknown, "{name}");
+    }
+
+    // Sending a partial body while the host stalls gives Envoy a 408. The
+    // buffering route has the same idle timer and has admitted the call,
+    // but is still holding the request.
+    for (door, status) in [("/api/functions", 502), ("/api/machine/functions", 503)] {
+        for (name, expected, marked) in [("idle", status, true), ("before", 408, false)] {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let mut socket = tokio::net::TcpStream::connect(&address)
+                .await
+                .expect("connect to the gateway");
+            socket
+                .write_all(
+                    format!(
+                        "GET {door}/renew/{name} HTTP/1.1\r\nHost: app.example\r\nRegistry-Client: page\r\nAuthorization: Bearer fixture\r\nContent-Length: 128\r\nConnection: close\r\n\r\nx"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("send a partial request");
+            let (status, marker) = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+                let mut lines = BufReader::new(socket).lines();
+                let status = lines.next_line().await.unwrap().expect("status line");
+                let mut marker = None;
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((_, value)) = line
+                        .split_once(':')
+                        .filter(|(name, _)| name.eq_ignore_ascii_case("registry-function-outcome"))
+                    {
+                        marker = Some(value.trim().to_owned());
+                    }
+                }
+                (status, marker)
+            })
+            .await
+            .expect("the gateway enforces its idle deadline");
+            assert_eq!(
+                status.split_ascii_whitespace().nth(1),
+                Some(expected.to_string().as_str()),
+                "{door}/{name}: {status}"
+            );
+            assert_eq!(
+                marker.as_deref(),
+                marked.then_some("unknown"),
+                "{door}/{name}"
+            );
+        }
     }
 
     // A path no function holds reaches the check, never the function host
@@ -2257,7 +2419,13 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             .filter(|line| line.starts_with('{'))
             .map(|line| serde_json::from_str(line).expect("a JSON line"))
             .collect();
-        if lines.len() >= 14 {
+        if lines
+            .iter()
+            .any(|line| line["door"] == "cookie" && line["route"] == "/missing/step")
+            && lines
+                .iter()
+                .any(|line| line["door"] == "pass" && line["route"] == "/fail")
+        {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -2300,7 +2468,12 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     assert_eq!(failed["checkStatus"], 503);
     assert_eq!(failed["responseFlags"], "UAEX");
     assert!(failed["callId"].is_null(), "{failed}");
-    for (route, status, flags) in [("/renew/down", 503, "UF"), ("/renew/slow", 502, "UT")] {
+    for (route, status, flags) in [
+        ("/renew/down", 503, "UF"),
+        ("/renew/slow", 502, "UT"),
+        ("/renew/protocol", 502, "UPE"),
+        ("/renew/idle", 502, "SI"),
+    ] {
         let line = find("cookie", route);
         assert_eq!(line["callId"], ok_id.as_str(), "{route}");
         assert_eq!(line["status"], status, "{route}");
@@ -2310,6 +2483,21 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     let reset = find("cookie", "/renew/reset");
     assert_eq!(reset["status"], 502);
     eprintln!("a host that closes its connection: {reset}");
+    assert_eq!(reset["responseFlags"], "UC", "{reset}");
+    assert_eq!(
+        find("cookie", "/renew/deadline")["responseDetails"],
+        "max_duration_timeout"
+    );
+    assert_eq!(
+        find("cookie", "/renew/overflow")["responseDetails"],
+        "response_payload_too_large"
+    );
+    let upstream_deadline = find("cookie", "/renew/upstream-duration");
+    assert_eq!(upstream_deadline["responseFlags"], "UMSDR");
+    assert_eq!(
+        upstream_deadline["responseDetails"], "upstream_max_stream_duration_reached",
+        "{upstream_deadline}"
+    );
     let missing = find("cookie", "/missing/step");
     assert_eq!(missing["status"], 404);
     assert_eq!(missing["checkStatus"], 404);

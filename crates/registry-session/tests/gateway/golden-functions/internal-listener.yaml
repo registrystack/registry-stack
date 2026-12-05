@@ -215,7 +215,7 @@ filter_chains:
                         metadata:set(log_namespace, "route", route_value(rest))
                       end
                       strip(headers)
-                      -- Only the binding's answer may carry the function outcome.
+                      -- The function outcome is an answer header.
                       headers:remove(function_outcome_header)
                     end
                     function envoy_on_response(handle)

@@ -2382,7 +2382,7 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
             .any(|header| header == FUNCTION_OUTCOME_HEADER)
         {
             findings.push(format!(
-                "local reply mapper {index} adds {FUNCTION_OUTCOME_HEADER}, which the function binding sets"
+                "local reply mapper {index} adds {FUNCTION_OUTCOME_HEADER}, which only the function binding or a generated mapper may set"
             ));
         }
         // A local reply skips the cookie strip: a filter ahead of it, such as
@@ -4980,6 +4980,32 @@ end
 
         let Err(GatewayError::Assembled(findings)) = verified_against(runtime, &document) else {
             panic!("the assembly must keep the retry header");
+        };
+        assert!(findings
+            .iter()
+            .any(|finding| finding.contains("is not the generated one")));
+    }
+
+    #[test]
+    fn an_assembly_must_keep_the_post_dispatch_outcome_marker() {
+        let runtime = include_str!("../../tests/gateway/runtime-machine.yaml");
+        let mut document = assembled_from(runtime);
+        verified_against(runtime, &document).expect("the generated assembly passes");
+        let mappers = manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .unwrap();
+        let headers = mappers
+            .iter_mut()
+            .filter_map(|mapper| mapper["headers_to_add"].as_array_mut())
+            .find(|headers| {
+                headers
+                    .iter()
+                    .any(|header| header["header"]["key"] == FUNCTION_OUTCOME_HEADER)
+            })
+            .expect("a gateway outcome mapper");
+        headers.retain(|header| header["header"]["key"] != FUNCTION_OUTCOME_HEADER);
+        let Err(GatewayError::Assembled(findings)) = verified_against(runtime, &document) else {
+            panic!("an assembly must keep the generated outcome header");
         };
         assert!(findings
             .iter()

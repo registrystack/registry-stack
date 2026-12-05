@@ -627,7 +627,7 @@ function envoy_on_request(handle)
     metadata:set(log_namespace, "route", route_value(rest))
   end
   strip(headers)
-  -- Only the binding's answer may carry the function outcome.
+  -- The function outcome is an answer header.
   headers:remove(function_outcome_header)
 end
 function envoy_on_response(handle)
@@ -1924,7 +1924,7 @@ fn local_reply(functions: bool, machine: bool) -> String {
     if functions {
         order.push_str(
             ", then the answers when a function's host cannot be reached: before the call is \
-             sent, then after it may have been, ended for time, or by a protocol error",
+             sent, after it may have been sent, or when an upstream failure ends the call",
         );
     }
     let mut out = header(&order);
@@ -1958,14 +1958,12 @@ fn local_reply(functions: bool, machine: bool) -> String {
     out
 }
 
-/// The answers on a function route when the function's host is down, in the
-/// shape of the binding's own `function.*` problems. Each matches only
-/// Envoy's own flags for an upstream failure, never `UAEX`, so the check's
-/// refusals, which Envoy flags `UAEX`, pass as the check gave them. With a
-/// function, no module or page holds `/api/functions/`, so a path under it is
-/// a function call or the check's 404 for a function that does not exist.
-/// The call id the check set reaches the body from the strip's metadata, and
-/// the answer header from the head filter, as on every answer to a call.
+/// The gateway's replies on a function route use the binding's
+/// `function.*` problems. The mapper for local replies after dispatch uses the
+/// established upstream connection and precedes the flag-based fallbacks.
+/// The check's refusals, which Envoy flags `UAEX`, pass unchanged. A path
+/// under `/api/functions/` belongs to a function or to the check's 404 for
+/// an unknown function. The problem's call id comes from the strip's metadata.
 fn function_mappers(out: &mut String, machine: bool) {
     // Match the original machine door before the page mapper can match the
     // rewritten upstream path. The generated head filter records the door.
@@ -1982,6 +1980,15 @@ fn function_mappers(out: &mut String, machine: bool) {
     } else {
         path_prefix_filter(FUNCTIONS_PREFIX)
     };
+    out.push_str("    - filter:\n        and_filter:\n          filters:\n");
+    out.push_str(&filter);
+    // Envoy sets the local address on the upstream request when its
+    // connection pool is ready. The earlier check cannot set it on this
+    // request. A local failure can still replace the answer before its
+    // headers are sent, including a deadline while the body is in flight.
+    out.push_str(&answer_filter("has(upstream.local_address)"));
+    function_problem_reply(out, FunctionProblem::UpstreamFailed, None, machine, true);
+
     for (problem, status, flags) in [
         (FunctionProblem::NotStarted, 503, &FUNCTION_UNSENT_FLAGS[..]),
         (
@@ -1998,29 +2005,47 @@ fn function_mappers(out: &mut String, machine: bool) {
         (FunctionProblem::UpstreamFailed, 502, &["UPE"][..]),
     ] {
         mapper_filter(out, status, flags, Some(&filter));
-        let mut headers = vec![
-            ("cache-control", "private, no-store"),
-            ("x-content-type-options", "nosniff"),
-        ];
-        if machine || problem == FunctionProblem::NotStarted {
-            headers.push(("retry-after", "1"));
-        }
-        out.push_str("      headers_to_add:\n");
-        for (key, value) in headers {
-            out.push_str(&format!(
-                "\x20       - header:\n\
+        function_problem_reply(out, problem, Some(status), machine, false);
+    }
+}
+
+fn function_problem_reply(
+    out: &mut String,
+    problem: FunctionProblem,
+    original_status: Option<u16>,
+    machine: bool,
+    after_dispatch: bool,
+) {
+    let trace = format!("%DYNAMIC_METADATA({CALL_NAMESPACE}:id)%");
+    let mut headers = vec![
+        ("cache-control", "private, no-store"),
+        ("x-content-type-options", "nosniff"),
+    ];
+    if machine || problem == FunctionProblem::NotStarted {
+        headers.push(("retry-after", "1"));
+    }
+    if after_dispatch {
+        headers.push((FUNCTION_OUTCOME_HEADER, "unknown"));
+        // Envoy can write a local reply directly to the codec after a
+        // response filter overflows its buffer, bypassing the head filter.
+        headers.push((CALL_ID_HEADER, trace.as_str()));
+    }
+    out.push_str("      headers_to_add:\n");
+    for (key, value) in headers {
+        out.push_str(&format!(
+            "\x20       - header:\n\
                  \x20           key: {key}\n\
                  \x20           value: {}\n\
                  \x20         append_action: OVERWRITE_IF_EXISTS_OR_ADD\n",
-                quoted(value)
-            ));
-        }
-        let answer = if machine { 503 } else { problem.http_status() };
-        if answer != status {
-            out.push_str(&format!("      status_code: {answer}\n"));
-        }
-        out.push_str(&format!(
-            "\x20     body_format_override:\n\
+            quoted(value)
+        ));
+    }
+    let answer = if machine { 503 } else { problem.http_status() };
+    if Some(answer) != original_status {
+        out.push_str(&format!("      status_code: {answer}\n"));
+    }
+    out.push_str(&format!(
+        "\x20     body_format_override:\n\
              \x20       json_format:\n\
              \x20         type: {problem_type}\n\
              \x20         title: {title}\n\
@@ -2030,14 +2055,13 @@ fn function_mappers(out: &mut String, machine: bool) {
              \x20         traceId: {trace}\n\
              \x20         outcomeUnknown: {unknown}\n\
              \x20       content_type: application/problem+json\n",
-            problem_type = quoted(&problem.type_uri()),
-            title = quoted(problem.title()),
-            code = quoted(&problem.code()),
-            detail = quoted(problem.detail()),
-            trace = quoted(&format!("%DYNAMIC_METADATA({CALL_NAMESPACE}:id)%")),
-            unknown = problem.outcome_unknown(),
-        ));
-    }
+        problem_type = quoted(&problem.type_uri()),
+        title = quoted(problem.title()),
+        code = quoted(&problem.code()),
+        detail = quoted(problem.detail()),
+        trace = quoted(&trace),
+        unknown = problem.outcome_unknown(),
+    ));
 }
 
 /// The CEL extension filter for a local reply mapper: it reads the answer's
@@ -3299,12 +3323,18 @@ end
             .unwrap();
         let mut count = 0;
         for mapper in mappers.iter().filter(|mapper| {
-            mapper.pointer("/filter/and_filter/filters/2/metadata_filter/matcher")
-                == Some(&json!({
-                    "filter": CALL_NAMESPACE,
-                    "path": [{"key": "machine"}],
-                    "value": {"bool_match": true},
-                }))
+            mapper["filter"]["and_filter"]["filters"]
+                .as_array()
+                .is_some_and(|filters| {
+                    filters.iter().any(|filter| {
+                        filter.pointer("/metadata_filter/matcher")
+                            == Some(&json!({
+                                "filter": CALL_NAMESPACE,
+                                "path": [{"key": "machine"}],
+                                "value": {"bool_match": true},
+                            }))
+                    })
+                })
         }) {
             count += 1;
             let problem = &mapper["body_format_override"]["json_format"];
@@ -3323,7 +3353,10 @@ end
                 problem["code"] == "function.upstream-failed"
             );
         }
-        assert_eq!(count, 4, "unreachable, reset, timeout and malformed HTTP");
+        assert_eq!(
+            count, 5,
+            "failure after dispatch and the flag-based fallbacks"
+        );
     }
 
     #[test]
@@ -4666,15 +4699,27 @@ end
             .pointer("/local_reply_config/mappers")
             .and_then(Value::as_array)
             .expect("mappers");
-        assert_eq!(mappers.len(), 8);
+        assert_eq!(mappers.len(), 9);
         assert_eq!(
             mappers[1].pointer("/filter/and_filter/filters/1/response_flag_filter/flags"),
             Some(&json!(["UAEX"]))
         );
+        let forwarded = &mappers[4];
+        assert_eq!(forwarded["status_code"], 502);
+        assert_eq!(
+            forwarded["body_format_override"]["json_format"]["outcomeUnknown"],
+            true
+        );
+        assert!(forwarded["headers_to_add"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|header| header["header"]
+                == json!({"key": FUNCTION_OUTCOME_HEADER, "value": "unknown"})));
         let mut seen = Vec::new();
         for (index, status, flags, answer, code, unknown) in [
             (
-                4,
+                5,
                 503,
                 json!(["UF", "UH", "UO", "NC", "DF"]),
                 503,
@@ -4682,7 +4727,7 @@ end
                 false,
             ),
             (
-                5,
+                6,
                 503,
                 json!(["UR", "UC", "URX", "LR"]),
                 502,
@@ -4690,14 +4735,14 @@ end
                 true,
             ),
             (
-                6,
+                7,
                 504,
                 json!(["UT", "SI", "DT", "UMSDR"]),
                 502,
                 "upstream-failed",
                 true,
             ),
-            (7, 502, json!(["UPE"]), 502, "upstream-failed", true),
+            (8, 502, json!(["UPE"]), 502, "upstream-failed", true),
         ] {
             let mapper = &mappers[index];
             let filters = mapper
@@ -4736,7 +4781,7 @@ end
                 headers.push(json!({"header": {"key": "retry-after", "value": "1"},
                                     "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}));
             }
-            // Not the service's own answer: no marker.
+            // The flag-based fallbacks do not establish dispatch.
             assert_eq!(mapper["headers_to_add"], json!(headers));
             let body = &mapper["body_format_override"];
             assert_eq!(body["content_type"], json!("application/problem+json"));

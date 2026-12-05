@@ -372,26 +372,27 @@ answer the gateway gives before the service decides carries none: the
 `registry-session.csrf` filter's plain 403, and the 503
 `session.unavailable` when the service cannot be reached.
 
-When the function's host is down, the gateway answers the call itself,
+When the gateway cannot send a function call or finish reading the answer, it can answer the call itself,
 with the call id the check set, as `application/problem+json` in the shape
 of the binding's own problems: `type`
 `https://id.registrystack.org/problems/registry-platform/function/<suffix>`,
 `title`, `status`, `code`, `detail`, `traceId` (the call id) and
 `outcomeUnknown`. These answers carry `Cache-Control: private, no-store` and
-`X-Content-Type-Options: nosniff`, and no answer marker: they are not the
-service's own.
+`X-Content-Type-Options: nosniff`. They do not carry the Session answer marker.
 
 | Code | Status | When |
 | --- | --- | --- |
 | `function.not-started` | 503 | The call never reached the host: the connection failed or was refused, no host was healthy, the cluster was full, or the host's name did not resolve. `outcomeUnknown: false`. Carries `Retry-After: 1`. |
-| `function.upstream-failed` | 502 | The connection was reset or ended after the call was sent, the call ran out of time, or the host answered something that is not HTTP. `outcomeUnknown: true`: the call may have acted. |
+| `function.upstream-failed` | 502 | The connection was reset or ended, the call ran out of time, the host sent an invalid HTTP answer, or an answer exceeded the gateway's buffer. `outcomeUnknown: true`: the call may have acted. |
 
 For machine and Coordinator calls, the gateway serves `function.upstream-failed`
 as 503 with `Retry-After: 1` and `outcomeUnknown: true`.
 
-These answers match only the gateway's own flags for an unreachable or
-failed upstream, never the check's, so the service's refusals keep their
-status, code, `Retry-After` and call id. That holds for the check's own 503s
+When the gateway gives a local error after opening the upstream connection for the call,
+it includes `registry-function-outcome: unknown`. If the client has already received
+response headers, a later transport failure ends the stream.
+The service's refusals keep their status, code, `Retry-After` and call id.
+That holds for the check's own 503s
 too (`session.busy`, `session.unavailable`): the check listener carries them
 as 424 with `Registry-Session-Status: 503`, and the gateway's first mapper
 gives them their 503 back with the check's body and headers. Only a check
