@@ -415,28 +415,7 @@ impl Docker {
         self.sql(&id, &sql)
             .map_err(|_| anyhow!("cannot create the function connection database and role; inspect the local PostgreSQL container"))?;
 
-        let mut url = url::Url::parse("postgresql://127.0.0.1/").expect("fixed PostgreSQL URL");
-        url.set_port(Some(port))
-            .map_err(|_| anyhow!("cannot set the connection URL port"))?;
-        url.set_username(&role)
-            .map_err(|_| anyhow!("cannot set the connection URL role"))?;
-        url.set_password(Some(password.as_str()))
-            .map_err(|_| anyhow!("cannot set the connection URL password"))?;
-        url.set_path(&database);
-        url.query_pairs_mut()
-            .append_pair("sslmode", "verify-full")
-            .append_pair(
-                "sslrootcert",
-                ca.to_str()
-                    .context("the run directory is not valid UTF-8")?,
-            );
-        // libpq's URI parser expects percent encoding for spaces in a path.
-        let query = url
-            .query()
-            .expect("the TLS query parameters")
-            .replace('+', "%20");
-        url.set_query(Some(&query));
-        Ok(Zeroizing::new(url.into()))
+        function_postgres_url(port, &database, &role, &password, &ca)
     }
 
     fn launch_postgres(
@@ -912,6 +891,40 @@ impl RunTls {
     }
 }
 
+fn function_postgres_url(
+    port: u16,
+    database: &str,
+    role: &str,
+    password: &str,
+    ca: &Path,
+) -> Result<Zeroizing<String>> {
+    let mut url = url::Url::parse("postgresql://127.0.0.1/").expect("fixed PostgreSQL URL");
+    url.set_port(Some(port))
+        .map_err(|_| anyhow!("cannot set the connection URL port"))?;
+    url.set_username(role)
+        .map_err(|_| anyhow!("cannot set the connection URL role"))?;
+    // The URL setter escapes userinfo delimiters and preserves literal percent
+    // characters. Escape those first so libpq decodes the original password.
+    let password = Zeroizing::new(password.replace('%', "%25"));
+    url.set_password(Some(password.as_str()))
+        .map_err(|_| anyhow!("cannot set the connection URL password"))?;
+    url.set_path(database);
+    url.query_pairs_mut()
+        .append_pair("sslmode", "verify-full")
+        .append_pair(
+            "sslrootcert",
+            ca.to_str()
+                .context("the run directory is not valid UTF-8")?,
+        );
+    // libpq's URI parser expects percent encoding for spaces in a path.
+    let query = url
+        .query()
+        .expect("the TLS query parameters")
+        .replace('+', "%20");
+    url.set_query(Some(&query));
+    Ok(Zeroizing::new(url.into()))
+}
+
 /// PEM text of `der`, in a buffer sized up front so no copy of a key is left
 /// behind by a reallocation.
 fn pem(label: &str, der: &[u8]) -> Zeroizing<Vec<u8>> {
@@ -937,6 +950,29 @@ mod tests {
     };
 
     const RUN_ID: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn function_postgres_urls_encode_password_delimiters_and_literal_percent() {
+        let uri = function_postgres_url(
+            15432,
+            "ledger",
+            "owner",
+            "fixture@:/%2F",
+            Path::new("/state with spaces/ca.crt"),
+        )
+        .unwrap();
+        let parsed = url::Url::parse(&uri).unwrap();
+        assert!(
+            parsed.password() == Some("fixture%40%3A%2F%252F"),
+            "the PostgreSQL URL must encode every reserved password character"
+        );
+        assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+        assert_eq!(parsed.path(), "/ledger");
+        assert_eq!(
+            parsed.query_pairs().last().unwrap().1,
+            "/state with spaces/ca.crt"
+        );
+    }
 
     /// The test fake Docker CLI under the name `docker`, with its state
     /// directory beside it, and an owner-only run directory.

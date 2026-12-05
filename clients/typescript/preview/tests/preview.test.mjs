@@ -614,7 +614,7 @@ test('a run gives each function only its declared secrets, connections and produ
     await writeFile(path, value, { mode })
     return path
   }
-  const databaseUrl = 'postgresql://fixture:fixture@127.0.0.1:12345/ledger?sslmode=verify-full'
+  const databaseUrl = 'postgresql://fixture:fixture%40%3A%2F%252F@127.0.0.1:12345/ledger?sslmode=verify-full'
   const tcp = { kind: 'tcp', host: '127.0.0.1', port: 3270 }
   const run = {
     schema: 'registry-stack.local-service-preview/v1',
@@ -739,6 +739,7 @@ test('a run gives each function only its declared secrets, connections and produ
       subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer', claims: {},
     } })
     assert.deepEqual(rest, { ...host('draft', 20), secrets: { 'sms-api-key': 'draft-secret' }, connections: ledger })
+    assert.ok(decodeURIComponent(new URL(rest.connections.ledger.url).password) === 'fixture@:/%2F')
     const call = (body, headers) => fetch(origin + '/api/functions/draft', {
       method: 'POST', headers: { origin, 'registry-client': 'page', connection: 'close', ...headers }, body,
     })
