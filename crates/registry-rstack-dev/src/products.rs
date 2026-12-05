@@ -3215,6 +3215,11 @@ pub(super) fn check_automatic_review_completions<Person>(
     let source = project.root.join("casework.yaml");
     let tree = authored_tree(&source)?;
     let policy = tree.to_json_value();
+    let breg_producer = plan
+        .bindings
+        .breg_review_authority
+        .as_ref()
+        .map(|binding| &binding.producer);
     let mut findings = Vec::new();
     for (producer, entry) in policy["trustedProducers"].as_object().into_iter().flatten() {
         let Some(destination) = entry["completion"]["destinationId"].as_str() else {
@@ -3226,6 +3231,10 @@ pub(super) fn check_automatic_review_completions<Person>(
             .as_ref()
             .filter(|binding| binding.completion_destination == destination);
         let (message, remedy) = match receiver {
+            _ if breg_producer == Some(producer) => (
+                "The automatic BReg review producer uses polling and cannot declare a completion hook.",
+                "Remove completion from the BReg review producer. Use a separate producer for the Coordinator hook.",
+            ),
             Some(binding) if &binding.producer == producer => continue,
             Some(_) => (
                 "The local completion destination belongs to the bound Coordinator producer.",
@@ -5570,6 +5579,27 @@ mod tests {
         assert!(hook["hmacSha256KeyRef"].is_string());
         assert_eq!(hook["hmacSha256KeyRef"], receiver["hmacSha256KeyRef"]);
         assert_eq!(completion["recipientBinding"], receiver["recipientBinding"]);
+
+        // A shared producer ID must not divert BReg's review results to the
+        // Coordinator even if the configured destination and recipient match.
+        let mut breg = product_bindings().breg_review_authority.unwrap();
+        breg.producer = plan
+            .bindings
+            .coordinator_review_producer
+            .as_ref()
+            .unwrap()
+            .producer
+            .clone();
+        plan.bindings.breg_review_authority = Some(breg);
+        let error = check_automatic_review_completions(&root, &plan).unwrap_err();
+        let report = error.downcast_ref::<Report>().unwrap();
+        assert_eq!(
+            report.diagnostics()[0].path,
+            "/trustedProducers/coordinator/completion/destinationId"
+        );
+        assert!(report.diagnostics()[0]
+            .message
+            .contains("BReg review producer uses polling"));
     }
 
     #[test]
