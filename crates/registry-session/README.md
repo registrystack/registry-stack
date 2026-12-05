@@ -348,6 +348,7 @@ The gateway checks their bearer on the separate loopback
 The bearer needs the dedicated `functions.machineAudience` and the scope
 `function:<id>`. Session selects the caller from the addressed function's
 client list and records the admission before forwarding the call.
+The service caller header includes that client's verified `clientId`.
 Machine callers must supply `idempotency-key` for methods other than GET and
 HEAD. The default machine client can reach entries with no named machine role.
 
@@ -356,6 +357,9 @@ role. Each role names a `functions.serviceIdentities` entry whose
 `signingKeyRef` Session resolves at startup. Session uses private-key JWT
 client authentication and caches a token for each identity and module
 audience. The pass door audits each service swap before releasing its token.
+The separate `service-token` event records the role, audience and expiry
+when Session begins using a new credential. A byte-identical reissue adds
+no entry.
 The `functions.serviceCallsPerPerson` limit charges a page call on its first
 service swap. The default is 120 calls per minute with a burst of 30.
 

@@ -511,22 +511,18 @@ impl Journal {
 
     pub(crate) async fn record_service_token(
         &self,
-        client: &str,
         role: &str,
+        audience: &str,
+        expires_at: i64,
     ) -> Result<(), JournalError> {
-        let client = self.client(client).map_err(|_| JournalError::NotReady)?;
-        let holder = crate::pass::PassHolder::Service {
-            client,
-            role: Some(role.to_owned()),
-        };
-        self.record_holder(
-            Action::ServiceToken,
-            &holder,
-            CallFacts(Map::new()),
-            Outcome::Ok,
-            None,
-        )
-        .await
+        let facts = CallFacts(Map::new())
+            .with("serviceRole", role)
+            .with("audience", audience)
+            .with("expiresAt", expires_at);
+        self.begin_with(Action::ServiceToken, None, None, facts.0)
+            .await?
+            .respond(Outcome::Ok, None, None)
+            .await
     }
 
     /// Reopen the destination through `open` once the writer in use stops,

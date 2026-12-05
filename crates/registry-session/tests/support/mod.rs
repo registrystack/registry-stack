@@ -116,6 +116,7 @@ pub enum Fault {
     MultipleAccessAudiences,
     /// The access token is opaque: it has no readable audience.
     OpaqueAccessToken,
+    ServiceEndpointUnavailable,
 }
 
 /// A point the fake can hold a request at until a test opens it.
@@ -147,6 +148,7 @@ struct Shared {
     refresh_calls: AtomicU64,
     service_calls: AtomicU64,
     service_lifetime: AtomicU64,
+    service_reissues: Mutex<Option<HashMap<String, String>>>,
     revoke_calls: AtomicU64,
     /// The lifetime in seconds of the next access tokens.
     access_lifetime: AtomicU64,
@@ -190,6 +192,7 @@ impl FakeIssuer {
             refresh_calls: AtomicU64::new(0),
             service_calls: AtomicU64::new(0),
             service_lifetime: AtomicU64::new(600),
+            service_reissues: Mutex::new(None),
             revoke_calls: AtomicU64::new(0),
             access_lifetime: AtomicU64::new(600),
             omit_refresh_token: AtomicBool::new(false),
@@ -244,6 +247,14 @@ impl FakeIssuer {
         self.shared
             .service_lifetime
             .store(lifetime, Ordering::Release);
+    }
+
+    pub fn repeat_service_credentials(&self) {
+        *self
+            .shared
+            .service_reissues
+            .lock()
+            .expect("service reissues") = Some(HashMap::new());
     }
 
     pub fn revoke_calls(&self) -> u64 {
@@ -687,6 +698,12 @@ async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
 
 fn service_token(shared: &Shared, form: &HashMap<String, String>) -> Response {
     shared.service_calls.fetch_add(1, Ordering::AcqRel);
+    if *shared.fault.lock().expect("lock") == Some(Fault::ServiceEndpointUnavailable) {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error": "temporarily_unavailable"}),
+        );
+    }
     let get = |name| form.get(name).map_or("", String::as_str);
     let client = get("client_id");
     let audience = get("resource");
@@ -707,10 +724,22 @@ fn service_token(shared: &Shared, form: &HashMap<String, String>) -> Response {
     {
         return oauth_error("invalid_client");
     }
+    let credential = match shared
+        .service_reissues
+        .lock()
+        .expect("service reissues")
+        .as_mut()
+    {
+        Some(reissues) => reissues
+            .entry(audience.to_owned())
+            .or_insert_with(|| access_token(shared, client, client, audience))
+            .clone(),
+        None => access_token(shared, client, client, audience),
+    };
     json_response(
         StatusCode::OK,
         &json!({
-            "access_token": access_token(shared, client, client, audience),
+            "access_token": credential,
             "token_type": "Bearer",
             "expires_in": shared.service_lifetime.load(Ordering::Acquire)
         }),

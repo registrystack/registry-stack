@@ -249,6 +249,107 @@ async fn service_swaps_cache_a_token_per_audience_and_audit_the_declared_role() 
 }
 
 #[tokio::test]
+async fn service_token_audit_records_new_values_with_only_role_audience_and_expiry() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use serde_json::{json, Value};
+
+    let journal = AuditSink::default();
+    let harness = service_started(&journal).await;
+    harness.issuer.repeat_service_credentials();
+    // A short response lifetime makes every swap ask the token endpoint.
+    harness.issuer.set_service_lifetime(5);
+    let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    let pass = call.header("registry-call-pass").expect("pass");
+    let first = harness.service_swap(pass, "permits/records").await;
+    let repeat = harness.service_swap(pass, "permits/records").await;
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(repeat.status, StatusCode::OK);
+    assert!(bearer(&first) == bearer(&repeat));
+    assert_eq!(harness.issuer.service_calls(), 2);
+    let claims: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(bearer(&first).split('.').nth(1).expect("payload"))
+            .expect("base64url"),
+    )
+    .expect("JWT claims");
+
+    // A different audience can get a new credential for the same role.
+    let other = harness.service_swap(pass, "casework/tasks").await;
+    assert_eq!(other.status, StatusCode::OK);
+    let other_claims: Value = serde_json::from_slice(
+        &URL_SAFE_NO_PAD
+            .decode(bearer(&other).split('.').nth(1).expect("payload"))
+            .expect("base64url"),
+    )
+    .expect("JWT claims");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let audit = journal.text();
+            let entries = audit.lines().map(|line| serde_json::from_str::<Value>(line).expect("audit JSON"));
+            let records = entries.filter(|entry| entry["phase"] == "response")
+                .map(|entry| entry["record"].clone()).collect::<Vec<_>>();
+            let service = records.iter().filter(|record| record["action"] == "service-token").collect::<Vec<_>>();
+            if service.len() >= 2 {
+                assert_eq!(service.len(), 2);
+                assert!(service.contains(&&json!({
+                    "event": "session", "action": "service-token", "outcome": "ok",
+                    "serviceRole": "lookup", "audience": PERSON_AUDIENCE, "expiresAt": claims["exp"]
+                })));
+                assert!(service.contains(&&json!({
+                    "event": "session", "action": "service-token", "outcome": "ok",
+                    "serviceRole": "lookup", "audience": support::CASEWORK_AUDIENCE, "expiresAt": other_claims["exp"]
+                })));
+                assert_eq!(records.iter().filter(|record| record["action"] == "function-swap" && record["authority"] == "service").count(), 3);
+                assert!(!audit.contains(bearer(&first)));
+                assert!(!audit.contains(bearer(&other)));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("both new credentials reached the audit journal");
+}
+
+#[tokio::test]
+async fn a_failed_service_acquisition_logs_its_role_and_audience_and_audits_the_swap() {
+    let journal = AuditSink::default();
+    let logs = AuditSink::default();
+    let sink = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || sink.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let harness = service_started(&journal).await;
+    let citizen = harness.sign_in("/apply/", "citizen-a").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    let pass = call.header("registry-call-pass").expect("pass");
+    harness
+        .issuer
+        .set_fault(Some(support::Fault::ServiceEndpointUnavailable));
+    let refused = harness.service_swap(pass, "casework/tasks").await;
+    assert_eq!(refused.header("registry-session-status"), Some("503"));
+    assert!(refused.header("authorization").is_none());
+    assert!(refused.body.contains("session.unavailable"));
+    assert!(logs
+        .text()
+        .lines()
+        .any(|line| line.contains("could not acquire its token")
+            && line.contains("service_role=lookup")
+            && line.contains(&format!("audience={}", support::CASEWORK_AUDIENCE))));
+    assert_eq!(
+        journal
+            .text()
+            .matches("\"action\":\"function-swap\"")
+            .count(),
+        2
+    );
+    assert!(journal.text().contains("\"outcome\":\"unavailable\""));
+    assert!(!journal.text().contains("\"action\":\"service-token\""));
+}
+
+#[tokio::test]
 async fn service_swaps_renew_before_expiry_and_refuse_the_wrong_audience() {
     let harness = service_started(&AuditSink::default()).await;
     harness.issuer.set_service_lifetime(5);

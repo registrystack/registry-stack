@@ -20,7 +20,7 @@ use tokio::time::{timeout_at, Instant};
 
 use crate::{
     config::{describe_secret_failure, RuntimeConfig},
-    issuer::access_token_accepted,
+    issuer::{access_token_accepted, jwt_claims},
     journal::Journal,
     runtime::RuntimeError,
 };
@@ -32,7 +32,6 @@ pub(crate) struct ServiceTokens {
 
 struct Credential {
     provider: PrivateKeyJwt,
-    client: String,
     last_seen: Mutex<Option<[u8; 32]>>,
 }
 
@@ -106,7 +105,6 @@ impl ServiceTokens {
                         audience.to_owned(),
                         Credential {
                             provider,
-                            client: client.to_owned(),
                             last_seen: Mutex::new(None),
                         },
                     );
@@ -124,20 +122,36 @@ impl ServiceTokens {
         journal: &Arc<Journal>,
         deadline: Instant,
     ) -> Option<BearerToken> {
-        let credential = self.roles.get(role)?.get(audience)?;
+        let Some(credential) = self.roles.get(role).and_then(|tokens| tokens.get(audience)) else {
+            tracing::warn!(service_role = %role, %audience, "no service credential is configured");
+            return None;
+        };
         let token = match timeout_at(deadline, credential.provider.bearer_token()).await {
             Ok(Ok(token)) => token,
             _ => {
-                tracing::warn!("the service identity could not acquire its token");
+                tracing::warn!(service_role = %role, %audience, "the service identity could not acquire its token");
                 return None;
             }
         };
         if !access_token_accepted(&token, audience, self.peer, true) {
+            tracing::warn!(service_role = %role, %audience, "the service identity received an unusable token");
             return None;
         }
-        // The shared provider exposes the credential, not whether this was
-        // a cache hit. Record each credential it acquires once.
-        let digest = Sha256::digest(token.authorization_header_value().as_bytes()).into();
+        let authorization = token.authorization_header_value();
+        let expires_at = authorization
+            .to_str()
+            .ok()
+            .and_then(|header| header.strip_prefix("Bearer "))
+            .and_then(jwt_claims)
+            .and_then(|claims| claims.get("exp").and_then(serde_json::Value::as_i64))
+            .filter(|expiry| *expiry > 0);
+        let Some(expires_at) = expires_at else {
+            tracing::warn!(service_role = %role, %audience, "the service identity received a token without a usable expiry");
+            return None;
+        };
+        // Compare only in memory. A cache hit and a byte-identical reissue
+        // represent the same credential and need no new journal entry.
+        let digest = Sha256::digest(authorization.as_bytes()).into();
         let first = credential
             .last_seen
             .lock()
@@ -147,9 +161,12 @@ impl ServiceTokens {
         if first {
             let journal = journal.clone();
             let role = role.to_owned();
-            let client = credential.client.clone();
+            let audience = audience.to_owned();
             tokio::spawn(async move {
-                if let Err(error) = journal.record_service_token(&client, &role).await {
+                if let Err(error) = journal
+                    .record_service_token(&role, &audience, expires_at)
+                    .await
+                {
                     tracing::error!(%error, "a service token acquisition could not be audited");
                 }
             });
