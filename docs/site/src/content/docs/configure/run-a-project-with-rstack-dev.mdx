@@ -157,7 +157,8 @@ const answer = await renew({ body: { licenceId } })
 ```
 
 Call the same `renew` again after an uncertain outcome. It keeps its `Idempotency-Key` until
-the function succeeds or returns a problem with `outcomeUnknown: false`.
+the function succeeds or returns a problem that confirms its outcome. A refusal before the
+function starts, or an error without a confirmed outcome, keeps the earlier write unresolved.
 
 The invoker sends `Registry-Client: page` and same-origin credentials. You can pass a `method`
 (default `POST`), a `path` below the function, `query` parameters, a `body`, extra `headers` and

@@ -86,6 +86,49 @@ test('a page attempt retries a network failure on GET and HEAD only', async t =>
   }
 })
 
+test('an admission refusal or an unclassified 4xx cannot settle an earlier write', async t => {
+  const busy = () => sessionAnswer('busy', 503, { retryAfter: '1' })
+  const notStarted = () => {
+    const answer = functionAnswer('not-started', 503, false)
+    answer.headers.set('retry-after', '0')
+    return answer
+  }
+  const finished = () => new Response(null, { status: 204 })
+  for (const [label, refused, status, sends] of [
+    ['busy', busy, 503, 2],
+    ['not started', notStarted, 503, 2],
+    ['request refused before dispatch', () => functionAnswer('body-too-large', 413, false), 413, 1],
+    ['upload timed out', () => functionAnswer('timeout', 504, false), 504, 1],
+    ['unclassified 4xx', () => new Response(null, { status: 403 }), 403, 1],
+  ] as const) {
+    await t.test(label, async t => {
+      if (label === 'busy') t.mock.timers.enable({ apis: ['setTimeout'] })
+      const { functions, seen } = invoker(t, [
+        () => { throw new TypeError('The answer was lost.') },
+        ...Array.from({ length: sends }, () => refused),
+        finished, finished,
+      ])
+      const renew = functions.attempt('renew')
+      const request = { body: { licence: 'sample' } }
+      assert.equal((await renew(request)).status, 0)
+      const pending = renew(request)
+      if (label === 'busy') {
+        await new Promise<void>(setImmediate)
+        assert.equal(seen.length, 2)
+        t.mock.timers.tick(1000)
+      }
+      assert.equal((await pending).status, status)
+      assert.equal(seen.length, 1 + sends)
+      assert.equal((await renew(request)).status, 204)
+      assert.equal((await renew({ body: { licence: 'next' } })).status, 204)
+      const keys = seen.map(call => call.headers.get('idempotency-key'))
+      assert.match(keys[0] ?? '', uuid)
+      assert.deepEqual(keys.slice(0, -1), Array(2 + sends).fill(keys[0]))
+      assert.notEqual(keys.at(-1), keys[0])
+    })
+  }
+})
+
 test('a page attempt retries a known refusal once under the same key and caps the wait', async t => {
   for (const [label, response] of [
     ['Session busy', () => sessionAnswer('busy', 503, { retryAfter: '60' })],

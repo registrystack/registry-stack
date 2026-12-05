@@ -1085,6 +1085,21 @@ interface FunctionAttempt {
   idempotencyKey: string | undefined
 }
 
+class FunctionInvocationError extends RegistryError {
+  readonly #functionOutcome: boolean | undefined
+
+  constructor(info: ErrorInfo, functionOutcome: boolean | undefined) {
+    super(info)
+    this.#functionOutcome = functionOutcome
+  }
+
+  get settlesAttempt(): boolean {
+    // These problems can also come from the gateway before the function runs.
+    return this.#functionOutcome === false &&
+      !['function.not-started', 'function.body-too-large', 'function.timeout'].includes(this.code ?? '')
+  }
+}
+
 /** One attempt of a page's function call, read as the page client reads its own calls. */
 async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
   const { url, method, headers, body, budget, signal: callerSignal, limit, fetcher, mayWrite, idempotencyKey } = attempt
@@ -1098,14 +1113,14 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
   const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false, problem?: Record<string, unknown>,
       functionOutcome?: boolean) => {
     const status = response?.status
-    return new RegistryError({
+    return new FunctionInvocationError({
       kind, reason, status: status === 0 ? undefined : status, raw, problem, idempotencyKey, callId: answerCallId(response?.headers),
       retryAfterSeconds: retryAfter(response?.headers.get('retry-after') ?? null),
       // As for the page client's writes: a call that may write may have landed unless its answer says not.
       outcomeUnknown: functionOutcome ?? (!notForwarded && mayWrite && dispatched && (
         status === undefined || status === 0 || status >= 500 || status >= 200 && status < 300 ||
         (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500))),
-    })
+    }, functionOutcome)
   }
   try {
     signal.throwIfAborted()
@@ -1158,7 +1173,9 @@ function isFunctionProblem(error: RegistryError, code: string, status: number): 
     && error.callId !== undefined && error.problem.traceId === error.callId
 }
 
-async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: FunctionAttemptResult; outcomeUnknown: boolean }> {
+type PageAttemptOutcome = 'settled' | 'unknown' | 'unconfirmed'
+
+async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: FunctionAttemptResult; outcome: PageAttemptOutcome }> {
   const deadline = performance.now() + attempt.budget
   const send = async (budget: number) => {
     try {
@@ -1188,7 +1205,7 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: Funct
     }
   }
   if (!(answer instanceof RegistryError)) {
-    return { result: { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '' }, outcomeUnknown: false }
+    return { result: { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '' }, outcome: 'settled' }
   }
   const expired = answer.reason === 'sign-in-expired' || isFunctionProblem(answer, 'sign-in-expired', 401)
   let signedOut = false
@@ -1211,7 +1228,8 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: Funct
   return {
     result: { ok: false, status: answer.status ?? 0, data: undefined, callId: answer.callId ?? '',
       ...(answer.problem && { problem: answer.problem }), ...(signedOut && { signedOut: true as const }) },
-    outcomeUnknown: answer.outcomeUnknown,
+    outcome: answer.outcomeUnknown ? 'unknown' :
+      answer instanceof FunctionInvocationError && answer.settlesAttempt ? 'settled' : 'unconfirmed',
   }
 }
 
@@ -1293,21 +1311,30 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
       if (!known.has(name)) throw new TypeError('Unknown function: ' + name)
       let key: string | undefined
       let active = 0
+      let unresolved = false
       let uncertain = false
+      let settled = false
       return async (call = {}) => {
         const selected = key ?? crypto.randomUUID()
         const request = prepare(name, { ...call, idempotencyKey: selected })
         key = selected
-        // A later retry can settle the key. Overlapping calls must all settle it.
-        if (active++ === 0) uncertain = false
-        let known = false
+        if (active++ === 0) {
+          uncertain = false
+          settled = false
+        }
+        let outcome: PageAttemptOutcome = 'unknown'
         try {
-          const { result, outcomeUnknown } = await runPageAttempt(request)
-          known = !outcomeUnknown
-          return result
+          const answer = await runPageAttempt(request)
+          outcome = answer.outcome
+          return answer.result
         } finally {
-          uncertain ||= !known
-          if (--active === 0 && !uncertain) key = undefined
+          uncertain ||= outcome === 'unknown'
+          settled ||= outcome === 'settled'
+          if (--active === 0) {
+            // An answer that establishes nothing about a previous write cannot settle it.
+            unresolved = uncertain || (unresolved && !settled)
+            if (!unresolved) key = undefined
+          }
         }
       }
     },
