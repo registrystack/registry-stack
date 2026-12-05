@@ -198,7 +198,7 @@ assert.deepEqual(body, { licenceId: 'l-1' })
 assert.deepEqual([...request.headers.keys()].sort(), ['content-type', 'idempotency-key', 'traceparent', 'user-agent'])
 assert.equal(request.headers.get('user-agent'), 'synthetic-agent')
 assert.equal(request.headers.get('idempotency-key'), 'page-key')
-assert.deepEqual(Object.keys(ctx).sort(), ['afterResponse', 'asCaller', 'basePath', 'callId', 'caller', 'deadline', 'log',
+assert.deepEqual(Object.keys(ctx).sort(), ['afterResponse', 'asCaller', 'basePath', 'callId', 'caller', 'deadline', 'idempotencyKey', 'log',
   'secrets', 'signal', 'timeLeft', 'version'])
 assert.deepEqual(ctx.caller, person)
 assert.ok(Object.isFrozen(ctx) && Object.isFrozen(ctx.caller) && Object.isFrozen(ctx.caller.person.claims))
@@ -284,12 +284,12 @@ assert.deepEqual(await notStarted.json(), {
 const failing = defineFunction('renew', () => { throw new Error('synthetic failure') })
 const failed = await (await failing.handle(new Request('http://127.0.0.1:8080/api/functions/renew', { headers: platformHeaders() }),
   hostCall())).json()
-assert.deepEqual([failed.code, failed.detail, failed.stack, failed.outcomeUnknown], ['function.failed', 'The function failed.', undefined, true])
+assert.deepEqual([failed.code, failed.detail, failed.stack, failed.outcomeUnknown], ['function.failed', 'The function failed.', undefined, false])
 const shown = await (await failing.handle(new Request('http://127.0.0.1:8080/api/functions/renew', { headers: platformHeaders() }),
   hostCall({ dev: { showErrors: true } }))).json()
 assert.equal(shown.detail, 'synthetic failure')
 assert.match(shown.stack, /synthetic failure/u)
-assert.deepEqual(logs.map(line => line.message), ['The function failed: synthetic failure', 'The function failed: synthetic failure'])
+assert.deepEqual(logs.map(line => line.message), ['The function failed.', 'The function failed: synthetic failure'])
 logs.length = 0
 const badDoor = await renew.handle(new Request('http://127.0.0.1:8080/api/functions/renew', { headers: platformHeaders() }),
   hostCall({ productsUrl: 'http://127.0.0.1:54321' }))
@@ -501,7 +501,8 @@ globalThis.fetch = async (input, init) => {
   }
   assert.equal(init.method, 'POST')
   assert.ok(headers.has('idempotency-key'))
-  return Response.json({ status: 429, code: 'session.rate-limited' }, { status: 429, headers: {
+  return Response.json({ status: 429, code: 'session.rate-limited',
+    type: 'https://id.registrystack.org/problems/registry-platform/session/rate-limited' }, { status: 429, headers: {
     'content-type': 'application/problem+json', 'retry-after': '13', ...(marked ? { 'registry-session-answer': '1' } : {}),
   } })
 }
@@ -601,6 +602,97 @@ try {
   await new Promise(resolve => product.close(resolve))
 }
 `, compiled, join(root, 'preview'))
+})
+
+test('K2 maps door and product failures and preserves write uncertainty', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--products', 'messaging',
+    '--preview-function', 'renew=notifications:messaging', '--preview-service-function', 'renew=notifications:messaging')
+  assert.equal(result.status, 0, result.stderr)
+  const compiled = compile()
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+let reply
+globalThis.fetch = async url => new URL(url).pathname === '/registry-call-pass' ? new Response(null, { status: 204 }) : reply()
+const door = (code, status) => () => Response.json({
+  type: 'https://id.registrystack.org/problems/registry-platform/session/' + code, status, code: 'session.' + code,
+}, { status, headers: { 'content-type': 'application/problem+json', 'registry-session-answer': '1', 'retry-after': '4' } })
+const product = (status, retryAfter) => () => {
+  const code = status === 403 ? 'profile.not-authorized' : 'message.not-visible'
+  return Response.json({ type: 'https://id.registrystack.org/problems/registry-messaging/' + code.replace('.', '/'),
+    title: 'Product problem', detail: 'The product refused the request.', status, code, traceId: callId },
+  { status, headers: { 'content-type': 'application/problem+json', traceparent: '00-' + callId + '-a'.padEnd(17, 'a') + '-01',
+    ...(retryAfter && { 'retry-after': retryAfter }) } })
+}
+const call = (handler, caller = person, time = '10000', showErrors = false) => defineFunction('renew', handler).handle(
+  new Request('http://127.0.0.1/api/functions/renew', {
+    headers: platformHeaders({ 'registry-call-caller': encode(caller), 'registry-call-timeout': time, 'idempotency-key': 'given' }),
+  }), hostCall(showErrors ? { dev: { showErrors: true } } : {}))
+const get = async (_request, ctx) => {
+  await ctx.asService.messaging.call('getMessage', { path: { messageId: '00000000-0000-4000-8000-000000000001' } })
+  return new Response(null, { status: 204 })
+}
+const assertProblem = async (promise, status, code, unknown = false, product, retryAfter) => {
+  const answer = await promise
+  assert.equal(answer.status, status, code)
+  const body = await answer.json()
+  assert.deepEqual([body.code, body.traceId, body.outcomeUnknown, body.product], ['function.' + code, callId, unknown, product], code)
+  assert.equal(answer.headers.get('retry-after'), retryAfter ?? null, code)
+  return body
+}
+for (const [failure, status, code, productRef, retryAfter] of [
+  [door('expired', 401), 401, 'sign-in-expired'],
+  [door('call-ended', 403), 504, 'timeout'],
+  [door('restarted', 503), 503, 'busy', undefined, '4'],
+  [door('busy', 503), 503, 'busy', undefined, '4'],
+  [door('unavailable', 503), 503, 'busy', undefined, '4'],
+  [door('refused', 403), 500, 'failed'],
+  [door('declaration-mismatch', 409), 503, 'not-started', undefined, '1'],
+  [product(401), 502, 'upstream-failed', 'notifications'],
+  [product(429, '7'), 503, 'busy', undefined, '7'],
+  [product(503, '9'), 503, 'busy', undefined, '9'],
+  [product(412), 412, 'precondition-failed', 'notifications'],
+  ...[403, 404, 409, 422].map(status => [product(status), status, 'product-refused', 'notifications']),
+  [product(500), 502, 'upstream-failed', 'notifications'],
+  [product(504), 504, 'upstream-failed', 'notifications'],
+  [() => { throw new TypeError('network') }, 502, 'upstream-failed', 'notifications'],
+]) {
+  reply = failure
+  const answer = await assertProblem(call(get), status, code, false, productRef, retryAfter)
+  if (code === 'product-refused' && status === 403) assert.equal(answer.productCode, 'profile.not-authorized')
+}
+assert.ok(logs.some(line => /refused.*notifications/u.test(line.message)))
+assert.ok(logs.some(line => /notifications.*401/u.test(line.message)))
+reply = product(500)
+await assertProblem(call(get, coordinator), 503, 'upstream-failed', false, 'notifications', '1')
+await assertProblem(call(async () => new Promise(() => {}), coordinator, '60'), 503, 'timeout', false, undefined, '1')
+await assertProblem(call(async () => new Promise(() => {}), person, '60'), 504, 'timeout')
+const unused = 'private synthetic error'
+const fail = () => { throw new Error(unused) }
+const deployed = await assertProblem(call(fail), 500, 'failed')
+const dev = await assertProblem(call(fail, person, '10000', true), 500, 'failed')
+assert.doesNotMatch(JSON.stringify(deployed), /private synthetic error/u)
+assert.match(dev.stack, /private synthetic error/u)
+const author = await call(() => { throw new FunctionProblem(422, 'application.refused', 'Check the requested action.', {
+  productCode: 'closed', traceId: 'forged', status: 200,
+}) })
+assert.equal(author.status, 422)
+const custom = await author.json()
+assert.deepEqual([custom.code, custom.traceId, custom.status, custom.productCode, custom.detail],
+  ['application.refused', callId, 422, 'closed', 'Check the requested action.'])
+reply = () => new Response(null, { status: 204 })
+const busy = () => new Response(null, { status: 429, headers: { 'retry-after': '8' } })
+const written = await call(async () => {
+  await fetch('https://outbound.example', { method: 'POST' })
+  return busy()
+})
+assert.equal(written.status, 503)
+assert.equal(written.headers.get('retry-after'), '8')
+assert.equal((await written.json()).outcomeUnknown, true)
+assert.equal((await call(busy)).status, 429)
+`, compiled)
 })
 
 test('the binding decodes every caller header emitted by Session', t => {
@@ -742,7 +834,8 @@ try {
     start(stream) { stream.enqueue(new Uint8Array([1])) },
     cancel() { cancelled = true },
   }) }, { 'registry-call-timeout': '20' }), small)
-  assert.equal(answer.status, 504)
+  assert.equal(answer.status, 503)
+  assert.equal(answer.headers.get('retry-after'), '1')
   assert.deepEqual([(await answer.json()).outcomeUnknown, cancelled, ran], [false, true, false])
 } finally {
   Date.now = now
@@ -759,6 +852,8 @@ abort.abort()
 const answer = await pending
 assert.equal(answer.status, 499)
 assert.equal(answer.headers.get('registry-call-id'), callId)
+assert.equal(answer.headers.get('content-type'), 'application/problem+json')
+assert.equal((await answer.json()).outcomeUnknown, false)
 assert.deepEqual([logs, ran], [[], false])
 `, compiled))
 })
@@ -864,7 +959,7 @@ assert.ok(performance.now() - startedAt >= 290 && performance.now() - startedAt 
 assert.ok(aborted > 0 && aborted <= 110, String(aborted))
 assert.equal(late.status, 504)
 const timedOut = await late.json()
-assert.deepEqual([timedOut.code, timedOut.traceId, timedOut.outcomeUnknown], ['function.timeout', callId, true])
+assert.deepEqual([timedOut.code, timedOut.traceId, timedOut.outcomeUnknown], ['function.timeout', callId, false])
 assert.deepEqual(logs.map(line => line.message), ["The function did not answer by the call's deadline."])
 logs.length = 0
 

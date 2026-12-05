@@ -63,6 +63,8 @@ export interface ClientOptions {
   fetch?: (input: RequestInfo | URL, init?: RequestInit, operation?: Readonly<Pick<Operation, 'mutating'>>) => Promise<Response>
   /** Supplies a key for each keyed write in a function call. */
   writeIdempotencyKey?: (operationId: string, supplied?: string) => string
+  /** Observes a failed exchange before the client returns its error. */
+  onFailure?: (error: RegistryError) => void
 }
 
 export interface CallOptions {
@@ -729,8 +731,13 @@ export class Transport {
     // A read the session part answered busy, with a Retry-After, is tried once more. A write is not:
     // its caller retries under the same idempotency key. The wait and the second attempt fit in the
     // time the call has left, or the read is not tried again.
-    return onceMoreWhenBusy(budget => this.#call<T>(this.#base, this.profile, operation, values, budget),
-      deadline, values?.signal, () => operation.mutating !== true)
+    try {
+      return await onceMoreWhenBusy(budget => this.#call<T>(this.#base, this.profile, operation, values, budget),
+        deadline, values?.signal, () => operation.mutating !== true)
+    } catch (error) {
+      if (error instanceof RegistryError) this.#options.onFailure?.(error)
+      throw error
+    }
   }
 
   async #call<T>(base: string, profile: string | undefined, operation: Operation, values: RequestValues = {},
@@ -774,7 +781,7 @@ export class Transport {
         product: pageMode && status === 401 && (reason === 'configuration' || reason === 'too-large')
           ? operation.product ?? 'registry' : undefined,
         idempotencyKey: token && idempotencyKey?.includes(token) ? undefined : idempotencyKey,
-        retryAfterSeconds: operation.messaging && status === 429 && problem || reason === 'busy'
+        retryAfterSeconds: status === 429 || status === 503 || reason === 'busy'
           ? retryAfter(response?.headers.get('retry-after') ?? null) : undefined,
         outcomeUnknown,
       })

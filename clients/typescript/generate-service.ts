@@ -487,6 +487,7 @@ const callIdPattern = /^[0-9a-f]{32}$/u
 const passPattern = /^rsp1_[a-z2-7]{8}_[A-Za-z0-9_-]{43}$/u
 const timeLeftPattern = /^[0-9]{1,7}$/u
 const problemType = "https://id.registrystack.org/problems/registry-platform/function/"
+const sessionProblemType = "https://id.registrystack.org/problems/registry-platform/session/"
 // The connection's own headers, which never pass a hop.
 const hopByHop: readonly string[] = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
   "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"]
@@ -577,6 +578,21 @@ function problem(status: number, suffix: string, title: string, detail: string, 
     status, headers: answerHeaders(new Headers({ ...headers, "content-type": "application/problem+json" }), callId),
   })
 }
+
+const doorProblems = {
+  expired: { from: 401, status: 401, suffix: "sign-in-expired", title: "Sign-in expired", detail: "Sign in again to call this function." },
+  "call-ended": { from: 403, status: 504, suffix: "timeout", title: "Function timed out", detail: "The call's deadline passed." },
+  restarted: { from: 503, status: 503, suffix: "busy", title: "Function busy", detail: "Try again later." },
+  busy: { from: 503, status: 503, suffix: "busy", title: "Function busy", detail: "Try again later." },
+  unavailable: { from: 503, status: 503, suffix: "busy", title: "Function busy", detail: "Try again later." },
+  "rate-limited": { from: 429, status: 429, suffix: "rate-limited", title: "Function rate limited",
+    detail: "The limit for service calls has been reached. Try again later." },
+  refused: { from: 403, status: 500, suffix: "failed", title: "Function failed", detail: "The requested product is unavailable to this function." },
+  "declaration-mismatch": { from: 409, status: 503, suffix: "not-started", title: "Function not started",
+    detail: "The function and service declaration differ. Try again." },
+} as const
+type DoorProblem = keyof typeof doorProblems
+type FailedSwap = { kind: DoorProblem; retryAfter: string }
 
 function hostLog(host: HostCall, name: string, callId: string | undefined): CallContext["log"] {
   const write = (level: string): FunctionLog => message => {
@@ -830,10 +846,41 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     if (supplied === "random") return crypto.randomUUID()
     return supplied ?? idempotencyKey("auto", operationId, index)
   }
-  let rateLimit: string | undefined
-  const rateLimited = (retryAfter: string) => problem(dispatch.writes ? 503 : 429, "rate-limited", "Function rate limited",
-    "The limit for service calls has been reached. Try again later.", callId, dispatch.writes > 0, { "retry-after": retryAfter })
-  const doorFetch = (authority: "caller" | "service") => (async (input: RequestInfo | URL, init?: RequestInit,
+  let failedSwap: FailedSwap | undefined
+  const failedProducts = new WeakMap<RegistryError, string>()
+  const failureAnswer = (status: number, suffix: string, title: string, detail: string, retryAfter?: string,
+    extra: Record<string, unknown> = {}) => {
+    const serviceRetry = caller.kind === "service" && ["upstream-failed", "timeout", "busy"].includes(suffix)
+    const retry = retryAfter ?? (serviceRetry || suffix === "busy" || suffix === "not-started" ? "1" : undefined)
+    return problem(serviceRetry ? 503 : status, suffix, title, detail, callId, dispatch.writes > 0,
+      retry === undefined ? {} : { "retry-after": retry }, extra)
+  }
+  const timeoutAnswer = () => failureAnswer(504, "timeout", "Function timed out", "The function did not answer in time.")
+  const swapAnswer = ({ kind, retryAfter }: FailedSwap) => {
+    const { status, suffix, title, detail } = doorProblems[kind]
+    if (kind === "declaration-mismatch" && dispatch.writes === 0) return notStarted(request)
+    const limited = kind === "rate-limited" && dispatch.writes > 0
+    return failureAnswer(limited ? 503 : status, suffix, title, detail,
+      kind === "rate-limited" || suffix === "busy" ? retryAfter : undefined)
+  }
+  const productAnswer = (error: RegistryError, product: string): Response | undefined => {
+    const { status, retryAfterSeconds, code } = error
+    if (status === 429 || status === 503 && retryAfterSeconds !== undefined) {
+      return failureAnswer(503, "busy", "Function busy", "A product is busy. Try again later.", String(retryAfterSeconds ?? 1))
+    }
+    if (status === 412) return failureAnswer(412, "precondition-failed", "Product precondition failed", "The product refused a precondition.", undefined, { product })
+    if (status !== undefined && [403, 404, 409, 422].includes(status)) {
+      return failureAnswer(status, "product-refused", "Product refused", "The product refused the request.", undefined,
+        { product, ...(code && { productCode: code }) })
+    }
+    if (status === 401) log.error("The product " + product + " returned 401.")
+    if (status === 401 || (status ?? 0) >= 500 || error.kind === "unreachable") {
+      const timedOut = error.reason === "timeout" || status === 504
+      return failureAnswer(timedOut ? 504 : 502, "upstream-failed", "Product unavailable",
+        timedOut ? "The product did not answer in time." : "The product could not complete the request.", undefined, { product })
+    }
+  }
+  const doorFetch = (product: string, authority: "caller" | "service") => (async (input: RequestInfo | URL, init?: RequestInit,
     operation?: { readonly mutating?: boolean }) => {
     const headers = new Headers(init?.headers)
     headers.set(functionDoorHeaders.authority, authority)
@@ -845,15 +892,19 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     if (write) dispatch.writes++
     const send = () => door.fetch(input, { ...init, headers, signal: requestSignal })
     const response = await (dispatchContext === undefined ? send() : dispatchContext.exit(send))
-    if (response.headers.get("registry-session-answer") === "1") {
-      if (write) dispatch.writes--
-      if (authority === "service" && caller.kind === "person" && response.status === 429 && response.body !== null) {
-        const body = await readBody(response.clone().body!, 4096, ended, requestSignal)
-        if (typeof body !== "string") {
-          const refusal: unknown = JSON.parse(await body.text())
-          if (refusal !== null && typeof refusal === "object" && "code" in refusal && refusal.code === "session.rate-limited") {
-            rateLimit = response.headers.get("retry-after") ?? "1"
-          }
+    if (response.headers.get("registry-session-answer") === "1" && response.body !== null
+      && response.headers.get("content-type")?.split(";", 1)[0]?.trim() === "application/problem+json") {
+      const body = await readBody(response.clone().body!, 4096, ended, requestSignal)
+      if (typeof body !== "string") {
+        let refusal: unknown
+        try { refusal = JSON.parse(await body.text()) } catch { refusal = undefined }
+        const code = plainObject(refusal) && typeof refusal.code === "string" ? refusal.code : ""
+        const kind = code.slice("session.".length) as DoorProblem
+        if (code === "session." + kind && Object.hasOwn(doorProblems, kind) && response.status === doorProblems[kind].from
+          && plainObject(refusal) && refusal.type === sessionProblemType + kind && refusal.status === response.status) {
+          if (write) dispatch.writes--
+          if (kind === "refused") log.error("The platform refused a call to " + product + ".")
+          failedSwap ??= { kind, retryAfter: response.headers.get("retry-after") ?? "1" }
         }
       }
     }
@@ -874,7 +925,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       } else {
         const baseUrl = door.base + "/products/" + product
         clients[member] = callerClient(kind, client,
-          new Transport({ baseUrl, token: () => pass, fetch: doorFetch(authority), writeIdempotencyKey }), baseUrl)
+          new Transport({ baseUrl, token: () => pass, fetch: doorFetch(product, authority), writeIdempotencyKey,
+            onFailure: error => { failedProducts.set(error, product) } }), baseUrl)
       }
     }
     return Object.freeze(clients)
@@ -913,7 +965,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   // and none of a host's own request object.
   let answer: Response
   let started = false
-  const abandoned = () => new Response(null, { status: 499, headers: answerHeaders(new Headers(), callId) })
+  const abandoned = () => problem(499, "failed", "Function call cancelled",
+    "The caller cancelled the upload before the function started.", callId, false)
   try {
     const invoke = async () => {
       const body = request.body === null ? undefined : await readBody(request.body, host.limits.bodyBytes, ended, request.signal)
@@ -929,21 +982,24 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     const result = await Promise.race([invoke(), ended])
     if (result === "ended") {
       log.error("The function did not answer by the call's deadline.")
-      answer = problem(504, "timeout", "Function timed out", "The function did not answer in time.", callId, started)
+      answer = timeoutAnswer()
     } else if (result === "aborted") {
       answer = abandoned()
     } else if (result === "body-too-large") {
       answer = problem(413, "body-too-large", "Function body too large", "The request body exceeds the function limit.", callId, false)
-    } else if (rateLimit !== undefined) {
+    } else if (failedSwap !== undefined) {
       if (result instanceof Response) void result.body?.cancel().catch(() => undefined)
-      answer = rateLimited(rateLimit)
+      answer = swapAnswer(failedSwap)
     } else {
       if (!(result instanceof Response)) throw new TypeError("The handler did not return a Response.")
       const length = result.headers.get("content-length")
       if (length !== null && /^[0-9]+$/u.test(length) && Number(length) > host.limits.bodyBytes) {
         void result.body?.cancel().catch(() => undefined)
-        answer = problem(500, "answer-too-large", "Function answer too large", "The declared answer length exceeds the function limit.",
-          callId, true)
+        answer = failureAnswer(500, "answer-too-large", "Function answer too large", "The declared answer length exceeds the function limit.")
+      } else if (result.status === 429 && dispatch.writes > 0) {
+        void result.body?.cancel().catch(() => undefined)
+        log.warn("The function returned 429 after a write. The answer status was changed to 503.")
+        answer = failureAnswer(503, "busy", "Function busy", "The function may have made a change.", result.headers.get("retry-after") ?? "1")
       } else {
         answer = new Response(result.body === null ? null : cutAtDeadline(result.body, ended, log),
           { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId) })
@@ -952,13 +1008,30 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   } catch (error) {
     if (!started && request.signal.aborted) {
       answer = abandoned()
-    } else if (rateLimit !== undefined) {
-      answer = rateLimited(rateLimit)
+    } else if (failedSwap !== undefined) {
+      answer = swapAnswer(failedSwap)
+    } else if (error instanceof FunctionProblem) {
+      const { type, title, traceId: _traceId, status: _status, code: _code, outcomeUnknown: _outcome, detail: _detail, ...extras } = error.extras
+      const status = error.status === 429 && dispatch.writes > 0 ? 503 : error.status
+      if (status !== error.status) log.warn("The function returned 429 after a write. The answer status was changed to 503.")
+      answer = new Response(JSON.stringify({
+        ...extras, type: typeof type === "string" ? type : problemType + error.code.replace(/^function[.]/u, ""),
+        title: typeof title === "string" ? title : "Function refused", status, code: error.code,
+        ...(error.detail !== undefined && { detail: error.detail }), traceId: callId, outcomeUnknown: dispatch.writes > 0,
+      }), { status, headers: answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId) })
+    } else if (early.signal.aborted && early.signal.reason?.name === "TimeoutError") {
+      answer = timeoutAnswer()
     } else {
-      log.error("The function failed: " + failureText(error))
-      const shown = host.dev?.showErrors && error instanceof Error ? { stack: error.stack ?? "" } : {}
-      answer = problem(500, "failed", "Function failed", host.dev?.showErrors ? failureText(error) : "The function failed.",
-        callId, started, {}, shown)
+      const product = error instanceof RegistryError ? failedProducts.get(error) : undefined
+      const mapped = product !== undefined && error instanceof RegistryError ? productAnswer(error, product) : undefined
+      if (mapped !== undefined) {
+        answer = mapped
+      } else {
+        log.error(host.dev?.showErrors ? "The function failed: " + failureText(error) : "The function failed.")
+        const shown = host.dev?.showErrors && error instanceof Error ? { stack: error.stack ?? "" } : {}
+        answer = failureAnswer(500, "failed", "Function failed", host.dev?.showErrors ? failureText(error) : "The function failed.",
+          undefined, shown)
+      }
     }
   }
   // The call ends after the answer's last byte and the work passed to afterResponse, or at the deadline.
@@ -1070,7 +1143,9 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     }) + ','
   })
   return [
-    'import { functionCallHeaders, functionDoorHeaders } from ' + JSON.stringify(packageName + '/core'),
+    'import { RegistryError, functionCallHeaders, functionDoorHeaders } from ' + JSON.stringify(packageName + '/core'),
+    'import { FunctionProblem } from ' + JSON.stringify(packageName + '/functions'),
+    'export { FunctionProblem }',
     '',
     '// The functions service.yaml declares and the clients they get, keyed by authored product reference.',
     'const declaredFunctions = {',

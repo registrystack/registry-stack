@@ -257,13 +257,15 @@ function cannot sign a browser in or out. A function may set a cookie of its own
 `Path=/api/functions/NAME`, `HttpOnly`, `Secure` and `SameSite`, and never start its name with
 `registry-`. The binding still removes `Cookie` from the request the handler gets.
 
-When the handler throws, the binding answers 500 with the `function.failed` problem. Under
-`rstack dev` the problem names the error and holds its stack. When the handler has not answered
-by the deadline, the binding answers 504 with `function.timeout`. Each problem carries the call ID
-as `traceId`. Once the handler starts, `outcomeUnknown` is true because the function may have
-written. An upload that reaches the deadline before the handler starts receives
-`function.timeout` with `outcomeUnknown: false`. If the answer body reaches the deadline,
-the gateway returns 504 `function.timeout` with the same call ID.
+Throw `FunctionProblem` with the HTTP status, code and detail you want the caller to see.
+The binding adds the call ID as `traceId`. It maps a refused, busy or unavailable product
+call to a function problem. An unexpected handler error becomes `function.failed`, with the
+error and stack shown in `rstack dev`.
+
+A call that runs out of time receives `function.timeout`. Machine and Coordinator callers
+receive 503 with `Retry-After` for timeout, upstream failure and busy problems. For binding
+problems, `outcomeUnknown` reflects whether a mutation or outbound non-GET request may have
+left the function. After such a write, a 429 answer becomes a 503 and the binding logs the change.
 
 The `rstack dev` gateway reads a function's whole answer before it sends it to the page, up to
 4 MiB once decoded from `gzip`, `deflate`, `br` or `zstd`. Past that it answers 500 with

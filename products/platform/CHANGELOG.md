@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- TypeScript functions can throw `FunctionProblem`. The binding maps Session
+  and product failures to function problems. Its retry status and uncertainty
+  reflect the caller kind and calls the function dispatched.
+
 - Pages can use `functions.attempt(name)` to keep the same key across uncertain
   answers. The invoker retries calls the host did not start, and confirms a
   signed-out session with `GET /session/me`.
