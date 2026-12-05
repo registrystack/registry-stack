@@ -400,3 +400,25 @@ test('the Coordinator suite fails without the yaml package when a run requires i
   assert.notEqual(run.status, 0, run.stdout)
   assert.match(run.stdout, /Set REFERENCE_YAML_MODULE to the staged yaml package/u)
 })
+
+// Function code runs in the host's process and can log its own objects with a caller field, so
+// a failed Coordinator proof prints only the validated outcome fields of each line.
+test('a failed Coordinator proof prints only the validated outcome fields', () => {
+  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
+  const program = /^\s*coordinator_outcome_fields='([^']+)'$/mu.exec(runner)?.[1]
+  assert.ok(program, 'The runner names the outcome projection.')
+  const logged = [
+    { function: 'register-business', caller: 'coordinator', status: 400, input: 'synthetic value' },
+    { function: 'Bearer synthetic', caller: 'coordinator', status: '401 synthetic' },
+    { function: null, caller: 'coordinator', status: 404 },
+  ]
+  const run = spawnSync('jq', ['-c', program], { input: JSON.stringify(logged), encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(JSON.parse(run.stdout), [
+    { function: 'register-business', caller: 'coordinator', status: 400 },
+    { function: null, caller: 'coordinator', status: null },
+    { function: null, caller: 'coordinator', status: 404 },
+  ])
+  assert.match(runner, /printf 'Coordinator calls the reference host logged: %s\\n' "\$\(coordinator_outcomes\)" >&2/u)
+  assert.doesNotMatch(runner, /"\$\(coordinator_calls\)" >&2/u)
+})
