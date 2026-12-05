@@ -168,6 +168,51 @@ fn prints_and_checks_the_complete_k3_block() {
 type Refusal = (fn(&mut Value, &mut Value), &'static str, &'static str);
 
 #[test]
+fn refuses_retired_sender_keys_with_the_session_remedies() {
+    let receipt = receipt(SERVICE);
+    let cases = [
+        (
+            "/modules/0/sourcePair",
+            json!({"sourceAudience": "urn:registry:service:permits:functions"}),
+            "Configure sourceReads on the Casework module.",
+        ),
+        (
+            "/senderListener",
+            json!("127.0.0.1:8125"),
+            "Remove this listener and configure sourceReads with a reviewCheckListener.",
+        ),
+        (
+            "/gateway/service/senderPort",
+            json!(8125),
+            "Remove this port and configure sourceReads with gateway.service.reviewCheckPort.",
+        ),
+    ];
+    for (pointer, value, remedy) in cases {
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        let mut session = session();
+        session.pointer_mut(parent).unwrap()[key] = value;
+        for check in [false, true] {
+            let output = run(SERVICE, &session, &receipt, check);
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(1), "{error}");
+            assert!(output.stdout.is_empty());
+            assert!(
+                error
+                    .lines()
+                    .any(|line| line.starts_with("error[config.removed-key]")
+                        && line.ends_with(&format!(" {pointer}"))),
+                "{error}"
+            );
+            assert!(
+                error.contains(&format!("`{key}` is no longer accepted")),
+                "{error}"
+            );
+            assert!(error.contains(remedy), "{error}");
+        }
+    }
+}
+
+#[test]
 fn refuses_unresolved_or_overlapping_bindings() {
     let cases: &[Refusal] = &[
         (
@@ -179,12 +224,12 @@ fn refuses_unresolved_or_overlapping_bindings() {
         ),
         (
             |session, _| {
-                session["modules"][0]["sourcePair"] = json!({
+                session["modules"][0]["sourceReads"] = json!({
                     "sourceAudience": "urn:registry:service:permits:functions"
                 });
             },
             "function-machine-audience-shared",
-            "/modules/0/sourcePair/sourceAudience",
+            "/modules/0/sourceReads/sourceAudience",
         ),
         (
             |session, _| {

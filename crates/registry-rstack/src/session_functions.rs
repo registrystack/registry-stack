@@ -17,8 +17,8 @@ use registry_platform_config::session_functions::{
 };
 use registry_platform_config::{AuthoredExpressions, SecretProvider};
 use registry_platform_yaml::{
-    escape_pointer_segment, BoundedU32, Diagnostic, Document, Expect, ExternalId, LocalId, Reader,
-    Report, Severity, UniqueList,
+    escape_pointer_segment, BoundedU32, Diagnostic, Document, Expect, ExternalId, FormatSpec,
+    LocalId, Reader, RemovedKey, Report, Severity, UniqueList,
 };
 use registry_thunderid_tooling::identity_generate::session_receipt::{
     self, ClientKind, SessionApp, SessionIdentityReceipt,
@@ -28,6 +28,28 @@ use serde_json::Value;
 use crate::cli::{refuse_service, write_stdout, CliFailure, ReportFormat};
 
 const MAXIMUM_INPUT_BYTES: u64 = 1024 * 1024;
+
+// The generator reads only a projection of the runtime file. Apply Session's
+// retired-key rules before that projection so removed members are refused.
+const SESSION_INPUT_FORMAT: FormatSpec<'static> = FormatSpec {
+    removed_keys: &[
+        RemovedKey {
+            pointer: "/modules/*/sourcePair",
+            replacement: "Configure sourceReads on the Casework module.",
+        },
+        RemovedKey {
+            pointer: "/senderListener",
+            replacement:
+                "Remove this listener and configure sourceReads with a reviewCheckListener.",
+        },
+        RemovedKey {
+            pointer: "/gateway/service/senderPort",
+            replacement:
+                "Remove this port and configure sourceReads with gateway.service.reviewCheckPort.",
+        },
+    ],
+    ..SESSION_RUNTIME_FORMAT
+};
 
 pub(super) fn run(
     service: &Path,
@@ -68,7 +90,7 @@ fn prepare(
     let session_bytes = read(session)?;
     let session = Reader::new(session.display().to_string())
         .with_hook(&mut AuthoredExpressions)
-        .read(&session_bytes, &Expect::one(&SESSION_RUNTIME_FORMAT))?;
+        .read(&session_bytes, &Expect::one(&SESSION_INPUT_FORMAT))?;
     let view = session.decode::<SessionView>()?;
     let caps = override_at(&session, "/functions/passes")?;
     let rate = override_at(&session, "/functions/serviceCallsPerPerson")?;
@@ -277,7 +299,6 @@ fn machine_wiring(document: &Document, enabled: bool) -> Result<(), Report> {
     let occupied = [
         "/listener/bind",
         "/checkListener",
-        "/senderListener",
         "/passCheckListener",
         "/reviewCheckListener",
         "/gateway/internalDoors/functions",
@@ -305,7 +326,6 @@ fn machine_wiring(document: &Document, enabled: bool) -> Result<(), Report> {
     let occupied_ports = [
         "publicPort",
         "checkPort",
-        "senderPort",
         "passCheckPort",
         "reviewCheckPort",
     ];
@@ -814,13 +834,11 @@ fn check_machine_audience(
         if session.module_audience(module) == Some(audience) {
             return Err(refusal(&format!("/modules/{index}/audience")));
         }
-        for member in ["sourcePair/sourceAudience", "sourceReads/sourceAudience"] {
-            let pointer = format!("/modules/{index}/{member}");
-            if document.root().pointer(&pointer).is_some()
-                && document.decode_at::<String>(&pointer)? == audience
-            {
-                return Err(refusal(&pointer));
-            }
+        let pointer = format!("/modules/{index}/sourceReads/sourceAudience");
+        if document.root().pointer(&pointer).is_some()
+            && document.decode_at::<String>(&pointer)? == audience
+        {
+            return Err(refusal(&pointer));
         }
     }
     Ok(())
