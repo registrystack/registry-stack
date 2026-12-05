@@ -322,12 +322,13 @@ def companion_files(args, source):
     if args.identity_deployment:
         name = f"The identity deployment {args.identity_deployment}"
         text = Path(args.identity_deployment).read_text(encoding="utf-8")
-        require_each_item(text, ("sessionApps",), ("origin", "redirectUris", "postLogoutRedirectUris"), name)
         files[IDENTITY_OUTPUT] = rewrite_members(text, [
             (("sessionApps", "origin"), public, args.public_origin, False, False),
             (("sessionApps", "redirectUris"), public, args.public_origin, True, True),
             (("sessionApps", "postLogoutRedirectUris"), public, args.public_origin, True, True),
         ], name)
+        # After the line checks, so a member written another way is refused at its own line.
+        require_each_item(text, ("sessionApps",), ("origin", "redirectUris", "postLogoutRedirectUris"), name)
     return files
 
 

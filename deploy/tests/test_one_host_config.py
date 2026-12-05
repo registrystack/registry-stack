@@ -379,8 +379,6 @@ class GeneratorTest(unittest.TestCase):
                 "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n",
                 "    postLogoutRedirectUris:\n"),
             "a scalar app": "  - second-app\n",
-            "an empty redirect item": second.replace(
-                "    redirectUris: [https://127.0.0.1:8443/session/callback]\n", "    redirectUris:\n      - \n"),
         }
         for case, app in cases.items():
             with self.subTest(case=case):
@@ -402,8 +400,10 @@ class GeneratorTest(unittest.TestCase):
             for separator in (" ", "\t"):
                 with self.subTest(member=member, separator=repr(separator)):
                     app = second.replace(line, f"    {member}:\n      -{separator}\n")
-                    self.refused("--identity-deployment", identity.replace("users:\n", app + "users:\n"),
-                                 f"sessionApps.{member}")
+                    text = identity.replace("users:\n", app + "users:\n")
+                    dash = 1 + text.split("\n").index(f"      -{separator}")
+                    self.refused("--identity-deployment", text,
+                                 f"line {dash}, write a URI after the dash of this sessionApps.{member} item.")
 
     def test_an_issuer_entry_without_an_issuer_is_refused(self):
         breg = COMPOSE_BREG.read_text()
@@ -423,63 +423,67 @@ class GeneratorTest(unittest.TestCase):
         breg = COMPOSE_BREG.read_text()
         identity = COMPOSE_IDENTITY.read_text()
         thunderid = "      thunderid:\n        issuer: https://identity.reference.test:9443\n"
+        issuer = "        issuer: https://identity.reference.test:9443\n"
+        origin = "    origin: https://127.0.0.1:8443\n"
+        clients = "        allowedClients: [business-registrar]\n"
+        issuers = "authentication.oidc.issuers"
+        # Each case: flag, text, the path the refusal names, a marker on the
+        # offending line, and the refusal: plain block YAML, top level or comment.
         cases = {
             "flow mapping": ("--breg-runtime", breg.replace(
-                thunderid, "      thunderid: {issuer: https://other.reference.test:9443}\n      spare:\n"
-                "        issuer: https://identity.reference.test:9443\n"),
-                "authentication.oidc.issuers.thunderid"),
-            "alias": ("--breg-runtime", breg.replace(
-                "    issuers:\n", "    issuers: &issuers\n"), "authentication.oidc.issuers"),
+                thunderid, "      thunderid: {issuer: https://other.reference.test:9443}\n      spare:\n" + issuer),
+                f"{issuers}.thunderid", "thunderid: {", "plain"),
+            "alias": ("--breg-runtime", breg.replace("    issuers:\n", "    issuers: &issuers\n"),
+                      issuers, "issuers: &issuers", "plain"),
             "continued scalar": ("--breg-runtime", breg.replace(
-                "        issuer: https://identity.reference.test:9443\n",
-                "        issuer:\n          https://identity.reference.test:9443\n"),
-                "authentication.oidc.issuers.thunderid.issuer"),
+                issuer, "        issuer:\n          https://identity.reference.test:9443\n"),
+                f"{issuers}.thunderid.issuer", "          https://identity", "plain"),
             "inline comment": ("--identity-deployment", identity.replace(
-                "    origin: https://127.0.0.1:8443\n", "    origin: https://127.0.0.1:8443 # loopback\n"),
-                "sessionApps.origin"),
-            "tag": ("--breg-runtime", breg.replace(
-                "issuer: https://identity.reference.test:9443\n", "issuer: !!str https://identity.reference.test:9443\n"),
-                "authentication.oidc.issuers.thunderid.issuer"),
+                origin, "    origin: https://127.0.0.1:8443 # loopback\n"), "sessionApps.origin", "# loopback", "comment"),
+            "tag": ("--breg-runtime", breg.replace(issuer, "        issuer: !!str https://identity.reference.test:9443\n"),
+                    f"{issuers}.thunderid.issuer", "!!str", "plain"),
             "anchored origin": ("--identity-deployment", identity.replace(
-                "    origin: https://127.0.0.1:8443\n", "    origin: &app https://127.0.0.1:8443\n"), "sessionApps.origin"),
+                origin, "    origin: &app https://127.0.0.1:8443\n"), "sessionApps.origin", "&app", "plain"),
             "quoted origin key": ("--identity-deployment", identity.replace(
-                "    origin: https://127.0.0.1:8443\n", '    "origin": https://127.0.0.1:8443\n'), "sessionApps"),
+                origin, '    "origin": https://127.0.0.1:8443\n'), "sessionApps", '"origin"', "plain"),
             "tab before a comment": ("--breg-runtime", breg.replace(
-                "issuer: https://identity.reference.test:9443\n",
-                "issuer: https://identity.reference.test:9443/realms/main\t# realm\n"),
-                "authentication.oidc.issuers.thunderid.issuer"),
-            "second document": ("--breg-runtime", breg + "---\nauthentication: {}\n", "line"),
-            "quoted key": ("--breg-runtime", breg.replace(
-                "      thunderid:\n", '      "thunderid":\n'), "authentication.oidc.issuers"),
+                issuer, "        issuer: https://identity.reference.test:9443/realms/main\t# realm\n"),
+                f"{issuers}.thunderid.issuer", "\t# realm", "comment"),
+            "second document": ("--breg-runtime", breg + "---\nauthentication: {}\n", "", "---", "top"),
+            "quoted key": ("--breg-runtime", breg.replace("      thunderid:\n", '      "thunderid":\n'),
+                           issuers, '"thunderid"', "plain"),
             "redirect alias": ("--identity-deployment", identity.replace(
                 "    redirectUris: [https://127.0.0.1:8443/session/callback]\n",
-                "    redirectUris:\n      - *callback\n"), "sessionApps.redirectUris"),
+                "    redirectUris:\n      - *callback\n"), "sessionApps.redirectUris", "*callback", "plain"),
             "spaced flow mapping app": ("--identity-deployment", identity.replace(
                 "sessionApps:\n", "sessionApps:\n  -  {id: other-app, origin: \"https://other.example.org\", "
-                "redirectUris: [https://other.example.org/session/callback]}\n"), "sessionApps"),
+                "redirectUris: [https://other.example.org/session/callback]}\n"), "sessionApps", "-  {id", "plain"),
             "spaced flow mapping origin": ("--identity-deployment", identity.replace(
-                "    origin: https://127.0.0.1:8443\n", "    origin:  {url: https://127.0.0.2:8443}\n"),
-                "sessionApps.origin"),
-            "spaced alias in an issuer": ("--breg-runtime", breg.replace(
-                "        allowedClients: [business-registrar]\n", "        allowedClients:  *clients\n"),
-                "authentication.oidc.issuers.thunderid.allowedClients"),
+                origin, "    origin:  {url: https://127.0.0.2:8443}\n"), "sessionApps.origin", "origin:  {", "plain"),
+            "spaced alias in an issuer": ("--breg-runtime", breg.replace(clients, "        allowedClients:  *clients\n"),
+                                          f"{issuers}.thunderid.allowedClients", "*clients", "plain"),
             "tab after a colon": ("--breg-runtime", breg.replace(
-                "        allowedClients: [business-registrar]\n", "        allowedClients: \t{client: business-registrar}\n"),
-                "authentication.oidc.issuers.thunderid.allowedClients"),
+                clients, "        allowedClients: \t{client: business-registrar}\n"),
+                f"{issuers}.thunderid.allowedClients", "\t{client", "plain"),
             "tab after a dash": ("--identity-deployment", identity.replace(
-                "sessionApps:\n", "sessionApps:\n  - \t{id: other-app, origin: https://other.example.org}\n"),
-                "sessionApps"),
+                "sessionApps:\n", "sessionApps:\n  - \t*other-app\n"), "sessionApps", "- \t*other", "plain"),
             "tab as the dash separator": ("--identity-deployment", identity.replace(
                 "sessionApps:\n", "sessionApps:\n  -\t{id: other-app, origin: https://other.example.org}\n"),
-                "sessionApps"),
+                "sessionApps", "-\t{id", "plain"),
             "redirect flow mapping": ("--identity-deployment", identity.replace(
                 "    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]\n",
                 "    postLogoutRedirectUris: [{uri: https://127.0.0.2:8443/session/signed-out}]\n"),
-                "sessionApps.postLogoutRedirectUris"),
+                "sessionApps.postLogoutRedirectUris", "[{uri", "plain"),
         }
-        for case, (flag, text, path) in cases.items():
+        for case, (flag, text, path, marker, kind) in cases.items():
             with self.subTest(case=case):
-                self.refused(flag, text, path, "line ")
+                line = 1 + next(i for i, row in enumerate(text.split("\n")) if marker in row)
+                expected = {
+                    "plain": f"line {line}, under {path}, is not plain block YAML",
+                    "top": f"line {line}, under the top level, is not plain block YAML",
+                    "comment": f"line {line}, write {path} without an inline comment.",
+                }[kind]
+                self.refused(flag, text, expected)
 
     def test_a_wrapped_value_outside_the_origin_members_is_left_alone(self):
         breg = self.scratch / "breg.yaml"
@@ -512,6 +516,20 @@ class GeneratorTest(unittest.TestCase):
         breg.write_text(COMPOSE_BREG.read_text() + "# https://127.0.0.1:8443 serves the Compose host\n")
         result = self.generate("--breg-runtime", str(breg), "--public-origin", "https://apply.example.org")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_tab_after_a_list_dash_is_a_separator(self):
+        for separator in ("\t", " \t"):
+            with self.subTest(separator=repr(separator)):
+                identity = self.scratch / "identity.yaml"
+                identity.write_text(COMPOSE_IDENTITY.read_text().replace(
+                    "    redirectUris: [https://127.0.0.1:8443/session/callback]\n",
+                    f"    redirectUris:\n      -{separator}https://127.0.0.1:8443/session/callback\n"))
+                target = self.scratch / f"out{len(separator)}"
+                result = self.generate("--identity-deployment", str(identity), "--public-origin",
+                                       "https://apply.example.org", target=target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"      -{separator}https://apply.example.org/session/callback\n",
+                              (target / "identity-deployment.yaml").read_text())
 
     def test_block_lists_are_read_and_rewritten(self):
         identity = self.scratch / "identity.yaml"
