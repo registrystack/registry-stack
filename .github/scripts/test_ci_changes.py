@@ -4410,6 +4410,19 @@ on:
         self.assertIn("-p registry-session", build["run"])
         self.assertLess(steps.index(build), steps.index(parity))
 
+    def test_candidate_host_overlays_run_the_function_host_network_render(self) -> None:
+        # The reference host smoke job renders every composition, these
+        # release overlays included, and requires Compose to do it.
+        for path in (
+            "release/scripts/candidate-host.compose.yaml",
+            "release/scripts/candidate-host-casework.compose.yaml",
+            "release/scripts/candidate-host-workflow.compose.yaml",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["reference_host_smoke"])
+                self.assertTrue(outputs["release_tool"])
+
     def test_reference_host_changes_require_both_browser_profiles(self) -> None:
         for path in (
             "deploy/examples/business-registration/casework/compose.yaml",
@@ -4431,6 +4444,9 @@ on:
                 self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
         self.assertFalse(classify(self.workspace, ("README.md",))["reference_host_smoke"])
         job = self.workflow_jobs["reference-host-smoke"]
+        steps = [step.get("run", "") for step in job["steps"]]
+        self.assertTrue(any("REFERENCE_COMPOSE_REQUIRED=1" in run and "test_function_host_network.py" in run
+                            for run in steps))
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
         self.assertEqual(job["strategy"]["matrix"]["profile"],
                          ["breg", "casework", "coordinator", "workflow", "source"])
