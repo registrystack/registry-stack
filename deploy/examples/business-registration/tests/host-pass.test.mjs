@@ -309,17 +309,19 @@ test('a function gets the secrets it declared, read from their files, and no oth
     error.message.includes('register-business') && error.message.includes('absent-key'))
 })
 
-test('a function logs one JSON line per entry, and never a line that holds a pass', async t => {
-  const host = await start(t, await fixture(t))
+test('function logs go to stderr, without passes, and call outcomes stay on stdout', async t => {
+  const host = await start(t, await fixture(t), { report: undefined })
   const logged = t.mock.method(console, 'log', () => {})
   const errors = t.mock.method(console, 'error', () => {})
   assert.equal((await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'log' } })).status, 204)
-  const lines = [...logged.mock.calls, ...errors.mock.calls].map(entry => entry.arguments.join(' '))
-  assert.ok(lines.some(line => {
-    const entry = JSON.parse(line)
-    return entry.callId === callId && entry.function === 'register-business' && entry.note === 'checked'
-  }), lines.join('\n'))
-  assert.ok(lines.every(line => !line.includes('rsp1_')), lines.join('\n'))
+  const stdout = logged.mock.calls.map(entry => entry.arguments[0])
+  const stderr = errors.mock.calls.map(entry => entry.arguments[0])
+  assert.ok([...stdout, ...stderr].every(line => !line.includes('rsp1_')))
+  assert.deepEqual(stdout.map(JSON.parse), [{ function: 'register-business', caller: 'page', status: 204 }])
+  assert.deepEqual(stderr.map(JSON.parse), [
+    { callId, function: 'register-business', note: 'checked' },
+    { function: 'register-business', message: 'A function log line held a call pass and was dropped.' },
+  ])
 })
 
 test('function error diagnostics scrub mounted secrets and credential patterns', async t => {
@@ -354,7 +356,7 @@ test('function error diagnostics scrub mounted secrets and credential patterns',
     `,
   })
   const host = await start(t, root, { secretsDir: secrets })
-  const logged = t.mock.method(console, 'log', () => {})
+  const logged = t.mock.method(console, 'error', () => {})
   const response = await call(host, '/api/functions/register-business')
   assert.equal(response.status, 500)
   const problem = await response.json()

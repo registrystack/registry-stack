@@ -450,7 +450,7 @@ function functionLog(name, secrets) {
       console.error(JSON.stringify({ function: name, message: 'A function log line held a call pass and was dropped.' }))
       return
     }
-    console.log(text)
+    console.error(text)
   }
 }
 

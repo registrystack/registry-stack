@@ -392,7 +392,7 @@ test('the private page listeners differ on Coordinator-only functions', { skip }
 })
 
 test('the private page listeners differ on calls without platform headers', { skip }, async t => {
-  const logged = t.mock.method(console, 'log', () => {})
+  const logged = t.mock.method(console, 'error', () => {})
   const unsigned = await Promise.all([development.origin + '/functions/', reference.functionsOrigin + '/api/functions/']
     .map(prefix => seen(fetch(prefix + 'assess-permit', { method: 'POST', body: '{}' }))))
   assert.deepEqual(unsigned.map(answer => answer.status), [401, 500])
@@ -404,7 +404,6 @@ test('the private page listeners differ on calls without platform headers', { sk
 
 test('only the preview exposes the function failure detail and stack', { skip }, async t => {
   const errors = t.mock.method(console, 'error', () => {})
-  const logged = t.mock.method(console, 'log', () => {})
   const [devFailed, refFailed] = await both('page', 'fail-always', '{}')
   assert.deepEqual([devFailed.status, refFailed.status], [500, 500])
   const [devProblem, refProblem] = [JSON.parse(devFailed.body), JSON.parse(refFailed.body)]
@@ -412,12 +411,10 @@ test('only the preview exposes the function failure detail and stack', { skip },
     ['function.failed', 'synthetic failure', '<call id>', 'string'])
   assert.deepEqual([refProblem.code, refProblem.detail, refProblem.traceId, refProblem.stack],
     ['function.failed', 'The function failed.', '<call id>', undefined])
-  const [error] = errors.mock.calls
-  assert.equal(errors.mock.calls.length, 1)
+  assert.equal(errors.mock.calls.length, 2)
+  const [error, entry] = errors.mock.calls
   assert.match(error.arguments[0], /^Function fail-always call [0-9a-f]{32} \[error\]: The function failed: synthetic failure$/u)
-  const [entry] = logged.mock.calls
   const { callId, ...line } = JSON.parse(entry.arguments[0])
-  assert.equal(logged.mock.calls.length, 1)
   assert.match(callId, callIdShape)
   assert.deepEqual(line, { level: 'error', function: 'fail-always', message: 'The function failed.' })
 })
@@ -474,7 +471,6 @@ test('a declared answer length over the function limit answers alike on both hos
 
 test('a page function answer cut at the call deadline answers alike', { skip }, async t => {
   const errors = t.mock.method(console, 'error', () => {})
-  const logged = t.mock.method(console, 'log', () => {})
   const cut = []
   for (const through of [throughGateway, throughSession]) {
     try {
@@ -505,7 +501,8 @@ test('a page function answer cut at the call deadline answers alike', { skip }, 
   assert.deepEqual(cut, [deadlineAnswer, deadlineAnswer])
 
   const withoutId = line => line.replace(/ call [0-9a-f]{32} /u, ' call <call id> ')
-  const previewErrors = errors.mock.calls.map(call => call.arguments.map(withoutId))
+  const referenceErrors = errors.mock.calls.filter(call => call.arguments[0].startsWith('{'))
+  const previewErrors = errors.mock.calls.filter(call => !referenceErrors.includes(call)).map(call => call.arguments.map(withoutId))
   const bindingTimeout = 'Function endless-answer call <call id> [error]: The function\'s answer did not end by the call\'s deadline.'
   // The gateway may cancel the stream before the binding's own timer logs.
   const bindingErrors = previewErrors.filter(([message]) => message === bindingTimeout)
@@ -513,11 +510,11 @@ test('a page function answer cut at the call deadline answers alike', { skip }, 
   assert.deepEqual(previewErrors.filter(call => !bindingErrors.includes(call)), [
     ['Function endless-answer call <call id> did not answer in time.'],
   ])
-  const [entry] = logged.mock.calls
+  assert.equal(referenceErrors.length, 1)
+  const [entry] = referenceErrors
   const { callId, ...line } = JSON.parse(entry.arguments[0])
   assert.match(callId, callIdShape)
   assert.deepEqual(line, {
     level: 'error', function: 'endless-answer', message: 'The function\'s answer did not end by the call\'s deadline.',
   })
-  assert.equal(logged.mock.calls.length, 1)
 })

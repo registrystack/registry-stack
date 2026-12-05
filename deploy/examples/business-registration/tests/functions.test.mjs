@@ -87,7 +87,7 @@ test('the page listener leaves the page caller check to Session', { skip }, asyn
 })
 
 test('a page call reaches BReg through the functions door with its pass, and a Coordinator call reaches no product', { skip }, async t => {
-  const logged = t.mock.method(console, 'log', () => {})
+  const logged = t.mock.method(console, 'error', () => {})
   const before = breg.calls.length
   const response = await page('list-records', { headers: { authorization: person, cookie: 'session=browser' } })
   assert.equal(response.status, 200)
@@ -129,7 +129,7 @@ test('each call logs one outcome naming the function, its status and the caller 
 // endless-answer each have a 1-second timeout in the plan, so Session's check gives them 1000
 // ms.
 test('a handler that answers past its deadline gets 504 function.timeout in about its timeout, and the host keeps serving', { skip }, async t => {
-  const logged = t.mock.method(console, 'log', () => {})
+  const logged = t.mock.method(console, 'error', () => {})
   const started = performance.now()
   const response = await page('slow-answer', { body: {} })
   const elapsed = performance.now() - started
@@ -154,7 +154,7 @@ test('a handler whose answer body never ends is cut at its deadline', { skip }, 
   ]
   for (const [caller, send, status, retryAfter] of calls) {
     await t.test(caller, async t => {
-      const logged = t.mock.method(console, 'log', () => {})
+      const logged = t.mock.method(console, 'error', () => {})
       const started = performance.now()
       let response
       try {
