@@ -566,7 +566,7 @@ test('function doors return the Session statuses, codes and headers', async t =>
   const passes = createCallPasses({ limit: 1 })
   const gateway = await startPreviewGateway({
     application: 'http://127.0.0.1:' + peer.address().port, publicDirectory: root,
-    preview: { page: '/', breg: {}, functions: ['draft'], coordinatorFunctions: ['workflow', 'default-only'] }, origin: null, port: 0, passes, log: line => logs.push(line),
+    preview: { page: '/', breg: {}, functions: ['draft', 'page-only'], coordinatorFunctions: ['workflow', 'default-only'] }, origin: null, port: 0, passes, log: line => logs.push(line),
     products: { records: { origin: 'http://127.0.0.1:9', profile: null, allows: compileRoutes({}), authorization: () => 'unused' } },
     person: { subject: person.decoded.person.subject, issuer: person.decoded.person.issuer, signInKind: person.decoded.person.signInKind },
     machine: { issuer, audience, jwk: publicKey.export({ format: 'jwk' }),
@@ -596,7 +596,10 @@ test('function doors return the Session statuses, codes and headers', async t =>
     jwt({ nonce: 'an-id-token-claim' }), jwt({ typ: 'ID' }),
     jwt({ nbf: now + 100 }), jwt({ client_id: coordinatorCaller.clientId }), 'bad.signature.parts',
   ]) await problem('draft', invalid, unauthorized)
-  await problem('missing', jwt(), [404, 'session.not-found', '1', 'no-store', null, null])
+  const notFound = [404, 'session.not-found', '1', 'no-store', null, null]
+  await problem('missing', jwt(), notFound)
+  await problem('page-only', undefined, notFound)
+  await problem('page-only', jwt({ scope: 'function:page-only' }), notFound)
   const missingKey = await call('draft', jwt(), {}, false)
   assert.deepEqual([missingKey.status, missingKey.headers.get('registry-session-answer'), missingKey.headers.get('cache-control')],
     [400, '1', 'no-store'])
@@ -675,6 +678,34 @@ test('function doors return the Session statuses, codes and headers', async t =>
   assert.equal(defaultAnswer.status, 204)
   assert.deepEqual(JSON.parse(Buffer.from(seen[4][functionCallHeaders.caller], 'base64url').toString()), defaultCaller)
 
+})
+
+test('the preview admits a page HEAD without Origin just as Session does', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-function-head-parity-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Preview</p>')
+  const seen = []
+  const peer = createServer((request, response) => {
+    seen.push(request.method)
+    response.writeHead(204).end()
+  })
+  peer.listen(0, '127.0.0.1')
+  await once(peer, 'listening')
+  t.after(() => new Promise(resolve => peer.close(resolve)))
+  const gateway = await startPreviewGateway({
+    port: 0, application: 'http://127.0.0.1:' + peer.address().port, publicDirectory: root,
+    preview: { page: '/', breg: {}, functions: ['draft'] },
+    products: { records: { origin: 'http://127.0.0.1:9', profile: null, allows: compileRoutes({}), authorization: () => 'unused' } },
+    person: { subject: 'person', issuer: 'https://issuer.example', signInKind: 'reviewer' },
+  })
+  t.after(() => gateway.close())
+  const call = headers => fetch(gateway.origin + '/api/functions/draft', { method: 'HEAD', headers })
+  const allowed = await call({ 'registry-client': 'page' })
+  assert.equal(allowed.status, 204)
+  assert.match(allowed.headers.get('registry-call-id') ?? '', /^[0-9a-f]{32}$/u)
+  assert.equal((await call({ 'registry-client': 'page', origin: 'https://other.example' })).status, 403)
+  assert.equal((await call({})).status, 403)
+  assert.deepEqual(seen, ['HEAD'])
 })
 
 test('the preview refuses the same pass release headers as Session and keeps the pass live', async t => {

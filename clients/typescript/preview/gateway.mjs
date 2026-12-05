@@ -644,7 +644,8 @@ export async function startPreviewGateway({
     const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
     if (rawPath === '/api/machine/functions' || rawPath.startsWith('/api/machine/functions/')) {
       const [, , , , name, ...below] = rawPath.split('/')
-      if (!applicationOrigin || !(policy.functions.has(name) || policy.coordinatorFunctions.has(name))) {
+      if (!applicationOrigin || !(policy.functions.has(name) || policy.coordinatorFunctions.has(name))
+        || !machine || !Object.hasOwn(machine.functions, name) || Object.keys(machine.functions[name]).length === 0) {
         sendSessionProblem(response, 404, ['not-found', 'Not found'])
         return
       }
@@ -696,7 +697,7 @@ export async function startPreviewGateway({
     if (headers['registry-client'] !== 'page'
       || (headers.origin !== undefined && headers.origin !== origin)
       || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
-      || (method !== 'GET' && headers.origin !== origin)) {
+      || (!['GET', 'HEAD'].includes(method) && headers.origin !== origin)) {
       throw new RequestError(403, 'Open the service page to make this request')
     }
     // Source credentials belong to the private review door.
