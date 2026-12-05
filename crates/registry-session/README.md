@@ -510,6 +510,7 @@ unaffected.
 | `platform.session-runtime.pass-check-listener-not-distinct` | `passCheckListener` is the address of another listener. |
 | `platform.session-runtime.function-prefix-not-its-own` | A function's `prefix` is not `/api/functions/<id>`. |
 | `platform.session-runtime.gateway-pass-check-port-missing` | The file declares functions, but `gateway.service` names no `passCheckPort`. |
+| `platform.session-runtime.gateway-pass-check-port-mismatch` | `gateway.service.passCheckPort` differs from the port of `passCheckListener`. |
 | `platform.session-runtime.gateway-pass-check-port-without-function` | `passCheckPort` is named, but no function is declared. |
 | `platform.session-runtime.internal-door-missing` | The file declares functions, but the gateway block names no `internalDoors.functions`. |
 | `platform.session-runtime.internal-door-without-function` | `internalDoors.functions` is named, but no function is declared. |

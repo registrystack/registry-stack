@@ -1308,8 +1308,8 @@ fn clusters(
             cluster(
                 &mut out,
                 PASS_CLUSTER,
-                service.host.as_str(),
-                internal.pass_check_port,
+                &internal.pass_check.ip().to_string(),
+                u32::from(internal.pass_check.port()),
             );
             // No more swaps in flight at the pass door than passes may be
             // live.
@@ -1392,8 +1392,8 @@ pub(crate) struct Internal<'a> {
     bind: &'a GatewayAddress,
     /// The address the gateway reaches the function host at.
     function_host: &'a GatewayAddress,
-    /// The port of the pass listener on the service's host.
-    pass_check_port: u32,
+    /// The pass listener in the gateway's shared network namespace.
+    pass_check: std::net::SocketAddr,
     /// One route per product some function reaches, longest prefix first.
     routes: Vec<GuardedRoute<'a>>,
 }
@@ -1544,8 +1544,11 @@ fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError
         };
         routes.push(product_route(product, module, upstream));
     }
-    let (Some(pass_check_port), Some(bind), Some(function_host), true) = (
-        pass_check_port,
+    if config.pass_check_listener.is_none() {
+        findings.push("the file declares functions, but names no passCheckListener".to_owned());
+    }
+    let (Some(pass_check), Some(bind), Some(function_host), true) = (
+        config.pass_check_listener,
         config.internal_door(),
         config.function_host(),
         findings.is_empty(),
@@ -1562,7 +1565,7 @@ fn internal(config: &RuntimeConfig) -> Result<Option<Internal<'_>>, GatewayError
     Ok(Some(Internal {
         bind,
         function_host,
-        pass_check_port,
+        pass_check: pass_check.socket_addr(),
         routes,
     }))
 }
@@ -3642,7 +3645,7 @@ end
             cluster.pointer(
                 "/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address"
             ),
-            Some(&json!({"address": "registry-session", "port_value": 8124}))
+            Some(&json!({"address": "127.0.0.1", "port_value": 8124}))
         );
         // No more swaps in flight than passes may be live.
         assert_eq!(

@@ -259,7 +259,7 @@ pub(super) fn function_findings(
         }
     }
     pass_check_listener_findings(config, any, defers, findings);
-    gateway_findings(config, any, findings);
+    gateway_findings(config, any, defers, findings);
     internal_door_findings(config, defers, findings);
 }
 
@@ -799,7 +799,12 @@ fn pass_check_listener_findings(
 
 /// With a gateway block, functions need the pass port, the internal door and
 /// the function host; without functions, none of them is accepted.
-fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Finding>) {
+fn gateway_findings(
+    config: &RuntimeConfig,
+    any: bool,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
     let Some(gateway) = &config.gateway else {
         return;
     };
@@ -827,6 +832,20 @@ fn gateway_findings(config: &RuntimeConfig, any: bool, findings: &mut Vec<Findin
                 "/gateway/service/passCheckPort",
                 "gateway.service.passCheckPort is the same port as publicPort or checkPort",
                 "Give the pass door its own port, the one passCheckListener binds.",
+            ));
+        }
+        (Some(port), true)
+            if config.pass_check_listener.is_some_and(|bind| {
+                !defers("/passCheckListener")
+                    && !defers("/gateway/service/passCheckPort")
+                    && u32::from(bind.socket_addr().port()) != port.get()
+            }) =>
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.gateway-pass-check-port-mismatch",
+                "/gateway/service/passCheckPort",
+                "gateway.service.passCheckPort does not match passCheckListener",
+                "Use the pass check listener's port.",
             ));
         }
         _ => {}
@@ -1357,6 +1376,15 @@ pub(crate) mod tests {
             .replace(&format!("  internalDoors:\n{DOOR}"), "")
             .replace(&format!("  functionHost:\n{HOST}"), "");
         assert_eq!(findings_of(&bare), Vec::<(String, String)>::new());
+    }
+
+    #[test]
+    fn the_gateway_pass_port_matches_its_listener() {
+        refused(
+            &GATEWAY_FUNCTIONS.replace("passCheckPort: 8124", "passCheckPort: 8125"),
+            &code("gateway-pass-check-port-mismatch"),
+            "/gateway/service/passCheckPort",
+        );
     }
 
     /// The function host is one block, and a function entry names no

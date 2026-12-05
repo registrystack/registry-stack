@@ -783,10 +783,7 @@ fn validate_checked_transport(
         })?;
     let public = SocketAddr::from((host, gateway.service.public_port.get() as u16));
     let check = SocketAddr::from((host, gateway.service.check_port.get() as u16));
-    let pass = gateway
-        .service
-        .pass_check_port
-        .map(|port| SocketAddr::from((host, port.get() as u16)));
+    let pass = config.pass_check_listener.map(|bind| bind.0);
     let review = config.review_check_listener.map(|bind| bind.0);
     let machine = config.machine_check_listener.map(|bind| bind.0);
     // The function host remains loopback or Unix in the checked transport.
@@ -806,7 +803,8 @@ fn validate_checked_transport(
     }
     if public != config.listener.bind.0
         || check != config.check_listener.0
-        || pass != config.pass_check_listener.map(|bind| bind.0)
+        || pass.map(|bind| u32::from(bind.port()))
+            != gateway.service.pass_check_port.map(|port| port.get())
     {
         return Err(standalone_refusal(
             "Match the gateway's Session sockets to the runtime listeners.",

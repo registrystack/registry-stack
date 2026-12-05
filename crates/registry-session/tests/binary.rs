@@ -896,7 +896,10 @@ fn a_checked_assembly_matches_the_pass_socket_to_the_runtime_file() {
             .arg(&key),
     );
     assert_eq!(exit, 1, "{stderr}");
-    assert!(stderr.contains("Session sockets"), "{stderr}");
+    assert!(
+        stderr.contains("gateway-pass-check-port-mismatch"),
+        "{stderr}"
+    );
 }
 
 #[test]
