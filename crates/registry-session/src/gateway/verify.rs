@@ -1744,17 +1744,33 @@ fn credential_logs(value: &Value, findings: &mut Vec<String>) {
 }
 
 fn log_can_read_credentials(value: &Value) -> bool {
+    let reads = |format: &str| {
+        CREDENTIAL_HEADERS.contains(&format.to_ascii_lowercase().as_str())
+            || formats_credential(format)
+    };
     match value {
-        Value::String(format) => {
-            CREDENTIAL_HEADERS.contains(&format.to_ascii_lowercase().as_str())
-                || formats_credential(format)
-        }
+        Value::String(format) => reads(format),
         Value::Array(items) => items.iter().any(log_can_read_credentials),
         Value::Object(map) => map.iter().any(|(key, value)| {
+            if key == "json_format" {
+                return any_text(value, &reads);
+            }
             (key == "text_format_source" && text(value, "inline_string").is_none())
                 || (key == "formatters" && unnamed_formatters(value))
                 || log_can_read_credentials(value)
         }),
+        _ => false,
+    }
+}
+
+/// Whether any string in `value`, an output object such as a JSON format
+/// whose keys are field names Envoy writes as given, holds. A key there is
+/// only a label, even one that names a format member elsewhere.
+fn any_text(value: &Value, holds: &dyn Fn(&str) -> bool) -> bool {
+    match value {
+        Value::String(format) => holds(format),
+        Value::Array(items) => items.iter().any(|item| any_text(item, holds)),
+        Value::Object(map) => map.values().any(|child| any_text(child, holds)),
         _ => false,
     }
 }
@@ -1803,6 +1819,9 @@ fn copies_credential(value: &Value) -> bool {
         Value::String(text) => formats_credential(text),
         Value::Array(items) => items.iter().any(copies_credential),
         Value::Object(map) => map.iter().any(|(key, child)| {
+            if key == "json_format" {
+                return any_text(child, &formats_credential);
+            }
             key == "raw_value"
                 || (key == "text_format_source" && text(child, "inline_string").is_none())
                 || (key == "formatters" && unnamed_formatters(child))
@@ -5739,6 +5758,34 @@ mod tests {
                 "@type": "type.googleapis.com/envoy.extensions.formatter.metadata.v3.Metadata"}}],
         }));
         refuses(&document, "access_log references a credential");
+        // Inside a JSON format, `formatters` is an output field like any
+        // other; its values are still read for the refused operators.
+        let field =
+            |value: &str| json!({"json_format": {"formatters": value, "code": "%RESPONSE_CODE%"}});
+        let mut document = assembled();
+        manager(&mut document)["access_log"] = file_log(field("%RESPONSE_CODE%"));
+        verified_against(FIXTURE, &document).expect("a log field named formatters passes");
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["body_format"] = field("%RESPONSE_CODE%");
+        verified_against(FIXTURE, &document).expect("a reply field named formatters passes");
+        let mut document = assembled();
+        manager(&mut document)["access_log"] = file_log(field("%CEL(request.headers['cookie'])%"));
+        refuses(&document, "access_log references a credential");
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["body_format"] =
+            field("%CEL(request.headers['cookie'])%");
+        refuses(&document, "copies a credential header");
+        // The format's own `formatters` member beside a JSON format is still
+        // judged by type.
+        let unknown = json!([{"name": "side", "typed_config": {"@type": "type.googleapis.com/acme.side.v1.Formatter"}}]);
+        let mut document = assembled();
+        manager(&mut document)["access_log"] = file_log(json!({
+            "json_format": {"code": "%RESPONSE_CODE%"}, "formatters": unknown.clone()}));
+        refuses(&document, "access_log references a credential");
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["body_format"] =
+            json!({"json_format": {"code": "%RESPONSE_CODE%"}, "formatters": unknown});
+        refuses(&document, "copies a credential header");
     }
 
     #[test]
