@@ -258,14 +258,10 @@ docker run --rm --network none \
   "$bundle_host" --digest /run/bundle
 ```
 
-Name the sealed BReg package from that preview project in both BReg inputs.
-Follow the [BReg test and package steps](../../../docs/site/src/content/docs/operate/breg.mdx)
-with a separate schema-test database. The reference issuer is not running yet,
-so give the test runtime a static JWKS (`jwksSource.documentRef`) for a
-synthetic signing key and sign the schema-test tokens with that key. Use the
-same package and recorded digest
-for activation and serving. Set `BREG_PACKAGE_DIGEST` in your shell from the
-package receipt.
+Both BReg inputs serve the sealed package built from that preview project.
+[Test and package the BReg project](#test-and-package-the-breg-project), after
+the generator below writes its inputs, builds it once. Activation and serving
+use the same package and recorded digest.
 
 | Path under `REFERENCE_CONFIG` | Contents |
 | --- | --- |
@@ -277,6 +273,7 @@ package receipt.
 | `session/secrets/` | Owner-only `registrar-client` and `audit-key` |
 | `breg/runtime/` | The serving copy [`stage-runtime.sh`](stage-runtime.sh) makes from `breg/admin/` after activation: `runtime.yaml`, sealed `package/`, and owner-only `secrets/` with only the serving database URL, database CA, cursor key and audit key |
 | `breg/admin/` | Same runtime file and package, separately staged for the explicit BReg admin commands. Also provide `admin-database-url` and the migration database URL in `secrets/`. |
+| `breg/rehearsal/` | Schema-test runtime, secrets and `credentials.yaml` for a separate database, used once to build the package |
 | `thunderid/bootstrap.yaml` | A copy of [thunderid.yaml](thunderid.yaml), used once with writable backing stores |
 | `thunderid/deployment.yaml` | The same ThunderID base plus the generated store settings, used by the issuer after setup |
 | `thunderid/bootstrap-secrets/` | `DB_CONFIG_PASSWORD` and `ADMIN_PASSWORD` for the one-shot setup |
@@ -336,6 +333,61 @@ BReg URLs target `postgres:5432`; runtime and migration use different roles and
 passwords and point at the same registry database. BReg's CA file carries
 `postgres-ca.pem`. Configure the local browser to resolve
 `identity.reference.test` to `127.0.0.1` and trust the HTTPS CA.
+
+### Test and package the BReg project
+
+The generator writes a schema-test copy of the BReg inputs in
+`breg/rehearsal/`: `runtime.yaml` for a separate `business-schema-test`
+database whose issuer is a static JWKS (`jwksSource.documentRef`), the
+`secrets/` it names (database URLs, `oidc-jwks` for a synthetic signing key and
+`test-token` signed with that key), `credentials.yaml` binding every preview
+journey step to that token, and an empty `package/`. The reference issuer is
+not running yet, so the schema test trusts only that synthetic key.
+
+The schema test needs the recipe's PostgreSQL. Set `REFERENCE_ENV` to the
+absolute path of the Compose environment file, extract ThunderID's database
+scripts, hand the PostgreSQL inputs to its user and start it. The
+initialization script creates ThunderID's four databases and applies the
+matching schemas as the ThunderID role.
+
+```bash
+compose=(docker compose --project-name business-reference \
+  --env-file "$REFERENCE_ENV" --file "$RECIPE/compose.yaml")
+
+for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
+  "${compose[@]}" run -T --rm --no-deps --entrypoint cat thunderid-setup \
+    "dbscripts/${schema#*:}/postgres.sql" > "$REFERENCE_CONFIG/postgres/schema/${schema%%:*}.sql"
+done
+sudo chown -R 999:999 "$REFERENCE_CONFIG/postgres"
+sudo chmod -R u=rwX,go= "$REFERENCE_CONFIG/postgres"
+"${compose[@]}" up --detach --wait postgres
+```
+
+Provision the schema-test database, run the schema test and package the
+project with the BReg admin tool, mounting `breg/rehearsal/` in place of
+`breg/admin/`. Then copy the sealed package into `breg/admin/package`, where
+identity generation and activation read it, and record its digest.
+
+```bash
+rehearsal=$(mktemp -d)
+rehearse() {
+  "${compose[@]}" run -T --rm --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro" \
+    --volume "$rehearsal:/run/rehearsal" --volume "$PREVIEW/project:/run/project:ro" breg-admin "$@"
+}
+rehearse provision --posture production --runtime-config /run/breg/runtime.yaml \
+  --admin-url-file /run/breg/secrets/admin-database-url
+rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
+  --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json
+rehearse package /run/project --posture production --test-receipt /run/rehearsal/receipt.json \
+  --output /run/rehearsal/build --format json > "$rehearsal/package.json"
+BREG_PACKAGE_DIGEST=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$rehearsal/package.json")
+cp -R "$rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/package"
+```
+
+The schema-test database stays in the PostgreSQL volume. The serving instance
+never reads it.
+
+### Generate the issuer and the gateway
 
 Generate the issuer inputs with the matching `rstack identity generate thunderid`
 command and the staged `identity-deployment.yaml`. Identity generation reads
@@ -431,33 +483,21 @@ containers.
 | `trust/` | `REFERENCE_UID` | directory 0755, files 0644 | Every service, including ThunderID through `PGSSLROOTCERT` |
 | Everything else | `REFERENCE_UID`:`REFERENCE_GID` | directories 0700, keys and secrets 0600 | Envoy, Session, BReg, the gateway check and the Node host |
 
-Apply the root-owned rows after the schema files are staged, in the next
-section.
+Apply the `postgres/` row when you stage the schema files, before the schema
+test, and the ThunderID row after identity generation, when you start with
+empty state.
 
 ## Start with empty state
 
-Set `REFERENCE_ENV` to the absolute path of the Compose environment file.
-Extract the database scripts before starting
-PostgreSQL. The initialization script creates only ThunderID's four databases
-and applies the matching schemas as the ThunderID role.
+PostgreSQL is already running from the schema test. Hand the issuer inputs to
+the ThunderID user, bootstrap the issuer, then provision and activate BReg
+with the package and digest from the schema test.
 
 ```bash
-compose=(docker compose --project-name business-reference \
-  --env-file "$REFERENCE_ENV" --file "$RECIPE/compose.yaml")
-
-mkdir -p "$REFERENCE_CONFIG/postgres/schema"
-for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
-  "${compose[@]}" run -T --rm --no-deps --entrypoint cat thunderid-setup \
-    "dbscripts/${schema#*:}/postgres.sql" > "$REFERENCE_CONFIG/postgres/schema/${schema%%:*}.sql"
-done
-
-sudo chown -R 999:999 "$REFERENCE_CONFIG/postgres"
-sudo chmod -R u=rwX,go= "$REFERENCE_CONFIG/postgres"
 thunderid_inputs=("$REFERENCE_CONFIG"/thunderid/{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets})
 sudo chown -R 10001:10001 "${thunderid_inputs[@]}"
 sudo chmod -R u=rwX,go= "${thunderid_inputs[@]}"
 
-"${compose[@]}" up --detach --wait postgres
 "${compose[@]}" run -T --rm thunderid-setup
 
 "${compose[@]}" run -T --rm breg-admin provision --posture production \
