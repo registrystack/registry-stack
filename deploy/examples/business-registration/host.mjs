@@ -417,18 +417,36 @@ async function functionSecrets(functions, directory) {
   return values
 }
 
+const diagnosticCredentials = [
+  /\b(?:bearer|basic)[ \t]+[\w.~+/=-]+/u,
+  /\beyJ[\w-]+\.[\w-]+\.[\w-]*/u,
+  /\brsp1_[\w-]+/u,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/?#"'<>@]+@[^\s"'<>]+/u,
+]
+
+function diagnosticScrubber(secrets) {
+  const values = Object.values(secrets).filter(Boolean).sort((a, b) => b.length - a.length)
+  const pattern = new RegExp([...diagnosticCredentials.map(pattern => pattern.source), ...values.map(RegExp.escape)].join('|'), 'giu')
+  return value => value.replace(pattern, '[redacted]')
+}
+
 // A function's log: one JSON line per entry, attributed to the function. A line that holds a
 // call pass is a bug in the function or its binding, so the host drops it and says so.
-function functionLog(name) {
+function functionLog(name, secrets) {
+  const scrub = diagnosticScrubber(secrets)
   return line => {
     let text
+    let hasPass = false
     try {
-      text = JSON.stringify({ ...line, function: name })
+      text = JSON.stringify({ ...line, function: name }, (key, value) => {
+        hasPass ||= key.includes('rsp1_') || (typeof value === 'string' && value.includes('rsp1_'))
+        return typeof value === 'string' ? scrub(value) : value
+      })
     } catch {
       console.error(JSON.stringify({ function: name, message: 'A function log entry is not JSON.' }))
       return
     }
-    if (text.includes('rsp1_')) {
+    if (hasPass) {
       console.error(JSON.stringify({ function: name, message: 'A function log line held a call pass and was dropped.' }))
       return
     }
@@ -447,7 +465,7 @@ function hostCalls(bundle, secrets, productsUrl) {
     declarationDigest: bundle.declarationDigest,
     serviceId: bundle.serviceId,
     limits: Object.freeze({ timeoutSeconds, bodyBytes }),
-    log: functionLog(id),
+    log: functionLog(id, secrets.get(id)),
   })]))
 }
 
@@ -576,11 +594,33 @@ async function decodedAnswer(bytes, contentEncoding) {
   return decoded
 }
 
-// The caller gets the function's answer as the function gave it: its status, its headers, its
-// cookies and redirects included, and its body, decoded. Past 4 MiB once decoded, the answer
+// Scrub the binding's optional diagnostics on its failure problem. Other responses pass through.
+function scrubFailureDiagnostics(body, headers, secrets) {
+  if (headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/problem+json') return body
+  let answer
+  try {
+    answer = JSON.parse(body.toString('utf8'))
+  } catch (error) {
+    if (error instanceof SyntaxError) return body
+    throw error
+  }
+  if (answer?.code !== 'function.failed') return body
+  const scrub = diagnosticScrubber(secrets)
+  let changed = false
+  for (const name of ['detail', 'message', 'stack']) {
+    if (typeof answer[name] !== 'string') continue
+    const safe = scrub(answer[name])
+    changed ||= safe !== answer[name]
+    answer[name] = safe
+  }
+  return changed ? JSON.stringify(answer) : body
+}
+
+// The caller gets the function's status, headers, cookies and redirects, and its decoded body
+// with failure diagnostics scrubbed. Past 4 MiB once decoded, the answer
 // is 500 function.answer-too-large, and read whole but not decodable, 500 function.failed, as
 // the rstack dev gateway answers both.
-async function functionAnswer(response, method, requestCallId, caller) {
+async function functionAnswer(response, method, requestCallId, caller, secrets) {
   if (!(response instanceof Response) || response.status < 200 || response.status > 599) {
     throw new TypeError('A function answers with a Response of status 200 to 599.')
   }
@@ -610,6 +650,7 @@ async function functionAnswer(response, method, requestCallId, caller) {
     }
   }
   const headers = new Headers(response.headers)
+  if (response.status === 500 && body !== null) body = scrubFailureDiagnostics(body, headers, secrets)
   for (const name of answerFraming) headers.delete(name)
   return new Response(body, { status: response.status, statusText: response.statusText, headers })
 }
@@ -692,7 +733,7 @@ async function runFunction(host, name, request, { via: caller, key }) {
     }
     let answered
     try {
-      answered = await functionAnswer(await module.handle(forwarded(body), call), request.method, callId, caller)
+      answered = await functionAnswer(await module.handle(forwarded(body), call), request.method, callId, caller, call.secrets)
     } catch {
       // The status alone reports the failure: an error's text may hold a request value.
       answered = problem(500, 'failed', 'Function failed', 'The function failed before it answered.', callId)

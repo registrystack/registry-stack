@@ -307,6 +307,55 @@ test('a function logs one JSON line per entry, and never a line that holds a pas
   assert.ok(lines.every(line => !line.includes('rsp1_')), lines.join('\n'))
 })
 
+test('function error diagnostics scrub mounted secrets and credential patterns', async t => {
+  const secrets = await mkdtemp(join(tmpdir(), 'reference-host-diagnostics-'))
+  t.after(() => rm(secrets, { recursive: true }))
+  const canaries = {
+    secret: 'fixture secret with "quotes"\nand a second line',
+    bearer: 'fixture.opaque-bearer.value',
+    basic: 'Zml4dHVyZS1vbmx5OmNyZWRlbnRpYWw=',
+    jwt: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJmaXh0dXJlIn0.fixture-signature',
+    password: 'fixture-connection-password',
+  }
+  await writeFile(join(secrets, 'api-key'), canaries.secret + '\n', { mode: 0o600 })
+  const root = await fixture(t, {
+    functions: [{ id: 'register-business', secrets: ['api-key'] }],
+    module: name => `
+      export default {
+        name: ${JSON.stringify(name)},
+        async handle(_request, host) {
+          const { bearer, basic, jwt, password } = ${JSON.stringify(canaries)}
+          const message = 'Client failed with ' + host.secrets['api-key']
+            + ', bEaReR ' + bearer + ', Basic ' + basic + ', ' + jwt
+            + ', postgres://fixture-user:' + password + '@database.example.test/app'
+          const stack = 'Error: ' + message + '\\n    at sendNotice (fixture.mjs:12:3)'
+          host.log({ level: 'error', message, diagnostic: { stack } })
+          return new Response(JSON.stringify({ code: 'function.failed', detail: message, stack }), {
+            status: 500, headers: { 'content-type': 'application/problem+json' },
+          })
+        },
+        notStarted: () => new Response(null, { status: 503 }),
+      }
+    `,
+  })
+  const host = await start(t, root, { secretsDir: secrets })
+  const logged = t.mock.method(console, 'log', () => {})
+  const response = await call(host, '/api/functions/register-business')
+  assert.equal(response.status, 500)
+  const problem = await response.json()
+  assert.equal(problem.code, 'function.failed')
+  const [logLine] = logged.mock.calls.map(entry => JSON.parse(entry.arguments[0]))
+  assert.equal(logged.mock.calls.length, 1)
+  assert.equal(logLine.function, 'register-business')
+  for (const text of [logLine.message, logLine.diagnostic.stack, problem.detail, problem.stack]) {
+    assert.ok(text.startsWith('Client failed with ') || text.startsWith('Error: Client failed with '))
+    for (const [kind, value] of Object.entries(canaries)) {
+      assert.equal(text.includes(value), false, kind + ' must be scrubbed')
+    }
+  }
+  assert.ok(problem.stack.includes('at sendNotice (fixture.mjs:12:3)'))
+})
+
 test('a Coordinator call preserves the platform headers from Session without a pass or bearer', async t => {
   const host = await start(t, await fixture(t))
   const headers = { ...platform, 'registry-call-caller': coordinatorHeader }
