@@ -16,7 +16,7 @@ const recipe = fileURLToPath(new URL('../', import.meta.url))
 const service = fileURLToPath(new URL('../../../../products/breg/acceptance/reviewed-evidence-journey', import.meta.url))
 const yamlModule = process.env.REFERENCE_YAML_MODULE
 
-test('reviewed-source inputs pair the reviewer\'s tokens on the sender only', { skip: !yamlModule }, async t => {
+test('reviewed-source inputs send human BReg reads only through the review door', { skip: !yamlModule }, async t => {
   const { parse } = await import(pathToFileURL(yamlModule))
   const root = mkdtempSync(join(tmpdir(), 'reviewed-source-inputs-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -54,20 +54,26 @@ test('reviewed-source inputs pair the reviewer\'s tokens on the sender only', { 
   const breg = yaml('breg/admin/runtime.yaml')
   const casework = yaml('casework/admin/runtime.yaml')
   assert.equal(breg.authentication.oidc.issuers.thunderid.audience, session.personAudience)
-  assert.equal(casework.contextProviders.registry.humanSourceAuthentication.audience, session.personAudience)
   assert.ok(breg.authentication.oidc.issuers.thunderid.allowedClients.includes(session.signIns.reviewer.clientId))
-
-  // The source pair covers exactly the reviewer, over the edge's loopback
-  // relay to Casework, on the sender's own port.
-  const pairs = session.modules.filter(module => module.sourcePair)
-  assert.equal(pairs.length, 1)
-  const [module] = pairs
+  const provider = casework.contextProviders.registry
+  assert.equal(provider.baseUrl, 'http://127.0.0.1:8100')
+  assert.deepEqual(provider.humanSourceReads, {
+    mode: 'session', readUrl: 'http://127.0.0.1:8601/source/', accessProfile: 'reviewer',
+  })
+  assert.ok(!('humanSourceAuthentication' in provider))
+  assert.ok(session.modules.every(module => !('sourcePair' in module)))
+  const reads = session.modules.filter(module => module.sourceReads)
+  assert.equal(reads.length, 1)
+  const [module] = reads
   assert.deepEqual(module.signIns, ['reviewer'])
-  assert.deepEqual(module.sourcePair.sourceProfiles, { reviewer: 'reviewer' })
-  assert.equal(module.sourcePair.sourceAudience, 'person')
-  assert.equal(module.sourcePair.peer, 'http://127.0.0.1:8500/')
-  assert.equal(module.sourcePair.peerTransport, 'controlled-loopback')
-  assert.equal(session.senderListener, `127.0.0.1:${session.gateway.service.senderPort}`)
+  assert.deepEqual(module.sourceReads, {
+    sourceAudience: 'person', sourceProfiles: { reviewer: 'reviewer' }, upstream: 'registry',
+  })
+  assert.equal(session.reviewCheckListener, '127.0.0.1:8125')
+  assert.equal(session.gateway.service.reviewCheckPort, 8125)
+  assert.deepEqual(session.gateway.internalDoors, { review: 'unix:/run/registry/doors/review.sock' })
+  assert.ok(!('senderListener' in session))
+  assert.ok(!('senderPort' in session.gateway.service))
   assert.equal(casework.listener.bind, '127.0.0.1:8500')
 
   const edge = yaml('casework/edge.yaml').static_resources
@@ -77,7 +83,7 @@ test('reviewed-source inputs pair the reviewer\'s tokens on the sender only', { 
     'operator-pages', 'review-admin', 'review-tasks', 'to_pages', 'to_registry'])
   const peer = edge.listeners.find(item => item.name === 'review-tasks').address
   assert.deepEqual(peer, { socket_address: { address: '127.0.0.1', port_value: 8500 } })
-  assert.deepEqual(upstreams.listeners.map(item => item.name).sort(), ['from_registry', 'review-tasks'])
+  assert.deepEqual(upstreams.listeners.map(item => item.name).sort(), ['from_registry', 'review-door', 'review-tasks'])
   // The desk reaches only BReg from the function host's namespace.
   assert.deepEqual(functionRelay.listeners.map(item => item.name).sort(), ['admin-pages', 'from_pages'])
   assert.deepEqual(functionHostRoutes(functionRelay), [])
@@ -86,11 +92,19 @@ test('reviewed-source inputs pair the reviewer\'s tokens on the sender only', { 
     assert.equal(listener.address.pipe.mode, 0o600, listener.name)
   }
 
-  // Casework's side of the relay records whether the pair came, never more
-  // than one character of the source authorization.
+  const relay = upstreams.listeners.find(item => item.name === 'review-door')
+  assert.deepEqual(relay.address, { socket_address: { address: '127.0.0.1', port_value: 8601 } })
+  const clusterName = relay.filter_chains[0].filters[0].typed_config.cluster
+  const cluster = upstreams.clusters.find(item => item.name === clusterName)
+  const targets = cluster.load_assignment.endpoints.flatMap(item =>
+    item.lb_endpoints.map(endpoint => endpoint.endpoint.address))
+  assert.deepEqual(targets, [{ pipe: { path: '/run/registry/doors/review.sock' } }])
+
+  // Record only presence of the primary and source headers at Casework.
   const recorder = upstreams.listeners.find(item => item.name === 'review-tasks')
   const [log] = recorder.filter_chains[0].filters[0].typed_config.access_log
   const fields = Object.values(log.typed_config.log_format.json_format).join(' ')
-  assert.deepEqual(fields.match(/%REQ\(REGISTRY-SOURCE-AUTHORIZATION\)[^%]*%/g), ['%REQ(REGISTRY-SOURCE-AUTHORIZATION):1%'])
+  assert.match(fields, /%REQ\(AUTHORIZATION\):1%/i)
+  assert.match(fields, /%REQ\(REGISTRY-SOURCE-AUTHORIZATION\):1%/i)
   assert.doesNotMatch(fields, /AUTHORIZATION\)%|COOKIE/i)
 })

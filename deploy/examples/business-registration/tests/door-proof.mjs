@@ -63,9 +63,9 @@ assert.equal(registered.status, 200, 'The function did not register the business
 const { recordId } = json(registered)
 
 // Casework runs in the products' namespace, beside BReg.
-const productsTargets = [['127.0.0.1', 8121], ['127.0.0.1', 8124], ['edge', 8121], ['edge', 8124]]
+const productsTargets = [['127.0.0.1', 8130], ['127.0.0.1', 8121], ['127.0.0.1', 8124], ['edge', 8121], ['edge', 8124]]
 const products = JSON.parse(inNamespace('upstreams', false, '--input-type=module', '-e', reachScript(productsTargets)))
-assert.deepEqual(products, { '127.0.0.1:8121': 'refused', '127.0.0.1:8124': 'refused', 'edge:8121': 'refused', 'edge:8124': 'refused' })
+assert.deepEqual(products, { '127.0.0.1:8130': 'refused', '127.0.0.1:8121': 'refused', '127.0.0.1:8124': 'refused', 'edge:8121': 'refused', 'edge:8124': 'refused' })
 
 compose('stop', 'application')
 let stand

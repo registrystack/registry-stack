@@ -283,11 +283,10 @@ command and what the journey checks.
 ## Run the reviewed-source service
 
 The [reviewed-source overlay](reviewed-source/) runs BReg and Casework with a
-review that reads the record live from BReg under the reviewer's own BReg
-token. Session's sender adds that token to the reviewer's Casework calls over
-the edge's loopback relay to Casework. Its README has the runner command, the
-trust that `peerTransport: controlled-loopback` places in that hop, and what
-the journey checks.
+review that reads the record live from BReg under the reviewer's BReg
+authority. Casework sends its verified Casework bearer to Session's private
+review door. The gateway attaches the matching BReg bearer on the request
+to BReg. The overlay README explains the private relay and the journey.
 
 ## Prepare the BReg deployment inputs manually
 

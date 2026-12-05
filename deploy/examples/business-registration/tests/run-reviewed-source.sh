@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Run the reviewed-source service on a disposable reference host in
 # production posture and drive its journey end to end: Casework reviews a
-# BReg proposal while reading the record live from BReg with the reviewer's
-# own BReg token, which Session's sender adds to the reviewer's calls. Every
-# Registry Stack tool runs as a Linux executable in a container, so the host
+# BReg proposal while reading live context through Session's review door.
+# Every Registry Stack tool runs as a Linux executable in a container, so the host
 # needs only Docker with Compose, Node.js 24, OpenSSL and jq.
 #
 #   run-reviewed-source.sh ARTIFACTS YAML_MODULE RECEIPT
@@ -242,7 +241,7 @@ chmod 0755 "$REFERENCE_CONFIG/trust"
 
 phase 'stage private inputs'
 node "$recipe/reviewed-source/prepare-inputs.mjs" "$REFERENCE_CONFIG" "$yaml" "$service"
-install -d "$REFERENCE_CONFIG"/{gateway,gateway-checked,relay,products-relay,functions,doors,session/audit} "$REFERENCE_CONFIG"/{breg,casework}/audit
+install -d "$REFERENCE_CONFIG"/{gateway,gateway-checked,relay,products-relay,functions,review-door,session/audit} "$REFERENCE_CONFIG"/{breg,casework}/audit
 # Casework's project is patched with the issuer's machine subject and the
 # BReg package's context contract, so it is packaged from a copy.
 projects="$scratch/projects"

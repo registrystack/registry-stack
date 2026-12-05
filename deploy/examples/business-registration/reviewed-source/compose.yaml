@@ -1,9 +1,8 @@
 # The reviewed-source service on the reference host. Apply after compose.yaml
 # and casework/compose.yaml: BReg holds the records and Casework reviews each
-# proposed correction, reading the record live from BReg with the reviewer's
-# own BReg token. Session's sender adds that token to the reviewer's Casework
-# calls. Both products share the private upstream namespace behind the same
-# edge, Session and gateway.
+# proposed correction. Casework reads live BReg context through Session's
+# review door. Both products share the private upstream namespace behind the
+# same edge, Session and gateway.
 x-node: &node
   image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
   user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
@@ -27,6 +26,13 @@ services:
   # Nor is a machine client, so neither is their namespace.
   backend-relay: !reset null
   casework-seed: !reset null
+
+  gateway:
+    volumes:
+      - ${REFERENCE_CONFIG}/review-door:/run/registry/doors
+  upstreams:
+    volumes:
+      - ${REFERENCE_CONFIG}/review-door:/run/registry/doors:ro
 
   gateway-check:
     command: [/opt/native/registry-session, /run/reference, /run/gateway-input/envoy.json, /run/gateway, registry]

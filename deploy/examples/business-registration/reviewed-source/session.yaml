@@ -3,9 +3,9 @@ kind: PlatformSessionRuntimeConfig
 listener:
   bind: 127.0.0.1:8120
   tlsTermination: operator-controlled-upstream
+  networkExposure: private-address
 checkListener: 127.0.0.1:8121
-# The sender sends the reviewer's Casework calls that need the source pair.
-senderListener: 127.0.0.1:8122
+reviewCheckListener: 127.0.0.1:8125
 publicOrigin: https://127.0.0.1:8443
 secretProviders:
   file:
@@ -23,7 +23,9 @@ gateway:
     host: 127.0.0.1
     publicPort: 8120
     checkPort: 8121
-    senderPort: 8122
+    reviewCheckPort: 8125
+  internalDoors:
+    review: unix:/run/registry/doors/review.sock
 # The desk pages people sign in to. Each checked route has its own cluster;
 # the edge relays the operator's cluster to the same desk page as the
 # reviewer's.
@@ -54,9 +56,7 @@ modules:
     upstream:
       cluster: registry
       prefixRewrite: /
-  # The reviewer decides in Casework. Casework reads the record live from
-  # BReg with the reviewer's own BReg token, which the sender adds to the
-  # calls that need it. Session reaches Casework on the edge's loopback relay.
+  # Casework reads live BReg context through Session's private review door.
   - id: review-tasks
     product: casework
     prefix: /casework/
@@ -65,15 +65,12 @@ modules:
     upstream:
       cluster: review-tasks
       prefixRewrite: /
-    sourcePair:
+    sourceReads:
       sourceAudience: person
       sourceProfiles:
         reviewer: reviewer
-      peer: http://127.0.0.1:8500/
-      peerTransport: controlled-loopback
-      maximumRequestBytes: 65536
-  # The administrator staffs the queue on a route of its own, so the source
-  # pair covers exactly the reviewer.
+      upstream: registry
+  # The administrator staffs the queue with a Casework sign-in.
   - id: review-admin
     product: casework
     prefix: /casework-admin/

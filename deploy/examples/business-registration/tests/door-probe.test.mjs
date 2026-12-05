@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
-import { addressOptions, answer, cookieLines, doorChecks, reach } from './door-probe.mjs'
+import { addressOptions, answer, cookieLines, doorChecks, reach, reviewChecks } from './door-probe.mjs'
 
 const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
 const digests = { declarationDigest: 'd'.repeat(64), bundleDigest: 'b'.repeat(64) }
@@ -116,4 +116,32 @@ test('a door address is unix:<path> or <host>:<port>', () => {
   for (const broken of ['/run/registry/doors/functions.sock', 'http://127.0.0.1:8130', '127.0.0.1', ':8130', '127.0.0.1:0']) {
     assert.throws(() => addressOptions(broken), /unix:<path> or <host>:<port>/u, broken)
   }
+})
+
+test('the review probe separates a bad path from a missing or unknown reviewer bearer', async t => {
+  const seen = []
+  const live = 'synthetic-reviewer-bearer'
+  const port = await listening(t, (incoming, outgoing) => {
+    const { url, headers } = incoming
+    seen.push([url, headers.authorization])
+    if (!headers.authorization) {
+      outgoing.writeHead(403, { 'registry-session-answer': '1' }).end('{"code":"session.refused"}')
+    } else if (headers.authorization !== 'Bearer ' + live) {
+      outgoing.writeHead(401, { 'registry-session-answer': '1' }).end('{"code":"session.expired"}')
+    } else if (url.startsWith('/source/v1/proposals/')) {
+      outgoing.writeHead(200).end()
+    } else {
+      outgoing.writeHead(403, { 'registry-session-answer': '1' }).end('{"code":"session.refused"}')
+    }
+  })
+  const answers = await reviewChecks({ door: '127.0.0.1:' + port, authorization: 'Bearer ' + live,
+    proposal: 'synthetic', profile: 'reviewer' })
+  assert.deepEqual(answers, { allowed: '200', 'outside allow-list': '403 session.refused',
+    'missing bearer': '403 session.refused', 'unknown bearer': '401 session.expired' })
+  assert.deepEqual(seen, [
+    ['/source/v1/proposals/synthetic/review-context?accessProfile=reviewer', 'Bearer ' + live],
+    ['/source/v1/records?accessProfile=reviewer', 'Bearer ' + live],
+    ['/source/v1/proposals/synthetic/review-context?accessProfile=reviewer', undefined],
+    ['/source/v1/proposals/synthetic/review-context?accessProfile=reviewer', 'Bearer synthetic-unindexed'],
+  ])
 })

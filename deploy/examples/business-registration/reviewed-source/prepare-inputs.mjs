@@ -138,9 +138,9 @@ await yaml('breg/rehearsal/credentials.yaml', {
 await copyFile(new URL('identity-deployment.yaml', here), join(root, 'identity/identity-deployment.yaml'))
 await symlink(join(service, 'service.yaml'), join(root, 'identity/service.yaml'))
 
-// Session and the relays carry exactly the BReg, desk page and Casework first
-// hops. The desk runs in the function host's namespace with no product route. Session's sender reaches Casework on the edge's review-tasks relay,
-// the same loopback hop the gateway's ordinary Casework route takes.
+// The desk runs in the function host's namespace with no product route.
+// Casework's relay reaches the gateway's review socket from the products'
+// namespace.
 await copyFile(new URL('session.yaml', here), join(root, 'session.yaml'))
 const edge = await read(new URL('edge.yaml', base))
 const upstreams = await read(new URL('upstreams.yaml', base))
@@ -180,10 +180,8 @@ addRelay(edge, 'admin-pages', loopback(8501), { pipe: { path: relay('admin-pages
 addRelay(edge, 'operator-pages', loopback(8502), { pipe: { path: relay('pages') } })
 addRelay(edge, 'review-admin', loopback(8503), { pipe: { path: relay('review-tasks') } })
 addRelay(functionRelay, 'admin-pages', { pipe: { path: relay('admin-pages'), mode: 0o600 } }, loopback(8501))
-// Casework's side of the review-tasks relay reads each request as HTTP, so
-// its access log records, for every call that reaches Casework, whether the
-// source pair came with it: the profile, and only the first character of
-// the source authorization, never a token.
+addRelay(upstreams, 'review-door', loopback(8601), { pipe: { path: '/run/registry/doors/review.sock' } })
+// The Casework relay logs only the presence of authorization headers.
 upstreams.static_resources.listeners.push({
   name: 'review-tasks', address: { pipe: { path: relay('review-tasks'), mode: 0o600 } },
   filter_chains: [{ filters: [{
@@ -197,7 +195,8 @@ upstreams.static_resources.listeners.push({
           '@type': 'type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog',
           log_format: { json_format: {
             relay: 'review-tasks', method: '%REQ(:METHOD)%', path: '%REQ(:PATH)%',
-            sourceProfile: '%REQ(REGISTRY-SOURCE-PROFILE)%',
+            authorization: '%REQ(AUTHORIZATION):1%',
+            sourceProfile: '%REQ(REGISTRY-SOURCE-PROFILE):1%',
             sourceAuthorization: '%REQ(REGISTRY-SOURCE-AUTHORIZATION):1%',
           } },
         },

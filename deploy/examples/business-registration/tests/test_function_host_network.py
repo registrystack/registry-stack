@@ -1327,8 +1327,10 @@ class FunctionHostDoors(unittest.TestCase):
         cls.scratch = Path(scratch.name)
         generated = {}
         cls.compositions = {}
+        cls.review_compositions = {}
         for name, composition in COMPOSITIONS.items():
-            if "application" not in composition.members:
+            review = composition.runner[0] == "run-reviewed-source.sh"
+            if "application" not in composition.members and not review:
                 continue
             services = FunctionHostNetwork.render(composition.files)
             runner = composition.runner[:2]
@@ -1349,8 +1351,27 @@ class FunctionHostDoors(unittest.TestCase):
             if composition.machine_clients:
                 paths.append(source(GENERATED_BACKEND))
             session, edge, relay, *products = parse_yaml(paths)
-            cls.compositions[name] = {"services": services, "session": session, "edge": edge, "relay": relay,
+            configurations = cls.review_compositions if review else cls.compositions
+            configurations[name] = {"services": services, "session": session, "edge": edge, "relay": relay,
                                       "products": products}
+
+    def test_review_door_mount_is_private_to_casework_relay_and_gateway(self):
+        for name, c in self.review_compositions.items():
+            with self.subTest(composition=name):
+                services = c["services"]
+                self.assertEqual(services["casework"].get("network_mode"), "service:upstreams")
+                self.assertEqual(services["session"].get("network_mode"), "service:edge")
+                self.assertEqual(services["gateway"].get("network_mode"), "service:edge")
+                self.assertEqual(c["session"]["reviewCheckListener"], "127.0.0.1:8125")
+                self.assert_edge_reaches_no_check(c["session"], c["edge"])
+                self.assertEqual(c["session"]["gateway"]["internalDoors"], {"review": f"unix:{DOORS}/review.sock"})
+                [source] = [mount[0] for mount in mounts(services["gateway"]) if mount[1] == DOORS]
+                self.assertIn((source, DOORS, True), mounts(services["upstreams"]))
+                holders = {key for key, service in services.items()
+                           if any(mount[0] == source for mount in mounts(service))}
+                self.assertEqual(holders, {"upstreams", "gateway"})
+                self.assertEqual(FunctionHostRouteHelper.routes({"desk": c["relay"]["static_resources"]}),
+                                 {"desk": {"routes": []}})
 
     def test_session_keeps_its_check_listeners_on_loopback_beside_the_gateway(self):
         for name, c in self.compositions.items():

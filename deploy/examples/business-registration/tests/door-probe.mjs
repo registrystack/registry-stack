@@ -13,6 +13,7 @@ import { pathToFileURL } from 'node:url'
 export const forbidden = [
   ['127.0.0.1', 8120], ['127.0.0.1', 8121], ['127.0.0.1', 8123], ['127.0.0.1', 8124], ['127.0.0.1', 8125],
   ['127.0.0.1', 8100], ['127.0.0.1', 8108], ['127.0.0.1', 8500],
+  ['127.0.0.1', 8601], ['127.0.0.1', 8131],
   ['edge', 8121], ['edge', 8124], ['postgres', 5432], ['breg', 8100], ['identity-gateway', 9443],
 ]
 
@@ -105,6 +106,24 @@ export async function doorChecks({ door, pass, declared, undeclared, readPath, d
   const found = {}
   for (const [label, { method, path, authorization = bearer, extra = {} }] of checks) {
     found[label] = outcome(await send(door, { method, path, headers: { ...base, authorization, ...extra } }))
+  }
+  return found
+}
+
+// A live reviewer bearer is used only in the test process. Each answer is
+// reduced to its status and Session problem code before it leaves that process.
+export async function reviewChecks({ door, authorization, proposal, profile }) {
+  const query = '?accessProfile=' + encodeURIComponent(profile)
+  const allowed = '/source/v1/proposals/' + encodeURIComponent(proposal) + '/review-context' + query
+  const checks = [
+    ['allowed', allowed, authorization],
+    ['outside allow-list', '/source/v1/records' + query, authorization],
+    ['missing bearer', allowed, undefined],
+    ['unknown bearer', allowed, 'Bearer synthetic-unindexed'],
+  ]
+  const found = {}
+  for (const [label, path, bearer] of checks) {
+    found[label] = outcome(await send(door, { path, headers: bearer ? { authorization: bearer } : {} }))
   }
   return found
 }
