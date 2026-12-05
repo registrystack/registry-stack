@@ -99,17 +99,23 @@ const refused = [
   ['http://[::c000:201]/', '[::c000:201]'],
   ['http://[64:ff9b:1::c000:201]/', '[64:ff9b:1::c000:201]'],
 ]
+const status = (path, host) => new Promise((resolve, reject) => {
+  get({
+    hostname: 'egress', port: 3128, path, headers: { host },
+    signal: AbortSignal.timeout(3_000),
+  }, response => {
+    response.resume()
+    resolve(response.statusCode)
+  }).once('error', reject)
+})
 for (const [path, host] of refused) {
-  const status = await new Promise((resolve, reject) => {
-    get({
-      hostname: 'egress', port: 3128, path, headers: { host },
-      signal: AbortSignal.timeout(3_000),
-    }, response => {
-      response.resume()
-      resolve(response.statusCode)
-    }).once('error', reject)
-  })
-  assert.equal(status, 403, path)
+  assert.equal(await status(path, host), 403, path)
+}
+// Squid applies the IPv4 policy to both spellings of a mapped peer.
+for (const [ipv4, expected] of [['203.0.113.10', 200], ['10.205.14.20', 403], ['169.254.169.254', 403]]) {
+  for (const host of [ipv4, `[::ffff:${ipv4}]`]) {
+    assert.equal(await status(`http://${host}/`, host), expected, host)
+  }
 }
 JS
   docker run --rm --name "$name-client-$mode" --network "$name-front" --ip 172.30.51.3 \
