@@ -882,7 +882,7 @@ If you omit `description`, leave its default destination `context-providers/<pro
 [Pair an export](../casework/#pair-and-verify-the-export) for every other Casework provider, and keep the selected provider's description path separate from the retained providers' paths.
 Set deployment URLs and credential references in each product's runtime configuration.
 In `casework.yaml`, `trustedProducers` pins each producer's issuer, access profile and subject.
-Set any initiator trust and requester-read rules in the same Casework policy.
+Set initiator trust and any requester-read `initiatorProfile` on the same producer entry.
 If a selected review stage excludes the initiator, the BReg Action must grant Proposal Submit to a profile that can admit a human.
 
 In `dev.yaml`, keep the issuer, audiences, test people and journey file. The two bindings choose the Casework producer and the local identities:
@@ -904,7 +904,7 @@ Set each `identity` to a test person whose role grants the matching access profi
 The BReg review binding's test person must also use the subject pinned by the selected Casework producer.
 If the producer pins the human initiator, use the same issuer as BReg and its selected principal claim. Include an initiator guard in `runIssuerBinding` when using `issuer: run`.
 You can also keep an existing `dev.yaml` with its own `products` and complete explicit bindings.
-When upgrading a policy that sets `trustedInitiatorIssuer`, read BReg's principal claim from `bregctl explain access --format json PROJECT`.
+When upgrading a producer that sets `trustedInitiatorIssuer`, read BReg's principal claim from `bregctl explain access --format json PROJECT`.
 Use the same claim in the Casework producer's `trustedInitiatorPrincipalClaim` and [all human Casework access profiles](../casework/#read-the-review-policy-and-its-producer).
 `rstack dev check` refuses a binding that names a review authority or action the BReg project does not declare, or a producer or context provider the Casework project does not declare.
 `start` refuses it before it provisions anything.
