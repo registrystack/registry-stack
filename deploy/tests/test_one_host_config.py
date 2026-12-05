@@ -343,6 +343,10 @@ class GeneratorTest(unittest.TestCase):
             "inline comment": ("--identity-deployment", identity.replace(
                 "    origin: https://127.0.0.1:8443\n", "    origin: https://127.0.0.1:8443 # loopback\n"),
                 "sessionApps.origin"),
+            "tab before a comment": ("--breg-runtime", breg.replace(
+                "issuer: https://identity.reference.test:9443\n",
+                "issuer: https://identity.reference.test:9443/realms/main\t# realm\n"),
+                "authentication.oidc.issuers.thunderid.issuer"),
             "second document": ("--breg-runtime", breg + "---\nauthentication: {}\n", "line"),
             "quoted key": ("--breg-runtime", breg.replace(
                 "      thunderid:\n", '      "thunderid":\n'), "authentication.oidc.issuers"),

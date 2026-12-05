@@ -224,7 +224,7 @@ def rewrite_members(text, rules, name):
             if not raw or not matches(path, pattern):
                 continue
             seen = True
-            if " #" in raw:
+            if re.search(r"[ \t]#", raw):
                 raise ConfigError(f"{name}: line {index + 1}, write {'.'.join(path)} without an inline comment.")
             listed = raw.startswith("[") or lines[index].lstrip(" ").startswith("-")
             if listed and (not is_list or not raw.strip("[ ,]")):
