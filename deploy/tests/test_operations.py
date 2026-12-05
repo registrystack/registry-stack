@@ -760,6 +760,22 @@ class StopTest(unittest.TestCase):
         ):
             installation.stop()
 
+    def test_a_poll_answer_that_is_not_a_list_reports_the_wait_state(self):
+        # A kubectl wrapper can succeed after printing something else first.
+        self.recorded = release_values(self.target, serve=False)
+        for answer in ("banner\n{\"items\": []}", "{}", "{\"items\": {}}"):
+            with self.subTest(answer=answer):
+                installation = self.installation()
+                installation.kubectl = Mock(return_value=answer)
+                with (
+                    patch("stack_operator.time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda seconds: None)),
+                    self.assertRaisesRegex(
+                        OperationError,
+                        r"^Serving Pods did not terminate\. The release is held in maintenance\. pods did not ",
+                    ),
+                ):
+                    installation.stop()
+
     def test_a_poll_that_fails_within_the_budget_reports_the_wait_state(self):
         self.recorded = release_values(self.target, serve=False)
         installation = self.installation()

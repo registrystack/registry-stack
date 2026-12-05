@@ -539,15 +539,18 @@ class Installation:
             items = []
             for resource in resources:
                 # Bound each request by the budget left, and accept no answer
-                # that arrives after it.
+                # that arrives after it. An unusable answer also names the state.
                 try:
-                    output = self.kubectl(
+                    listed = decode_json(self.kubectl(
                         "get", resource, "-l", selector, "-o", "json",
                         f"--request-timeout={math.ceil(remaining)}s", timeout=remaining,
-                    )
+                    ), resource)
+                    if not isinstance(listed, dict) or not isinstance(listed.get("items"), list) or \
+                            not all(isinstance(item, dict) for item in listed["items"]):
+                        raise OperationError(f"{resource} did not produce a list.")
                 except OperationError as error:
                     raise OperationError(f"{message} {error}") from error
-                items += decode_json(output, resource)["items"]
+                items += listed["items"]
                 if (remaining := deadline - time.monotonic()) <= 0:
                     raise OperationError(message)
             # A listed ReplicaSet has no phase, so it holds the wait.
