@@ -2,7 +2,7 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
 import { isBuiltin, registerHooks } from 'node:module'
-import { extname, isAbsolute, join, relative, sep } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, resolve as resolvePath, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { serve } from 'srvx/node'
 
@@ -239,56 +239,118 @@ function coordinatorAuthorizer(key) {
 }
 
 // Each function loads under its own file URL in the bundle, as rstack dev loads it, from the
-// bytes hashed at start. The URL carries a query unique to this host, so no module the process
+// bytes hashed at start. The URL carries a query unique to its host, so no module the process
 // imported earlier from the same file, by this host or any other, stands in for those bytes.
 // A function's build bundles everything but Node's builtins into it, so a function imports
-// only builtins: any other import from a function is refused before Node resolves it, so no
-// function's import reads the bundle after the digest check. Any other module's import that
-// resolves to a bundle file is refused too.
+// only builtins. This guarantees the source bytes the host imports, and no more: it is not a
+// sandbox, since a function holds Node's builtins and can read and run other code by its own
+// means.
+//
+// One set of hooks serves every host in the process, so hosts that start at once see each
+// other's entries. Each host adds its entries and its bundle root while it runs.
+const hostModule = import.meta.url
+const checkedEntries = new Map()
+const bundleRoots = new Map()
+let moduleHooks
+
+const insideBundle = path => path !== undefined &&
+  Array.from(bundleRoots.keys()).some(root => path === root || path.startsWith(root + sep))
+
+// The file a path names, after links and the letter case a case-insensitive file system
+// ignores. A path that names no file names no bundle file either.
+function canonical(path) {
+  try {
+    return realpathSync.native(path)
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined
+    throw error
+  }
+}
+
+// A file URL whose file lies in a bundle, compared after percent-decoding, as named and as
+// the file it resolves to.
+function resolvesIntoBundle(url) {
+  if (!url?.startsWith('file:')) return false
+  const path = fileURLToPath(url)
+  return insideBundle(path) || insideBundle(canonical(path))
+}
+
+// A path names a bundle file when it, or a directory above it, is in a bundle as spelled or
+// as the file system finds it, before any link in its last part is followed.
+function namesBundleFile(path) {
+  for (let current = path; ; current = dirname(current)) {
+    if (insideBundle(current) || insideBundle(canonical(current))) return true
+    if (dirname(current) === current) return false
+  }
+}
+
+// The files a request names before Node resolves it: as a URL, as an import reads it, and as
+// a path, as a CommonJS loader reads it.
+function namedFiles(specifier, parent) {
+  const named = []
+  if (/^(?:file:|\/|\.\.?\/)/u.test(specifier) && URL.canParse(specifier, parent)) {
+    const url = new URL(specifier, parent)
+    if (url.protocol === 'file:') named.push(fileURLToPath(url))
+  }
+  if (/^(?:\/|\.\.?\/)/u.test(specifier) && parent?.startsWith('file:')) {
+    named.push(resolvePath(dirname(fileURLToPath(parent)), specifier))
+  }
+  return named
+}
+
+const refuse = () => { throw new HostError('A function imports a bundle file the host did not check.') }
+
+function moduleHooksFor() {
+  return registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const parent = context.parentURL
+      // A function's own import, or a loader made from its URL, which some Node 24 releases
+      // name without the query.
+      const fromBundle = parent !== undefined &&
+        (checkedEntries.has(parent) || (parent.startsWith('file:') && namesBundleFile(fileURLToPath(parent))))
+      if (fromBundle && !isBuiltin(specifier)) {
+        throw new HostError('A function imports a module other than a Node builtin.')
+      }
+      if (checkedEntries.has(specifier)) {
+        if (parent !== hostModule) refuse()
+        return { url: specifier, format: 'module', shortCircuit: true }
+      }
+      if (namedFiles(specifier, parent).some(namesBundleFile)) refuse()
+      const resolved = nextResolve(specifier, context)
+      if (resolvesIntoBundle(resolved.url)) refuse()
+      return resolved
+    },
+    load(url, context, nextLoad) {
+      const source = checkedEntries.get(url)
+      if (source) return { format: 'module', source, shortCircuit: true }
+      if (resolvesIntoBundle(url)) refuse()
+      return nextLoad(url, context)
+    },
+  })
+}
+
 function checkedModules(root, modules) {
   const identity = '?reference-host=' + randomUUID()
   const urls = new Map(Array.from(modules.keys(), name => [
     name, pathToFileURL(join(root, 'functions', name + '.mjs')).href + identity,
   ]))
-  const sources = new Map(Array.from(urls, ([name, url]) => [url, modules.get(name)]))
-  // A file URL whose path lies in the bundle, compared after percent-decoding, both as named and
-  // as the file it names, after links and the letter case a case-insensitive file system ignores.
-  // A path that names no file names no bundle file either.
-  const canonical = path => {
-    try {
-      return realpathSync.native(path)
-    } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined
-      throw error
+  for (const [name, url] of urls) checkedEntries.set(url, modules.get(name))
+  bundleRoots.set(root, (bundleRoots.get(root) ?? 0) + 1)
+  moduleHooks ??= moduleHooksFor()
+  let registered = true
+  const deregister = () => {
+    if (!registered) return
+    registered = false
+    for (const url of urls.values()) checkedEntries.delete(url)
+    const hosts = bundleRoots.get(root) - 1
+    if (hosts > 0) bundleRoots.set(root, hosts)
+    else bundleRoots.delete(root)
+    if (bundleRoots.size === 0) {
+      moduleHooks.deregister()
+      moduleHooks = undefined
     }
   }
-  const inBundle = url => {
-    if (!url.startsWith('file:')) return false
-    const path = fileURLToPath(url)
-    return [path, canonical(path)].some(named => named === root || named?.startsWith(root + sep))
-  }
-  const refuse = () => { throw new HostError('A function imports a bundle file the host did not check.') }
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (sources.has(specifier)) return { url: specifier, format: 'module', shortCircuit: true }
-      // A function's own import, or a CommonJS loader made from its URL, which some Node 24
-      // releases name without the query.
-      const parent = context.parentURL
-      if (parent !== undefined && (sources.has(parent) || inBundle(parent)) && !isBuiltin(specifier)) {
-        throw new HostError('A function imports a module other than a Node builtin.')
-      }
-      const resolved = nextResolve(specifier, context)
-      if (inBundle(resolved.url)) refuse()
-      return resolved
-    },
-    load(url, context, nextLoad) {
-      const source = sources.get(url)
-      if (source) return { format: 'module', source, shortCircuit: true }
-      if (inBundle(url)) refuse()
-      return nextLoad(url, context)
-    },
-  })
-  return { urls, deregister: () => hooks.deregister() }
+  return { urls, deregister }
 }
 
 // Each function's default export is its generated defineFunction binding. It gets the same

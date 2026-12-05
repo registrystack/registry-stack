@@ -47,16 +47,15 @@ module under its own file URL in the bundle, as `rstack dev` does, from the
 bytes it hashed. The URL carries a query unique to each host start, so a module
 the process imported before from the same file never stands in for those
 bytes. A function's build bundles everything but Node's builtins into it, so
-the host refuses any other import from a function, a native addon included,
-before Node resolves it: a function's imports never read the bundle again. It
-refuses any other module's import that resolves to a bundle file too, compared
-after links and letter case. The digest
-therefore covers each function's entry bytes and the bundle files no function
-can import. It does not cover code a function builds or loads by its own means
-while it runs, such as a `data:` module or a file it reads itself, which Node
-allows. The host reads
-the whole request body before any function runs, and refuses one over 32 KiB
-with 413, as the `rstack dev` gateway refuses a page's upload. It reads a
+the host refuses any other import from a function, a `data:` module or a native
+addon included, before Node resolves it. Whatever module asks, the host refuses
+a request that names a bundle file or resolves to one, compared after links and
+letter case, and it imports a function's entry only for itself. The digest
+therefore covers the source bytes the host imports. That is all the load hook
+guarantees: it is not a sandbox. A function holds Node's builtins, so reviewed
+code can still read a file, or build source, and run it by its own means. The
+host reads the whole request body before any function runs, and refuses one
+over 32 KiB with 413, as the `rstack dev` gateway refuses a page's upload. It reads a
 function's whole answer to a page too, and answers 502 to one over 4 MiB or to
 a redirect (301, 302, 303, 307 or 308), as that gateway does.
 
