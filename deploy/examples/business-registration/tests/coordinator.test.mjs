@@ -91,6 +91,20 @@ test('refuses mismatched, unauthenticated, ambiguous or nonterminal evidence', a
   assert.ok(calls.length < 50)
 })
 
+test('names the step a run stopped or waits at, and the status the function answered', async () => {
+  await assert.rejects(fixture([{ ...identity, state: 'attention', step: 'call', uncertain: true }]).run,
+    { message: 'Coordinator run reached state attention at step call.' })
+  await assert.rejects(fixture([{ ...identity, state: 'running', step: 'call' }]).run,
+    { message: 'Coordinator did not finish within the completion deadline; the run waits at step call.' })
+  await assert.rejects(fixture([{ ...finished, output: { ...output, functionStatus: 401 } }]).run,
+    { message: 'Coordinator did not return the expected completion; the function answered HTTP 401.' })
+  // Only a step identifier is printed, never other run data.
+  await assert.rejects(fixture([{ ...identity, state: 'failed', step: 'Bearer secret' }]).run,
+    { message: 'Coordinator run reached state failed.' })
+  await assert.rejects(fixture([{ ...finished, output: { ...output, functionStatus: '401 secret' } }]).run,
+    { message: 'Coordinator did not return the expected completion.' })
+})
+
 test('the workflow calls the bundle function through the host relay with the prepared key', { skip: !yamlModule }, async () => {
   const { parse } = await import(pathToFileURL(yamlModule))
   const read = path => parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
