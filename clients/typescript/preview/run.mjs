@@ -1,6 +1,10 @@
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { artifactDirectory, checkRuntimeConfig, configEnvironment, readArtifact, readAuthorization, readHostKey } from './config.mjs'
+import { createCallPasses, startCallListener } from './call-pass.mjs'
+import {
+  artifactDirectory, checkRuntimeConfig, configEnvironment, functionProducts, productKinds, readArtifact,
+  readAuthorization, readFunctionSecrets, readHostKey,
+} from './config.mjs'
 import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
 
@@ -24,13 +28,24 @@ async function run() {
     }
     const host = config.preview.functionHost
     if (host) {
-      const connection = Object.freeze({ ...config.breg })
-      const products = Object.freeze({ [artifact.product.id]: connection })
+      // A function reaches its declared products only on the run's internal
+      // listener, with the pass the gateway mints for each call.
+      const passes = createCallPasses()
+      const internal = await startCallListener({ passes })
+      listeners.push(internal)
+      const declared = functionProducts(artifact)
+      const kinds = productKinds(artifact)
       const handlers = new Map()
       for (const name of artifact.functions) {
+        const prepared = Object.freeze({
+          name,
+          products: Object.freeze(declared[name].map(id =>
+            Object.freeze({ id, kind: kinds.get(id), baseUrl: internal.origin + '/registry/' + id }))),
+          secrets: await readFunctionSecrets(config.preview, name),
+        })
         try {
           const { default: createHandler } = await import(new URL('./functions/' + name + '.mjs', import.meta.url))
-          const handler = await createHandler({ products })
+          const handler = await createHandler(prepared)
           if (typeof handler !== 'function') throw new TypeError('Expected a request handler.')
           handlers.set(name, handler)
         } catch {
@@ -48,6 +63,8 @@ async function run() {
         privateHost.origin + '\n', { flag: 'wx', mode: 0o600 })
       shared.application = privateHost.origin
       shared.functionKey = functionKey
+      shared.passes = passes
+      shared.functionProducts = declared
     }
     if (actors === undefined) {
       listeners.push(await startPreviewGateway({

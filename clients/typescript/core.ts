@@ -9,6 +9,21 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
  */
 export const registryClientHeader = { name: 'Registry-Client', value: 'page' } as const
 
+/**
+ * The headers the gateway sets on a call it admits to a service function: the call pass, the call
+ * ID, the caller kind and the caller's principal. The pass is the only credential a function holds.
+ * Its generated clients send it as their bearer credential to the gateway's internal listener, which
+ * swaps it for the caller's own credential for each product the function declares. The function's
+ * binding reads these headers and removes them from the request its handler gets. The names live
+ * here. The local preview keeps a copy its tests hold equal to this one.
+ */
+export const functionCallHeaders = Object.freeze({
+  pass: 'registry-call-pass',
+  id: 'registry-call-id',
+  caller: 'registry-call-caller',
+  principal: 'registry-call-principal',
+} as const)
+
 export interface ClientOptions {
   baseUrl: string | URL
   profile?: string

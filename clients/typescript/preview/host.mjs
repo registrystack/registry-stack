@@ -1,7 +1,8 @@
-import { timingSafeEqual } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { serve } from 'srvx/node'
+import { functionCallHeaders, functionTimeoutMs as defaultFunctionTimeoutMs } from './call-pass.mjs'
 
-export const maxRequestBodySize = 32_768
+export const maxRequestBodySize = 1024 * 1024
 
 const hostKeyPattern = /^[A-Za-z0-9_-]{32,256}$/u
 
@@ -11,9 +12,9 @@ function same(value, expected) {
 }
 
 // The run's function host key admits two callers: the preview gateway, which
-// relays the page's principal and names the key in its own header, and
-// Coordinator, which presents the key itself as its bearer credential. The
-// check answers which caller it admitted, or false.
+// sends the call's pass and names the key in its own header, and Coordinator,
+// which presents the key itself as its bearer credential. The check answers
+// which caller it admitted, or false.
 export function functionHostAuthorizer(key) {
   if (typeof key !== 'string' || !hostKeyPattern.test(key)) {
     throw new TypeError('The function host needs a run host key.')
@@ -27,7 +28,24 @@ export function functionHostAuthorizer(key) {
   }
 }
 
-export async function startFunctionHost(handlers, { authorize, coordinatorOnly, port = 0 }) {
+// The handler's answer, or 504 once the call's deadline passes. The handler
+// keeps running in this process, and its later answer is dropped.
+async function answerInTime(answer, timeoutMs, onLate) {
+  let timer
+  const late = new Promise(resolve => { timer = setTimeout(resolve, timeoutMs, null) })
+  try {
+    const result = await Promise.race([answer, late])
+    if (result !== null) return result
+    onLate()
+    return new Response('Function timed out', { status: 504 })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function startFunctionHost(handlers, {
+  authorize, coordinatorOnly, port = 0, functionTimeoutMs = defaultFunctionTimeoutMs, log = message => console.error(message),
+}) {
   if (typeof authorize !== 'function') throw new TypeError('The private function host requires an authorization check.')
   if (!(coordinatorOnly instanceof Set)) throw new TypeError('The private function host requires a Coordinator-only function set.')
   const server = serve({
@@ -38,25 +56,40 @@ export async function startFunctionHost(handlers, { authorize, coordinatorOnly, 
     maxRequestBodySize,
     error(error) {
       if (error?.code === 'ERR_BODY_TOO_LARGE') return new Response('Payload Too Large', { status: 413 })
-      console.error('A preview function could not complete its request.')
+      log('A preview function could not complete its request.')
       return new Response('Function unavailable', { status: 500 })
     },
-    fetch(request) {
+    async fetch(request) {
       const path = new URL(request.url).pathname
-      const name = /^\/functions\/([a-z][a-z0-9_-]{0,63})$/u.exec(path)?.[1]
+      // A function serves its own path and any path below it, with any method.
+      const name = /^\/functions\/([a-z][a-z0-9_-]{0,63})(?:\/|$)/u.exec(path)?.[1]
       const handler = handlers.get(name)
-      if (request.method !== 'POST' || !handler) return new Response('Not Found', { status: 404 })
-      const caller = /^Bearer [A-Za-z0-9._-]+$/u.test(request.headers.get('authorization') ?? '') &&
-        authorize(request)
+      if (!handler) return new Response('Not Found', { status: 404 })
+      const caller = authorize(request)
       if (caller !== 'coordinator' && caller !== 'gateway') {
         return new Response('Caller required', { status: 401 })
       }
       if (caller === 'gateway' && coordinatorOnly.has(name)) {
         return new Response('Not Found', { status: 404 })
       }
-      request.headers.delete('x-registry-preview-function')
-      if (caller === 'coordinator') request.headers.delete('authorization')
-      return handler(request, caller === 'gateway' ? 'page' : 'coordinator')
+      const { headers } = request
+      headers.delete('x-registry-preview-function')
+      headers.delete('authorization')
+      // Coordinator reaches the host directly with the run key, not through a
+      // gateway, so it carries no pass. Its call headers are the host's own.
+      if (caller === 'coordinator') {
+        for (const header of Object.values(functionCallHeaders)) headers.delete(header)
+        headers.set(functionCallHeaders.caller, 'coordinator')
+        headers.set(functionCallHeaders.id, randomUUID())
+      }
+      const call = 'Function ' + name + ' call ' + headers.get(functionCallHeaders.id)
+      try {
+        return await answerInTime(Promise.resolve().then(() => handler(request)), functionTimeoutMs,
+          () => log(call + ' did not answer in time.'))
+      } catch {
+        log(call + ' failed.')
+        return new Response('Function unavailable', { status: 500 })
+      }
     },
   })
   await server.ready()

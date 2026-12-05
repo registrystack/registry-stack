@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import ts from 'typescript'
-import { artifactDirectory, digest, localId, versionLine } from './config.mjs'
+import { artifactDirectory, digest, functionProducts, localId, productKinds, versionLine } from './config.mjs'
 import { collectStaticFiles, previewPolicy } from './gateway.mjs'
 
 const runFile = promisify(execFile)
@@ -41,15 +41,21 @@ async function copySource(path, target, exclude) {
 }
 
 // An actors preview names no Proposal author: each actor's gateway pins its own
-// BReg profile, so no single author profile fits every actor's page.
+// BReg profile, so no single author profile fits every actor's page. The
+// function binding gets a typed client for each product kind a function
+// declares besides BReg.
 export function generatorArguments(plan, staged) {
   const { id, member, profile } = plan.product
   const project = plan.sourceProject ?? plan.product.project
+  const kinds = productKinds(plan)
+  const declared = new Set(Object.values(functionProducts(plan)).flat().map(product => kinds.get(product)))
+  const products = ['casework', 'coordinator'].filter(kind => declared.has(kind))
   return [
     join(clientPackage, 'registry-generate.js'),
     '--register', member + '=' + project,
     '--route-prefix', member + '=/registry/' + id,
     ...(plan.preview.actors === undefined ? ['--author-profile', member + '=' + profile] : []),
+    ...(products.length ? ['--products', products.join(',')] : []),
     '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', name]),
     '--output', join(staged, 'generated', 'service.ts'),
   ]
@@ -132,6 +138,7 @@ async function stagePreview(plan, directory) {
   if (await digest(serviceFile) !== plan.declarationDigest) {
     throw new Error('The service declaration changed after it was checked. Start again.')
   }
+  functionProducts(plan)
 
   await mkdir(directory, { mode: 0o700 })
   await copyFile(serviceFile, join(directory, 'service.yaml'))
@@ -169,6 +176,7 @@ async function stagePreview(plan, directory) {
 // bytes do not depend on where the project was built.
 export function previewManifest(plan, functions, staticOutput) {
   const { project: _project, ...product } = plan.product
+  const declared = functionProducts(plan)
   return JSON.stringify({
     version: versionLine,
     declarationDigest: plan.declarationDigest,
@@ -176,6 +184,7 @@ export function previewManifest(plan, functions, staticOutput) {
     routeProducts: plan.routeProducts ?? [],
     preview: plan.preview,
     functions,
+    functionProducts: Object.fromEntries(functions.map(name => [name, declared[name]])),
     staticOutput,
   }) + '\n'
 }

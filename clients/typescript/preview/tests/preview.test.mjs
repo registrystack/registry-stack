@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
+import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from '../host.mjs'
 import { actorGatewayOptions, collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import { configEnvironment, configure, healthPath, prepareRuntimeConfig, readHostKey } from '../config.mjs'
 import { buildPreview, generationError, generatorArguments, previewManifest } from '../build.mjs'
@@ -199,7 +199,7 @@ test('static output preserves its allowlist and aggregate byte limit', async t =
   await assert.rejects(collectStaticFiles(root), /exceeds 32 MiB/u)
 })
 
-test('gateway permits exact paths and forwards only the chosen principal', async (t) => {
+test('gateway permits exact paths and sends a function a call pass, never the actor credential', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-test-'))
   t.after(() => rm(root, { recursive: true }))
   const publicDirectory = join(root, 'public')
@@ -211,9 +211,11 @@ test('gateway permits exact paths and forwards only the chosen principal', async
   const privateHost = await startFunctionHost(new Map([
     ['renew', async (request) => {
       upstreamCount++
-      assert.equal(request.headers.get('authorization'), token)
+      assert.equal(request.headers.get('authorization'), null)
       assert.equal(request.headers.get('cookie'), null)
       assert.equal(request.headers.get('x-registry-preview-function'), null)
+      assert.match(request.headers.get('registry-call-pass'), /^[A-Za-z0-9_-]{43}$/u)
+      assert.equal(request.headers.get('registry-call-caller'), 'page')
       return new Response('renewed')
     }],
   ]), { authorize: request => request.headers.get('x-registry-preview-function') === 'test-only-function-key' && 'gateway', coordinatorOnly: new Set() })
@@ -256,7 +258,7 @@ test('gateway permits exact paths and forwards only the chosen principal', async
   assert.equal(allowedRecord.status, 200)
   assert.equal(await allowedRecord.text(), 'holder')
   assert.equal(productCount, 1)
-  assert.equal((await fetch(endpoint, { method: 'POST', headers, body: 'a'.repeat(32_769) })).status, 413)
+  assert.equal((await fetch(endpoint, { method: 'POST', headers, body: 'a'.repeat(maxRequestBodySize + 1) })).status, 413)
   const privateRoute = privateHost.origin + '/functions/renew'
   assert.equal((await fetch(privateRoute, { method: 'POST' })).status, 401)
   assert.equal((await fetch(privateRoute, { method: 'POST', headers: { authorization: token } })).status, 401)
@@ -404,6 +406,138 @@ test('preview build and run respect the page and Coordinator-only selections', a
   }
 })
 
+test('a run gives each function only its own secrets and the products it declares', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-secrets-')))
+  t.after(() => rm(root, { recursive: true }))
+  const file = join(root, 'service.yaml')
+  const ui = join(root, 'web')
+  const artifact = join(root, 'artifact')
+  const generator = join(root, 'generator')
+  await mkdir(join(ui, 'src'), { recursive: true })
+  await mkdir(join(ui, 'public'))
+  await writeFile(file, 'fixture declaration')
+  await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Preview"')
+  await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
+  await writeFile(generator, '#!/usr/bin/env bash\nset -euo pipefail\nprintf "%s\\n" "$@" > "$(dirname "$0")/generator-arguments"\n', { mode: 0o700 })
+  const functions = {}
+  for (const name of ['draft', 'publish']) {
+    const directory = join(root, 'functions', name)
+    await mkdir(directory, { recursive: true })
+    functions[name] = join(directory, 'index.ts')
+    // Each function answers with what the run prepared for it.
+    await writeFile(functions[name], 'export default (prepared: { name: string; secrets: object; products: { id: string; kind: string; baseUrl: string }[] }) =>'
+      + ' () => Response.json({ name: prepared.name, secrets: prepared.secrets,'
+      + ' products: prepared.products.map(product => [product.id, product.kind, new URL(product.baseUrl).pathname]) })')
+  }
+  const plan = {
+    file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
+    product: { id: 'permits', member: 'permits', project: root, profile: 'reader', audience: 'urn:preview' },
+    routeProducts: [{ id: 'review', kind: 'casework', audience: 'urn:review', sourcePair: false }],
+    ui: { project: ui, output: join(ui, 'dist') }, functions,
+    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], breg: {} },
+    functionProducts: { publish: ['permits', 'review'] },
+  }
+  await assert.rejects(buildPreview({ ...plan, functionProducts: { publish: ['elsewhere'] } }, join(root, 'refused')),
+    /declares a product the service does not run/u)
+  await assert.rejects(buildPreview({ ...plan, functionProducts: { unlisted: ['permits'] } }, join(root, 'refused')),
+    /declares products for a function the preview does not serve/u)
+  const execPath = process.execPath
+  process.execPath = generator
+  try {
+    await buildPreview(plan, artifact)
+  } finally {
+    process.execPath = execPath
+  }
+  const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.functionProducts, { draft: ['permits'], publish: ['permits', 'review'] })
+  // The generated client includes a typed client for each product kind a function declares.
+  const generatorArgs = (await readFile(join(root, 'generator-arguments'), 'utf8')).trim().split('\n')
+  assert.deepEqual(generatorArgs.slice(generatorArgs.indexOf('--products'), generatorArgs.indexOf('--products') + 2), ['--products', 'casework'])
+
+  const reservations = [createServer(), createServer(), createServer()]
+  await Promise.all(reservations.map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
+  const [port, hostPort, bregPort] = reservations.map(server => server.address().port)
+  const origin = 'http://127.0.0.1:' + port
+  const runFile = join(root, 'application-run.json')
+  const configFile = join(root, 'config.json')
+  const authorizationFile = join(root, 'authorization')
+  const keyFile = join(root, 'function-host-key')
+  const key = 'synthetic-run-function-host-key-0123456789'
+  const secret = async (name, value, mode = 0o600) => {
+    const path = join(root, name)
+    await writeFile(path, value, { mode })
+    return path
+  }
+  const run = {
+    schema: 'registry-stack.local-service-preview/v1',
+    runId: 'fixture-run', origin, port, insecureLocal: true,
+    breg: { baseUrl: 'http://127.0.0.1:' + bregPort, audience: plan.product.audience },
+    preview: {
+      productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
+      authorizationFile, functionHost: { port: hostPort, keyFile },
+      functionSecrets: {
+        draft: { apiKey: await secret('draft-api-key', 'draft-secret\n') },
+        publish: { signingKey: await secret('publish-signing-key', 'publish-secret') },
+      },
+    },
+  }
+  try {
+    await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
+    await writeFile(keyFile, key + '\n', { mode: 0o600 })
+    const refusals = [
+      [{ unlisted: { apiKey: run.preview.functionSecrets.draft.apiKey } }, /secrets for a function the preview does not serve/u],
+      [{ draft: { 'api-key': run.preview.functionSecrets.draft.apiKey } }, /secret names/u],
+      [{ draft: { apiKey: 'relative-file' } }, /secret names/u],
+      [{ draft: { apiKey: await secret('shared-secret', 'shared', 0o640) } }, /owner-only/u],
+      [{ draft: { apiKey: join(artifact, 'manifest.json') } }, /owner-only/u],
+      [{ draft: { apiKey: join(root, 'missing-secret') } }, /owner-only/u],
+    ]
+    for (const [functionSecrets, message] of refusals) {
+      await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets } }))
+      await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), message, JSON.stringify(functionSecrets))
+    }
+    await writeFile(runFile, JSON.stringify(run))
+    await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
+  } finally {
+    await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
+  }
+
+  const runner = spawn(process.execPath, [join(artifact, 'run.mjs')], {
+    env: { ...process.env, [configEnvironment]: configFile }, stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  let stderr = ''
+  runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  const finished = once(runner, 'close')
+  try {
+    const ready = async () => {
+      for (let attempt = 0; attempt < 200 && runner.exitCode === null; attempt++) {
+        const response = await fetch(origin + healthPath, { signal: AbortSignal.timeout(250) }).catch(() => undefined)
+        if (response?.ok) return true
+        await delay(25)
+      }
+      return false
+    }
+    assert.equal(await Promise.race([ready(), finished.then(() => false)]), true, stderr)
+    const prepared = async name => {
+      const answer = await fetch('http://127.0.0.1:' + hostPort + '/functions/' + name,
+        { method: 'POST', headers: { authorization: 'Bearer ' + key } })
+      assert.equal(answer.status, 200, name)
+      return answer.json()
+    }
+    const draft = await prepared('draft')
+    const publish = await prepared('publish')
+    assert.deepEqual(draft, { name: 'draft', secrets: { apiKey: 'draft-secret' }, products: [['permits', 'breg', '/registry/permits']] })
+    assert.deepEqual(publish, {
+      name: 'publish', secrets: { signingKey: 'publish-secret' },
+      products: [['permits', 'breg', '/registry/permits'], ['review', 'casework', '/registry/review']],
+    })
+  } finally {
+    runner.kill()
+    await finished
+  }
+  assert.equal(stderr, '')
+})
+
 test('preview policy refuses invalid Coordinator-only selections', () => {
   const preview = { page: '/', functions: ['draft'], breg: {} }
   for (const coordinatorFunctions of ['publish', [null], ['publish', 'publish'], ['draft']]) {
@@ -438,8 +572,8 @@ test('a Coordinator-only function refuses the page gateway and only admits the h
   await writeFile(join(root, 'index.html'), '<p>Preview</p>')
   const key = 'synthetic-function-host-key-0123456789abcdefghij'
   const admitted = []
-  const handle = (request, caller) => {
-    admitted.push([caller, request.headers.get('authorization')])
+  const handle = request => {
+    admitted.push([request.headers.get('registry-call-caller'), request.headers.get('authorization')])
     return new Response(null, { status: 204 })
   }
   const host = await startFunctionHost(new Map([['publish', handle], ['draft', handle]]), {
@@ -469,7 +603,7 @@ test('a Coordinator-only function refuses the page gateway and only admits the h
   assert.equal((await post(host.origin + '/functions/publish', {
     authorization: 'Bearer ' + key, 'x-registry-preview-caller-kind': 'page',
   })).status, 204)
-  assert.deepEqual(admitted, [['page', 'Bearer synthetic-page'], ['coordinator', null]])
+  assert.deepEqual(admitted, [['page', null], ['coordinator', null]])
 })
 
 test('the function host requires an explicit Coordinator-only policy', async () => {
@@ -616,7 +750,6 @@ test('a gateway relays each product with its own credential, profile and routes'
     origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory: root,
     preview: { page: '/', functions: ['assess-permit'], actors: { applicant: {} } },
     actor: 'applicant',
-    functionAuthorization: () => 'Bearer applicant.breg',
     products: {
       'permit-flow': { origin: origin(upstream), profile: null, authorization: () => 'Bearer applicant.coordinator',
         allows: compileRoutes({ post: ['/v1/runs'] }) },
@@ -759,7 +892,7 @@ test('each actor gateway carries only its own credentials and routes', async t =
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
   const seen = []
   const upstream = createServer((request, response) => {
-    seen.push([request.url, request.headers.authorization])
+    seen.push([request.url, request.headers.authorization, request.headers['registry-call-caller']])
     response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
   })
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
@@ -817,31 +950,14 @@ test('each actor gateway carries only its own credentials and routes', async t =
   assert.equal(await call('officer', 'POST', '/registry/permit-flow/v1/runs'), 404)
   assert.equal(await call('officer', 'POST', '/registry/permits/v1/actions/submit-application'), 404)
   assert.equal(await call('officer', 'POST', '/api/functions/assess-permit'), 200)
+  // A function call carries a pass, not either actor's credential.
   assert.deepEqual(seen, [
-    ['/v1/actions/submit-application?accessProfile=permit-applicant', 'Bearer applicant.permits'],
-    ['/v1/runs', 'Bearer applicant.permit-flow'],
-    ['/functions/assess-permit', 'Bearer applicant.permits'],
-    ['/v1/review-tasks?accessProfile=permit-officer', 'Bearer officer.casework'],
-    ['/functions/assess-permit', 'Bearer officer.permits'],
+    ['/v1/actions/submit-application?accessProfile=permit-applicant', 'Bearer applicant.permits', undefined],
+    ['/v1/runs', 'Bearer applicant.permit-flow', undefined],
+    ['/functions/assess-permit', undefined, 'page'],
+    ['/v1/review-tasks?accessProfile=permit-officer', 'Bearer officer.casework', undefined],
+    ['/functions/assess-permit', undefined, 'page'],
   ])
-})
-
-test('a gateway without a function credential serves no function route', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'registry-preview-nofunction-'))
-  t.after(() => rm(root, { recursive: true }))
-  await writeFile(join(root, 'index.html'), '<p>Page</p>')
-  const gateway = await startPreviewGateway({
-    origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory: root,
-    preview: { page: '/', functions: ['assess-permit'], actors: { officer: {} } },
-    actor: 'officer', functionAuthorization: null,
-    products: { casework: { origin: 'http://127.0.0.1:2', profile: 'permit-officer',
-      authorization: () => 'Bearer officer.casework', allows: compileRoutes({}) } },
-  })
-  t.after(() => gateway.close())
-  const answer = await fetch(gateway.origin + '/api/functions/assess-permit', {
-    method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page', 'content-type': 'application/json' }, body: '{}',
-  })
-  assert.equal(answer.status, 404)
 })
 
 test('an actors preview names no Proposal author and refuses a register with Proposals', () => {

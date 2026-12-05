@@ -33,6 +33,39 @@ export async function readArtifact() {
 
 export const artifactDirectory = dirname(fileURLToPath(import.meta.url))
 
+// The kind of each product a preview reaches, by service product ID: the
+// BReg product and each routed product.
+export function productKinds(plan) {
+  const kinds = new Map((plan.routeProducts ?? []).map(product => [product.id, product.kind]))
+  kinds.set(plan.product.id, 'breg')
+  return kinds
+}
+
+// The product IDs each served function declares, by function name. Until
+// service.yaml declares them, the build plan's `functionProducts` names them,
+// and a function it leaves out declares the BReg product alone. The build
+// writes the result into the bundle manifest, and the run reads it back
+// through here, so this is the one place that reads the declaration.
+export function functionProducts(plan) {
+  const served = [...plan.preview.functions, ...(plan.preview.coordinatorFunctions ?? [])]
+  const declared = plan.functionProducts ?? {}
+  const kinds = productKinds(plan)
+  if (typeof declared !== 'object' || declared === null || Array.isArray(declared)) {
+    throw new Error('Expected the products each preview function declares, by function name.')
+  }
+  for (const [name, products] of Object.entries(declared)) {
+    if (!served.includes(name)) throw new Error('The plan declares products for a function the preview does not serve.')
+    if (!Array.isArray(products) || new Set(products).size !== products.length || products.some(id => !kinds.has(id))) {
+      throw new Error('A preview function declares a product the service does not run, or one twice.')
+    }
+    if (new Set(products.map(id => kinds.get(id))).size !== products.length) {
+      throw new Error('A preview function declares one product of each kind.')
+    }
+  }
+  return Object.fromEntries(served.map(name =>
+    [name, Object.hasOwn(declared, name) ? [...declared[name]] : [plan.product.id]]))
+}
+
 export function loopbackOrigin(value) {
   const url = typeof value === 'string' ? URL.parse(value) : null
   if (url?.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.origin !== value) {
@@ -78,7 +111,42 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   } else if (functionHost !== undefined) {
     throw new Error('A preview without functions takes no function host.')
   }
+  checkFunctionSecrets(artifact, run.preview.functionSecrets)
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
+}
+
+const secretName = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u
+
+// Each function's own secrets, as secret names and the absolute files that
+// hold their values, for functions the preview serves.
+function checkFunctionSecrets(artifact, secrets) {
+  if (secrets === undefined) return
+  const served = [...artifact.preview.functions, ...(artifact.preview.coordinatorFunctions ?? [])]
+  if (typeof secrets !== 'object' || secrets === null || Array.isArray(secrets)) {
+    throw new Error('Expected preview function secrets by function name.')
+  }
+  for (const [name, files] of Object.entries(secrets)) {
+    if (!served.includes(name)) throw new Error('The run names secrets for a function the preview does not serve.')
+    if (typeof files !== 'object' || files === null || Array.isArray(files)
+      || Object.entries(files).some(([key, file]) => !secretName.test(key) || typeof file !== 'string' || !isAbsolute(file))) {
+      throw new Error('Expected preview function secrets as secret names and absolute files.')
+    }
+  }
+}
+
+function secretFiles(preview) {
+  return Object.values(preview.functionSecrets ?? {}).flatMap(files => Object.values(files))
+}
+
+// One function's secrets, read from the files the run names. A file's value
+// is its text without one final line ending.
+export async function readFunctionSecrets(preview, name) {
+  const files = Object.hasOwn(preview.functionSecrets ?? {}, name) ? preview.functionSecrets[name] : {}
+  const secrets = {}
+  for (const [key, file] of Object.entries(files)) {
+    secrets[key] = (await readFile(file, 'utf8')).replace(/\r?\n$/u, '')
+  }
+  return Object.freeze(secrets)
 }
 
 // Each actor has its own loopback origin, and for each product it may reach
@@ -133,6 +201,16 @@ async function checkCredentialPath(path, runFile) {
   }
 }
 
+// A function secret is an owner-only regular file in the run directory, as a
+// credential is, and holds up to 64 KiB.
+async function checkSecretPath(path, runFile) {
+  const file = await lstat(path).catch(() => undefined)
+  if (file === undefined || dirname(path) !== dirname(runFile) || !file.isFile() || file.isSymbolicLink()
+    || file.uid !== process.getuid() || (file.mode & 0o077) !== 0 || file.size > 64 * 1024) {
+    throw new Error('The preview needs owner-only function secret files in the run directory.')
+  }
+}
+
 export async function configure({ artifact, deployment, runFile }) {
   const config = await prepareRuntimeConfig({ artifact, deployment, run: await readJson(runFile) })
   if (config.preview.actors === undefined) {
@@ -143,6 +221,7 @@ export async function configure({ artifact, deployment, runFile }) {
     }
   }
   if (config.preview.functionHost) await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
+  for (const file of secretFiles(config.preview)) await checkSecretPath(file, runFile)
   return config
 }
 

@@ -2,7 +2,7 @@ import { RegistryError } from "@registrystack/client/core";
 import { defineFunction } from "../../generated/server.js";
 import { handleRenewal } from "./renew.js";
 
-export default defineFunction((request, licences) =>
+export default defineFunction((request, { licences }) =>
   handleRenewal(request, async ({ input, preconditions, idempotencyKey }) => {
     try {
       const result = await licences.invoke("renew", input, {

@@ -134,7 +134,7 @@ async function pairedGateway(t, answer = () => ({ status: 200, headers: { 'conte
   routes.post.push('/v1/review-tasks/{taskId}/release')
   const gateway = await startPreviewGateway({
     origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory: root,
-    preview: { page: '/', functions: [], actors: { officer: {} } }, actor: 'officer', functionAuthorization: null, sourcePairDeadlineMs: deadline,
+    preview: { page: '/', functions: [], actors: { officer: {} } }, actor: 'officer', sourcePairDeadlineMs: deadline,
     products: { review: { origin: 'http://127.0.0.1:' + upstream.address().port, profile: 'permit-officer',
       authorization: () => caseworkToken, allows: compileRoutes(routes),
       ...(paired ? { sourcePair: { profile: 'permit-reviewer', authorization: sourceAuthorization } } : {}) } },

@@ -288,9 +288,8 @@ async function developmentRoutes(t, scratch, name, { sourcePair = false } = {}) 
         }
       }
     }
-    if (!preview.actors || options.functionAuthorization) {
-      for (const name of preview.functions) admitted.push([route('POST', '/api/functions/' + name), '/functions/' + name])
-    }
+    // Every actor's gateway serves the page's functions, each call with a pass.
+    for (const name of preview.functions) admitted.push([route('POST', '/api/functions/' + name), '/functions/' + name])
     for (const [entry, upstreamPath, body] of admitted) {
       const label = actor + ': ' + describeRoute(entry)
       await probe(gateway, headers, entry, upstreamPath, body, label)
