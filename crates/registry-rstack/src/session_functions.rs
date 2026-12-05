@@ -514,13 +514,13 @@ impl Generation<'_> {
             return Ok(Vec::new());
         };
         let at = format!("{at}/callers/machine");
+        let default_id =
+            ExternalId::new(format!("{service_id}-functions-caller")).expect("generated id");
         if machine.roles.is_empty() {
-            let id =
-                ExternalId::new(format!("{service_id}-functions-caller")).expect("generated id");
             if !self
                 .identity
                 .clients
-                .get(&id)
+                .get(&default_id)
                 .is_some_and(|client| client.kind == ClientKind::Machine)
             {
                 return Err(problem(
@@ -532,28 +532,36 @@ impl Generation<'_> {
                 ));
             }
             return Ok(vec![MachineCaller {
-                client_id: id,
+                client_id: default_id,
                 role: None,
             }]);
         }
         let mut callers = Vec::new();
         for (index, role) in machine.roles.iter().enumerate() {
             let start = callers.len();
-            callers.extend(
-                self.identity
-                    .clients
-                    .iter()
-                    .filter(|(_, client)| {
-                        client.kind == ClientKind::Machine
-                            && client.roles.as_ref().is_some_and(|roles| {
-                                roles.iter().any(|candidate| candidate == role)
-                            })
-                    })
-                    .map(|(id, _)| MachineCaller {
-                        client_id: id.clone(),
-                        role: Some(role.clone()),
-                    }),
-            );
+            for (id, client) in &self.identity.clients {
+                let holds_role = client.kind == ClientKind::Machine
+                    && client
+                        .roles
+                        .as_ref()
+                        .is_some_and(|roles| roles.iter().any(|candidate| candidate == role));
+                if !holds_role {
+                    continue;
+                }
+                if id == &default_id {
+                    return Err(problem(
+                        self.compiled.document(),
+                        "function-default-client-role",
+                        &format!("{at}/roles/{index}"),
+                        "the default machine caller cannot be admitted by a named role",
+                        "Assign the role only to clients with a different ID and regenerate the identity deployment.",
+                    ));
+                }
+                callers.push(MachineCaller {
+                    client_id: id.clone(),
+                    role: Some(role.clone()),
+                });
+            }
             if callers.len() == start {
                 return Err(problem(
                     self.compiled.document(),

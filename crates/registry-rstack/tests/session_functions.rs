@@ -398,3 +398,42 @@ fn checks_the_identity_receipt_offline_without_other_files() {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+#[test]
+fn refuses_the_default_machine_client_as_a_named_role_caller() {
+    let service = SERVICE.replace("callers: {machine: {}}", "callers: {page: {}}");
+    let mut receipt = receipt(&service);
+    receipt["clients"]["permits-functions-caller"]["roles"] = json!(["scheduler"]);
+    let output = run(&service, &session(), &receipt, false);
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(
+        error.contains("rstack.service.function-default-client-role"),
+        "{error}"
+    );
+    assert!(
+        error.contains("/functions/renewal/callers/machine/roles/0"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_roleless_machine_client_cannot_replace_the_default_client() {
+    let mut receipt = receipt(SERVICE);
+    let clients = receipt["clients"].as_object_mut().unwrap();
+    let roleless = clients.remove("permits-functions-caller").unwrap();
+    clients.insert("other-machine-client".into(), roleless);
+    let output = run(SERVICE, &session(), &receipt, false);
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(
+        error.contains("rstack.service.function-default-client"),
+        "{error}"
+    );
+    assert!(
+        error.contains("/functions/daily/callers/machine"),
+        "{error}"
+    );
+}
