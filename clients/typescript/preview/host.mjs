@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { serve } from 'srvx/node'
-import { functionCallHeaders, functionTimeoutMs as defaultFunctionTimeoutMs } from './call-pass.mjs'
+import { functionCallHeaders, functionTimeoutFor } from './call-pass.mjs'
 
 export const maxRequestBodySize = 1024 * 1024
 
@@ -47,8 +47,9 @@ async function answerInTime(answer, timeoutMs, onLate) {
 }
 
 export async function startFunctionHost(handlers, {
-  authorize, coordinatorOnly, port = 0, functionTimeoutMs = defaultFunctionTimeoutMs, log = message => console.error(message),
+  authorize, coordinatorOnly, port = 0, functionTimeouts, log = message => console.error(message),
 }) {
+  const timeoutFor = functionTimeoutFor(functionTimeouts)
   if (typeof authorize !== 'function') throw new TypeError('The private function host requires an authorization check.')
   if (!(coordinatorOnly instanceof Set)) throw new TypeError('The private function host requires a Coordinator-only function set.')
   const server = serve({
@@ -84,11 +85,11 @@ export async function startFunctionHost(handlers, {
         for (const header of Object.values(functionCallHeaders)) headers.delete(header)
         headers.set(functionCallHeaders.caller, 'coordinator')
         headers.set(functionCallHeaders.id, randomUUID())
-        headers.set(functionCallHeaders.deadline, String(Date.now() + functionTimeoutMs))
+        headers.set(functionCallHeaders.deadline, String(Date.now() + timeoutFor(name)))
       }
       const call = 'Function ' + name + ' call ' + headers.get(functionCallHeaders.id)
       try {
-        return await answerInTime(Promise.resolve().then(() => handler(request)), functionTimeoutMs,
+        return await answerInTime(Promise.resolve().then(() => handler(request)), timeoutFor(name),
           () => log(call + ' did not answer in time.'))
       } catch {
         log(call + ' failed.')

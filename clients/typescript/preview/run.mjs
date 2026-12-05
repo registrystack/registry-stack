@@ -2,8 +2,8 @@ import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createCallPasses, startCallListener } from './call-pass.mjs'
 import {
-  artifactDirectory, checkRuntimeConfig, configEnvironment, functionProducts, productKinds, readArtifact,
-  readAuthorization, readFunctionSecrets, readHostKey,
+  artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionTimeouts, productKinds,
+  readArtifact, readAuthorization, readFunctionSecrets, readHostKey,
 } from './config.mjs'
 import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
@@ -54,10 +54,13 @@ async function run() {
         }
       }
       const functionKey = await readHostKey(host.keyFile)
+      const timeouts = Object.fromEntries(Object.entries(functionTimeouts(artifact))
+        .map(([name, seconds]) => [name, seconds * 1000]))
       const privateHost = await startFunctionHost(handlers, {
         authorize: functionHostAuthorizer(functionKey),
         coordinatorOnly: coordinatorFunctions,
         port: host.port,
+        functionTimeouts: timeouts,
       })
       listeners.push(privateHost)
       await writeFile(join(dirname(configFile), 'application-preview-function-origin'),
@@ -66,6 +69,7 @@ async function run() {
       shared.functionKey = functionKey
       shared.passes = passes
       shared.functionProducts = declared
+      shared.functionTimeouts = timeouts
     }
     if (actors === undefined) {
       listeners.push(await startPreviewGateway({
@@ -74,7 +78,7 @@ async function run() {
         port: config.port,
         productId: artifact.product.id,
         profile: artifact.product.profile,
-        signInKind: artifact.preview.actor ?? null,
+        person: functionPerson(config.preview, artifact.preview.actor ?? null),
         breg: config.breg.baseUrl,
         authorization: () => readAuthorization(config.preview.authorizationFile),
       }))
@@ -84,7 +88,7 @@ async function run() {
       // The run checks readiness on the first actor's origin, so that
       // gateway starts last, once every other actor's gateway listens.
       for (const options of actorGatewayOptions(artifact, actors).reverse()) {
-        listeners.push(await startPreviewGateway({ ...shared, ...options }))
+        listeners.push(await startPreviewGateway({ ...shared, ...options, person: functionPerson(config.preview, options.actor) }))
       }
     }
   } catch (error) {

@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import crypto from 'node:crypto'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -17,10 +17,13 @@ import { functionHostAuthorizer, maxRequestBodySize, startFunctionHost } from '.
 // and the gateway swaps it for the actor's own credential for each product.
 
 const hostKey = 'synthetic-function-host-key-0123456789abcdefghij'
-// A credential shaped as a token, so the gateway can name the person.
-const officerToken = 'Bearer ' + [{ alg: 'none' }, { sub: 'officer-subject', iss: 'https://issuer.example' }, 'signature']
+// A credential shaped as a token that names someone. The gateway never reads a person from it.
+const officerToken = 'Bearer ' + [{ alg: 'none' }, { sub: 'credential-subject', iss: 'https://credential.example' }, 'signature']
   .map(part => typeof part === 'string' ? part : Buffer.from(JSON.stringify(part)).toString('base64url')).join('.')
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
+// The person the run names for the officer gateway.
+const officer = { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' }
+const personFacts = value => value === undefined ? undefined : JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
 const permitsPath = '/registry/permits/v1/records/permit-applications'
 
 async function listen(t, handle) {
@@ -45,23 +48,26 @@ async function product(t, answer = () => ({ status: 200, body: '{}' })) {
 }
 
 // A run with one officer gateway, its function host and the internal listener.
-async function functionRun(t, { handlers, products, functionProducts, functionTimeoutMs }) {
+async function functionRun(t, {
+  handlers, products, functionProducts, functionTimeouts, functionActors, person = officer, passes = createCallPasses(),
+}) {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-call-pass-'))
   t.after(() => rm(root, { recursive: true }))
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
   const logs = []
   const log = message => logs.push(message)
-  const passes = createCallPasses()
   const internal = await startCallListener({ passes, log })
   t.after(() => internal.close())
   const host = await startFunctionHost(new Map(Object.entries(handlers)), {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), log,
+    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), functionTimeouts, log,
   })
   t.after(() => host.close())
   const gateway = await startPreviewGateway({
     origin: null, port: 0, application: host.origin, functionKey: hostKey, publicDirectory: root,
-    preview: { page: '/', functions: Object.keys(handlers), actors: { officer: {} } },
-    actor: 'officer', products, passes, functionProducts, functionTimeoutMs, log,
+    preview: {
+      page: '/', functions: Object.keys(handlers), actors: { officer: {}, applicant: {} }, ...(functionActors && { functionActors }),
+    },
+    actor: 'officer', products, passes, functionProducts, functionTimeouts, person, log,
   })
   t.after(() => gateway.close())
   const page = (path, { method = 'POST', headers = {}, body } = {}) => fetch(gateway.origin + path, {
@@ -120,10 +126,49 @@ test('a function declaring two products calls both through its pass', async t =>
   assert.equal(headers[functionCallHeaders.caller], 'page')
   const deadline = Number(headers[functionCallHeaders.deadline])
   assert.ok(Number.isSafeInteger(deadline) && deadline >= sentAt + 9_000 && deadline <= Date.now() + 10_000, String(deadline))
-  assert.deepEqual([headers[functionCallHeaders.personSubject], headers[functionCallHeaders.personIssuer],
-    headers[functionCallHeaders.personKind]], ['officer-subject', 'https://issuer.example', 'officer'])
+  // The person is the one the run names, never the subject of the actor's credential.
+  assert.deepEqual(personFacts(headers[functionCallHeaders.person]), officer)
+  assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('registry-call-')).sort(),
+    Object.values(functionCallHeaders).sort())
   for (const name of ['authorization', 'cookie', 'x-registry-preview-function']) assert.equal(headers[name], undefined, name)
   assert.deepEqual(logs, [])
+})
+
+test('a page call names only the person the run names, whatever the credential says', async t => {
+  const breg = await product(t)
+  for (const [person, expected] of [
+    [null, undefined],
+    [{ subject: 'officer-subject', signInKind: 'officer' }, { subject: 'officer-subject', signInKind: 'officer' }],
+  ]) {
+    const received = []
+    const { page } = await functionRun(t, {
+      handlers: { who: request => { received.push(request.headers.get(functionCallHeaders.person) ?? undefined); return new Response(null, { status: 204 }) } },
+      products: officerProducts(breg.origin, 'http://127.0.0.1:9'),
+      functionProducts: { who: ['permits'] },
+      person,
+    })
+    const answer = await page('/api/functions/who', { headers: { [functionCallHeaders.person]: 'forged' } })
+    assert.equal(answer.status, 403, 'a page may not send call headers')
+    assert.equal((await page('/api/functions/who')).status, 204)
+    assert.deepEqual(received.map(personFacts), [expected])
+  }
+})
+
+test('the gateway refuses to start with person facts it could not send', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-person-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  for (const person of [
+    {}, { subject: 'officer-subject' }, { signInKind: 'officer' }, { subject: '', signInKind: 'officer' },
+    { subject: 'officer subject', signInKind: 'officer' }, { subject: 'officer-subject', signInKind: 'officer', issuer: 7 },
+    { subject: 'officer-subject', signInKind: 'officer', roles: ['officer'] }, 'officer-subject',
+  ]) {
+    await assert.rejects(startPreviewGateway({
+      origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
+      preview: { page: '/', functions: ['who'], actors: { officer: {} } }, actor: 'officer',
+      products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), person,
+    }), /The preview person needs a subject, a sign-in kind and an optional issuer\./u, JSON.stringify(person))
+  }
 })
 
 test('a pass is refused once released, past its deadline, for an undeclared product and on the public listener', async t => {
@@ -163,7 +208,7 @@ test('a pass is refused once released, past its deadline, for an undeclared prod
     },
     products: officerProducts(breg.origin, casework.origin),
     functionProducts: { probe: ['permits'], slow: ['permits'] },
-    functionTimeoutMs: 300,
+    functionTimeouts: { slow: 300 },
   })
   assert.equal((await run.page('/api/functions/probe')).status, 204)
   assert.deepEqual(outcomes, [
@@ -192,6 +237,85 @@ test('a pass is refused once released, past its deadline, for an undeclared prod
   assert.ok(run.logs.some(line => /^Function probe call [0-9a-f-]{36}: a call to casework was refused\.$/u.test(line)), run.logs.join('\n'))
   assert.ok(run.logs.some(line => /^Function slow call [0-9a-f-]{36} did not answer in time\.$/u.test(line)), run.logs.join('\n'))
   for (const pass of passes) assert.ok(!run.logs.some(line => line.includes(pass)))
+})
+
+// Sends a path exactly as written, which fetch would normalise first.
+function rawCall(origin, path, pass) {
+  return new Promise((resolve, reject) => {
+    const sent = httpRequest(origin + '/', { path, headers: { authorization: 'Bearer ' + pass } }, answer => {
+      answer.resume()
+      answer.once('end', () => resolve(answer.statusCode))
+    })
+    sent.once('error', reject)
+    sent.end()
+  })
+}
+
+test('the internal listener refuses a product path the product could read as another path', async t => {
+  const breg = await product(t)
+  const outcomes = []
+  const run = await functionRun(t, {
+    handlers: {
+      paths: async request => {
+        const pass = request.headers.get(functionCallHeaders.pass)
+        for (const path of [
+          '/registry/permits/v1/records/permit-applications',
+          '/registry/permits/v1/records/./permit-applications',
+          '/registry/permits/v1/records/../records/permit-applications',
+          '/registry/permits/../casework/v1/review-results',
+          '/registry/permits/v1//records/permit-applications',
+          '/registry/permits/v1/records/permit-applications/',
+          '/registry/permits/v1/records%2Fpermit-applications',
+          '/registry/permits/v1/records%2fpermit-applications',
+          '/registry/permits/v1/records%5Cpermit-applications',
+          '/registry/permits/v1/records/%2E%2E/permit-applications',
+          '/registry/permits/v1/records/%2e/permit-applications',
+          '/registry/permits/v1/records/%252Fpermit-applications',
+          '/registry/permits/v1\\records/permit-applications',
+          '/registry/permits/v1/records/%C0%AFpermit-applications',
+        ]) outcomes.push([path, await rawCall(run.internal.origin, path, pass)])
+        return new Response(null, { status: 204 })
+      },
+    },
+    products: officerProducts(breg.origin, 'http://127.0.0.1:9'),
+    functionProducts: { paths: ['permits', 'casework'] },
+  })
+  assert.equal((await run.page('/api/functions/paths')).status, 204)
+  const [allowed, ...refused] = outcomes
+  assert.deepEqual(allowed, ['/registry/permits/v1/records/permit-applications', 200])
+  for (const [path, status] of refused) assert.equal(status, 403, path)
+  assert.deepEqual(breg.seen.map(call => call.url), ['/v1/records/permit-applications?accessProfile=permit-reader'])
+})
+
+test('the internal listener itself forwards only a path whose segments mean what they say', async t => {
+  const passes = createCallPasses()
+  const forwarded = []
+  const logs = []
+  const internal = await startCallListener({ passes, log: message => logs.push(message) })
+  t.after(() => internal.close())
+  const pass = passes.mint({
+    owner: 'officer', functionName: 'paths', callId: 'call-1', products: ['permits'], deadline: performance.now() + 60_000,
+    forward: async (_request, response, product, path, query) => {
+      forwarded.push([product, path, query])
+      response.writeHead(204).end()
+    },
+  })
+  const refused = [
+    '/registry/permits/v1/records/./permit-applications', '/registry/permits/v1/records/../permit-applications',
+    '/registry/permits/v1//records', '/registry/permits/v1/records/', '/registry/permits//v1/records',
+    '/registry/permits/v1/records%2Fpermit-applications', '/registry/permits/v1/records%2fpermit-applications',
+    '/registry/permits/v1/records%5Cpermit-applications', '/registry/permits/v1/records%5cpermit-applications',
+    '/registry/permits/v1/records/%2E%2E/permit-applications', '/registry/permits/v1/records/%2e',
+    '/registry/permits/v1/records/%25', '/registry/permits/v1/records/%252F', '/registry/permits/v1\\records',
+    '/registry/permits/v1/records/%C0%AF', '/registry/permits/v1/records/%E2%88', '/registry/permits/v1/records/%G0',
+  ]
+  for (const path of refused) assert.equal(await rawCall(internal.origin, path, pass), 403, path)
+  assert.deepEqual(forwarded, [])
+  assert.equal(logs.length, refused.length)
+  for (const line of logs) assert.equal(line, 'Function paths call call-1: a call to permits was refused.')
+  // Ordinary percent-encoded bytes in a segment still pass, as written, with the query.
+  assert.equal(await rawCall(internal.origin, '/registry/permits/v1/records/permit%20applications?limit=5', pass), 204)
+  assert.deepEqual(forwarded, [['permits', '/v1/records/permit%20applications', 'limit=5']])
 })
 
 test('a function call takes any method, subpaths and queries, with bodies up to 1 MiB', async t => {
@@ -323,7 +447,7 @@ test('a Coordinator call to the function host carries no pass and names its own 
   assert.equal(answer.status, 204)
   const [headers] = seen
   assert.equal(headers.authorization, undefined)
-  for (const name of ['pass', 'personSubject', 'personIssuer', 'personKind']) {
+  for (const name of ['pass', 'person']) {
     assert.equal(headers[functionCallHeaders[name]], undefined, name)
   }
   assert.equal(headers[functionCallHeaders.caller], 'coordinator')
@@ -360,17 +484,61 @@ test('the function host answers a handler that fails or runs past its deadline, 
   const host = await startFunctionHost(new Map([
     ['broken', () => { throw new Error('synthetic failure') }],
     ['slow', () => delay(300).then(() => new Response('late'))],
+    ['patient', () => delay(300).then(() => new Response('in time'))],
   ]), {
-    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), functionTimeoutMs: 100,
+    authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), functionTimeouts: { slow: 100 },
     log: message => logs.push(message),
   })
   t.after(() => host.close())
   const call = name => fetch(host.origin + '/functions/' + name, { method: 'POST', headers: { authorization: 'Bearer ' + hostKey } })
   assert.equal((await call('broken')).status, 500)
   assert.equal((await call('slow')).status, 504)
+  // Each function has its own timeout, and one without a declared timeout has the default.
+  assert.equal(await (await call('patient')).text(), 'in time')
   assert.equal(logs.length, 2)
   assert.match(logs[0], /^Function broken call [0-9a-f-]{36} failed\.$/u)
   assert.match(logs[1], /^Function slow call [0-9a-f-]{36} did not answer in time\.$/u)
+})
+
+test('a page function admits only the actors the plan names for it, and refuses others before minting a pass', async t => {
+  const breg = await product(t)
+  for (const [functionActors, status] of [[{ who: ['applicant'] }, 403], [{ who: [] }, 403], [{ who: ['officer'] }, 204], [undefined, 204]]) {
+    const passes = createCallPasses()
+    const minted = []
+    let handled = 0
+    const { page } = await functionRun(t, {
+      handlers: { who: () => { handled++; return new Response(null, { status: 204 }) } },
+      products: officerProducts(breg.origin, 'http://127.0.0.1:9'),
+      functionProducts: { who: ['permits'] },
+      functionActors,
+      passes: { ...passes, mint: call => { minted.push(call.functionName); return passes.mint(call) } },
+    })
+    const answer = await page('/api/functions/who')
+    assert.equal(answer.status, status, JSON.stringify(functionActors))
+    const admitted = status === 204
+    assert.deepEqual([handled, minted], admitted ? [1, ['who']] : [0, []])
+    if (!admitted) {
+      assert.equal(answer.headers.get('content-type'), 'application/problem+json')
+      assert.equal((await answer.json()).code, 'session.refused')
+    }
+  }
+})
+
+test('the gateway and the host refuse a function timeout they would not run at', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-timeout-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  for (const functionTimeouts of [{ who: 0 }, { who: 1.5 }, { who: '300' }, { who: 60_001 }, []]) {
+    const message = /Expected each function's timeout as whole milliseconds up to 60 seconds\./u
+    await assert.rejects(startFunctionHost(new Map([['who', () => new Response(null)]]), {
+      authorize: functionHostAuthorizer(hostKey), coordinatorOnly: new Set(), functionTimeouts,
+    }), message, JSON.stringify(functionTimeouts))
+    await assert.rejects(startPreviewGateway({
+      origin: null, port: 0, application: 'http://127.0.0.1:9', functionKey: hostKey, publicDirectory: root,
+      preview: { page: '/', functions: ['who'], actors: { officer: {} } }, actor: 'officer',
+      products: officerProducts('http://127.0.0.1:9', 'http://127.0.0.1:9'), functionTimeouts,
+    }), message, JSON.stringify(functionTimeouts))
+  }
 })
 
 test('an actor without a credential for a declared product is refused that product, and still served the function', async t => {

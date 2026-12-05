@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
-import { localId } from './config.mjs'
+import { defaultFunctionTimeoutSeconds, localId, maxFunctionTimeoutSeconds } from './config.mjs'
 
 // The headers the gateway sets on a call it admits to a function. A copy of
 // `functionCallHeaders` in the client package's core.ts, which the preview
@@ -11,13 +11,40 @@ export const functionCallHeaders = Object.freeze({
   id: 'registry-call-id',
   caller: 'registry-call-caller',
   deadline: 'registry-call-deadline',
-  personSubject: 'registry-call-person-subject',
-  personIssuer: 'registry-call-person-issuer',
-  personKind: 'registry-call-person-kind',
+  person: 'registry-call-person',
 })
 
-// A function call's deadline, from its arrival at the gateway.
-export const functionTimeoutMs = 10_000
+const personFact = value => typeof value === 'string' && /^[\x21-\x7e]{1,512}$/u.test(value)
+
+// The person header's value: base64url JSON of the facts the gateway holds
+// about the person behind it, a subject, a sign-in kind and, when known, an
+// issuer. It refuses facts a function could not read back.
+export function callPersonHeader(person) {
+  const keys = typeof person === 'object' && person !== null && !Array.isArray(person) ? Object.keys(person) : undefined
+  if (keys === undefined || keys.some(key => !['subject', 'issuer', 'signInKind'].includes(key))
+    || !personFact(person.subject) || !personFact(person.signInKind)
+    || (person.issuer !== undefined && !personFact(person.issuer))) {
+    throw new Error('The preview person needs a subject, a sign-in kind and an optional issuer.')
+  }
+  const { subject, issuer, signInKind } = person
+  return Buffer.from(JSON.stringify(issuer === undefined ? { subject, signInKind } : { subject, issuer, signInKind }))
+    .toString('base64url')
+}
+
+// A function call's deadline, from its arrival at the gateway, when the
+// function declares no timeout.
+export const functionTimeoutMs = defaultFunctionTimeoutSeconds * 1000
+
+// Each function's timeout in milliseconds, from a map by function name in
+// which a function left out has the default. A value the run would not honour
+// is refused, never replaced.
+export function functionTimeoutFor(functionTimeouts = {}) {
+  if (typeof functionTimeouts !== 'object' || functionTimeouts === null || Array.isArray(functionTimeouts)
+    || Object.values(functionTimeouts).some(ms => !Number.isSafeInteger(ms) || ms < 1 || ms > maxFunctionTimeoutSeconds * 1000)) {
+    throw new Error("Expected each function's timeout as whole milliseconds up to 60 seconds.")
+  }
+  return name => Object.hasOwn(functionTimeouts, name) ? functionTimeouts[name] : functionTimeoutMs
+}
 
 const passPattern = /^Bearer ([A-Za-z0-9_-]{43})$/u
 
@@ -70,6 +97,24 @@ export function createCallPasses({ limit = livePassLimit } = {}) {
   }
 }
 
+// One product path segment as a product's own client sends it: URL path
+// characters and percent-encoded bytes, never `.` or `..`, and no encoded
+// slash, backslash, dot or percent sign. Its decoded form is UTF-8 with no
+// slash or backslash, so the product reads the segments the listener checked
+// and needs to normalise nothing.
+const segmentCharacters = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%(?!2[EeFf5]|5[Cc])[0-9A-Fa-f]{2})+$/u
+
+function plainSegment(part) {
+  if (!segmentCharacters.test(part) || part === '.' || part === '..') return false
+  let decoded
+  try {
+    decoded = decodeURIComponent(part)
+  } catch {
+    return false
+  }
+  return decoded !== '.' && decoded !== '..' && !/[/\\]/u.test(decoded)
+}
+
 function refuse(response, status) {
   response.writeHead(status, { 'cache-control': 'no-store', connection: 'close', 'content-length': '0' }).end()
 }
@@ -101,7 +146,7 @@ export async function startCallListener({ passes, port = 0, log = message => con
     }
     const [empty, prefix, product, ...rest] = rawPath.split('/')
     if (headers.host !== host || headersDistinct.host?.length !== 1 || empty !== '' || prefix !== 'registry'
-      || !call.products.has(product) || rest.length === 0) {
+      || !call.products.has(product) || rest.length === 0 || !rest.every(plainSegment)) {
       log('Function ' + call.functionName + ' call ' + call.callId + ': a call'
         + (prefix === 'registry' && localId.test(product ?? '') ? ' to ' + product : '') + ' was refused.')
       refuse(response, 403)

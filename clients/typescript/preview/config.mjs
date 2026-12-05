@@ -41,6 +41,44 @@ export function productKinds(plan) {
   return kinds
 }
 
+const plainObject = value => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+// A function's timeout when it declares none, and the longest a page caller
+// may wait.
+export const defaultFunctionTimeoutSeconds = 10
+export const maxFunctionTimeoutSeconds = 60
+
+// Each served function's timeout in whole seconds, by function name: what the
+// build plan's `functionTimeouts` declares, or the default. The build writes
+// the result into the bundle manifest and the run reads it back through here.
+// A value out of range is refused, never clamped.
+export function functionTimeouts(plan) {
+  const served = [...plan.preview.functions, ...(plan.preview.coordinatorFunctions ?? [])]
+  const declared = plan.functionTimeouts ?? {}
+  if (!plainObject(declared) || Object.entries(declared).some(([name, seconds]) => !served.includes(name)
+    || !Number.isInteger(seconds) || seconds < 1 || seconds > maxFunctionTimeoutSeconds)) {
+    throw new Error("Expected each preview function's timeout as whole seconds from 1 to 60.")
+  }
+  return Object.fromEntries(served.map(name =>
+    [name, Object.hasOwn(declared, name) ? declared[name] : defaultFunctionTimeoutSeconds]))
+}
+
+// The preview actors each page function admits, by function name: the actors
+// whose roles the function's page caller roles admit, as the plan's preview
+// names them. A function the plan leaves out admits every actor.
+export function functionActors(preview) {
+  const declared = preview.functionActors
+  if (declared === undefined) return new Map()
+  const actors = preview.actors === undefined
+    ? [preview.actor].filter(actor => actor !== undefined)
+    : Object.keys(preview.actors ?? {})
+  if (!plainObject(declared) || Object.entries(declared).some(([name, names]) => !preview.functions.includes(name)
+    || !Array.isArray(names) || new Set(names).size !== names.length || names.some(actor => !actors.includes(actor)))) {
+    throw new Error('Expected the preview actors each page function admits, by function name.')
+  }
+  return new Map(Object.entries(declared).map(([name, names]) => [name, new Set(names)]))
+}
+
 // The product IDs each served function declares, by function name. Until
 // service.yaml declares them, the build plan's `functionProducts` names them,
 // and a function it leaves out declares the BReg product alone. The build
@@ -112,10 +150,33 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
     throw new Error('A preview without functions takes no function host.')
   }
   checkFunctionSecrets(artifact, run.preview.functionSecrets)
+  checkPeople(artifact, run.preview.people)
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
 }
 
-const secretName = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u
+// The person behind each actor, as the run names them: a subject and, when
+// known, an issuer. The run knows these from its own sign-in setup, so a
+// function's context names that person and never reads one from a credential.
+function checkPeople(artifact, people) {
+  if (people === undefined) return
+  const actors = artifact.preview.actors === undefined
+    ? [artifact.preview.actor].filter(actor => actor !== undefined)
+    : Object.keys(artifact.preview.actors)
+  if (!plainObject(people) || Object.entries(people).some(([actor, person]) => !actors.includes(actor)
+    || !plainObject(person) || Object.keys(person).some(key => key !== 'subject' && key !== 'issuer')
+    || typeof person.subject !== 'string' || (person.issuer !== undefined && typeof person.issuer !== 'string'))) {
+    throw new Error('Expected preview people as a subject and an optional issuer for actors the plan names.')
+  }
+}
+
+// The person behind one actor's gateway: the run's subject and issuer for
+// that actor, with the actor as the sign-in kind. Null when the run names no
+// person for the actor.
+export function functionPerson(preview, actor) {
+  if (actor === null || !Object.hasOwn(preview.people ?? {}, actor)) return null
+  const { subject, issuer } = preview.people[actor]
+  return issuer === undefined ? { subject, signInKind: actor } : { subject, issuer, signInKind: actor }
+}
 
 // Each function's own secrets, as secret names and the absolute files that
 // hold their values, for functions the preview serves.
@@ -128,7 +189,7 @@ function checkFunctionSecrets(artifact, secrets) {
   for (const [name, files] of Object.entries(secrets)) {
     if (!served.includes(name)) throw new Error('The run names secrets for a function the preview does not serve.')
     if (typeof files !== 'object' || files === null || Array.isArray(files)
-      || Object.entries(files).some(([key, file]) => !secretName.test(key) || typeof file !== 'string' || !isAbsolute(file))) {
+      || Object.entries(files).some(([key, file]) => !localId.test(key) || typeof file !== 'string' || !isAbsolute(file))) {
       throw new Error('Expected preview function secrets as secret names and absolute files.')
     }
   }

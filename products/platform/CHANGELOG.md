@@ -10,21 +10,31 @@
   client sends its calls with the pass to the preview's internal listener,
   which swaps the pass for the person's credential for that product.
   `context` holds the caller kind (`page`, `coordinator`, `webhook` or
-  `machine`), the `person` (subject, issuer and sign-in kind) on a page
-  call, the function's own `secrets`, the call's `deadline` and a `signal`
+  `machine`), the `person` on a page call, the function's own `secrets`
+  under their declared names, the call's `deadline` and a `signal`
   that aborts at it, `waitUntil` for work after the answer, and `log`, which
   stamps each line with the function's name and call ID. A pass works only
   on the internal listener, only for the function's declared products, and
-  until its 10-second deadline or until the function host releases it once
-  the `waitUntil` work settles. Anything else gets a plain 401 or 403. A
-  pass does not cover the Casework review calls the session sender sends,
-  which stay page-only. Each actor holds at most 16 live passes, and the
-  preview answers busy above that. The handler never sees the pass or a
-  credential. Function calls take any method, subpaths under
+  until its deadline or until the function host releases it once the
+  `waitUntil` work settles. Anything else gets a plain 401 or 403, as does a
+  product path with an empty, `.` or `..` segment, a backslash, or an
+  encoded `/`, `\`, `.` or `%`. A pass does not cover the Casework review
+  calls the session sender sends, which stay page-only. Each actor holds at
+  most 16 live passes, and the preview answers busy above that. The handler
+  never sees the pass or a credential. Function calls take any method, subpaths under
   `/api/functions/<name>/` and queries, with bodies up to 1 MiB. A function's
   answer keeps its own headers and cookies, except the session service's
   cookies, and gets `nosniff`. Until `service.yaml` declares them, a function
   declares the BReg product alone and has no secrets.
+- Under `rstack dev`, `context.person` names the person the run signs in as
+  the actor (subject, sign-in kind and, when known, issuer). The gateway
+  sends these facts in one `Registry-Call-Person` header from the run's own
+  records and never reads them from a credential. Without them, a page call
+  names no person.
+- Under `rstack dev`, each function's call deadline and host timeout follow
+  the function's declared timeout, from 1 to 60 seconds, or 10 seconds when
+  it declares none. A page function the plan restricts to some actors
+  answers any other actor's call with 403 before a pass is minted.
 
 - `rstack service plan` reports a native BReg and Casework review pair from the
   projects in `service.yaml`. The report includes the exact context contract.

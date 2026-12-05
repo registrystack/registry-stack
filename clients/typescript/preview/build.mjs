@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import ts from 'typescript'
-import { artifactDirectory, digest, functionProducts, localId, productKinds, versionLine } from './config.mjs'
+import { artifactDirectory, digest, functionProducts, functionTimeouts, localId, productKinds, versionLine } from './config.mjs'
 import { collectStaticFiles, previewPolicy } from './gateway.mjs'
 
 const runFile = promisify(execFile)
@@ -139,6 +139,7 @@ async function stagePreview(plan, directory) {
     throw new Error('The service declaration changed after it was checked. Start again.')
   }
   functionProducts(plan)
+  functionTimeouts(plan)
 
   await mkdir(directory, { mode: 0o700 })
   await copyFile(serviceFile, join(directory, 'service.yaml'))
@@ -177,6 +178,7 @@ async function stagePreview(plan, directory) {
 export function previewManifest(plan, functions, staticOutput) {
   const { project: _project, ...product } = plan.product
   const declared = functionProducts(plan)
+  const timeouts = functionTimeouts(plan)
   return JSON.stringify({
     version: versionLine,
     declarationDigest: plan.declarationDigest,
@@ -185,6 +187,7 @@ export function previewManifest(plan, functions, staticOutput) {
     preview: plan.preview,
     functions,
     functionProducts: Object.fromEntries(functions.map(name => [name, declared[name]])),
+    functionTimeouts: Object.fromEntries(functions.map(name => [name, timeouts[name]])),
     staticOutput,
   }) + '\n'
 }

@@ -121,7 +121,7 @@ const { createRegistryClient } = await import(new URL('service.js', generated))
 const { defineFunction } = await import(new URL('server.js', generated))
 const callHeaders = {
   pass: 'registry-call-pass', id: 'registry-call-id', caller: 'registry-call-caller', deadline: 'registry-call-deadline',
-  personSubject: 'registry-call-person-subject', personIssuer: 'registry-call-person-issuer', personKind: 'registry-call-person-kind',
+  person: 'registry-call-person',
 }
 const hidden = ['authorization', 'cookie', 'proxy-authorization', ...Object.values(callHeaders)]
 const options = { accessProfile: 'licence-holder', where: { holderId: '00000000-0000-4000-8000-000000000001' } }
@@ -272,7 +272,7 @@ try {
   })
   const coordinator = await post({
     authorization: 'Bearer ' + hostKey, [callHeaders.caller]: 'page', [callHeaders.pass]: 'forged-pass', [callHeaders.id]: 'forged',
-    [callHeaders.personSubject]: 'forged', [callHeaders.personIssuer]: 'forged', [callHeaders.personKind]: 'forged',
+    [callHeaders.person]: Buffer.from(JSON.stringify({ subject: 'forged', signInKind: 'forged' })).toString('base64url'),
   })
   assert.equal(coordinator.status, 204)
   await settle()
@@ -325,7 +325,7 @@ const generated = pathToFileURL(process.argv[2] + '/')
 const { defineFunction } = await import(new URL('server.js', generated))
 const callHeaders = {
   pass: 'registry-call-pass', id: 'registry-call-id', caller: 'registry-call-caller', deadline: 'registry-call-deadline',
-  personSubject: 'registry-call-person-subject', personIssuer: 'registry-call-person-issuer', personKind: 'registry-call-person-kind',
+  person: 'registry-call-person',
 }
 const listener = 'http://127.0.0.1:54400'
 const calls = []
@@ -362,12 +362,13 @@ const queue = defineFunction(async (request, clients, context) => {
   return Response.json({ ok: true })
 })({ name: 'review-queue', products, release: listener + '/pass', secrets: { apiKey: 'queue-secret' } })
 const deadline = Date.now() + 10_000
+const facts = value => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url')
+const officer = { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' }
 const call = (handler, pass, extra = {}) => handler(new Request('http://127.0.0.1:6789/functions/x', {
   method: 'POST', body: '{}',
   headers: {
     [callHeaders.pass]: pass, [callHeaders.id]: 'call-7', [callHeaders.caller]: 'page', [callHeaders.deadline]: String(deadline),
-    [callHeaders.personSubject]: 'officer-subject', [callHeaders.personIssuer]: 'https://issuer.example',
-    [callHeaders.personKind]: 'officer', authorization: 'Bearer browser-token', ...extra,
+    [callHeaders.person]: facts(officer), authorization: 'Bearer browser-token', ...extra,
   },
 }))
 const answer = await call(queue, 'queue-pass')
@@ -395,6 +396,35 @@ assert.deepEqual(lines, [
   'Function review-queue call call-7: second line',
   'Function review-queue call call-7: Work passed to waitUntil failed: synthetic background failure',
 ])
+
+// The person comes from the gateway's one header of facts. Without it the call names no person, an
+// issuer may be unknown, and facts the binding cannot read refuse the call before the handler runs.
+const people = []
+const who = defineFunction(async (_request, _clients, context) => {
+  people.push(context.person)
+  return new Response(null, { status: 204 })
+})({ name: 'who', products, secrets: {} })
+const whoCall = person => who(new Request('http://127.0.0.1:6789/functions/who', {
+  method: 'POST',
+  headers: {
+    [callHeaders.pass]: 'who-pass', [callHeaders.id]: 'call-8', [callHeaders.caller]: 'page', [callHeaders.deadline]: String(deadline),
+    ...(person === undefined ? {} : { [callHeaders.person]: person }),
+  },
+}))
+assert.equal((await whoCall(undefined)).status, 204)
+assert.equal((await whoCall(facts({ subject: 'officer-subject', signInKind: 'officer' }))).status, 204)
+assert.deepEqual(people, [undefined, { subject: 'officer-subject', signInKind: 'officer' }])
+assert.ok(Object.isFrozen(people[1]))
+for (const person of [
+  'not base64url!', facts('not json'), facts([officer]), facts({ subject: 'officer-subject' }), facts({ signInKind: 'officer' }),
+  facts({ ...officer, subject: '' }), facts({ ...officer, subject: 'officer subject' }), facts({ ...officer, issuer: 7 }),
+  facts({ ...officer, roles: ['officer'] }), facts({ ...officer, subject: 'caf\u00e9' }), 'a'.repeat(4097),
+]) {
+  const answer = await whoCall(person)
+  assert.equal(answer.status, 401, person)
+  assert.deepEqual(await answer.json(), { message: 'Sign in to continue.' })
+}
+assert.equal(people.length, 2)
 
 // The context's signal aborts at the call's deadline, and so does every product call still running.
 const slow = defineFunction(async (_request, clients, context) => {

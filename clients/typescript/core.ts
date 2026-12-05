@@ -11,8 +11,10 @@ export const registryClientHeader = { name: 'Registry-Client', value: 'page' } a
 
 /**
  * The headers the gateway sets on a call it admits to a service function: the call pass, the call
- * ID, the caller kind, the call's deadline in Unix milliseconds, and the subject, issuer and sign-in
- * kind of the person who called, if one did. The pass is the only credential a function holds.
+ * ID, the caller kind, the call's deadline in Unix milliseconds, and the person who called, if the
+ * gateway knows them. The person header is base64url JSON of the facts the gateway itself holds
+ * about the person: `subject`, `signInKind` and, when known, `issuer`. It is never read from a
+ * credential. The pass is the only credential a function holds.
  * Its generated clients send it as their bearer credential to the gateway's internal listener, which
  * swaps it for the caller's own credential for each product the function declares. The function's
  * binding reads these headers and removes them from the request its handler gets. The names live
@@ -23,9 +25,7 @@ export const functionCallHeaders = Object.freeze({
   id: 'registry-call-id',
   caller: 'registry-call-caller',
   deadline: 'registry-call-deadline',
-  personSubject: 'registry-call-person-subject',
-  personIssuer: 'registry-call-person-issuer',
-  personKind: 'registry-call-person-kind',
+  person: 'registry-call-person',
 } as const)
 
 export interface ClientOptions {

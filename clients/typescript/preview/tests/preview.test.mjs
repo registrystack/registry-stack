@@ -424,11 +424,12 @@ test('a run gives each function only its own secrets and the products it declare
     const directory = join(root, 'functions', name)
     await mkdir(directory, { recursive: true })
     functions[name] = join(directory, 'index.ts')
-    // Each function answers with what the run prepared for it, and the scheme of its own module
-    // URL: the run loads each function from its file.
+    // Each function answers with what the run prepared for it, the person the call names, and the
+    // scheme of its own module URL: the run loads each function from its file.
     await writeFile(functions[name], 'export default (prepared: { name: string; secrets: object; release: string;'
       + ' products: { id: string; kind: string; baseUrl: string }[] }) =>'
-      + ' () => Response.json({ name: prepared.name, secrets: prepared.secrets,'
+      + ' (request: Request) => Response.json({ name: prepared.name, secrets: prepared.secrets,'
+      + ' person: request.headers.get("registry-call-person"), deadline: Number(request.headers.get("registry-call-deadline")),'
       + ' products: prepared.products.map(product => [product.id, product.kind, new URL(product.baseUrl).pathname]),'
       + ' release: new URL(prepared.release).pathname,'
       + ' sameListener: prepared.products.every(product => new URL(product.baseUrl).origin === new URL(prepared.release).origin),'
@@ -439,8 +440,21 @@ test('a run gives each function only its own secrets and the products it declare
     product: { id: 'permits', member: 'permits', project: root, profile: 'reader', audience: 'urn:preview' },
     routeProducts: [{ id: 'review', kind: 'casework', audience: 'urn:review', sourcePair: false }],
     ui: { project: ui, output: join(ui, 'dist') }, functions,
-    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], breg: {} },
+    preview: {
+      page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], actor: 'officer', breg: {},
+      functionActors: { draft: ['officer'] },
+    },
     functionProducts: { publish: ['permits', 'review'] },
+    functionTimeouts: { draft: 20 },
+  }
+  for (const functionTimeouts of [[], { publish: 0 }, { publish: 61 }, { publish: 1.5 }, { publish: '10' }, { unlisted: 10 }]) {
+    await assert.rejects(buildPreview({ ...plan, functionTimeouts }, join(root, 'refused')),
+      /Expected each preview function's timeout as whole seconds from 1 to 60\./u, JSON.stringify(functionTimeouts))
+  }
+  for (const functionActors of [[], { publish: ['officer'] }, { unlisted: ['officer'] }, { draft: 'officer' },
+    { draft: ['applicant'] }, { draft: ['officer', 'officer'] }]) {
+    await assert.rejects(buildPreview({ ...plan, preview: { ...plan.preview, functionActors } }, join(root, 'refused')),
+      /Expected the preview actors each page function admits, by function name\./u, JSON.stringify(functionActors))
   }
   await assert.rejects(buildPreview({ ...plan, functionProducts: { publish: ['elsewhere'] } }, join(root, 'refused')),
     /declares a product the service does not run/u)
@@ -455,6 +469,8 @@ test('a run gives each function only its own secrets and the products it declare
   }
   const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
   assert.deepEqual(manifest.functionProducts, { draft: ['permits'], publish: ['permits', 'review'] })
+  // Each served function's timeout, declared or the 10 second default.
+  assert.deepEqual(manifest.functionTimeouts, { draft: 20, publish: 10 })
   // The generated client includes a typed client for each product kind a function declares.
   const generatorArgs = (await readFile(join(root, 'generator-arguments'), 'utf8')).trim().split('\n')
   assert.deepEqual(generatorArgs.slice(generatorArgs.indexOf('--products'), generatorArgs.indexOf('--products') + 2), ['--products', 'casework'])
@@ -481,25 +497,37 @@ test('a run gives each function only its own secrets and the products it declare
       productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
       authorizationFile, functionHost: { port: hostPort, keyFile },
       functionSecrets: {
-        draft: { apiKey: await secret('draft-api-key', 'draft-secret\n') },
-        publish: { signingKey: await secret('publish-signing-key', 'publish-secret') },
+        draft: { 'sms-api-key': await secret('draft-api-key', 'draft-secret\n') },
+        publish: { signing_key: await secret('publish-signing-key', 'publish-secret') },
       },
+      people: { officer: { subject: 'officer-subject', issuer: 'https://issuer.example' } },
     },
   }
   try {
     await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
     await writeFile(keyFile, key + '\n', { mode: 0o600 })
     const refusals = [
-      [{ unlisted: { apiKey: run.preview.functionSecrets.draft.apiKey } }, /secrets for a function the preview does not serve/u],
-      [{ draft: { 'api-key': run.preview.functionSecrets.draft.apiKey } }, /secret names/u],
-      [{ draft: { apiKey: 'relative-file' } }, /secret names/u],
-      [{ draft: { apiKey: await secret('shared-secret', 'shared', 0o640) } }, /owner-only/u],
-      [{ draft: { apiKey: join(artifact, 'manifest.json') } }, /owner-only/u],
-      [{ draft: { apiKey: join(root, 'missing-secret') } }, /owner-only/u],
+      [{ unlisted: { 'api-key': run.preview.functionSecrets.draft['sms-api-key'] } }, /secrets for a function the preview does not serve/u],
+      [{ draft: { apiKey: run.preview.functionSecrets.draft['sms-api-key'] } }, /secret names/u],
+      [{ draft: { '-api-key': run.preview.functionSecrets.draft['sms-api-key'] } }, /secret names/u],
+      [{ draft: { 'api.key': run.preview.functionSecrets.draft['sms-api-key'] } }, /secret names/u],
+      [{ draft: { 'api-key': 'relative-file' } }, /secret names/u],
+      [{ draft: { 'api-key': await secret('shared-secret', 'shared', 0o640) } }, /owner-only/u],
+      [{ draft: { 'api-key': join(artifact, 'manifest.json') } }, /owner-only/u],
+      [{ draft: { 'api-key': join(root, 'missing-secret') } }, /owner-only/u],
     ]
     for (const [functionSecrets, message] of refusals) {
       await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, functionSecrets } }))
       await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }), message, JSON.stringify(functionSecrets))
+    }
+    for (const people of [
+      [], { applicant: { subject: 'applicant' } }, { officer: 'officer-subject' }, { officer: {} },
+      { officer: { subject: 7 } }, { officer: { subject: 'officer-subject', issuer: null } },
+      { officer: { subject: 'officer-subject', roles: ['officer'] } },
+    ]) {
+      await writeFile(runFile, JSON.stringify({ ...run, preview: { ...run.preview, people } }))
+      await assert.rejects(configure({ artifact: manifest, deployment: file, runFile }),
+        /Expected preview people as a subject and an optional issuer for actors the plan names\./u, JSON.stringify(people))
     }
     await writeFile(runFile, JSON.stringify(run))
     await writeFile(configFile, JSON.stringify(await configure({ artifact: manifest, deployment: file, runFile })))
@@ -523,20 +551,34 @@ test('a run gives each function only its own secrets and the products it declare
       return false
     }
     assert.equal(await Promise.race([ready(), finished.then(() => false)]), true, stderr)
+    // Each call's deadline follows its function's timeout, on the host and through the gateway.
+    const within = (deadline, sentAt, seconds) => deadline >= sentAt + seconds * 1000 - 1000 && deadline <= Date.now() + seconds * 1000
     const prepared = async name => {
+      const sentAt = Date.now()
       const answer = await fetch('http://127.0.0.1:' + hostPort + '/functions/' + name,
         { method: 'POST', headers: { authorization: 'Bearer ' + key } })
       assert.equal(answer.status, 200, name)
-      return answer.json()
+      const { deadline, ...rest } = await answer.json()
+      return [rest, deadline, sentAt]
     }
-    const draft = await prepared('draft')
-    const publish = await prepared('publish')
-    const listener = { release: '/pass', sameListener: true, module: 'file:' }
+    const [draft, draftDeadline, draftSent] = await prepared('draft')
+    const [publish, publishDeadline, publishSent] = await prepared('publish')
+    assert.ok(within(draftDeadline, draftSent, 20), String(draftDeadline - draftSent))
+    assert.ok(within(publishDeadline, publishSent, 10), String(publishDeadline - publishSent))
+    const listener = { release: '/pass', sameListener: true, module: 'file:', person: null }
+    // A page call through the gateway names the person the run names for its actor.
+    const pageSent = Date.now()
+    const page = await fetch(origin + '/api/functions/draft', { method: 'POST', headers: { origin, 'registry-client': 'page' } })
+    assert.equal(page.status, 200)
+    const { person, deadline: pageDeadline } = await page.json()
+    assert.ok(within(pageDeadline, pageSent, 20), String(pageDeadline - pageSent))
+    assert.deepEqual(JSON.parse(Buffer.from(person, 'base64url').toString('utf8')),
+      { subject: 'officer-subject', issuer: 'https://issuer.example', signInKind: 'officer' })
     assert.deepEqual(draft, {
-      name: 'draft', secrets: { apiKey: 'draft-secret' }, products: [['permits', 'breg', '/registry/permits']], ...listener,
+      name: 'draft', secrets: { 'sms-api-key': 'draft-secret' }, products: [['permits', 'breg', '/registry/permits']], ...listener,
     })
     assert.deepEqual(publish, {
-      name: 'publish', secrets: { signingKey: 'publish-secret' },
+      name: 'publish', secrets: { signing_key: 'publish-secret' },
       products: [['permits', 'breg', '/registry/permits'], ['review', 'casework', '/registry/review']], ...listener,
     })
   } finally {

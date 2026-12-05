@@ -3,8 +3,8 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
 import { extname, join } from 'node:path'
-import { createCallPasses, functionCallHeaders, functionTimeoutMs as defaultFunctionTimeoutMs } from './call-pass.mjs'
-import { healthPath, localId, loopbackOrigin, readAuthorization } from './config.mjs'
+import { callPersonHeader, createCallPasses, functionCallHeaders, functionTimeoutFor } from './call-pass.mjs'
+import { functionActors, healthPath, localId, loopbackOrigin, readAuthorization } from './config.mjs'
 import { maxRequestBodySize as maxFunctionBodySize } from './host.mjs'
 import { sourcePairShapes } from './source-pair.mjs'
 
@@ -152,6 +152,7 @@ export function previewPolicy(preview) {
     functions: new Set(preview.functions),
     coordinatorFunctions: new Set(coordinatorFunctions),
     actors,
+    functionActors: functionActors(preview),
     allowsBreg,
   }
 }
@@ -503,12 +504,20 @@ export async function startPreviewGateway({
   passes = createCallPasses(),
   // The product IDs each function declares, by function name.
   functionProducts = {},
-  functionTimeoutMs = defaultFunctionTimeoutMs,
-  // The kind of sign-in the person behind this gateway used: the actor.
-  signInKind = actor,
+  // Each function's timeout in milliseconds, by function name.
+  functionTimeouts,
+  // The person behind this gateway as the run names them: a subject, the
+  // sign-in kind and, when known, the issuer. Without one, a call names no
+  // person.
+  person = null,
   sourcePairDeadlineMs = sourcePairDeadline,
   log = message => console.error(message),
 }) {
+  const personHeader = person === null ? undefined : callPersonHeader(person)
+  const timeoutFor = functionTimeoutFor(functionTimeouts)
+  // The actor this gateway signs in as: its own in an actors preview, or the
+  // plan's one actor.
+  const signedIn = actor ?? preview.actor ?? null
   const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts })
   const policy = previewPolicy(preview)
   const applicationOrigin = application === undefined && !policy.functions.size ? null : loopbackOrigin(application)
@@ -648,28 +657,6 @@ export async function startPreviewGateway({
     response.writeHead(upstream.status, result).end(answer)
   }
 
-  // The person behind this gateway, as the session service names a signed-in
-  // person to a function: subject, issuer and sign-in kind. The preview reads
-  // the subject and issuer from the actor's own credentials without checking
-  // them, which the products do. Here they only describe the call. When no
-  // credential is a token naming both, the call names no person.
-  async function actorPerson() {
-    const fact = value => typeof value === 'string' && /^[\x21-\x7e]{1,512}$/u.test(value)
-    if (!fact(signInKind)) return null
-    for (const product of products.values()) {
-      const payload = /^Bearer [A-Za-z0-9_-]+\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]*$/u.exec(await product.authorization())?.[1]
-      if (payload === undefined) continue
-      let claims
-      try {
-        claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-      } catch {
-        continue
-      }
-      if (fact(claims?.sub) && fact(claims?.iss)) return { subject: claims.sub, issuer: claims.iss, kind: signInKind }
-    }
-    return null
-  }
-
   // Relays one function call to the function host. The gateway mints a pass
   // for the call and sends it in place of any credential, with the call ID,
   // the caller kind, the call's deadline and the person. The function's
@@ -678,7 +665,7 @@ export async function startPreviewGateway({
   // releases it, so the gateway holds a bounded number and answers busy above
   // that, as the session service does.
   async function relayFunction(request, response, name, below, query) {
-    const deadline = performance.now() + functionTimeoutMs
+    const deadline = performance.now() + timeoutFor(name)
     const callId = randomUUID()
     const body = ['GET', 'HEAD'].includes(request.method) ? undefined : await readRequestBody(request, maxFunctionBodySize)
     const pass = passes.mint({
@@ -696,12 +683,7 @@ export async function startPreviewGateway({
     headers.set(functionCallHeaders.id, callId)
     headers.set(functionCallHeaders.caller, 'page')
     headers.set(functionCallHeaders.deadline, String(Math.floor(Date.now() + deadline - performance.now())))
-    const person = await actorPerson()
-    if (person !== null) {
-      headers.set(functionCallHeaders.personSubject, person.subject)
-      headers.set(functionCallHeaders.personIssuer, person.issuer)
-      headers.set(functionCallHeaders.personKind, person.kind)
-    }
+    if (personHeader !== undefined) headers.set(functionCallHeaders.person, personHeader)
     let upstream
     let answer
     try {
@@ -854,6 +836,14 @@ export async function startPreviewGateway({
     // A function takes any method, on its own path or below it, with a query.
     const [, api, functions, name, ...below] = rawPath.split('/')
     if (applicationOrigin && api === 'api' && functions === 'functions' && policy.functions.has(name)) {
+      // A function the plan names actors for admits only those, as the session
+      // service admits only the page caller roles a function declares, and
+      // refuses the others before it mints a pass.
+      const admitted = policy.functionActors.get(name)
+      if (admitted !== undefined && !admitted.has(signedIn)) {
+        sendSessionProblem(response, 403)
+        return
+      }
       await relayFunction(request, response, name, below.map(part => '/' + part).join(''), url.search)
       return
     }
