@@ -642,7 +642,12 @@ async function functionAnswer(response, method, callId) {
       if (error instanceof AnswerTooLarge) {
         return problem(500, 'answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB.", callId)
       }
-      if (bytes === undefined) throw error
+      if (bytes === undefined) {
+        if (error?.name === 'TimeoutError') {
+          return problem(504, 'timeout', 'Function timeout', 'The function did not answer in time.', callId)
+        }
+        throw error
+      }
       return problem(500, 'failed', 'Function failed', "The function's answer could not be decoded.", callId)
     }
   }

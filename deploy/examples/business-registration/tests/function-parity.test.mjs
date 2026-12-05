@@ -436,7 +436,7 @@ test('the reference host differs from rstack dev only where it means to', { skip
   assert.equal(JSON.parse(machine[1].body).code, 'function.body-too-large')
 
   // An answer body that has not ended by the call's deadline is cut there by the binding. The
-  // rstack dev gateway answers that call 504, and the reference host 500 function.failed.
+  // two hosts answer 504. The dev gateway currently wraps the timeout as a request error.
   const cut = []
   for (const through of [throughGateway, throughSession]) {
     try {
@@ -445,8 +445,29 @@ test('the reference host differs from rstack dev only where it means to', { skip
       globalThis.referenceEndAnswer?.()
     }
   }
-  assert.deepEqual(cut.map(answer => answer.status), [504, 500])
-  assert.equal(JSON.parse(cut[1].body).code, 'function.failed')
+  const [devTimeout, hostTimeout] = cut
+  assert.equal(devTimeout.body, '{"message":"The function did not answer in time"}')
+  assert.deepEqual(hostTimeout, {
+    ...devTimeout,
+    status: 504,
+    headers: { ...devTimeout.headers, 'content-type': 'application/problem+json' },
+    body: JSON.stringify({
+      type: 'https://id.registrystack.org/problems/registry-platform/function/timeout',
+      title: 'Function timeout',
+      status: 504,
+      code: 'function.timeout',
+      detail: 'The function did not answer in time.',
+      traceId: '<call id>',
+      outcomeUnknown: true,
+    }),
+  })
+  assert.equal(devTimeout.status, hostTimeout.status)
+  assert.deepEqual(hostTimeout.headers, {
+    'cache-control': 'no-store',
+    'content-type': 'application/problem+json',
+    'registry-call-id': '<call id>',
+    'x-content-type-options': 'nosniff',
+  })
 
   // The reference host reads an answer whole before it decodes it, so it refuses one whose
   // encoded bytes pass 4 MiB, where rstack dev decodes as it reads.

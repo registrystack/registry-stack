@@ -64,7 +64,7 @@ fetch decodes (`gzip`, `deflate`, `br` and `zstd`). It answers 500
 `function.failed` to one whose content coding does not decode. It stops the
 function's answer stream without waiting for it to stop. It sets no timer of
 its own: at the call's deadline, the function's binding answers 504
-`function.timeout`, or cuts an answer body that has not ended. It lets other calls run as it reads, so an answer of endless empty or
+`function.timeout`, and the host answers the same status if the binding cuts the answer body. It lets other calls run as it reads, so an answer of endless empty or
 one-byte chunks does not hold the host.
 
 With the [Coordinator overlay](coordinator/compose.yaml), the host also opens a
@@ -87,7 +87,7 @@ names no function in the bundle logs `"function":null`. The line carries no
 submitted value, Record value, header or token. A function that fails answers
 a generic 500 with no error text.
 
-Seven answers at the private listeners differ from `rstack dev` on purpose:
+Six answers at the private listeners differ from `rstack dev` on purpose:
 
 - The page listener runs a Coordinator-only function when a call for it
   reaches the listener, because Session's check decides which functions a page
