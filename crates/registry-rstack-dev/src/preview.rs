@@ -813,16 +813,6 @@ impl Preview {
         policy.insert("functionActors".into(), json!(served.actors));
         let mut machine_callers = BTreeMap::new();
         if let Some(id) = &service_id {
-            let roles = registry_platform_config::service_roles::decode_role_document(
-                "service.yaml",
-                &declaration,
-            )?;
-            let named = roles
-                .roles
-                .iter()
-                .filter(|(_, role)| role.actor_kind.as_str() == "service")
-                .map(|(role, _)| role.as_str())
-                .collect::<Vec<_>>();
             for function in &service.compiled_functions {
                 let mut callers = BTreeMap::new();
                 if let Some(machine) = &function.callers.machine {
@@ -835,18 +825,12 @@ impl Preview {
                             },
                         );
                     }
-                    for role in named.iter().filter(|role| {
-                        machine.roles.is_empty()
-                            || machine
-                                .roles
-                                .iter()
-                                .any(|allowed| allowed.as_str() == **role)
-                    }) {
+                    for role in &machine.roles {
                         callers.insert(
                             format!("{id}-functions-caller-{role}"),
                             MachineCaller {
                                 kind: "machine".to_owned(),
-                                role: Some(LocalId::new(*role).expect("checked service role")),
+                                role: Some(role.clone()),
                             },
                         );
                     }
@@ -1816,12 +1800,7 @@ functions:
         );
         assert_eq!(
             built.functions_scopes(&format!("{service}-functions-caller-flow")),
-            [
-                "function:common".to_owned(),
-                "function:restricted".to_owned()
-            ]
-            .into_iter()
-            .collect()
+            ["function:restricted".to_owned()].into_iter().collect()
         );
         let caller = built.machine_callers[&LocalId::new("workflow").unwrap()]
             .keys()

@@ -172,6 +172,7 @@ test('rstack calls a preview with no caller file and service clients reach both 
     const open = await call('diagnostic')
     assert.deepEqual(JSON.parse(open.stdout), { kind: 'service', via: 'machine', role: null, clientId: 'register-business-functions-caller' })
     assert.match(open.stderr, /^Idempotency-Key: diagnostic-[0-9]+\n$/u)
+    await assert.rejects(call('diagnostic', '--as', 'reader'), error => error.code === 1 && JSON.parse(error.stdout).code === 'session.refused')
     await assert.rejects(call('register-business'), error => error.code === 1 && JSON.parse(error.stdout).code === 'session.refused')
     const named = await call('register-business', '--as', 'reader')
     const answer = JSON.parse(named.stdout)

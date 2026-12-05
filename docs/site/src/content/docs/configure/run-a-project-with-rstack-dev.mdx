@@ -319,9 +319,8 @@ functions:
   without scheme, port or path. It records the function's reach. Nothing enforces it yet.
 - `callers.page`: people may call the function from a page. With `roles`, only people who hold
   one of those human roles may. Without `roles`, any signed-in person of the service may.
-- `callers.machine`: machine clients may call the function. If `roles` lists service roles, each
-  machine caller must hold one. With no roles listed, the service's generated caller client is also
-  admitted.
+- `callers.machine`: with no roles listed, only the service's generated caller client may call
+  the function. When roles are listed, only clients holding one of those roles may call it.
 - `callers.coordinator: {}`: every Coordinator project of the service may call the function.
 - `limits`: the bounds of one call, in the table below.
 
@@ -410,8 +409,7 @@ rstack function call register-business --as reader --body request.json
 ```
 
 Omit `--as` to use the default machine caller for a function whose machine caller names no
-roles. Use a service role named by the function to call it with `--as`. Roles can also call
-functions whose machine caller names no roles. The command prints its generated idempotency
+roles. Use `--as` with a service role listed by the function. The command prints its generated idempotency
 key to stderr when you omit `--key`. Pass that key with `--key` to repeat the same call.
 The response body is written to stdout.
 
