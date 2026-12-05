@@ -1089,15 +1089,16 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
   let raw: Uint8Array | undefined
   let dispatched = false
   let stage: ErrorReason = 'network'
-  const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false, problem?: Record<string, unknown>) => {
+  const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false, problem?: Record<string, unknown>,
+      functionOutcome?: boolean) => {
     const status = response?.status
     return new RegistryError({
       kind, reason, status: status === 0 ? undefined : status, raw, problem, idempotencyKey, callId: answerCallId(response?.headers),
       retryAfterSeconds: retryAfter(response?.headers.get('retry-after') ?? null),
       // As for the page client's writes: a call that may write may have landed unless its answer says not.
-      outcomeUnknown: !notForwarded && mayWrite && dispatched && (
+      outcomeUnknown: functionOutcome ?? (!notForwarded && mayWrite && dispatched && (
         status === undefined || status === 0 || status >= 500 || status >= 200 && status < 300 ||
-        (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)),
+        (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500))),
     })
   }
   try {
@@ -1120,7 +1121,12 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
         if (!(error instanceof UnsafeInteger)) throw error
       }
       const kind = status >= 500 || status === 0 ? 'unreachable' : status >= 400 && problem ? 'refused' : 'unexpected'
-      throw failure(kind, status === 412 ? 'stale' : 'status', false, problem)
+      const callId = answerCallId(response.headers)
+      const functionOutcome = callId !== undefined && problem?.traceId === callId && problem.status === status
+        && typeof problem.code === 'string' && /^[a-z0-9][a-z0-9_.-]{0,127}$/u.test(problem.code)
+        && problem.type === functionProblemBase + problem.code.replace(/^function[.]/u, '')
+        && typeof problem.outcomeUnknown === 'boolean' ? problem.outcomeUnknown : undefined
+      throw failure(kind, status === 412 ? 'stale' : 'status', false, problem, functionOutcome)
     }
     stage = 'schema'
     let data: unknown
@@ -1143,9 +1149,10 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
 function isFunctionProblem(error: RegistryError, code: string, status: number): boolean {
   return error.status === status && error.code === 'function.' + code
     && error.problem?.status === status && error.problem.type === functionProblemBase + code
+    && error.callId !== undefined && error.problem.traceId === error.callId
 }
 
-async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttemptResult> {
+async function runPageAttempt(attempt: FunctionAttempt): Promise<{ result: FunctionAttemptResult; outcomeUnknown: boolean }> {
   const deadline = performance.now() + attempt.budget
   const send = async (budget: number) => {
     try {
@@ -1173,7 +1180,7 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttempt
     }
   }
   if (!(answer instanceof RegistryError)) {
-    return { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '' }
+    return { result: { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '' }, outcomeUnknown: false }
   }
   const expired = answer.reason === 'sign-in-expired' || isFunctionProblem(answer, 'sign-in-expired', 401)
   let signedOut = false
@@ -1193,8 +1200,11 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttempt
       signedOut = false
     }
   }
-  return { ok: false, status: answer.status ?? 0, data: undefined, callId: answer.callId ?? '',
-    ...(answer.problem && { problem: answer.problem }), ...(signedOut && { signedOut: true as const }) }
+  return {
+    result: { ok: false, status: answer.status ?? 0, data: undefined, callId: answer.callId ?? '',
+      ...(answer.problem && { problem: answer.problem }), ...(signedOut && { signedOut: true as const }) },
+    outcomeUnknown: answer.outcomeUnknown,
+  }
 }
 
 /**
@@ -1284,8 +1294,8 @@ export function createFunctionInvoker<Name extends string>(paths: Readonly<Recor
         if (active++ === 0) uncertain = false
         let known = false
         try {
-          const result = await runPageAttempt(request)
-          known = result.ok || result.problem?.outcomeUnknown === false
+          const { result, outcomeUnknown } = await runPageAttempt(request)
+          known = !outcomeUnknown
           return result
         } finally {
           uncertain ||= !known

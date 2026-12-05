@@ -221,6 +221,28 @@ test("a function's own refusal or failure keeps its problem, and says whether a 
   assert.match(lost.idempotencyKey ?? '', uuid)
 })
 
+test('both function invokers use the verified write outcome before the status heuristic', async t => {
+  const mismatched = () => {
+    const answer = functionAnswer('failed', 500, false)
+    answer.headers.set('registry-call-id', 'b'.repeat(32))
+    return answer
+  }
+  for (const [response, status, unknown] of [
+    [() => functionAnswer('product-refused', 422, true), 422, true],
+    [() => functionAnswer('upstream-failed', 502, false), 502, false],
+    [mismatched, 500, true],
+    [() => new Response(null, { status: 422 }), 422, false],
+  ] as const) {
+    const { functions, seen } = invoker(t, [response, response, () => new Response(null, { status: 204 })])
+    const error = await failure(functions.invoke('renew'))
+    assert.deepEqual([error.status, error.outcomeUnknown], [status, unknown])
+    const attempt = functions.attempt('renew')
+    assert.equal((await attempt()).status, status)
+    assert.equal((await attempt()).status, 204)
+    assert.equal(seen[1]!.headers.get('idempotency-key') === seen[2]!.headers.get('idempotency-key'), unknown)
+  }
+})
+
 test('a call that outlasts its time or is aborted stops', async t => {
   const hang = () => new Promise<Response>(() => {})
   const late = await failure(invoker(t, [hang], { timeoutMs: 50 }).functions.invoke('renew', { body: {} }))
