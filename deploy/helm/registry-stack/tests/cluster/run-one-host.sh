@@ -536,7 +536,8 @@ jq -n \
     application: {
       enabled: true, serve: true, publicOrigin: "https://127.0.0.1:8443",
       image: {repository: ($registry + "/host"), digest: $host_digest},
-      bundle: {existingClaim: "bundle", expectedDigest: $bundle_digest}
+      bundle: {existingClaim: "bundle", expectedDigest: $bundle_digest},
+      networkPolicy: {clusterCidrs: ["10.42.0.0/16", "10.43.0.0/16"]}
     }
   }' >"$scratch/values.json"
 operator=(python3 -B "$repo/deploy/stack_operator.py" --helm-bin "$helm" --kube-context "k3d-$cluster"
@@ -690,6 +691,9 @@ if casework_reaches "$session_ip" 8130; then
   refuse 'The Casework Pod reaches the functions door directly.'
 fi
 
+phase 'prove the function proxy and its network policy from both Pods'
+bash "$here/prove-egress.sh" "$namespace" "$release" "$node_container" "$busybox_repository@$busybox_digest"
+
 phase 'write the receipt'
 gateway_sha256=$(sha256sum "$one_host/envoy.json" | cut -d' ' -f1)
 jq --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --arg package "$package_digest" --arg gateway "$gateway_sha256" \
@@ -701,6 +705,7 @@ jq --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --arg package "$package_dige
     packageDigest: $package,
     reviewDoor: { unauthenticatedRead: 403, sourceSwapAudited: true },
     directPostgresRefused: true,
+    functionEgressPolicyProven: true,
     browser: .
   }' "$scratch/browser.json" >"$scratch/receipt.json"
 (set -C && cat "$scratch/receipt.json" >"$receipt")

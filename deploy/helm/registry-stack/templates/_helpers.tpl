@@ -272,3 +272,7 @@ registrystack.org/connection-revision: {{ include "registry-stack.connectionRevi
 {{- end -}}
 {{- join ":" $expanded -}}
 {{- end -}}
+
+{{- define "registry-stack.functionEgressName" -}}
+{{- printf "%s-function-egress" (include "registry-stack.fullname" . | trunc 47 | trimSuffix "-") -}}
+{{- end -}}

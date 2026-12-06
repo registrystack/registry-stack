@@ -1,0 +1,161 @@
+{{- if and .Values.application.enabled .Values.application.serve }}
+{{- $network := .Values.application.networkPolicy }}
+{{- if not $network.clusterCidrs }}
+{{- fail "Supply the cluster's IPv4 Pod and Service ranges in application.networkPolicy.clusterCidrs." }}
+{{- end }}
+{{- $name := include "registry-stack.functionEgressName" . }}
+{{- $labels := include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "function-egress") }}
+{{- $application := include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "application") }}
+{{- $ids := dict "runAsUser" 13 "runAsGroup" 13 }}
+{{- $proxyInput := required "Missing the reference egress.conf." (.Files.Get "files/egress.conf") }}
+{{- $entrypoint := required "Missing the reference egress.sh." (.Files.Get "files/egress.sh") }}
+{{- /* Apply the same Squid rules. Pod ingress policy replaces the Compose source-IP ACL. */}}
+{{- $config := regexReplaceAll "(?m)^# The listener.*\n|^acl function_host src .*\n|^http_access deny !function_host\n" $proxyInput "" | trim }}
+{{- $config = $config | replace "http_port 172.30.51.2:3128" "http_port 3128" | replace "172.30.51.0/28 " "" }}
+{{- $config = $config | replace "http_access deny forbidden_dst" (printf "acl cluster_dst dst %s\nhttp_access deny forbidden_dst\nhttp_access deny cluster_dst" (join " " $network.clusterCidrs)) }}
+{{- $entrypoint = $entrypoint | replace "http_access allow function_host" "http_access allow all" }}
+{{- $revision := list $config $entrypoint | toJson | sha256sum | trunc 16 }}
+{{- $configName := printf "%s-%s" ($name | trunc 46 | trimSuffix "-") $revision }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $configName }}
+  namespace: {{ .Release.Namespace }}
+immutable: true
+data:
+  egress.conf: |
+    {{- $config | nindent 4 }}
+  egress.sh: |
+    {{- $entrypoint | trimSuffix "\n" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: function-egress
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 13
+        runAsGroup: 13
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: stage-proxy-config
+          image: {{ include "registry-stack.image" .Values.staging.image | quote }}
+          command: ["/bin/sh", "-ec"]
+          args: ["umask 077; cp /staging/egress.conf /staging/egress.sh /work/"]
+          securityContext:
+            {{- include "registry-stack.oneHostContainerSecurityContext" $ids | nindent 12 }}
+          resources:
+            {{- toYaml .Values.staging.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /staging
+              readOnly: true
+            - name: config-private
+              mountPath: /work
+      containers:
+        - name: proxy
+          image: "ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029"
+          command: ["/bin/bash", "/run/reference/egress.sh"]
+          ports:
+            - name: proxy
+              containerPort: 3128
+          readinessProbe:
+            tcpSocket:
+              port: proxy
+          securityContext:
+            {{- include "registry-stack.oneHostContainerSecurityContext" $ids | nindent 12 }}
+          resources:
+            {{- toYaml .Values.application.relay.resources | nindent 12 }}
+          volumeMounts:
+            - name: config-private
+              mountPath: /run/reference
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $configName }}
+            defaultMode: 0444
+        - name: config-private
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector:
+    {{- $labels | nindent 4 }}
+  ports:
+    - name: proxy
+      port: 3128
+      targetPort: proxy
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- $application | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 3128
+  egress:
+    - to:
+        - namespaceSelector:
+            {{- toYaml $network.dns.namespaceSelector | nindent 12 }}
+          podSelector:
+            {{- toYaml $network.dns.podSelector | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- $blocked := list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "127.0.0.0/8" "168.63.129.16/32" "169.254.0.0/16" "172.16.0.0/12" "192.168.0.0/16" "224.0.0.0/4" "240.0.0.0/4" }}
+              {{- concat $blocked $network.clusterCidrs | uniq | toYaml | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
+{{- end }}

@@ -354,6 +354,8 @@ jobs:
           scripts=(
             deploy/examples/business-registration/tests/run-reviewed-source.sh
             deploy/helm/registry-stack/tests/cluster/run-one-host.sh
+            deploy/helm/registry-stack/tests/cluster/prove-egress.sh
+            deploy/examples/business-registration/function-node.sh
           )
           shellcheck "${scripts[@]}"
           shfmt -i 2 -d "${scripts[@]}"
@@ -4729,6 +4731,7 @@ jobs:
           set -euo pipefail
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
           npm --prefix "$recipe" ci --ignore-scripts --no-audit --no-fund
+          node --test "$recipe/tests/function-node.test.mjs"
           bash "$recipe/tests/test-egress.sh"
 
       - name: Run the reference host and verify its browser receipt

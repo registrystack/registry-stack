@@ -293,7 +293,7 @@ PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`
 
 ### Serve a service project through Session
 
-This walkthrough adds the business-registration service project (the [Compose reference host](examples/business-registration/README.md)'s project) to the single server: Registry Session and its gateway as the public front, and the page and function host behind it. The chart's [Session, gateway and application input contract](helm/registry-stack/README.md#session-gateway-and-application-input-contract) defines each input. The CI job `deploy/helm/registry-stack/tests/cluster/run-one-host.sh` is a serving smoke for these values: on a throwaway cluster it serves the project through Session, its gateway and the host, and probes signed-out refusals and the sign-in redirect. It provisions the BReg database roles outside the chart. Then `stack_operator.py` installs the release, which runs the BReg plan, initial apply, status and doctor Jobs, and the run checks status, stops the release and reopens it with `install` before it probes. It runs no upgrade or restore. The chart contract tests render every operator Job from these one-host values, including the successor plan and apply. The examples use the namespace and release `directory`, the public origin `https://apply.example.org` and the issuer `https://identity.example.org`.
+This walkthrough adds the business-registration service project (the [Compose reference host](examples/business-registration/README.md)'s project) to the single server: Registry Session and its gateway as the public front, and the page and function host behind it. The chart's [Session, gateway and application input contract](helm/registry-stack/README.md#session-gateway-and-application-input-contract) defines each input. The CI job `deploy/helm/registry-stack/tests/cluster/run-one-host.sh` is a serving smoke for these values: on a throwaway cluster it serves the project through Session, its gateway and the host, and probes signed-out refusals, the sign-in redirect and function egress on K3s with NetworkPolicy enabled. It provisions the BReg database roles outside the chart. Then `stack_operator.py` installs the release, which runs the BReg plan, initial apply, status and doctor Jobs, and the run checks status, stops the release and reopens it with `install` before it probes. It runs no upgrade or restore. The chart contract tests render every operator Job from these one-host values, including the successor plan and apply. The examples use the namespace and release `directory`, the public origin `https://apply.example.org` and the issuer `https://identity.example.org`.
 
 Add the Session and application values below to `values.json` before the first `install`. `install` refuses changed inputs for an existing release. To add them to a running installation, run `upgrade` with the changed `values.json`, as [Upgrade a release](OPERATIONS.md#upgrade-a-release) describes; it keeps the active package and activates nothing.
 
@@ -462,10 +462,15 @@ Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already
     "publicOrigin": "https://apply.example.org",
     "image": {"repository": "registry.example.org/directory/business-host", "digest": "sha256:<host image digest>"},
     "nodeSelector": {"kubernetes.io/arch": "amd64"},
+    "networkPolicy": {"clusterCidrs": ["10.42.0.0/16", "10.43.0.0/16"]},
     "bundle": {"existingClaim": "directory-bundle-v1", "expectedDigest": "<BUNDLE_SHA256>"}
   }
 }
 ```
+
+The example uses the default K3s Pod and Service CIDRs. Use the actual IPv4
+ranges for this cluster and confirm that its network plugin enforces ingress
+and egress. See the [function network policy](helm/registry-stack/README.md#function-network-access).
 
 Copy the exported manifest into the operator's values before installing. Set
 `SESSION_IN` to the directory where you unpacked the bundle above.
@@ -481,11 +486,12 @@ For a service that declares connections, add its deployment mappings.
 
 `listenPort` and the upstream clusters match the `--listen` and `--upstream` arguments above. `expectedDigest` is the bare 64-character `BUNDLE_SHA256`. BReg's network policy admits the Session and application Pods without further values. Then run `install` as above. It starts Session and the host only after BReg and the other products are ready. `stop`, and `upgrade` with it, stops Session and the host before the products, so nothing serves in front of a stopped BReg, and starts them again last.
 
-Check that both Deployments are ready and that the front answers through the ingress. A signed-out request for the page redirects to the issuer, and a signed-out registry call is refused:
+Check that Session, the host and the egress proxy are ready and that the front answers through the ingress. A signed-out request for the page redirects to the issuer, and a signed-out registry call is refused:
 
 ```bash
 sudo k3s kubectl -n directory rollout status deployment/directory-registry-stack-session --timeout=3m
 sudo k3s kubectl -n directory rollout status deployment/directory-registry-stack-application --timeout=3m
+sudo k3s kubectl -n directory rollout status deployment/directory-registry-stack-function-egress --timeout=3m
 curl --silent --output /dev/null --write-out '%{http_code}\n' https://apply.example.org/apply/
 curl --silent --output /dev/null --write-out '%{http_code}\n' -H 'Registry-Client: page' \
   https://apply.example.org/registry/businesses/v1/records/businesses

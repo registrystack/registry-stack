@@ -590,6 +590,9 @@ functions:
 # products through the Session Service's functions door on port 8130, and is
 # reachable only from the Session Pod.
 application:
+  # Optional Service name or IPv4 address for the in-release Session door.
+  # Empty uses the generated Session Service DNS name.
+  productsDoorHost: ""
   enabled: false
   serve: false
   # The same public origin as in the Session runtime file.
@@ -627,6 +630,8 @@ application:
         memory: 128Mi
   networkPolicy:
     enabled: true
+    # Supply all IPv4 Pod and Service CIDRs when serving the application.
+    clusterCidrs: []
     dns:
       enabled: true
       namespaceSelector:

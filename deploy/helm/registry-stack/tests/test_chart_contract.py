@@ -1241,6 +1241,7 @@ class OneHostTest(ChartTest):
 
     SESSION = "pilot-registry-stack-session"
     APPLICATION = "pilot-registry-stack-application"
+    PROXY = "pilot-registry-stack-function-egress"
     BREG = "pilot-registry-stack-breg"
     SVC = ".registry-pilot.svc.cluster.local"
 
@@ -1263,14 +1264,72 @@ class OneHostTest(ChartTest):
         self.assert_invariants(self.docs, "one host")
 
     def test_resource_inventory(self):
+        proxy = named(self.docs, "Deployment", self.PROXY)
+        proxy_config = next(v["configMap"]["name"] for v in pod_spec(proxy)["volumes"] if v["name"] == "config")
         self.assertEqual(
             sorted((d["kind"], d["metadata"]["name"]) for d in self.docs),
             sorted(
                 [(kind, self.SESSION) for kind in ("Deployment", "Service", "Ingress", "NetworkPolicy")]
                 + [(kind, self.APPLICATION) for kind in ("Deployment", "Service", "NetworkPolicy")]
+                + [(kind, self.PROXY) for kind in ("Deployment", "Service", "NetworkPolicy")]
+                + [("ConfigMap", proxy_config)]
                 + [(kind, self.BREG) for kind in ("Deployment", "Service", "NetworkPolicy")]
             ),
         )
+
+    def test_egress_proxy_has_its_own_policy(self):
+        name = self.PROXY
+        proxy = named(self.docs, "Deployment", name)
+        service = named(self.docs, "Service", name)["spec"]
+        policy = named(self.docs, "NetworkPolicy", name)["spec"]
+        self.assertEqual(service["selector"], pod_labels(proxy))
+        self.assertEqual(policy["podSelector"]["matchLabels"], pod_labels(proxy))
+        self.assertEqual(policy["policyTypes"], ["Ingress", "Egress"])
+        self.assertEqual(policy["ingress"], [{
+            "from": [{"podSelector": self.selector("application")}],
+            "ports": [{"protocol": "TCP", "port": 3128}],
+        }])
+        dns, outbound = policy["egress"]
+        self.assertEqual(rule_port_numbers(dns), {53})
+        self.assertEqual(rule_port_numbers(outbound), {80, 443})
+        block = outbound["to"][0]["ipBlock"]
+        self.assertEqual(block["cidr"], "0.0.0.0/0")
+        for cidr in ("10.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "168.63.129.16/32",
+                     "172.16.0.0/12", "192.168.0.0/16", "203.0.113.0/24"):
+            self.assertIn(cidr, block["except"])
+        self.assertEqual(env(container(named(self.docs, "Deployment", self.APPLICATION), "application"))[
+            "REGISTRY_FUNCTIONS_EGRESS_PROXY"], f"http://{name}:3128")
+        config_name = next(v["configMap"]["name"] for v in pod_spec(proxy)["volumes"] if v["name"] == "config")
+        config = named(self.docs, "ConfigMap", config_name)
+        self.assertTrue(config["immutable"])
+        self.assertIn("acl cluster_dst dst 10.42.0.0/16 10.43.0.0/16 203.0.113.0/24", config["data"]["egress.conf"])
+        self.assertIn("http_access deny cluster_dst", config["data"]["egress.conf"])
+        self.assertNotIn("function_host", config["data"]["egress.conf"])
+        self.assertNotIn("REGISTRY_FUNCTIONS_PRIVATE_DESTINATION", env(container(proxy, "proxy")))
+
+    def test_products_door_refuses_bracketed_ipv6(self):
+        result = helm_template(
+            ["--set-string", "application.productsDoorHost=[::1]"], values=(ONE_HOST,))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("use a name or an IPv4 address", result.stderr)
+
+    def test_products_door_override_keeps_the_local_proxy_exemption(self):
+        for host in ("session.example.test", "10.43.0.25"):
+            with self.subTest(host=host):
+                docs = render_one_host(["--set-string", f"application.productsDoorHost={host}"])
+                app = named(docs, "Deployment", self.APPLICATION)
+                self.assertEqual(env(container(app, "application"))["REGISTRY_FUNCTIONS_PRODUCTS_URL"], "127.0.0.1:8130")
+                self.assertEqual(relay_routes(relay_config(container(app, "relay")))[("127.0.0.1", 8130)], (host, 8130))
+
+    def test_function_egress_requires_cluster_ranges_and_dns(self):
+        for args, remedy in (
+            (["--set-json", "application.networkPolicy.clusterCidrs=[]"], "clusterCidrs"),
+            (["--set", "application.networkPolicy.dns.enabled=false"], "dns.enabled=true"),
+        ):
+            with self.subTest(args=args):
+                result = helm_template(args, values=(ONE_HOST,))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(remedy, result.stderr)
 
     def test_components_are_off_by_default(self):
         docs = render(NO_SERVE + ["--set", "appKit.enabled=false"])
@@ -1382,6 +1441,7 @@ class OneHostTest(ChartTest):
                                          b'{"connections":{},"functions":[]}').hexdigest(),
                                      "REGISTRY_FUNCTIONS_LISTEN": "127.0.0.1:8300",
                                      "REGISTRY_FUNCTIONS_PRODUCTS_URL": "127.0.0.1:8130",
+                                     "REGISTRY_FUNCTIONS_EGRESS_PROXY": f"http://{self.PROXY}:3128",
                                      "REGISTRY_FUNCTIONS_PUBLIC_ORIGIN": "https://apply.registry.example"})
         self.assertEqual({k: v["mountPath"] for k, v in mounts(host).items()}, {"bundle": "/run/bundle"})
         self.assertTrue(mounts(host)["bundle"]["readOnly"])
@@ -1431,6 +1491,8 @@ class OneHostTest(ChartTest):
         self.assertEqual(application["egress"], [
             dns,
             {"to": [{"podSelector": self.selector("session")}], "ports": [{"protocol": "TCP", "port": 8130}]},
+            {"to": [{"podSelector": self.selector("function-egress")}],
+             "ports": [{"protocol": "TCP", "port": 3128}]},
         ])
         breg = named(self.docs, "NetworkPolicy", self.BREG)["spec"]
         self.assertEqual(breg["ingress"], [{
@@ -1784,7 +1846,7 @@ class OneHostDoorTest(ChartTest):
                 with self.subTest(rule=rule):
                     self.assertEqual(rule_port_numbers(rule), {FUNCTIONS_DOOR})
 
-    def test_application_egress_is_dns_and_the_functions_door(self):
+    def test_application_egress_is_dns_proxy_and_the_functions_door(self):
         door = []
         for rule in self.policy(self.APPLICATION)["egress"]:
             with self.subTest(rule=rule):
@@ -1793,8 +1855,16 @@ class OneHostDoorTest(ChartTest):
                 if all(self.is_session_peer(peer) for peer in peers):
                     self.assertEqual(rule_port_numbers(rule), {FUNCTIONS_DOOR})
                     door.append(rule)
+                elif rule_port_numbers(rule) == {3128}:
+                    self.assertEqual(peers, [{
+                        "podSelector": {"matchLabels": {
+                            "app.kubernetes.io/name": "registry-stack",
+                            "app.kubernetes.io/instance": RELEASE,
+                            "app.kubernetes.io/component": "function-egress",
+                        }},
+                    }])
                 else:
-                    self.assertEqual(rule_port_numbers(rule), {53}, "only DNS besides the door")
+                    self.assertEqual(rule_port_numbers(rule), {53}, "the only other permitted egress is DNS")
                     for peer in peers:
                         self.assertIn("namespaceSelector", peer)
                         self.assertFalse(peer_may_select(peer, self.labels(self.BREG)), peer)
