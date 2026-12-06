@@ -565,12 +565,21 @@ Who-am-I exposes only the configured claims present in the provider's ID token.
 The sign-out form ends the session and sends the browser directly to `/session/signed-out` for this kind.
 Keep the provider registration stable, since changing the client registration can change people's subject identifiers and affect access to existing Records.
 
+### Run the external sign-in locally
+
+Run a standalone ThunderID 1.0.3 deployment locally with the generated exchange resources.
+Use HTTPS URLs for `issuer.id`, `identityProvider.id` and `identityProvider.jwks` when generating the resources.
+Give Session and ThunderID access to the provider's JWKS URL from their own networks. If you use development certificates, put the development CA in the trust stores of the clients that connect to those endpoints.
+When the provider accepts a loopback callback, you can serve Session on a numeric loopback HTTP address in development posture. Register that exact callback URI at the provider.
+
 {/* Evidence: crates/registry-session/src/config.rs SignInConfig, sign_in_authentication_findings;
     crates/registry-session/src/issuer.rs redeem, access_token_accepted;
     crates/registry-session/src/signin.rs authorization_location, complete, open_session;
     crates/registry-session/src/public.rs sign_out, me;
     crates/registry-session/src/store.rs Session;
     crates/registry-thunderid-tooling/src/identity_generate.rs;
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project;
+    crates/registry-platform-oidc/src/lib.rs IssuerNetworkPolicy;
     crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
     crates/registry-casework-core/src/config.rs required_scopes;
     crates/registry-documents-core/src/project.rs AccessProfile;
