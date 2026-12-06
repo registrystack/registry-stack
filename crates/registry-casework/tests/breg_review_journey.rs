@@ -724,11 +724,20 @@ async fn native_current_source_approval_patterns_preserve_independence_and_breg_
     .into_iter()
     .enumerate()
     {
-        native_current_source_approval_pattern(pattern, index as u8 + 20).await;
+        native_current_source_approval_pattern(pattern, index as u8 + 20, None).await;
     }
 }
 
-async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index: u8) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_submit_with_an_empty_action_label_omits_the_review_title() {
+    native_current_source_approval_pattern(ApprovalPattern::SingleReviewer, 23, Some("")).await;
+}
+
+async fn native_current_source_approval_pattern(
+    pattern: ApprovalPattern,
+    index: u8,
+    label: Option<&str>,
+) {
     let idp = MockIdp::start().await;
     let scratch = tempfile::tempdir().unwrap();
     let initial = compile(&canonical_source());
@@ -737,10 +746,12 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
     let binding = project.compile_policy(pattern.id()).unwrap().binding();
     let mut source = canonical_source();
     let correction = &mut source["actions"]["correct-address"];
-    correction["display"]
-        .as_object_mut()
-        .unwrap()
-        .remove("label");
+    let display = correction["display"].as_object_mut().unwrap();
+    if let Some(label) = label {
+        display.insert("label".to_owned(), json!(label));
+    } else {
+        display.remove("label");
+    }
     correction["execution"]["proposal"]["review"]["policy"] =
         serde_json::to_value(&binding).unwrap();
     let registry = compile(&source);
@@ -782,6 +793,7 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
     ))
     .await;
     let (_, proposal) = start_proposal(&fixture, &breg_url, &idp, index).await;
+    assert_eq!(proposal.title(), label);
     let proposal_id = Uuid::parse_str(proposal.id()).unwrap();
     let status_token = minted(
         &idp,
@@ -1163,6 +1175,7 @@ async fn native_pairing_reports_explicit_producer_identity_mismatch() {
 }
 
 async fn native_proposal_journey(producer_id: &'static str) {
+    const TITLE: &str = " Review a facility address correction ";
     let idp = MockIdp::start().await;
     let scratch = tempfile::tempdir().unwrap();
     let initial = compile(&canonical_source());
@@ -1174,7 +1187,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .binding();
     let mut source = canonical_source();
     let correction = &mut source["actions"]["correct-address"];
-    correction["display"]["label"] = json!("Review a facility address correction");
+    correction["display"]["label"] = json!(TITLE);
     correction["execution"]["proposal"]["review"]["policy"] =
         serde_json::to_value(&binding).unwrap();
     let author_profile = &mut source["accessProfiles"]["facility-correction-author"];
@@ -1396,7 +1409,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let create: Value = row.get(0);
     assert_eq!(create["policy"], serde_json::to_value(&binding).unwrap());
     assert_eq!(create["subject"]["id"], proposal.id());
-    assert_eq!(create["title"], "Review a facility address correction");
+    assert_eq!(create["title"], TITLE);
     assert_eq!(
         create["subject"]["digest"],
         proposal.effect_digest().unwrap()
@@ -1749,7 +1762,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .iter()
         .find(|task| task["subject"]["id"] == proposal.id())
         .unwrap();
-    assert_eq!(task["title"], "Review a facility address correction");
+    assert_eq!(task["title"], TITLE);
     assert_eq!(task["heldByCaller"], false);
     let id = task["taskId"].as_str().unwrap();
     let response = reqwest::Client::new()
@@ -1768,7 +1781,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let shown: Value = response.json().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{shown}");
     assert_eq!(shown["subject"]["id"], proposal.id(), "{shown}");
-    assert_eq!(shown["title"], "Review a facility address correction");
+    assert_eq!(shown["title"], TITLE);
     let context = reqwest::Client::new()
         .get(
             casework_url
@@ -1788,7 +1801,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(context.status(), StatusCode::OK);
     let context: Value = context.json().await.unwrap();
     assert_eq!(context["subject"]["id"], proposal.id(), "{context}");
-    assert_eq!(context["title"], "Review a facility address correction");
+    assert_eq!(context["title"], TITLE);
     assert_eq!(
         context["context"]["projection"]["display"]["facilityId"], facility,
         "{context}"
@@ -2205,10 +2218,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(retained_task["taskId"], id, "{retained_task}");
     assert_eq!(retained_task["state"], "decided", "{retained_task}");
     assert_eq!(retained_task["heldByCaller"], false);
-    assert_eq!(
-        retained_task["title"],
-        "Review a facility address correction"
-    );
+    assert_eq!(retained_task["title"], TITLE);
     assert_eq!(
         batch_reads.load(Ordering::SeqCst) + scalar_reads.load(Ordering::SeqCst),
         source_reads_before
@@ -2356,9 +2366,11 @@ async fn native_proposal_journey(producer_id: &'static str) {
     )
     .await;
     assert!(
-        own["items"].as_array().unwrap().iter().any(
-            |row| row["taskId"] == id && row["title"] == "Review a facility address correction"
-        ),
+        own["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["taskId"] == id && row["title"] == TITLE),
         "the reviewer's own decision stays listed after BReg applied: {own}"
     );
     let supervised = decided_list(
@@ -2403,7 +2415,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
             .unwrap()
             .get::<_, Option<String>>(0)
             .as_deref(),
-        Some("Review a facility address correction")
+        Some(TITLE)
     );
     retention_service.erase_expired_reviews().await.unwrap();
     let erased = admin
