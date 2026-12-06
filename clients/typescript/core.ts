@@ -773,7 +773,7 @@ export class Transport {
     const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false) => {
       const status = response?.status
       const outcomeUnknown = !notForwarded && operation.mutating === true && dispatched && (
-        status === undefined || status === 0 || status >= 500 || status >= 200 && status < 300 ||
+        status === undefined || status === 0 || status >= 500 || status >= 200 && status < 400 ||
         (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)
       )
       ownError = new RegistryError({

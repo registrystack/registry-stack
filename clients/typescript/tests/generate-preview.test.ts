@@ -1454,6 +1454,7 @@ const explicitRefusal = async (_request, ctx) => {
 for (const [productAnswer, unknown] of [
   [reply, false],
   [product(422), false],
+  [() => new Response(null, { status: 303, headers: { location: '/receipt' } }), true],
   [() => { throw new TypeError('The product answer was lost.') }, true],
 ]) {
   reply = productAnswer
