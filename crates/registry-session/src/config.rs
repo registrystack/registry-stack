@@ -2816,6 +2816,14 @@ audit:
                 path,
             );
         }
+        refused(
+            &document().replace(
+                "clientSecretRef: secret:file/citizen-secret",
+                "clientSigningKeyRef: '${SECRET_REF}'",
+            ),
+            "config.substitution-not-allowed",
+            "/signIns/citizen/clientSigningKeyRef",
+        );
     }
 
     #[test]
