@@ -99,7 +99,10 @@ For a kind that signs in at an external provider, configure
 `signIns.<kind>.productTokens` with its dedicated exchange `clientId`,
 `signingKeyRef` and `scopes` at the product token issuer. The signing key
 reference must point to a dedicated private JWK file secret. Register a
-separate credential for the provider's sign-in client.
+separate credential for the provider's sign-in client. External sign-in
+accepts either `clientSecretRef` or `clientSigningKeyRef`. The latter requires
+both external sign-in blocks and a dedicated private JWK file secret.
+For native sign-in at the configured issuer, use `clientSecretRef`.
 
 Session sends the browser to the external provider once and verifies the ID
 token against that provider and the sign-in nonce. It exchanges the ID token

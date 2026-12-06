@@ -520,6 +520,9 @@ A sign-out sent with `fetch` cannot perform the required top-level navigation.
 
 Configure a BReg sign-in kind to use eSignet or another OIDC provider while BReg continues to accept ThunderID tokens.
 Register your Session application at the identity provider with `https://app.example.org/session/callback` as its redirect URI, using your own public origin.
+Use either `clientSecretRef` or `clientSigningKeyRef` for the external provider.
+`clientSigningKeyRef` requires both `identityProvider` and `productTokens`.
+For native sign-in at your configured issuer, use `clientSecretRef`.
 For eSignet, register the public part of an ES256 P-256 key and put the private JWK in the file that `clientSigningKeyRef` names.
 Give Session's exchange client its own signing key and keep both private files accessible only to the Session service account.
 
@@ -562,7 +565,7 @@ Who-am-I exposes only the configured claims present in the provider's ID token.
 The sign-out form ends the session and sends the browser directly to `/session/signed-out` for this kind.
 Keep the provider registration stable, since changing the client registration can change people's subject identifiers and affect access to existing Records.
 
-{/* Evidence: crates/registry-session/src/config.rs SignInConfig;
+{/* Evidence: crates/registry-session/src/config.rs SignInConfig, sign_in_authentication_findings;
     crates/registry-session/src/issuer.rs redeem, access_token_accepted;
     crates/registry-session/src/signin.rs authorization_location, complete, open_session;
     crates/registry-session/src/public.rs sign_out, me;

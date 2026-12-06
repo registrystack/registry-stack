@@ -1517,6 +1517,10 @@
       "additionalProperties": {
         "additionalProperties": false,
         "dependentRequired": {
+          "clientSigningKeyRef": [
+            "identityProvider",
+            "productTokens"
+          ],
           "identityProvider": [
             "productTokens"
           ],

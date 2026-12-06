@@ -1554,6 +1554,17 @@ fn sign_in_authentication_findings(
                 ));
             }
         }
+        if sign_in.client_signing_key_ref.is_some()
+            && sign_in.identity_provider.is_none()
+            && sign_in.product_tokens.is_none()
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.sign-in-key-requires-external-provider",
+                &format!("{pointer}/clientSigningKeyRef"),
+                "a sign-in signing key is supported only for an external identity provider",
+                "Use clientSecretRef for the native issuer, or configure both identityProvider and productTokens for an external provider.",
+            ));
+        }
         let missing = match (&sign_in.identity_provider, &sign_in.product_tokens) {
             (Some(_), None) => Some("productTokens"),
             (None, Some(_)) => Some("identityProvider"),
@@ -2749,14 +2760,56 @@ audit:
     }
 
     #[test]
-    fn signed_sign_in_key_references_belong_to_one_client() {
+    fn native_sign_in_requires_a_shared_secret() {
+        assert!(load(&document()).is_ok());
         let signed = document().replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/citizen-key",
+        );
+        let expected = code("sign-in-key-requires-external-provider");
+        let pointer = "/signIns/citizen/clientSigningKeyRef";
+        let (_directory, path) = written(&signed);
+        let mut results = Vec::new();
+        for substitute in [false, true] {
+            results.push(check_runtime(&path, substitute, TEST_PRODUCTION).diagnostics);
+        }
+        for loaded in [
+            RuntimeConfig::load(&path, TEST_PRODUCTION).err(),
+            RuntimeConfig::load_without_substitution(&path, TEST_PRODUCTION).err(),
+        ] {
+            results.push(loaded.map(|error| error.diagnostics).unwrap_or_default());
+        }
+        for diagnostics in results {
+            assert!(diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == expected && diagnostic.path == pointer));
+        }
+    }
+
+    pub(crate) fn external_sign_in(runtime: &str, kind: &str, provider: &str) -> String {
+        let credential = format!("    clientSecretRef: secret:file/{kind}-secret\n");
+        assert!(
+            runtime.contains(&credential),
+            "missing sign-in kind fixture"
+        );
+        runtime.replacen(
+            &credential,
+            &format!(
+                "{credential}    identityProvider:\n      id: {provider}\n      authorization: {provider}/authorize\n      token: {provider}/token\n      jwks: {provider}/jwks\n    productTokens:\n      clientId: {kind}-exchange\n      signingKeyRef: secret:file/{kind}-exchange-key\n      scopes: []\n"
+            ),
+            1,
+        )
+    }
+
+    #[test]
+    fn signed_sign_in_key_references_belong_to_one_client() {
+        let signed = external_sign_in(&document(), "citizen", "https://identity.example").replace(
             "clientSecretRef: secret:file/citizen-secret",
             "clientSigningKeyRef: secret:file/shared-key",
         );
         assert!(load(&signed).is_ok());
         refused(
-            &signed.replace(
+            &external_sign_in(&signed, "staff", "https://staff-identity.example").replace(
                 "clientSecretRef: secret:file/staff-secret",
                 "clientSigningKeyRef: secret:file/shared-key",
             ),
@@ -2764,11 +2817,16 @@ audit:
             "/signIns/staff/clientSigningKeyRef",
         );
 
-        let shared = functions_with_signing_identity().replace(
+        let shared = external_sign_in(
+            &functions_with_signing_identity(),
+            "citizen",
+            "https://identity.example",
+        )
+        .replace(
             "clientSecretRef: secret:file/citizen-secret",
             "clientSigningKeyRef: secret:file/service-key",
         );
-        found(
+        refused(
             &shared,
             &code("reused-sign-in-key-reference"),
             "/signIns/citizen/clientSigningKeyRef",
@@ -3919,7 +3977,12 @@ audit:
             &code("sign-in-key-file-required"),
             "/signIns/citizen/productTokens/signingKeyRef",
         );
-        let reused = external(provider, exchange).replace(
+        let reused = external_sign_in(
+            &external(provider, exchange),
+            "staff",
+            "https://staff-identity.example",
+        )
+        .replace(
             "clientSecretRef: secret:file/staff-secret",
             "clientSigningKeyRef: secret:file/exchange-key",
         );
