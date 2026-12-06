@@ -72,6 +72,21 @@ impl Answer {
         }
     }
 
+    pub(super) async fn into_identity_token(self) -> Result<Zeroizing<String>, TokenError> {
+        #[derive(Deserialize)]
+        struct IdentityResponse {
+            id_token: WipedString,
+        }
+
+        let status = self.status;
+        let response: IdentityResponse = self.into_token_response().await?;
+        let token = response.id_token.into_zeroizing();
+        if token.is_empty() {
+            return Err(TokenError::Protocol { status });
+        }
+        Ok(token)
+    }
+
     /// Read a token response: exactly a 200 in the one JSON media type, whose
     /// body is the response object. Anything else is a refusal or a protocol
     /// failure.

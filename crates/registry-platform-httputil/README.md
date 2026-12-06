@@ -39,6 +39,12 @@ Outbound HTTP utilities for registry services.
   `RedeemedAuthorizationCode`: the access token, a monotonic expiry when the
   issuer stated one, and the unverified ID token, which the caller verifies
   before reading any claim.
+  `exchange_id_token` presents a verified ID token with the fixed resource and
+  optional scopes. Its response exposes the bearer token, monotonic expiry,
+  and raw stated lifetime for the caller's audience, subject and lifetime
+  checks. Both code clients also expose `redeem_identity_code` for relying
+  parties that need only the unverified ID token. That request uses PKCE and
+  the configured client authentication, with no resource indicator.
   Token refusals preserve the six RFC 6749 section 5.2 codes and RFC 8707
   section 2's `invalid_target` code. Unrecognized spellings, `error_description`,
   and `error_uri` are discarded at the exchange boundary.
