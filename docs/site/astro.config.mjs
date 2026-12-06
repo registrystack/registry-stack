@@ -824,6 +824,7 @@ export default defineConfig({
                 { label: 'Event records', slug: 'configure/breg-event-records' },
                 { label: 'Control access and reads', slug: 'configure/breg-access' },
                 { label: 'Gate reads on consent', slug: 'configure/breg-consent' },
+                { label: 'Let a person claim an existing Record', slug: 'configure/breg-claim-record' },
                 { label: 'Actions and Proposals', slug: 'configure/breg-actions' },
                 { label: 'WASM action handlers', slug: 'configure/breg-wasm-action-handlers' },
                 { label: 'Record timers', slug: 'configure/breg-record-timers' },

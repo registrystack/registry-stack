@@ -903,6 +903,7 @@ test('keeps the BReg guide and references in one adoption path', () => {
     'configure/breg-event-records',
     'configure/breg-access',
     'configure/breg-consent',
+    'configure/breg-claim-record',
     'configure/breg-actions',
     'configure/breg-wasm-action-handlers',
     'configure/breg-record-timers',

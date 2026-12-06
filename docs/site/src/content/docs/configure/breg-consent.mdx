@@ -164,6 +164,8 @@ The self-service link is an ordinary Record type holding `subject`, `principal`,
 Its self profile reads its own links through a principal row boundary, reads its own decisions through a membership boundary on that link, and targets the link in every self Action through the same principal row boundary.
 Provisioning a link is a steward identity-proofing act: whoever can create or activate a link decides which principal speaks for which subject.
 
+You can have a signed-in person prove their entitlement with a one-use code before your application creates the link. [Let a person claim an existing Record](../breg-claim-record/).
+
 {/* Evidence: crates/registry-breg/tests/consent_access.rs consent_actions_declare_an_issuer;
     crates/registry-breg/tests/consent_access.rs self_issued_consent_binds_the_subject_through_the_principal_link;
     crates/registry-breg/src/consent.rs consent_issuer. */}

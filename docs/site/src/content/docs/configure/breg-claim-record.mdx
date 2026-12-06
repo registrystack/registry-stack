@@ -1,0 +1,48 @@
+---
+title: Let a person claim an existing Record
+description: Issue a one-use proof, link a signed-in person to an existing business Record, and remove mistaken access.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-12-06"
+doc_type: how-to
+locale: en
+standards_referenced: []
+---
+
+If you operate a registry that already holds a person's Record, let the person claim access after they sign in and present a code you issued. The business-registration example uses a registration number to find the business and a separate one-use code to prove the claim.
+
+## Set up the claimant and steward
+
+1. Use the `business-registration` example with Base Registry Engine (BReg) and Registry Session. Bind the `business-claimant` sign-in kind to your chosen external identity provider. Use the `business-claimant` exchange client for the BReg audience. Its human access profile reads the business through an active membership. [Configure a separate sign-in provider](../session/#configure-a-separate-sign-in-provider).
+2. Give the claim function the dedicated `business-claim-service` profile. The profile grants the registration-number lookup and the `claim-business` Action. The lookup returns the matching Record ID with an empty domain projection. Keep the service signing key with Session. BReg receives the service token and trusts the function to pass the verified Session subject as the principal.
+3. Give the steward the `business-claim-steward` profile and `registry:business:claim:manage` scope. The steward uses the product API to issue codes and deactivate memberships.
+
+{/* Evidence: products/platform/examples/service-previews/business-registration/project/registry.yaml requesterClients;
+    products/platform/examples/service-previews/business-registration/service.yaml asService;
+    products/platform/examples/service-previews/business-registration/functions/claim-business/claim.ts claimBusiness;
+    crates/registry-session/src/config.rs issuer_id;
+    products/breg/scripts/test-business-registration-claim.py check_config. */}
+
+## Issue the code and verify the claim
+
+1. Verify the person's entitlement using your registry's identity-proofing process. Generate ten random characters from `A-Z` and `2-7` with a cryptographically secure generator. That provides 50 random bits. The Action checks the code's shape. Your issuance process supplies its randomness and delivers it privately, for example in a letter.
+2. As the steward, call `POST /v1/actions/issue-business-claim-proof/target-conditions` with the business Record ID in `input.businessId`. Submit the returned `preconditions` to `POST /v1/actions/issue-business-claim-proof` with `input.businessId`, `input.proof` and a fresh `Idempotency-Key`. A successful Action opens the business for one claim.
+3. Ask the person to open `/claim/`, sign in, and enter the registration number and code. For a local preview, open `/?view=claim` on the `Actor business-claimant` origin. Check that the page displays the business name, registration number, registering office and status. BReg matches the code and requires an unclaimed Record when the Action commits. The same transaction marks the business claimed, clears the live proof and creates its active membership.
+4. If the person sees **The business could not be claimed.**, ask them to check the number and code. An unknown number, a wrong code and a used code produce the same message and minimum delay. If the page says the earlier claim may have gone through, select **Retry claim** so the function can recover the original result.
+
+{/* Evidence: products/breg/scripts/test-business-registration-claim.py exercise;
+    products/platform/examples/service-previews/business-registration/project/registry.yaml commitGuards;
+    products/platform/examples/service-previews/business-registration/functions/claim-business/claim.ts refusalFloorMs;
+    products/platform/examples/service-previews/business-registration/functions/claim-business/claim-host.test.mjs. */}
+
+## Undo a mistaken claim
+
+1. Use the steward's membership list to identify the active link for the business. Invoke `POST /v1/actions/deactivate-business-claim` with its business and membership IDs and a fresh `Idempotency-Key`.
+2. Verify that the former claimant's next read is refused. Issue and deliver a fresh proof to the rightful person using the same issuance steps. The earlier proof stays unusable.
+
+The live proof is cleared when claimed. Earlier stored revisions can retain the plaintext, so the example keeps proof fields out of access profiles. Treat custody of retained revisions as part of the proof's handling. [Query history and corrections](../breg-history/).
+
+{/* Evidence: products/breg/scripts/test-business-registration-claim.py exercise check_live_claim;
+    products/platform/examples/service-previews/business-registration/project/registry.yaml readableFields. */}

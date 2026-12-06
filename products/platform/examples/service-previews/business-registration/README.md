@@ -18,9 +18,12 @@ someone needs to review, put those steps in a Coordinator flow.
   the same Action.
 - [dev.yaml](dev.yaml) gives the synthetic registrar and business claimant
   separate preview origins. The claimant origin admits the claim function
-  and can read a business through an active claim membership. The page form
-  exercises registrar registration.
+  and can read a business through an active claim membership. Open
+  `/?view=claim` on the printed `Actor business-claimant` origin to exercise
+  the form locally. The deployed claimant page uses `/claim/`.
 - [The registration service function](functions/register-business/index.ts)
   receives a typed BReg client for the request.
-- [The page code](web/src/page.ts) calls the function and reads the created
-  Record with the generated client.
+- [The page code](web/src/page.ts) calls each function and reads the
+  resulting Record with the generated client.
+
+For code issuance, claiming and recovery, use the [claim an existing Record how-to](../../../../../docs/site/src/content/docs/configure/breg-claim-record.mdx).
