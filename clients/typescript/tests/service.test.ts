@@ -183,7 +183,8 @@ test('a page client refuses a source credential or source profile header before 
   for (const name of ['Registry-Source-Authorization', 'registry-source-profile', 'REGISTRY-SOURCE-PROFILE', 'registry-Source-authorization']) {
     const headers = { [name]: 'value' } as Record<string, string>
     await assert.rejects(page.casework.call('getReviewTask', { ...read, headers }), (error: unknown) =>
-      error instanceof TypeError && /session part/u.test(error.message), name)
+      error instanceof TypeError && error.message === 'A page client cannot send ' + name
+        + '. Casework source access is configured on the server.', name)
   }
   assert.equal(seen.length, 0)
   const sent: Headers[] = []

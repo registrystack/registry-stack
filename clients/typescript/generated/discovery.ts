@@ -70,7 +70,7 @@ for (const [id, definition] of Object.entries(definitions)) {
   for (const [status, variants] of Object.entries(definition.responses)) {
     responses[Number(status)] = variants.map(variant => ({ ...variant, validate: variant.rule === undefined ? undefined : validator(rules, rules[variant.rule]) }))
   }
-  routes[id] = { ...definition, product: "discovery", responses, problemValidators: { default: discoveryProblem } }
+  routes[id] = { ...definition, operationId: id, product: "discovery", responses, problemValidators: { default: discoveryProblem } }
 }
 
 export class Client {

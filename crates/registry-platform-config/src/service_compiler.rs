@@ -6,15 +6,18 @@
 use crate::service_roles::ServiceRole;
 pub use crate::service_roles::{API_VERSION as SERVICE_API_VERSION, FORMAT as SERVICE_FORMAT};
 use crate::{
+    identity_facts::ActorKind,
     service_roles::{roles_from_document, ServiceRoles},
     AuthoredExpressions,
 };
 use registry_platform_yaml::{
-    ApiVersion, Decoded, Diagnostic, Digest, Document, EnvelopeRule, Expect, ExternalId,
-    FormatSpec, LocalId, Reader, Report, Source, UniqueList, Url, MAXIMUM_DOCUMENT_BYTES,
+    ApiVersion, BoundedU32, Decoded, Diagnostic, Digest, Document, EnvelopeRule, Expect,
+    ExternalId, FormatSpec, LocalId, Reader, Report, Severity, Source, UniqueList, Url,
+    MAXIMUM_DOCUMENT_BYTES,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -22,6 +25,23 @@ use std::path::{Component, Path, PathBuf};
 
 /// Version of the JSON returned by `rstack service plan`.
 pub const SERVICE_PLAN_VERSION: &str = "v1alpha1";
+
+/// The timeout of a function that declares no `limits`.
+pub const DEFAULT_FUNCTION_TIMEOUT_SECONDS: u32 = 10;
+
+/// The longest timeout a function with a page caller may declare.
+pub const MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS: u32 = 60;
+
+/// The largest request body a function takes when it declares no `bodyBytes`.
+pub const DEFAULT_FUNCTION_BODY_BYTES: u32 = 1_048_576;
+
+/// The calls one caller may have running at once when a function declares no
+/// `concurrency.perCaller`.
+pub const DEFAULT_FUNCTION_CONCURRENCY_PER_CALLER: u32 = 8;
+
+/// The calls a function may have running at once when it declares no
+/// `concurrency.total`.
+pub const DEFAULT_FUNCTION_CONCURRENCY_TOTAL: u32 = 32;
 
 const DEV_FORMAT: FormatSpec = FormatSpec {
     kind: "RStackDev",
@@ -34,8 +54,11 @@ const DEV_FORMAT: FormatSpec = FormatSpec {
     removed_keys: &[],
 };
 
+const CONNECTION_NAME_MAXIMUM: usize = 30;
+
 // Client fields reserved by generate-service.ts that can be derived from a LocalId.
 const RESERVED_CLIENT_MEMBERS: &[&str] = &[
+    "adapter",
     "casework",
     "constructor",
     "coordinator",
@@ -46,6 +69,7 @@ const RESERVED_CLIENT_MEMBERS: &[&str] = &[
     "messaging",
     "oid4vci",
     "propertyIsEnumerable",
+    "render",
     "scheduling",
     "then",
     "toLocaleString",
@@ -63,15 +87,354 @@ struct ServiceFile {
     products: Option<ProductReferences>,
     /// Frontend project and its build output directory.
     ui: Option<UiReference>,
-    /// Function IDs. A function named `renew` points to `functions/renew/index.ts`.
+    /// Functions keyed by function ID, each with what it reaches and who may call it. A function named `renew` points to `functions/renew/index.ts`.
     #[serde(default)]
-    functions: UniqueList<LocalId>,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "local_index::<FunctionDeclaration>")
+    )]
+    functions: BTreeMap<LocalId, FunctionDeclaration>,
+    /// Private connections by name. The deployment supplies locations and credentials.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "connections_schema"))]
+    connections: BTreeMap<LocalId, ConnectionDeclaration>,
+    /// Reserved for the service store.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    store: Option<IgnoredAny>,
     /// Path to the Session configuration, relative to this service file.
     session: Option<PathBuf>,
     /// Service role declarations shared with the identity deployment checker.
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(schema_with = "roles_schema"))]
     roles: Option<Value>,
+}
+
+/// One service function: who may call it, the products it reaches, and what it holds.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct FunctionDeclaration {
+    /// Service product IDs from this file that the function reaches as the person who called it. Declaring a product never widens what that person may do. Omit when the function reaches no product as the person.
+    #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
+    as_caller: Option<UniqueList<LocalId>>,
+    /// The function's own service identity and the products it reaches under it. Omit when the function acts only as the person who called it.
+    as_service: Option<ServiceIdentityDeclaration>,
+    /// Names of the secrets this function receives, each 1 to 63 lower-case letters, digits and hyphens, starting with a letter. The connection- prefix is reserved for connection credentials. The deployment supplies their values, and the function receives no other secret. Omit when it needs none.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend(
+            "minItems" = 1,
+            "items" = {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9-]{0,62}$",
+                "not": {"pattern": "^connection-"}
+            }
+        ))
+    )]
+    secrets: Option<UniqueList<String>>,
+    /// Names from the service's connections map that the function receives.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("minItems" = 1))
+    )]
+    connections: Option<UniqueList<LocalId>>,
+    /// Host names the function calls outside the service, such as `api.example.org`, without scheme, port or path. Documentation only in this release: nothing enforces it. Omit when the function calls no outside host.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend(
+            "minItems" = 1,
+            "items" = {
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+            }
+        ))
+    )]
+    outbound: Option<UniqueList<String>>,
+    /// Who may invoke the function. Omitted, any signed-in person may call it from a page of this service. A function with `asService` must name its callers.
+    #[cfg_attr(feature = "schema", schemars(extend("default" = {"page": {}})))]
+    callers: Option<CallersDeclaration>,
+    /// Bounds on the function's calls. Omit for a 10-second timeout, a 1048576-byte request body, and 8 calls at once per caller and 32 in all.
+    limits: Option<LimitsDeclaration>,
+    /// Reserved for declared schedules.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    schedule: Option<IgnoredAny>,
+    /// Reserved for a function's own store.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    store: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct ConnectionDeclaration {
+    kind: ConnectionKind,
+    /// Reserved for SQL migrations.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    migrations: Option<IgnoredAny>,
+}
+
+/// The private connection protocols a service can declare.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ConnectionKind {
+    Postgres,
+    Tcp,
+}
+
+/// A declaration projected into the plan and the bundle's manifest.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompiledConnection {
+    pub kind: ConnectionKind,
+}
+
+/// A function's connection in the bundle manifest.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManifestConnection {
+    pub name: LocalId,
+    pub kind: ConnectionKind,
+}
+
+/// Who may invoke a function. Declare at least one caller.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(
+    feature = "schema",
+    derive(schemars::JsonSchema),
+    schemars(extend("minProperties" = 1))
+)]
+struct CallersDeclaration {
+    /// A signed-in person on a page of this service.
+    page: Option<PageCallersDeclaration>,
+    /// Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call. Use callers.coordinator for Coordinator.
+    machine: Option<MachineCallersDeclaration>,
+    /// Every Coordinator project of this service. Write `{}`.
+    coordinator: Option<CoordinatorCallersDeclaration>,
+    /// Reserved for webhook callers.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    webhook: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct PageCallersDeclaration {
+    /// Human roles from this file whose people may call the function. Omit to admit any signed-in person of this service.
+    #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
+    roles: Option<UniqueList<LocalId>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct MachineCallersDeclaration {
+    /// Service roles allowed to call the function. When this list is present, only clients holding one of these roles may call. Omit roles to admit only the service's generated caller client.
+    #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
+    roles: Option<UniqueList<LocalId>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct CoordinatorCallersDeclaration {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct ServiceIdentityDeclaration {
+    /// A service role from this file. Each product admits the function under that role's access profile for the product's kind, which bounds what the function can do as the service.
+    role: LocalId,
+    /// Service product IDs from this file that the function reaches as the service. The role needs an access profile for each product's kind.
+    #[cfg_attr(feature = "schema", schemars(extend("minItems" = 1)))]
+    products: UniqueList<LocalId>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct LimitsDeclaration {
+    /// Seconds one call may run, from 1 to 900. A function with a page caller may run at most 60. Omit for 10.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("default" = DEFAULT_FUNCTION_TIMEOUT_SECONDS))
+    )]
+    timeout_seconds: Option<BoundedU32<1, 900>>,
+    /// The largest request body one call may send, in bytes, from 1 to 8388608. Omit for 1048576.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("default" = DEFAULT_FUNCTION_BODY_BYTES))
+    )]
+    body_bytes: Option<BoundedU32<1, 8_388_608>>,
+    /// How many calls may run at once. Omit for 8 per caller and 32 in all.
+    concurrency: Option<ConcurrencyDeclaration>,
+    /// Reserved for streamed answers.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    stream: Option<IgnoredAny>,
+    /// Reserved for long jobs run in rounds.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    rounds: Option<IgnoredAny>,
+    /// Reserved for a per-function limit on calls made as the service.
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    service_calls_per_minute: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct ConcurrencyDeclaration {
+    /// Calls one caller may have running at once, from 1 to 64, and not above `total`. Omit for 8.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("default" = DEFAULT_FUNCTION_CONCURRENCY_PER_CALLER))
+    )]
+    per_caller: Option<BoundedU32<1, 64>>,
+    /// Calls the function may have running at once, from 1 to 256. Omit for 32.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("default" = DEFAULT_FUNCTION_CONCURRENCY_TOTAL))
+    )]
+    total: Option<BoundedU32<1, 256>>,
+}
+
+/// One function of a service, compiled from its declaration and resolved
+/// against the service's products and roles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledFunction {
+    pub id: LocalId,
+    /// `functions/<id>/index.ts`, relative to the service file.
+    pub entry: PathBuf,
+    /// The products the function reaches as the person who called it.
+    pub as_caller: Vec<ProductRef>,
+    /// The function's own service identity, if it has one.
+    pub as_service: Option<CompiledServiceIdentity>,
+    /// Names of the secrets it receives.
+    pub secrets: Vec<LocalId>,
+    /// Declared service connections that this function receives.
+    pub connections: Vec<LocalId>,
+    /// Host names it calls outside the service. Documentation only.
+    pub outbound: Vec<String>,
+    pub callers: CompiledCallers,
+    pub limits: CompiledLimits,
+}
+
+/// A product of the service, as a function names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProductRef {
+    /// What the author wrote: a BReg project ID, `coordinator` or `evidence`
+    /// for the one project of that kind, the project ID when the service
+    /// has several, or the kind of any other product.
+    pub name: LocalId,
+    pub kind: ProductKind,
+    /// The project ID, for BReg, Coordinator and Evidence.
+    pub project: Option<LocalId>,
+    /// The member of the generated client that reaches the product.
+    pub member: String,
+}
+
+/// A product a function may reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ProductKind {
+    Adapter,
+    Breg,
+    Casework,
+    Coordinator,
+    Documents,
+    Evidence,
+    Messaging,
+    Render,
+    Scheduling,
+}
+
+impl ProductKind {
+    /// The product's key under `products` in `service.yaml`, which is also
+    /// the key of a role's access profiles for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Adapter => "adapter",
+            Self::Breg => "breg",
+            Self::Casework => "casework",
+            Self::Coordinator => "coordinator",
+            Self::Documents => "documents",
+            Self::Evidence => "evidence",
+            Self::Messaging => "messaging",
+            Self::Render => "render",
+            Self::Scheduling => "scheduling",
+        }
+    }
+
+    /// The kind a function may reach, or `None` for one it cannot call.
+    fn callable(product: &str) -> Option<Self> {
+        Some(match product {
+            "adapter" => Self::Adapter,
+            "breg" => Self::Breg,
+            "casework" => Self::Casework,
+            "coordinator" => Self::Coordinator,
+            "documents" => Self::Documents,
+            "evidence" => Self::Evidence,
+            "messaging" => Self::Messaging,
+            "render" => Self::Render,
+            "scheduling" => Self::Scheduling,
+            _ => return None,
+        })
+    }
+}
+
+/// A function's own service identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledServiceIdentity {
+    pub role: LocalId,
+    pub products: Vec<ProductRef>,
+}
+
+/// Who may call a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledCallers {
+    /// `None` when no page may call it.
+    pub page: Option<PageCallers>,
+    pub machine: Option<MachineCallers>,
+    /// Every Coordinator project of the service may call it.
+    pub coordinator: bool,
+}
+
+/// The people who may call a function from a page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageCallers {
+    /// Human roles; empty admits any signed-in person of the service.
+    pub roles: Vec<LocalId>,
+}
+
+/// The machine clients that may call a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineCallers {
+    /// Service roles whose clients are admitted. The default caller is
+    /// admitted when the list is empty.
+    pub roles: Vec<LocalId>,
+}
+
+/// Bounds on a function's calls.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledLimits {
+    pub timeout_seconds: u32,
+    /// The largest request body of one call.
+    pub body_bytes: u32,
+    /// Calls one caller may have running at once.
+    pub per_caller: u32,
+    /// Calls the function may have running at once.
+    pub total: u32,
+}
+
+/// The digest of a checked service file: the SHA-256 of its bytes, as 64
+/// lower-case hex digits. A bundle's manifest carries it as
+/// `declarationDigest`, so any edit to the file changes it, comments
+/// included.
+pub fn declaration_digest(service_file: &[u8]) -> String {
+    Sha256::digest(service_file)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -149,6 +512,36 @@ fn roles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
 }
 
 #[cfg(feature = "schema")]
+pub(crate) fn connection_name_schema(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    let mut name = generator.subschema_for::<LocalId>();
+    name.insert(
+        "pattern".to_owned(),
+        format!(
+            "^[a-z](?:[a-z0-9-]{{0,{}}}[a-z0-9])?$",
+            CONNECTION_NAME_MAXIMUM - 2
+        )
+        .into(),
+    );
+    name
+}
+
+#[cfg(feature = "schema")]
+fn connections_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "propertyNames": connection_name_schema(generator),
+        "additionalProperties": generator.subschema_for::<ConnectionDeclaration>(),
+    })
+}
+
+pub(crate) fn valid_connection_name(name: &LocalId) -> bool {
+    let name = name.as_str();
+    name.len() <= CONNECTION_NAME_MAXIMUM && !name.contains('_') && !name.ends_with('-')
+}
+
+#[cfg(feature = "schema")]
 fn local_index<T: schemars::JsonSchema>(
     generator: &mut schemars::SchemaGenerator,
 ) -> schemars::Schema {
@@ -222,6 +615,19 @@ pub struct ServicePlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ui: Option<UiReference>,
     pub functions: BTreeMap<LocalId, PathBuf>,
+    /// All declared private connections, including unused ones.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub connections: BTreeMap<LocalId, CompiledConnection>,
+    /// What each function receives from this service.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    function_access: BTreeMap<LocalId, Value>,
+    /// Each function compiled from its declaration, sorted by ID.
+    #[serde(skip)]
+    pub compiled_functions: Vec<CompiledFunction>,
+    /// Findings that never refuse the service, such as a page function any
+    /// signed-in person may call.
+    #[serde(skip)]
+    pub warnings: Vec<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<PathBuf>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -232,6 +638,40 @@ pub struct ServicePlan {
     dev_root: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dev_plan: Option<Value>,
+    #[serde(skip)]
+    document: Document,
+    #[serde(skip)]
+    declaration_digest: String,
+}
+
+impl ServicePlan {
+    /// The service file as read, for diagnostics located in it.
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// The digest of the exact bytes the compiler checked.
+    pub fn declaration_digest(&self) -> &str {
+        &self.declaration_digest
+    }
+
+    /// The service ID, `service.publicService`, when the file names one. A
+    /// service with functions always does.
+    pub fn service_id(&self) -> Option<&LocalId> {
+        self.service.as_ref().map(|service| &service.public_service)
+    }
+
+    /// Project validated names to the descriptors the function host reads.
+    pub fn manifest_connections(&self, function: &CompiledFunction) -> Vec<ManifestConnection> {
+        function
+            .connections
+            .iter()
+            .map(|name| ManifestConnection {
+                name: name.clone(),
+                kind: self.connections[name].kind,
+            })
+            .collect()
+    }
 }
 
 #[derive(Default)]
@@ -250,6 +690,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         workspace,
         decoded,
         roles,
+        declaration_digest,
     } = read_service(file, options.workspace_root)?;
     let directory = file
         .parent()
@@ -285,18 +726,53 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         })
         .transpose()?;
     let mut functions = BTreeMap::new();
-    for (index, id) in input.functions.into_vec().into_iter().enumerate() {
+    for id in input.functions.keys() {
         let entry = Path::new("functions").join(id.as_str()).join("index.ts");
-        let entry = resolve(
-            doc,
-            directory,
-            &workspace,
-            &entry,
-            &format!("/functions/{index}"),
-            false,
-        )?;
-        functions.insert(id, entry);
+        let pointer = format!("/functions/{}", id.as_str());
+        let entry = resolve(doc, directory, &workspace, &entry, &pointer, false).map_err(|_| {
+            problem(
+                doc,
+                "rstack.service.function-file-missing",
+                &pointer,
+                &format!(
+                    "functions/{}/index.ts does not exist inside the workspace.",
+                    id.as_str()
+                ),
+                "Create the function's index.ts in its functions/<id> directory, or remove the function.",
+            )
+        })?;
+        functions.insert(id.clone(), entry);
     }
+    let connections = resolve_connections(doc, input.connections, input.store.is_some())?;
+    let (compiled_functions, warnings) = resolve_functions(
+        doc,
+        input.functions,
+        service.is_some(),
+        &products,
+        &roles,
+        &connections,
+    )?;
+    let function_access = compiled_functions
+        .iter()
+        .map(|function| {
+            let names = |products: &[ProductRef]| {
+                products
+                    .iter()
+                    .map(|product| product.name.clone())
+                    .collect::<Vec<_>>()
+            };
+            let mut access = json!({
+                "asCaller": names(&function.as_caller),
+                "secrets": function.secrets,
+                "connections": function.connections,
+            });
+            if let Some(identity) = &function.as_service {
+                access["asService"] =
+                    json!({"role": identity.role, "products": names(&identity.products)});
+            }
+            (function.id.clone(), access)
+        })
+        .collect();
     let session = input
         .session
         .map(|path| resolve(doc, directory, &workspace, &path, "/session", false))
@@ -373,12 +849,656 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         review_wiring,
         ui,
         functions,
+        connections,
+        function_access,
+        compiled_functions,
+        warnings,
         session,
         roles,
         client_arguments,
         dev_root,
         dev_plan,
+        document: decoded.document,
+        declaration_digest,
     })
+}
+
+/// Findings about one service file's functions, each at a member of the
+/// function being resolved.
+struct FunctionFindings<'a> {
+    doc: &'a Document,
+    function: String,
+    found: Vec<Diagnostic>,
+}
+
+impl FunctionFindings<'_> {
+    fn add(&mut self, member: &str, code: &str, message: &str, next: &str) {
+        self.push(Severity::Error, member, code, message, next);
+    }
+
+    /// A finding that never refuses the service.
+    fn warn(&mut self, member: &str, code: &str, message: &str, next: &str) {
+        self.push(Severity::Warning, member, code, message, next);
+    }
+
+    fn push(&mut self, severity: Severity, member: &str, code: &str, message: &str, next: &str) {
+        let pointer = format!("{}{member}", self.function);
+        self.found.push(
+            self.doc
+                .diagnostic_at_value(severity, code, &pointer, message, next),
+        );
+    }
+
+    /// A list member's items. An empty list is refused: omit an optional
+    /// member instead.
+    fn list<T>(
+        &mut self,
+        member: &str,
+        items: Option<UniqueList<T>>,
+        next: &str,
+    ) -> Option<Vec<T>> {
+        let items = items.map(UniqueList::into_vec);
+        if items.as_ref().is_some_and(Vec::is_empty) {
+            let key = member.trim_start_matches('/').replace('/', ".");
+            self.add(
+                member,
+                "rstack.service.function-empty-list",
+                &format!("{key} is empty."),
+                next,
+            );
+        }
+        items
+    }
+
+    /// A key kept free for a later release.
+    fn reserved(&mut self, member: &str, present: bool) {
+        if present {
+            let key = member.trim_start_matches('/').replace('/', ".");
+            self.add(
+                member,
+                "rstack.service.function-not-available",
+                &format!("{key} is not available in this release."),
+                &format!("Remove {key}. It is reserved for a later release."),
+            );
+        }
+    }
+
+    /// The products a list names, each resolved against the service's.
+    fn products(
+        &mut self,
+        member: &str,
+        names: &[LocalId],
+        products: &[Product],
+    ) -> Vec<(usize, ProductRef)> {
+        let mut spellings = BTreeMap::<String, Vec<&Product>>::new();
+        for product in products {
+            spellings
+                .entry(product_spelling(product, products))
+                .or_default()
+                .push(product);
+        }
+        let mut resolved = Vec::new();
+        for (index, name) in names.iter().enumerate() {
+            let member = format!("{member}/{index}");
+            if spellings
+                .get(name.as_str())
+                .is_some_and(|named| named.len() > 1)
+            {
+                self.add(
+                    &member,
+                    "rstack.service.function-product-spelling",
+                    &format!("{} names two products of this service.", name.as_str()),
+                    &format!(
+                        "Rename the Coordinator or Evidence project called {}.",
+                        name.as_str()
+                    ),
+                );
+                continue;
+            }
+            let Some(&[product]) = spellings.get(name.as_str()).map(Vec::as_slice) else {
+                let projects = products
+                    .iter()
+                    .filter(|product| product.product == name.as_str())
+                    .map(|product| product.id.as_str())
+                    .collect::<Vec<_>>();
+                match projects.as_slice() {
+                    [] => self.add(
+                        &member,
+                        "rstack.service.function-unknown-product",
+                        &format!("{} is not a product of this service.", name.as_str()),
+                        &format!(
+                            "Use one of: {}.",
+                            spellings.keys().cloned().collect::<Vec<_>>().join(", ")
+                        ),
+                    ),
+                    [project] => self.add(
+                        &member,
+                        "rstack.service.function-product-spelling",
+                        &format!(
+                            "{} is a product kind. This service calls it {project}.",
+                            name.as_str()
+                        ),
+                        &format!("Write {project}."),
+                    ),
+                    [first @ .., last] => self.add(
+                        &member,
+                        "rstack.service.function-product-spelling",
+                        &format!(
+                            "{} is a product kind. This service calls them {} and {last}.",
+                            name.as_str(),
+                            first.join(", ")
+                        ),
+                        "Write the project ID of the one this function reaches.",
+                    ),
+                }
+                continue;
+            };
+            let Some(kind) = ProductKind::callable(product.product) else {
+                self.add(
+                    &member,
+                    "rstack.service.function-product-not-callable",
+                    &format!(
+                        "{} cannot be called from a function in this release.",
+                        name.as_str()
+                    ),
+                    "Remove it from this list.",
+                );
+                continue;
+            };
+            let named = matches!(
+                kind,
+                ProductKind::Breg | ProductKind::Coordinator | ProductKind::Evidence
+            );
+            let client_member = match (&product.member, kind) {
+                (Some(member), _) => member.clone(),
+                (None, ProductKind::Coordinator | ProductKind::Evidence)
+                    if name.as_str() != product.product =>
+                {
+                    camel_case(name.as_str())
+                }
+                (None, kind) => kind.as_str().to_owned(),
+            };
+            resolved.push((
+                index,
+                ProductRef {
+                    name: name.clone(),
+                    kind,
+                    project: named.then(|| product.id.clone()),
+                    member: client_member,
+                },
+            ));
+        }
+        resolved
+    }
+
+    fn role(&mut self, member: &str, name: &LocalId, roles: &ServiceRoles, kind: ActorKind) {
+        match roles.get(name.as_str()) {
+            None => self.add(
+                member,
+                "rstack.service.function-unknown-role",
+                &format!("{} is not a role of this service.", name.as_str()),
+                "Use a role from roles in service.yaml.",
+            ),
+            Some(role) if role.actor_kind != kind => self.add(
+                member,
+                "rstack.service.function-role-kind",
+                &format!(
+                    "{} has actorKind {}. This field needs actorKind {}.",
+                    name.as_str(),
+                    role.actor_kind.as_str(),
+                    kind.as_str()
+                ),
+                &format!("Use a role whose actorKind is {}.", kind.as_str()),
+            ),
+            Some(_) => {}
+        }
+    }
+}
+
+/// Resolve each function's products and roles and check its members. Every
+/// finding in the functions section is reported in one run, warnings
+/// included. On success the warnings come back beside the functions.
+fn resolve_functions(
+    doc: &Document,
+    declarations: BTreeMap<LocalId, FunctionDeclaration>,
+    has_service: bool,
+    products: &[Product],
+    roles: &ServiceRoles,
+    connections: &BTreeMap<LocalId, CompiledConnection>,
+) -> Result<(Vec<CompiledFunction>, Vec<Diagnostic>), Report> {
+    let mut findings = FunctionFindings {
+        doc,
+        function: String::new(),
+        found: Vec::new(),
+    };
+    if !declarations.is_empty() && !has_service {
+        findings.add(
+            "/service",
+            "rstack.service.function-service-id",
+            "A service with functions needs service.publicService. It names the service to Session and the identity provider.",
+            "Add service with its manifest and publicService.",
+        );
+    }
+    let has_coordinator = products
+        .iter()
+        .any(|product| product.product == "coordinator");
+    let mut compiled = Vec::new();
+    let mut used_connections = BTreeSet::new();
+    for (id, declaration) in declarations {
+        findings.function = format!("/functions/{}", id.as_str());
+        findings.reserved("/schedule", declaration.schedule.is_some());
+        findings.reserved("/store", declaration.store.is_some());
+        let function_connections = findings
+            .list(
+                "/connections",
+                declaration.connections,
+                "Leave connections out, or list the connection names the function receives.",
+            )
+            .unwrap_or_default();
+        for (index, name) in function_connections.iter().enumerate() {
+            if connections.contains_key(name) {
+                used_connections.insert(name.clone());
+            } else {
+                findings.add(
+                    &format!("/connections/{index}"),
+                    "rstack.service.function-unknown-connection",
+                    &format!("{name} is not a connection of this service."),
+                    "Use a name declared under connections in service.yaml.",
+                );
+            }
+        }
+        let as_caller = findings
+            .list(
+                "/asCaller",
+                declaration.as_caller,
+                "Leave asCaller out, or list the products the function reaches as the person.",
+            )
+            .unwrap_or_default();
+        let secrets = findings
+            .list(
+                "/secrets",
+                declaration.secrets,
+                "Leave secrets out, or list the secret names the function receives.",
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, name)| {
+                if name.starts_with("connection-") {
+                    findings.add(
+                        &format!("/secrets/{index}"),
+                        "rstack.service.function-secret-reserved",
+                        "The connection- prefix is reserved for connection credentials in the function secrets directory.",
+                        "Use a secret name that starts with another prefix.",
+                    );
+                    return None;
+                }
+                let valid = secret_name(&name);
+                if valid.is_none() {
+                    findings.add(
+                        &format!("/secrets/{index}"),
+                        "rstack.service.function-secret-name",
+                        "This is not a valid secret name.",
+                        "Use 1 to 63 lower-case letters, digits and hyphens, starting with a letter.",
+                    );
+                }
+                valid
+            })
+            .collect();
+        let outbound = findings
+            .list(
+                "/outbound",
+                declaration.outbound,
+                "Leave outbound out, or list the host names the function calls.",
+            )
+            .unwrap_or_default();
+        for (index, host) in outbound.iter().enumerate() {
+            if !host_name(host) {
+                findings.add(
+                    &format!("/outbound/{index}"),
+                    "rstack.service.function-outbound-host",
+                    "An outbound entry must be a host name, without scheme, port or path.",
+                    "Write the lower-case host name alone, such as api.example.org.",
+                );
+            }
+        }
+        let callers = match declaration.callers {
+            None => {
+                if declaration.as_service.is_some() {
+                    findings.add(
+                        "",
+                        "rstack.service.function-callers-required",
+                        "A function that acts as a service must name its callers.",
+                        "Declare callers for this function. Without callers, any signed-in person could call it from a page.",
+                    );
+                } else {
+                    any_signed_in_person(&mut findings, "");
+                }
+                CompiledCallers {
+                    page: Some(PageCallers { roles: Vec::new() }),
+                    machine: None,
+                    coordinator: false,
+                }
+            }
+            Some(callers) => {
+                findings.reserved("/callers/webhook", callers.webhook.is_some());
+                if callers.page.is_none()
+                    && callers.machine.is_none()
+                    && callers.coordinator.is_none()
+                    && callers.webhook.is_none()
+                {
+                    findings.add(
+                        "/callers",
+                        "rstack.service.function-callers-required",
+                        "callers names no caller.",
+                        "Declare page, machine or coordinator under callers, or remove callers to let any signed-in person call it from a page.",
+                    );
+                }
+                if callers.coordinator.is_some() && !has_coordinator {
+                    findings.add(
+                        "/callers/coordinator",
+                        "rstack.service.function-no-coordinator",
+                        "This service has no Coordinator.",
+                        "Declare a Coordinator project under products, or remove callers.coordinator.",
+                    );
+                }
+                CompiledCallers {
+                    page: callers.page.map(|page| {
+                        if page.roles.is_none() {
+                            any_signed_in_person(&mut findings, "/callers/page");
+                        }
+                        PageCallers {
+                            roles: findings
+                                .list(
+                                    "/callers/page/roles",
+                                    page.roles,
+                                    "Leave roles out to admit any signed-in person, or list the human roles that may call the function.",
+                                )
+                                .unwrap_or_default(),
+                        }
+                    }),
+                    machine: callers.machine.map(|machine| MachineCallers {
+                        roles: findings
+                            .list(
+                                "/callers/machine/roles",
+                                machine.roles,
+                                "Leave roles out to admit only the service's default caller client, or list service roles to admit only clients holding one of them. Listing roles excludes the default caller client.",
+                            )
+                            .unwrap_or_default(),
+                    }),
+                    coordinator: callers.coordinator.is_some(),
+                }
+            }
+        };
+        let limits = declaration.limits;
+        if let Some(limits) = &limits {
+            findings.reserved("/limits/stream", limits.stream.is_some());
+            findings.reserved("/limits/rounds", limits.rounds.is_some());
+            findings.reserved(
+                "/limits/serviceCallsPerMinute",
+                limits.service_calls_per_minute.is_some(),
+            );
+        }
+        let timeout_seconds = limits
+            .as_ref()
+            .and_then(|limits| limits.timeout_seconds)
+            .map_or(DEFAULT_FUNCTION_TIMEOUT_SECONDS, BoundedU32::get);
+        let body_bytes = limits
+            .as_ref()
+            .and_then(|limits| limits.body_bytes)
+            .map_or(DEFAULT_FUNCTION_BODY_BYTES, BoundedU32::get);
+        let concurrency = limits.and_then(|limits| limits.concurrency);
+        let per_caller = concurrency
+            .as_ref()
+            .and_then(|concurrency| concurrency.per_caller);
+        let total = concurrency.and_then(|concurrency| concurrency.total);
+        let declared_per_caller = per_caller.is_some();
+        let per_caller =
+            per_caller.map_or(DEFAULT_FUNCTION_CONCURRENCY_PER_CALLER, BoundedU32::get);
+        let total = total.map_or(DEFAULT_FUNCTION_CONCURRENCY_TOTAL, BoundedU32::get);
+        if per_caller > total {
+            findings.add(
+                if declared_per_caller {
+                    "/limits/concurrency/perCaller"
+                } else {
+                    "/limits/concurrency/total"
+                },
+                "rstack.service.function-limit-range",
+                "concurrency.perCaller must not be above concurrency.total.",
+                "Keep perCaller at or below total. They default to 8 and 32.",
+            );
+        }
+        if callers.page.is_some() && timeout_seconds > MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS {
+            findings.add(
+                "/limits/timeoutSeconds",
+                "rstack.service.function-limit-range",
+                "timeoutSeconds must be between 1 and 60 when a page may call the function.",
+                "Lower timeoutSeconds to 60 or less, or remove the page caller.",
+            );
+        }
+
+        // A function acts as its caller only for a person.
+        if callers.page.is_none()
+            && (callers.machine.is_some() || callers.coordinator)
+            && !as_caller.is_empty()
+        {
+            findings.add(
+                "/asCaller",
+                "rstack.service.function-as-caller-without-person",
+                "No caller of this function is a person, so asCaller has nobody to act as.",
+                "Remove asCaller, or reach those products as the service with asService.",
+            );
+        }
+        let as_caller = findings
+            .products("/asCaller", &as_caller, products)
+            .into_iter()
+            .map(|(_, product)| product)
+            .collect();
+        if let Some(page) = &callers.page {
+            for (index, name) in page.roles.iter().enumerate() {
+                findings.role(
+                    &format!("/callers/page/roles/{index}"),
+                    name,
+                    roles,
+                    ActorKind::Human,
+                );
+            }
+        }
+        if let Some(machine) = &callers.machine {
+            for (index, name) in machine.roles.iter().enumerate() {
+                findings.role(
+                    &format!("/callers/machine/roles/{index}"),
+                    name,
+                    roles,
+                    ActorKind::Service,
+                );
+            }
+        }
+        let as_service = declaration.as_service.map(|identity| {
+            let names = findings
+                .list(
+                    "/asService/products",
+                    Some(identity.products),
+                    "List at least one product the function reaches as the service.",
+                )
+                .unwrap_or_default();
+            findings.role("/asService/role", &identity.role, roles, ActorKind::Service);
+            let role = roles
+                .get(identity.role.as_str())
+                .filter(|role| role.actor_kind == ActorKind::Service);
+            let mut products_as_service = Vec::new();
+            for (index, product) in findings.products("/asService/products", &names, products) {
+                if let Some(role) = role {
+                    if !role.access_profiles.contains_key(product.kind.as_str()) {
+                        findings.add(
+                            &format!("/asService/products/{index}"),
+                            "rstack.service.function-role-no-access-profile",
+                            &format!(
+                                "The role {} has no access profile for {}.",
+                                identity.role.as_str(),
+                                product.kind.as_str()
+                            ),
+                            "Give the role one under accessProfiles, or remove the product.",
+                        );
+                    }
+                }
+                products_as_service.push(product);
+            }
+            CompiledServiceIdentity {
+                role: identity.role,
+                products: products_as_service,
+            }
+        });
+        compiled.push(CompiledFunction {
+            entry: Path::new("functions").join(id.as_str()).join("index.ts"),
+            id,
+            as_caller,
+            as_service,
+            secrets,
+            connections: function_connections,
+            outbound,
+            callers,
+            limits: CompiledLimits {
+                timeout_seconds,
+                body_bytes,
+                per_caller,
+                total,
+            },
+        });
+    }
+    findings.function.clear();
+    for name in connections
+        .keys()
+        .filter(|name| !used_connections.contains(*name))
+    {
+        findings.warn(
+            &format!("/connections/{name}"),
+            "rstack.service.connection-unused",
+            &format!("No function lists the connection {name}."),
+            "Remove the unused connection or list it in a function that uses it.",
+        );
+    }
+    if findings
+        .found
+        .iter()
+        .any(|finding| finding.severity == Severity::Error)
+    {
+        Err(doc.report_with(findings.found))
+    } else {
+        Ok((compiled, findings.found))
+    }
+}
+
+fn resolve_connections(
+    doc: &Document,
+    declarations: BTreeMap<LocalId, ConnectionDeclaration>,
+    store: bool,
+) -> Result<BTreeMap<LocalId, CompiledConnection>, Report> {
+    let mut findings = FunctionFindings {
+        doc,
+        function: String::new(),
+        found: Vec::new(),
+    };
+    findings.reserved("/store", store);
+    let mut compiled = BTreeMap::new();
+    for (name, declaration) in declarations {
+        let at = format!("/connections/{name}");
+        if !valid_connection_name(&name) {
+            findings.add(
+                &at,
+                "rstack.service.connection-name",
+                "A connection name must be a DNS label.",
+                "Use 1 to 30 lower-case letters, digits and hyphens, starting with a letter and ending with a letter or digit.",
+            );
+        }
+        findings.reserved(
+            &format!("{at}/migrations"),
+            declaration.migrations.is_some(),
+        );
+        compiled.insert(
+            name,
+            CompiledConnection {
+                kind: declaration.kind,
+            },
+        );
+    }
+    if findings.found.is_empty() {
+        Ok(compiled)
+    } else {
+        Err(doc.report_with(findings.found))
+    }
+}
+
+/// The warning for a page caller with no roles.
+fn any_signed_in_person(findings: &mut FunctionFindings<'_>, member: &str) {
+    findings.warn(
+        member,
+        "rstack.service.function-any-signed-in-person",
+        "Any signed-in person may call this function from a page.",
+        "List the human roles that may call it under callers.page.roles.",
+    );
+}
+
+/// How a function names one of the service's products: a BReg project by
+/// its ID, the one Coordinator or Evidence project by its kind and each of
+/// several by its ID, and any other product by its kind.
+fn product_spelling(product: &Product, products: &[Product]) -> String {
+    let several = || {
+        products
+            .iter()
+            .filter(|other| other.product == product.product)
+            .count()
+            > 1
+    };
+    match product.product {
+        "breg" => product.id.as_str().to_owned(),
+        "coordinator" | "evidence" if several() => product.id.as_str().to_owned(),
+        kind => kind.to_owned(),
+    }
+}
+
+/// A secret name: 1 to 63 lower-case letters, digits and hyphens, starting
+/// with a letter. Every such name is also a local identifier.
+fn secret_name(name: &str) -> Option<LocalId> {
+    let mut characters = name.chars();
+    let valid = name.len() <= 63
+        && characters
+            .next()
+            .is_some_and(|first| first.is_ascii_lowercase())
+        && characters.all(|next| next.is_ascii_lowercase() || next.is_ascii_digit() || next == '-');
+    if valid {
+        LocalId::new(name).ok()
+    } else {
+        None
+    }
+}
+
+/// A lower-case DNS name, without scheme, port or path.
+fn host_name(host: &str) -> bool {
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        })
+}
+
+/// `civil-register` as `civilRegister`.
+fn camel_case(id: &str) -> String {
+    let mut parts = id.split('-');
+    let mut member = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let mut chars = part.chars();
+        if let Some(letter) = chars.next() {
+            member.push(letter.to_ascii_uppercase());
+            member.push_str(chars.as_str());
+        }
+    }
+    member
 }
 
 struct ServiceDocument {
@@ -386,6 +1506,7 @@ struct ServiceDocument {
     workspace: PathBuf,
     decoded: Decoded<ServiceFile>,
     roles: ServiceRoles,
+    declaration_digest: String,
 }
 
 fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument, Report> {
@@ -400,9 +1521,46 @@ fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument
     if !file.starts_with(&workspace) || !workspace.is_dir() {
         return Err(unreadable(authored));
     }
-    let decoded = Reader::new(file.display().to_string())
+    let bytes = read(&file)?;
+    let reader = || Reader::new(file.display().to_string());
+    let decoded = reader()
         .with_hook(&mut AuthoredExpressions)
-        .decode::<ServiceFile>(&read(&file)?, &Expect::one(&SERVICE_FORMAT))?;
+        .decode::<ServiceFile>(&bytes, &Expect::one(&SERVICE_FORMAT))
+        .map_err(|report| {
+            // The retired list of function IDs is named with the mapping
+            // that replaces it.
+            let Ok(document) = reader()
+                .with_hook(&mut AuthoredExpressions)
+                .read(&bytes, &Expect::one(&SERVICE_FORMAT))
+            else {
+                return report;
+            };
+            let value = document.to_json_value();
+            let Some(items) = value.get("functions").and_then(Value::as_array) else {
+                return report;
+            };
+            // The IDs are repeated only when each is a function ID.
+            let ids = items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .filter(|id| LocalId::new(*id).is_ok())
+                        .map(|id| format!("{id}: {{}}"))
+                })
+                .collect::<Option<Vec<_>>>()
+                .filter(|ids| !ids.is_empty());
+            let example = match ids {
+                Some(ids) => format!("Write the same IDs as a map: functions: {{{}}}.", ids.join(", ")),
+                None => "Write each function ID as a key with its declaration, such as functions: {renew: {}}.".to_owned(),
+            };
+            problem(
+                &document,
+                "rstack.service.function-list-form",
+                "/functions",
+                "functions is a map since v0.53.0.",
+                &format!("{example} Without callers, any signed-in person may call a function from a page."),
+            )
+        })?;
     let roles = if decoded.value.roles.is_some() {
         roles_from_document(&decoded.document)?
     } else {
@@ -413,6 +1571,7 @@ fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument
         workspace,
         decoded,
         roles,
+        declaration_digest: declaration_digest(&bytes),
     })
 }
 
@@ -572,11 +1731,16 @@ fn products(
     workspace: &Path,
 ) -> Result<Vec<Product>, Report> {
     let mut entries = Vec::new();
-    let mut members = BTreeSet::new();
-    for (kind, manifest, named) in [
-        ("breg", "registry.yaml", references.breg),
-        ("coordinator", "workflow.yaml", references.coordinator),
-        ("evidence", "evidence.yaml", references.evidence),
+    let mut members = BTreeMap::new();
+    for (kind, label, manifest, named) in [
+        ("breg", "BReg", "registry.yaml", references.breg),
+        (
+            "coordinator",
+            "Coordinator",
+            "workflow.yaml",
+            references.coordinator,
+        ),
+        ("evidence", "Evidence", "evidence.yaml", references.evidence),
     ] {
         if let Some(named) = named {
             let pointer = format!("/products/{kind}/projects");
@@ -591,9 +1755,12 @@ fn products(
             }
             for (id, reference) in named.projects {
                 let pointer = format!("{pointer}/{}", id.as_str());
-                let member = (kind == "breg")
-                    .then(|| breg_member(&id, doc, &pointer, &mut members))
-                    .transpose()?;
+                let member = if kind == "breg" || id.as_str() != kind {
+                    let member = client_member(&id, label, doc, &pointer, &mut members)?;
+                    (kind == "breg").then_some(member)
+                } else {
+                    None
+                };
                 let source = format!("{pointer}/path");
                 let project = product_path(
                     doc,
@@ -665,36 +1832,36 @@ fn products(
     Ok(entries)
 }
 
-fn breg_member(
+fn client_member(
     id: &LocalId,
+    label: &str,
     doc: &Document,
     pointer: &str,
-    members: &mut BTreeSet<String>,
+    members: &mut BTreeMap<String, LocalId>,
 ) -> Result<String, Report> {
-    let mut parts = id.as_str().split('-');
-    let mut member = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        let mut chars = part.chars();
-        if let Some(letter) = chars.next() {
-            member.push(letter.to_ascii_uppercase());
-            member.push_str(chars.as_str());
-        }
-    }
+    let member = camel_case(id.as_str());
     if RESERVED_CLIENT_MEMBERS.contains(&member.as_str()) {
         return Err(problem(
             doc,
             "rstack.service.client-member",
             pointer,
-            "This BReg project name produces a reserved TypeScript client member.",
+            &format!("This {label} project name produces a reserved TypeScript client member."),
             "Choose a different project name.",
         ));
     }
-    if !members.insert(member.clone()) {
+    // The inventory reports repeated IDs at the project path. Here we
+    // catch distinct IDs that become the same client member.
+    if members
+        .insert(member.clone(), id.clone())
+        .is_some_and(|previous| &previous != id)
+    {
         return Err(problem(
             doc,
             "rstack.service.client-member",
             pointer,
-            "Two BReg project names produce the same client member.",
+            &format!(
+                "This {label} project name produces the same client member as another project."
+            ),
             "Choose distinct project names after converting hyphens to camel case.",
         ));
     }
@@ -824,17 +1991,36 @@ fn project_dev(
         ));
     }
     let mut audiences = doc.decode_at::<BTreeMap<LocalId, ExternalId>>("/audiences")?;
-    let mut kinds = BTreeSet::new();
+    let mut kinds = BTreeMap::new();
+    for product in products {
+        *kinds.entry(product.product).or_insert(0) += 1;
+    }
     let mut native_products = Vec::new();
     let mut sources = Vec::new();
+    let mut keys = BTreeSet::new();
     for product in products {
-        if !kinds.insert(product.product) {
+        let repeated = kinds[product.product] > 1;
+        if repeated && !matches!(product.product, "breg" | "coordinator" | "evidence") {
             return Err(problem(
                 inventory,
                 "rstack.service.dev-product",
                 &product.source,
-                "The development runner accepts one project per product kind.",
-                "Use one project of each product kind in this development plan.",
+                "The development runner accepts only one project of this kind.",
+                "Use multiple projects only for BReg, Coordinator or Evidence.",
+            ));
+        }
+        let key = if repeated {
+            product.id.as_str()
+        } else {
+            product.product
+        };
+        if !keys.insert(key) {
+            return Err(problem(
+                inventory,
+                "rstack.service.dev-product",
+                &product.source,
+                "Two projects have the same development reference.",
+                "Rename the project whose ID matches another product's development reference.",
             ));
         }
         let relative = product.project.strip_prefix(root).map_err(|_| {
@@ -860,8 +2046,12 @@ fn project_dev(
                 "Set audiences for all declared product IDs.",
             ));
         };
-        native_products
-            .push(json!({"product": product.product, "project": project, "audience": audience}));
+        let mut native =
+            json!({"product": product.product, "project": project, "audience": audience});
+        if repeated {
+            native["id"] = json!(product.id);
+        }
+        native_products.push(native);
         sources.push(ProductSource {
             project: product.source.clone(),
             audience: format!("/audiences/{}", product.id.as_str()),

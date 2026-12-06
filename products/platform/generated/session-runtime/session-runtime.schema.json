@@ -129,6 +129,24 @@
       "pattern": "^[A-Za-z0-9._:-]+$",
       "type": "string"
     },
+    "CoordinatorCallerConfig": {
+      "additionalProperties": false,
+      "description": "A listed Coordinator project client, with no machine role.",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ExternalId"
+        }
+      },
+      "required": [
+        "clientId"
+      ],
+      "type": "object"
+    },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
     "EnvironmentSecretProviderConfig": {
       "additionalProperties": false,
       "description": "The environment secret provider. It takes no settings.",
@@ -169,6 +187,169 @@
       "pattern": "^[A-Za-z0-9._:-]+$",
       "type": "string"
     },
+    "FunctionCallersConfig": {
+      "additionalProperties": false,
+      "description": "The callers a function admits. Each kind of caller is named once.",
+      "properties": {
+        "coordinator": {
+          "items": {
+            "$ref": "#/$defs/CoordinatorCallerConfig"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "items": {
+            "$ref": "#/$defs/MachineCallerConfig"
+          },
+          "type": "array"
+        },
+        "page": {
+          "$ref": "#/$defs/PageCallerConfig",
+          "description": "A page of the service, with the person's session cookie."
+        }
+      },
+      "type": "object"
+    },
+    "FunctionHostConfig": {
+      "additionalProperties": false,
+      "description": "Where the gateway reaches the function host, which serves every function\nat its public path.",
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/GatewayAddress",
+          "description": "The function host's address: `unix:<absolute path>` or\n`<host>:<port>`."
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "type": "object"
+    },
+    "FunctionsConfig": {
+      "additionalProperties": false,
+      "description": "The service's functions and the bounds on their call passes.",
+      "properties": {
+        "declarationDigest": {
+          "$ref": "#/$defs/Digest",
+          "description": "The digest of the service declaration the functions were built from.\nA swap names it in bare hex and is refused when it differs."
+        },
+        "entries": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "callers": {
+                      "required": [
+                        "page"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "timeoutSeconds": {
+                      "maximum": 60
+                    }
+                  }
+                }
+              }
+            ],
+            "description": "One service function.",
+            "properties": {
+              "asCaller": {
+                "default": [],
+                "description": "The products the function reaches as the person who called it, each\nwith the module of this file that reaches it. A product is named once\nper function, and with one module across the functions. Declaring a\nproduct never widens what the person may do: a call reaches it only\nwhen its module admits the caller's sign-in kind.",
+                "items": {
+                  "$ref": "#/$defs/ProductModule"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "asService": {
+                "$ref": "#/$defs/ServiceAuthorityConfig",
+                "description": "Products reached with the declared service role."
+              },
+              "callers": {
+                "$ref": "#/$defs/FunctionCallersConfig",
+                "description": "Who may call the function."
+              },
+              "prefix": {
+                "description": "The path the function is reached at: /api/functions/ followed by its id, without a closing /. It holds that path and the paths below it.",
+                "maxLength": 256,
+                "pattern": "^/api/functions/[^/]+$",
+                "type": "string"
+              },
+              "timeoutSeconds": {
+                "default": 10,
+                "description": "How long one call may last: the pass's deadline. The gateway's route\nwaits two seconds more. Default: 10.",
+                "format": "uint32",
+                "maximum": 900,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "prefix",
+              "callers"
+            ],
+            "type": "object"
+          },
+          "description": "The functions, keyed by id. Their order carries no meaning: they are\nheld sorted by id.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId",
+            "description": "The function's id, the key it is written under. It is reached at\n`/api/functions/<id>` and below."
+          },
+          "type": "object"
+        },
+        "machineAudience": {
+          "$ref": "#/$defs/ResourceUri",
+          "description": "Dedicated audience for machine and Coordinator callers."
+        },
+        "passes": {
+          "$ref": "#/$defs/PassesConfig",
+          "default": {
+            "perFunction": 64,
+            "perSession": 16,
+            "total": 1024
+          },
+          "description": "How many call passes may be live at once."
+        },
+        "serviceCallsPerPerson": {
+          "$ref": "#/$defs/RateLimitConfig",
+          "default": {
+            "burst": 30,
+            "requestsPerMinute": 120
+          },
+          "description": "A person's function calls charged once on their first service-authority swap."
+        },
+        "serviceId": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The id of the service the functions belong to."
+        },
+        "serviceIdentities": {
+          "default": [],
+          "description": "Operator-provisioned client identity for each service authority role.",
+          "items": {
+            "$ref": "#/$defs/ServiceIdentityConfig"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "declarationDigest",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "GatewayAddress": {
+      "description": "unix: followed by an absolute path, or host:port with an IPv4 address, an IPv6 address in brackets or a host name.",
+      "maxLength": 259,
+      "minLength": 1,
+      "pattern": "^(?:unix:(?=/[!-~]{1,99}$)(?:/(?!\\.\\.?(?:/|$))[!-.0-~]+)+|(?!unix:)(?:\\[(?:(?:[0-9A-Fa-f]{1,4}:){6}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|::(?:[0-9A-Fa-f]{1,4}:){5}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){4}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,1}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){3}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,2}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:){2}(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,3}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}:(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,4}[0-9A-Fa-f]{1,4})?::(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[0-9A-Fa-f]{1,4}:){0,5}[0-9A-Fa-f]{1,4})?::[0-9A-Fa-f]{1,4}|(?:(?:[0-9A-Fa-f]{1,4}:){0,6}[0-9A-Fa-f]{1,4})?::)\\]|[A-Za-z0-9._-]{1,253}):(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))$",
+      "type": "string"
+    },
     "GatewayConfig": {
       "additionalProperties": false,
       "description": "The gateway's view of the service and of the host it sits in front of.",
@@ -185,6 +366,10 @@
           "minimum": 500,
           "type": "integer"
         },
+        "functionHost": {
+          "$ref": "#/$defs/FunctionHostConfig",
+          "description": "Where the gateway forwards every function's calls. Required when the\nfile declares a function, refused otherwise."
+        },
         "hostFilters": {
           "description": "The host's own HTTP filters, by the name the host's chain gives them.\nEvery signed-in route switches them off, except where its upstream\nkeeps one.",
           "items": {
@@ -192,6 +377,10 @@
           },
           "type": "array",
           "uniqueItems": true
+        },
+        "internalDoors": {
+          "$ref": "#/$defs/InternalDoorsConfig",
+          "description": "The gateway's internal doors: listeners that only one kind of caller\nreaches. Required, with its `functions` door, when the file declares a\nfunction."
         },
         "service": {
           "$ref": "#/$defs/GatewayServiceConfig",
@@ -218,6 +407,20 @@
           "$ref": "#/$defs/HostName",
           "description": "The service's host name or address."
         },
+        "machineCheckPort": {
+          "description": "The port of the machine check listener.",
+          "format": "uint32",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "passCheckPort": {
+          "description": "The port of the service's pass check listener. Required when the\nfile declares a function, refused otherwise.",
+          "format": "uint32",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
         "publicPort": {
           "description": "The port of the service's public listener.",
           "format": "uint32",
@@ -225,8 +428,8 @@
           "minimum": 1,
           "type": "integer"
         },
-        "senderPort": {
-          "description": "The port of the service's sender listener. Required when a module has\n`sourcePair`, refused otherwise.",
+        "reviewCheckPort": {
+          "description": "The port of the service's review check listener.",
           "format": "uint32",
           "maximum": 65535,
           "minimum": 1,
@@ -245,6 +448,21 @@
       "minLength": 1,
       "pattern": "^[A-Za-z0-9._-]+$",
       "type": "string"
+    },
+    "InternalDoorsConfig": {
+      "additionalProperties": false,
+      "description": "The gateway's internal doors: listeners the gateway binds for one kind of\ncaller each.",
+      "properties": {
+        "functions": {
+          "$ref": "#/$defs/GatewayAddress",
+          "description": "The address the gateway listens on for the function host's product\ncalls, each made with a call pass: `unix:<absolute path>` or a numeric\n`<address>:<port>`. Required when the file declares a function,\nrefused otherwise. Only the function host may reach it."
+        },
+        "review": {
+          "$ref": "#/$defs/GatewayAddress",
+          "description": "The private address only Casework may reach for source reads."
+        }
+      },
+      "type": "object"
     },
     "IssuerConfig": {
       "additionalProperties": false,
@@ -321,6 +539,22 @@
       ],
       "type": "string"
     },
+    "MachineCallerConfig": {
+      "additionalProperties": false,
+      "description": "A listed bearer client and its role. Omit the role for the default client.",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "clientId"
+      ],
+      "type": "object"
+    },
     "ModuleAudience": {
       "anyOf": [
         {
@@ -360,7 +594,7 @@
         {
           "if": {
             "required": [
-              "sourcePair"
+              "sourceReads"
             ]
           },
           "then": {
@@ -408,7 +642,7 @@
           "description": "The path prefix the module owns: it starts with `/`. Ending with `/`,\nit holds the paths below it; without, also that exact path.",
           "maxLength": 256,
           "minLength": 2,
-          "pattern": "^/(?!session(?:/|$))(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
+          "pattern": "^/(?!session(?:/|$))(?!api/functions(?:/|$))(?!registry-call-pass$)(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
           "type": "string"
         },
         "product": {
@@ -424,9 +658,9 @@
           "type": "array",
           "uniqueItems": true
         },
-        "sourcePair": {
-          "$ref": "#/$defs/SourcePairConfig",
-          "description": "On a Casework module: the service sends the calls that need a source\ncredential to Casework itself, with the source pair this block fixes."
+        "sourceReads": {
+          "$ref": "#/$defs/SourceReadsConfig",
+          "description": "On a Casework module: server-held credentials for BReg review reads."
         },
         "upstream": {
           "$ref": "#/$defs/UpstreamConfig",
@@ -466,6 +700,24 @@
       ],
       "type": "string"
     },
+    "PageCallerConfig": {
+      "additionalProperties": false,
+      "description": "A page caller: the sign-in kinds that may call the function.",
+      "properties": {
+        "signIns": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "signIns"
+      ],
+      "type": "object"
+    },
     "PageConfig": {
       "additionalProperties": false,
       "description": "A page route: pages under the prefix need a session of one kind.",
@@ -492,7 +744,7 @@
           "description": "The path prefix the pages sit under: it starts with `/`. Ending with\n`/`, it holds the paths below it; without, also that exact path.",
           "maxLength": 256,
           "minLength": 2,
-          "pattern": "^/(?!session(?:/|$))(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
+          "pattern": "^/(?!session(?:/|$))(?!api/functions(?:/|$))(?!registry-call-pass$)(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
           "type": "string"
         },
         "signIn": {
@@ -521,20 +773,36 @@
       },
       "type": "object"
     },
-    "PeerTransport": {
-      "description": "How the service reaches the Casework peer.",
-      "oneOf": [
-        {
-          "const": "verified-tls",
-          "description": "HTTPS, verified against `caBundleRef` only. The default.",
-          "type": "string"
+    "PassesConfig": {
+      "additionalProperties": false,
+      "description": "How many call passes may be live at once. A call over any bound is\nrefused busy at once and mints nothing. A pass holds its slot until it is\ngiven back or its deadline passes.",
+      "properties": {
+        "perFunction": {
+          "default": 64,
+          "description": "The most live passes of one function. Default: 64.",
+          "format": "uint32",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
         },
-        {
-          "const": "controlled-loopback",
-          "description": "Plain HTTP to a numeric loopback address. Every process that can bind\nor read that address is trusted with reviewers' tokens. An explicit\nproduction setting.",
-          "type": "string"
+        "perSession": {
+          "default": 16,
+          "description": "The most live passes one session holds. Default: 16.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "total": {
+          "default": 1024,
+          "description": "The most live passes across every session and function. Default:\n1024.",
+          "format": "uint32",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
         }
-      ]
+      },
+      "type": "object"
     },
     "PrivateListenerConfig": {
       "additionalProperties": false,
@@ -554,6 +822,25 @@
       "required": [
         "bind",
         "tlsTermination"
+      ],
+      "type": "object"
+    },
+    "ProductModule": {
+      "additionalProperties": false,
+      "description": "A product a function reaches, and the module of this file that reaches\nit.",
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The id of the module that reaches the product. It declares a\n`product`."
+        },
+        "product": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The product's name, as the service's author wrote it. The function's\nhost reaches it at `/products/<product>` on the internal door."
+        }
+      },
+      "required": [
+        "product",
+        "module"
       ],
       "type": "object"
     },
@@ -587,10 +874,18 @@
       "properties": {
         "globalSignIn": {
           "$ref": "#/$defs/RateLimitConfig",
+          "default": {
+            "burst": 300,
+            "requestsPerMinute": 900
+          },
           "description": "One limit shared by everyone starting a sign-in. A start is charged\nonly once its return path is accepted. A callback is never charged,\nbecause it needs the pending sign-in a charged start created. Default:\n900 a minute, burst 300."
         },
         "perPerson": {
           "$ref": "#/$defs/RateLimitConfig",
+          "default": {
+            "burst": 30,
+            "requestsPerMinute": 120
+          },
           "description": "One limit for each signed-in person, shared by all their sessions. It\ncovers the sign-in that names the person (once, when the first hop\nreturns) and `GET /session/me`. It does not cover sign-out, which\nalways ends the session, or the gateway check, which leaves limits on\nmodule calls to the modules and the gateway. Default: 120 a minute,\nburst 30."
         }
       },
@@ -662,6 +957,48 @@
       "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
       "type": "string"
     },
+    "ServiceAuthorityConfig": {
+      "additionalProperties": false,
+      "description": "The role and products a function may reach under service authority.",
+      "properties": {
+        "products": {
+          "items": {
+            "$ref": "#/$defs/ProductModule"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "role",
+        "products"
+      ],
+      "type": "object"
+    },
+    "ServiceIdentityConfig": {
+      "additionalProperties": false,
+      "description": "A provisioned client whose key Session resolves at startup.",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "signingKeyRef": {
+          "$ref": "#/$defs/SecretReference"
+        }
+      },
+      "required": [
+        "role",
+        "clientId",
+        "signingKeyRef"
+      ],
+      "type": "object"
+    },
     "SessionConfig": {
       "additionalProperties": false,
       "properties": {
@@ -715,85 +1052,39 @@
       },
       "type": "object"
     },
-    "SourcePairConfig": {
-      "additionalProperties": false,
-      "description": "The source pair the service attaches when it sends a reviewer's call to\nCasework.",
-      "properties": {
-        "caBundleRef": {
-          "$ref": "#/$defs/SecretReference",
-          "description": "Secret reference to the PEM roots that verify the peer. Required for\n`https`; the system roots are never used."
-        },
-        "deadlineSeconds": {
-          "default": 9,
-          "description": "How long one send may take, from reading the request body to the end of\nCasework's answer. The generated gateway route waits one second more.\nDefault: 9.",
-          "format": "uint64",
-          "maximum": 60,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "maximumConcurrentSends": {
-          "default": 32,
-          "description": "The most sends in flight across every session. Default: 32.",
-          "format": "uint32",
-          "maximum": 64,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "maximumConcurrentSendsPerSession": {
-          "default": 8,
-          "description": "The most sends in flight for one session, at most\n`maximumConcurrentSends`. Default: 8.",
-          "format": "uint32",
-          "maximum": 32,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "maximumRequestBytes": {
-          "default": 262144,
-          "description": "The largest request body the sender reads. Default: 262144.",
-          "format": "uint32",
-          "maximum": 1048576,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "peer": {
-          "$ref": "#/$defs/Url",
-          "description": "Casework's origin with an optional base path that ends with `/`, as the\nservice reaches it: `https` with `caBundleRef`, or `http` to a numeric\nloopback address with `peerTransport: controlled-loopback`."
-        },
-        "peerTransport": {
-          "$ref": "#/$defs/PeerTransport",
-          "description": "`verified-tls` (the default) or `controlled-loopback`, an explicit\nproduction setting for plain HTTP to a numeric loopback address.",
-          "x-registry-explicit-production": [
-            "platform.posture.session-sender-controlled-loopback"
-          ]
-        },
-        "sourceAudience": {
-          "$ref": "#/$defs/ModuleAudience",
-          "description": "The audience of the second bearer, the source token: `person` for the\nfile's `personAudience`, or an absolute URI. Every kind the module\nadmits gets it at sign-in."
-        },
-        "sourceProfiles": {
-          "additionalProperties": {
-            "$ref": "#/$defs/SourceProfile"
-          },
-          "description": "The source access profile sent with each sign-in kind's calls, keyed by\nkind. Every kind in the module's `signIns` needs one, and only those.",
-          "minProperties": 1,
-          "propertyNames": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "object"
-        }
-      },
-      "required": [
-        "sourceAudience",
-        "sourceProfiles",
-        "peer"
-      ],
-      "type": "object"
-    },
     "SourceProfile": {
       "maxLength": 128,
       "minLength": 1,
       "pattern": "^[A-Za-z0-9._:-]+$",
       "type": "string"
+    },
+    "SourceReadsConfig": {
+      "additionalProperties": false,
+      "description": "The source audience, per-kind profile and fixed BReg cluster for the review door.",
+      "properties": {
+        "sourceAudience": {
+          "$ref": "#/$defs/ModuleAudience"
+        },
+        "sourceProfiles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SourceProfile"
+          },
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "upstream": {
+          "$ref": "#/$defs/ClusterName"
+        }
+      },
+      "required": [
+        "sourceAudience",
+        "sourceProfiles",
+        "upstream"
+      ],
+      "type": "object"
     },
     "TlsTermination": {
       "description": "Declares the trusted transport boundary for a runtime's plaintext HTTP\nlistener. Production listeners require operator-controlled upstream TLS\ntermination; direct plaintext is limited to the explicit loopback-only\ndevelopment mode.",
@@ -873,28 +1164,223 @@
   "$id": "https://id.registrystack.org/schemas/platform/session-runtime/session-runtime.v1alpha1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "The operator runtime configuration document.",
-  "else": {
-    "not": {
-      "required": [
-        "senderListener"
-      ]
-    }
-  },
-  "if": {
-    "properties": {
-      "modules": {
-        "contains": {
+  "allOf": [
+    {
+      "else": {
+        "not": {
           "required": [
-            "sourcePair"
+            "machineCheckListener"
           ]
+        },
+        "properties": {
+          "gateway": {
+            "properties": {
+              "service": {
+                "not": {
+                  "required": [
+                    "machineCheckPort"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "functions": {
+            "required": [
+              "machineAudience"
+            ]
+          }
+        },
+        "required": [
+          "functions"
+        ]
+      },
+      "then": {
+        "properties": {
+          "gateway": {
+            "properties": {
+              "service": {
+                "required": [
+                  "machineCheckPort"
+                ]
+              }
+            }
+          }
+        },
+        "required": [
+          "machineCheckListener"
+        ]
+      }
+    },
+    {
+      "else": {
+        "not": {
+          "required": [
+            "reviewCheckListener"
+          ]
+        },
+        "properties": {
+          "gateway": {
+            "properties": {
+              "internalDoors": {
+                "not": {
+                  "required": [
+                    "review"
+                  ]
+                }
+              },
+              "service": {
+                "not": {
+                  "required": [
+                    "reviewCheckPort"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "modules": {
+            "contains": {
+              "required": [
+                "sourceReads"
+              ]
+            }
+          }
+        },
+        "required": [
+          "modules"
+        ]
+      },
+      "then": {
+        "properties": {
+          "gateway": {
+            "properties": {
+              "internalDoors": {
+                "required": [
+                  "review"
+                ]
+              },
+              "service": {
+                "required": [
+                  "reviewCheckPort"
+                ]
+              }
+            },
+            "required": [
+              "internalDoors"
+            ]
+          }
+        },
+        "required": [
+          "reviewCheckListener"
+        ]
+      }
+    },
+    {
+      "else": {
+        "not": {
+          "required": [
+            "passCheckListener"
+          ]
+        }
+      },
+      "if": {
+        "required": [
+          "functions"
+        ]
+      },
+      "then": {
+        "required": [
+          "passCheckListener"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "functions"
+        ]
+      },
+      "then": {
+        "properties": {
+          "modules": {
+            "items": {
+              "properties": {
+                "prefix": {
+                  "not": {
+                    "pattern": "^/api/?$"
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
-    "required": [
-      "modules"
-    ]
-  },
+    {
+      "else": {
+        "properties": {
+          "gateway": {
+            "not": {
+              "required": [
+                "functionHost"
+              ]
+            },
+            "properties": {
+              "internalDoors": {
+                "not": {
+                  "required": [
+                    "functions"
+                  ]
+                }
+              },
+              "service": {
+                "not": {
+                  "required": [
+                    "passCheckPort"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "required": [
+          "functions"
+        ]
+      },
+      "then": {
+        "properties": {
+          "gateway": {
+            "properties": {
+              "internalDoors": {
+                "required": [
+                  "functions"
+                ]
+              },
+              "service": {
+                "required": [
+                  "passCheckPort"
+                ]
+              }
+            },
+            "required": [
+              "internalDoors",
+              "functionHost"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "description": "The operator runtime configuration document.",
   "properties": {
     "apiVersion": {
       "const": "id.registrystack.org/formats/platform/session-runtime/v1alpha1",
@@ -906,6 +1392,10 @@
     "checkListener": {
       "$ref": "#/$defs/ListenerBind",
       "description": "The address the gateway's authorization check calls. It takes the\npublic listener's `tlsTermination` and `networkExposure` and must\ndiffer from `listener.bind`."
+    },
+    "functions": {
+      "$ref": "#/$defs/FunctionsConfig",
+      "description": "The service functions and the bounds on their call passes. A call to\na function gets a call pass, never a product token."
     },
     "gateway": {
       "$ref": "#/$defs/GatewayConfig",
@@ -927,6 +1417,10 @@
       "default": "info",
       "description": "Operational log level. Defaults to `info`; accepted values are\n`error`, `warn`, and `info`."
     },
+    "machineCheckListener": {
+      "$ref": "#/$defs/ListenerBind",
+      "description": "Loopback check for bearer-authenticated function calls."
+    },
     "me": {
       "$ref": "#/$defs/WhoAmIConfig"
     },
@@ -944,6 +1438,10 @@
       },
       "type": "array"
     },
+    "passCheckListener": {
+      "$ref": "#/$defs/ListenerBind",
+      "description": "The loopback address the gateway's internal listener checks a\nfunction's call pass at, in the network namespace the service shares\nwith the gateway. Required when the file declares a function, refused\notherwise. It differs from every other listener."
+    },
     "personAudience": {
       "$ref": "#/$defs/ResourceUri",
       "description": "The audience several modules share, written once. A module takes it by\nwriting `audience: person`."
@@ -955,12 +1453,12 @@
     "rateLimits": {
       "$ref": "#/$defs/RateLimitsConfig"
     },
+    "reviewCheckListener": {
+      "$ref": "#/$defs/ListenerBind",
+      "description": "The gateway's loopback check for Casework source reads."
+    },
     "secretProviders": {
       "$ref": "#/$defs/SecretProvidersConfig"
-    },
-    "senderListener": {
-      "$ref": "#/$defs/ListenerBind",
-      "description": "The address the gateway sends the source-pair calls of a Casework\nmodule to. Required when a module has `sourcePair`, refused otherwise.\nIt follows `checkListener`'s rules and differs from both listeners."
     },
     "session": {
       "$ref": "#/$defs/SessionConfig"
@@ -1021,11 +1519,6 @@
     "signIns",
     "audit"
   ],
-  "then": {
-    "required": [
-      "senderListener"
-    ]
-  },
   "title": "Registry Stack session service runtime configuration",
   "type": "object"
 }

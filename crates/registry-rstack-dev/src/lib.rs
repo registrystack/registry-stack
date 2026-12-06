@@ -14,11 +14,13 @@ mod bindings;
 mod breg_run;
 pub use breg_run::{breg_test_actor_token, BregRun};
 mod browser;
+mod connections;
 mod database;
 mod dev_facts;
 mod docker;
 mod explain;
 mod external_breg;
+mod function_host;
 pub(crate) mod guard;
 mod issuer;
 mod journey;
@@ -120,6 +122,10 @@ pub struct Args {
 
 #[derive(clap::Subcommand, Debug)]
 enum Entry {
+    #[command(hide = true)]
+    HostedFunctionCall(function_host::FunctionCall),
+    #[command(hide = true)]
+    HostedFunctionIdentity(function_host::FunctionIdentity),
     Check {
         /// Refuse unaccepted warnings. Development posture listings do not count.
         #[arg(long)]
@@ -207,6 +213,8 @@ struct RunInput {
     ttl_seconds: u64,
     schema_people: Vec<SchemaPerson>,
     breg_authority: Option<BregAuthority>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    breg_projects: BTreeMap<registry_platform_yaml::LocalId, BregAuthority>,
     casework_principals: BTreeMap<String, String>,
     binaries: BTreeMap<Product, Binaries>,
     /// No administrator URL was given, so the run starts its own PostgreSQL
@@ -226,6 +234,13 @@ struct RunInput {
 }
 
 impl RunInput {
+    fn breg_authority_for(&self, entry: &plan::ProductPlan) -> Option<&BregAuthority> {
+        entry.id.as_ref().map_or_else(
+            || self.breg_authority.as_ref(),
+            |id| self.breg_projects.get(id),
+        )
+    }
+
     fn project_state(&self, root: &Path) -> Option<PathBuf> {
         self.project_key
             .as_ref()
@@ -244,8 +259,9 @@ impl RunInput {
 
     fn requires_postgis(&self) -> bool {
         self.breg_authority
-            .as_ref()
-            .is_some_and(|authority| authority.requires_postgis)
+            .iter()
+            .chain(self.breg_projects.values())
+            .any(|authority| authority.requires_postgis)
     }
 }
 
@@ -428,17 +444,21 @@ fn recorded_processes(root: &Path) -> Value {
 
 /// The database label and spatial flag of each database the run's plan
 /// provisions.
-fn provisioned_labels(root: &Path) -> Result<Vec<(&'static str, bool)>> {
+fn provisioned_labels(root: &Path) -> Result<Vec<(String, bool)>> {
     let input = captured_input(root)?;
-    let spatial = input.requires_postgis();
     let mut labels = Vec::new();
     for entry in &input.plan.products {
         match entry.product {
             Product::Breg => {
-                labels.push(("breg_test", spatial));
-                labels.push(("breg", spatial));
+                let spatial = input
+                    .breg_authority_for(entry)
+                    .is_some_and(|authority| authority.requires_postgis);
+                labels.push((entry.database_label(true), spatial));
+                labels.push((entry.database_label(false), spatial));
             }
-            product if product.needs_database() => labels.push((product.name(), false)),
+            product if product.needs_database() => {
+                labels.push((entry.database_label(false), false))
+            }
             _ => {}
         }
     }
@@ -449,30 +469,65 @@ fn provisioned_objects(root: &Path, run_id: &str) -> Result<Vec<Value>> {
     provisioned_labels(root)?
         .into_iter()
         .map(|(label, spatial)| {
-            let mut names = database::run_object_names(run_id, label, spatial)?;
+            let mut names = database::run_object_names(run_id, &label, spatial)?;
             let database = names.pop().context("run has no database name")?;
             Ok(json!({"label": label, "database": database, "roles": names}))
         })
         .collect()
 }
 
-/// The runs in `base` whose supervisor is alive.
-fn live_run_ids(base: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(base) else {
-        return Vec::new();
+#[derive(Default)]
+struct LiveRuns {
+    ids: Vec<String>,
+    error: Option<anyhow::Error>,
+}
+
+/// Collect live supervisors even if one candidate cannot be inspected.
+fn live_run_ids(base: &Path) -> Result<LiveRuns> {
+    let entries = match fs::read_dir(base) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(LiveRuns::default()),
+        Err(error) => return Err(error).context("cannot inspect development state"),
     };
-    let mut ids: Vec<String> = entries
-        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-        .filter(|name| {
-            let root = base.join(name);
-            run_dir_name(name)
-                && ensure_private(&root, false).is_ok()
-                && root.join("worker.lock").exists()
-                && supervisor_running(&root).unwrap_or(false)
-        })
-        .collect();
-    ids.sort();
-    ids
+    let mut runs = LiveRuns::default();
+    for entry in entries {
+        match live_run_id(entry) {
+            Ok(Some(id)) => runs.ids.push(id),
+            Ok(None) => {}
+            Err(error) => {
+                runs.error.get_or_insert(error);
+            }
+        }
+    }
+    runs.ids.sort();
+    Ok(runs)
+}
+
+fn live_run_id(entry: io::Result<fs::DirEntry>) -> Result<Option<String>> {
+    let entry = entry.context("cannot read a development state entry")?;
+    let Ok(id) = entry.file_name().into_string() else {
+        return Ok(None);
+    };
+    if !run_dir_name(&id) {
+        return Ok(None);
+    }
+    let root = entry.path();
+    match fs::symlink_metadata(root.join("worker.lock")) {
+        Ok(lock) => ensure!(lock.is_file(), "run supervisor lock is not a regular file"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("cannot inspect the run supervisor lock"),
+    }
+    match supervisor_running(&root) {
+        Ok(running) => Ok(running.then_some(id)),
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|cause| cause.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// One line telling an operator who starts a run that others are live.
@@ -603,6 +658,10 @@ fn require_development(
 /// Run one `rstack-dev` entry inside its hosting product CLI.
 pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
     let (machine, outcome) = match args.entry {
+        Entry::HostedFunctionCall(args) => return function_host::call(args, stdout, stderr),
+        Entry::HostedFunctionIdentity(args) => {
+            return function_host::identity(args, stdout, stderr)
+        }
         Entry::Supervisor { root } => {
             // The CLI panic hook exits immediately. In the supervisor, unwind
             // so its startup boundary can release the run, and record the
@@ -658,8 +717,18 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                     Usage(format!("{code}: {message}. {action}")).into()
                 })
                 .and_then(|()| {
-                    if let Some(notice) = live_run_notice(&live_run_ids(&state_dir()?)) {
-                        let _ = writeln!(stderr, "{notice}");
+                    match live_run_ids(&state_dir()?) {
+                        Ok(runs) => {
+                            if let Some(notice) = live_run_notice(&runs.ids) {
+                                let _ = writeln!(stderr, "{notice}");
+                            }
+                            if let Some(error) = runs.error {
+                                let _ = writeln!(stderr, "rstack dev: {error:#}");
+                            }
+                        }
+                        Err(error) => {
+                            let _ = writeln!(stderr, "rstack dev: {error:#}");
+                        }
                     }
                     start(&project, application_root.as_deref(), ttl.as_deref(), clean)
                 });
@@ -780,16 +849,22 @@ fn error_report(error: &anyhow::Error) -> (Value, u8) {
 
 /// The substitution a multi-actor preview makes for development.
 const PREVIEW_ACTOR_SUBSTITUTION: &str = "per-actor gateway origin (development)";
+const PREVIEW_CONNECTION_SUBSTITUTION: &str =
+    "direct function connections in the developer network (development)";
+
+fn add_substitution(report: &mut Value, description: &str) {
+    match report["substitutions"].as_array_mut() {
+        Some(substitutions) => substitutions.push(json!(description)),
+        None => report["substitutions"] = json!([description]),
+    }
+}
 
 /// Report each actor's origin and append the development substitution: one
 /// gateway origin per actor, over the same page bytes, stands in for one
 /// origin with sign-in.
 fn add_preview_actors(report: &mut Value, actors: &BTreeMap<String, String>) {
     report["previewActors"] = json!(actors);
-    match report["substitutions"].as_array_mut() {
-        Some(substitutions) => substitutions.push(json!(PREVIEW_ACTOR_SUBSTITUTION)),
-        None => report["substitutions"] = json!([PREVIEW_ACTOR_SUBSTITUTION]),
-    }
+    add_substitution(report, PREVIEW_ACTOR_SUBSTITUTION);
 }
 
 fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Result<()> {
@@ -1190,7 +1265,7 @@ fn start(
     if let Some(preview) = &preview {
         loaded
             .authored_digests
-            .verify_preview_native(&preview.plan.product.project)?;
+            .verify_preview_projects(&preview.plan)?;
     }
     let inspection = inspection?;
     plan::validate_application_authority(&plan, &inspection)?;
@@ -1214,12 +1289,19 @@ fn start(
         // count against the startup deadline.
         let requires_postgis = inspection
             .breg_authority
-            .as_ref()
-            .is_some_and(|authority| authority.requires_postgis);
+            .iter()
+            .chain(inspection.breg_projects.values())
+            .any(|authority| authority.requires_postgis);
         Docker::connect()?.ensure_image(Image::for_plan(requires_postgis))?;
     }
     if products::needs_mailpit(&project, &plan)? {
         Docker::connect()?.ensure_image(Image::mailpit())?;
+    }
+    if preview
+        .as_ref()
+        .is_some_and(|preview| preview.plan.has_postgres_connections())
+    {
+        Docker::connect()?.ensure_image(Image::for_plan(false))?;
     }
     let binaries = plan
         .products
@@ -1250,6 +1332,7 @@ fn start(
         ttl_seconds,
         schema_people,
         breg_authority: inspection.breg_authority,
+        breg_projects: inspection.breg_projects,
         casework_principals: inspection.casework_principals,
         binaries,
         managed_database,
@@ -1291,7 +1374,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
     let inspection = products::inspect(&project, &plan, &signals);
     loaded
         .authored_digests
-        .verify_preview_native(&preview.plan.product.project)?;
+        .verify_preview_projects(&preview.plan)?;
     let inspection = inspection?;
     plan::validate_application_authority(&plan, &inspection)?;
     // An export runs only each product's tool; no runtime is started.
@@ -1333,6 +1416,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         ttl_seconds: 0,
         schema_people: Vec::new(),
         breg_authority: inspection.breg_authority,
+        breg_projects: inspection.breg_projects,
         casework_principals: inspection.casework_principals,
         binaries,
         managed_database: false,
@@ -1429,6 +1513,7 @@ fn capture_issuer_input(
         ttl_seconds,
         schema_people: Vec::new(),
         breg_authority: inspection.breg_authority,
+        breg_projects: inspection.breg_projects,
         casework_principals: inspection.casework_principals,
         binaries: BTreeMap::new(),
         managed_database: false,
@@ -1866,6 +1951,17 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             &mut docker,
             issuer.clone(),
         )?;
+        let early_preview = if let Some(artifact) = preview_artifact
+            .as_deref()
+            .filter(|_| products.has_review_door())
+        {
+            let authorization =
+                preview::authorization(root, &input, &issuer, clock()? + input.ttl_seconds)?;
+            let running = products.start_preview_application(&urls, artifact, &authorization)?;
+            Some((authorization, running))
+        } else {
+            None
+        };
         let scenario_state = project_state
             .as_ref()
             .map(|state| state.join("scenarios.json"));
@@ -1886,7 +1982,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             }
             let mut report = serde_json::to_value(
                 products
-                    .journey(&issuer, &urls, journey)
+                    .journey(
+                        &issuer,
+                        &urls,
+                        journey,
+                        early_preview.as_ref().map(|(auth, _)| auth),
+                    )
                     .context("cannot run the journey")?,
             )?;
             if report["result"] == "passed" {
@@ -1921,12 +2022,18 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             application_url = Some(products.start_application(prepared.launch)?);
         }
         if let Some(artifact) = &preview_artifact {
-            let authorization_file =
-                preview::authorization(root, &input, &issuer, clock()? + input.ttl_seconds)?;
-            let prepared =
-                products.prepare_application(&urls, Some((artifact, &authorization_file)))?;
-            let actors = prepared.actors.clone();
-            let origin = products.start_application(prepared.launch)?;
+            let products::RunningPreview { origin, actors } = match early_preview {
+                Some((_, running)) => running,
+                None => {
+                    let authorization = preview::authorization(
+                        root,
+                        &input,
+                        &issuer,
+                        clock()? + input.ttl_seconds,
+                    )?;
+                    products.start_preview_application(&urls, artifact, &authorization)?
+                }
+            };
             let page = &input
                 .plan
                 .preview
@@ -1996,6 +2103,13 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         add_run_addresses(&mut report, &input.plan, application);
         if let Some(actors) = &preview_actors {
             add_preview_actors(&mut report, actors);
+        }
+        if input
+            .preview
+            .as_ref()
+            .is_some_and(|preview| !preview.plan.function_connection_names().is_empty())
+        {
+            add_substitution(&mut report, PREVIEW_CONNECTION_SUBSTITUTION);
         }
 
         if let (Some(state), Some(key)) = (&project_state, &input.project_key) {
@@ -2275,7 +2389,10 @@ fn reply(output: &mut dyn Write, message: &WorkerReply) -> Result<()> {
 }
 
 fn status(run_id: &str) -> Result<Value> {
-    let root = run_dir(run_id)?;
+    status_at(&run_dir(run_id)?, run_id)
+}
+
+fn status_at(root: &Path, run_id: &str) -> Result<Value> {
     if !root.exists() {
         return Err(Usage(format!(
             "no development run {run_id} in {}; it never started, or it has stopped and been cleaned up",
@@ -2284,10 +2401,10 @@ fn status(run_id: &str) -> Result<Value> {
         .into());
     }
     let observed = (|| {
-        if supervisor_gone(&root)? {
+        if supervisor_gone(root)? {
             return Err(RecoveryNeeded {
                 run_id: run_id.to_owned(),
-                facts: lost_supervisor_facts(&root, run_id),
+                facts: lost_supervisor_facts(root, run_id),
             }
             .into());
         }
@@ -2349,17 +2466,20 @@ fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) ->
         .get(person)
         .ok_or_else(|| unknown_person(person, &input.plan.people))?;
     let mut credentials = Vec::new();
-    for (product, grant) in &subject.grants {
-        let token = signer.token(&input, subject, *product, expires)?;
+    for entry in &input.plan.products {
+        let Some(grant) = subject.grant_for(entry) else {
+            continue;
+        };
+        let token = signer.token_for_project(&input, subject, entry, expires)?;
         let path = root.join(format!(
             "headers-{}-{person}-{}",
-            product.name(),
+            entry.resource_name(),
             Uuid::new_v4().simple()
         ));
         let headers = format!("Authorization: Bearer {}\n", &*token);
         write_private(&path, Zeroizing::new(headers).as_bytes())?;
         credentials
-            .push(json!({"product": product, "profile": grant.profile, "header_file": path}));
+            .push(json!({"product": entry.key(), "profile": grant.profile, "header_file": path}));
     }
     if input.plan.bindings.casework_context_provider.is_some() {
         if let (Some(breg_grant), Some(_)) = (
@@ -2613,7 +2733,8 @@ fn recover_run(run_id: &str) -> Result<Value> {
             &serde_json::to_vec(&simple_report(run_id, "stopping"))?,
         )
         .context("cannot mark the run as stopping")?;
-        let mailpit = root.join(MAILPIT_MARKER).exists();
+        let auxiliary_containers = root.join(MAILPIT_MARKER).exists()
+            || root.join(connections::DATABASES_MARKER).exists();
         let input = captured_input(&root)?;
         if input.managed_database {
             // The container's local administrator socket needs no supplied
@@ -2627,8 +2748,8 @@ fn recover_run(run_id: &str) -> Result<Value> {
             let (dropped, not_dropped) = if provisioned {
                 let names = provisioned_labels(&root)?
                     .into_iter()
-                    .filter(|(label, _)| *label == "breg_test")
-                    .map(|(label, spatial)| database::run_object_names(run_id, label, spatial))
+                    .filter(|(label, _)| database::is_rehearsal_label(label))
+                    .map(|(label, spatial)| database::run_object_names(run_id, &label, spatial))
                     .collect::<Result<Vec<_>>>()?;
                 match docker.drop_rehearsals(run_id, names)? {
                     docker::RehearsalCleanup::Dropped(names) => (names, Vec::new()),
@@ -2662,12 +2783,12 @@ fn recover_run(run_id: &str) -> Result<Value> {
         let mut dropped = Vec::new();
         if let Some(database) = database.as_mut() {
             for (label, spatial) in provisioned_labels(&root)? {
-                database.adopt(label, spatial)?;
+                database.adopt(&label, spatial)?;
             }
             dropped = database.pending_names();
             database.cleanup()?;
         }
-        let containers = if mailpit {
+        let containers = if auxiliary_containers {
             Docker::connect()?.remove(run_id)?
         } else {
             Vec::new()
@@ -2993,14 +3114,15 @@ fn remove_run_dir(root: &Path) -> Result<()> {
     }
     for entry in fs::read_dir(root).context("cannot read the run directory")? {
         let entry = entry.context("cannot read the run directory")?;
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(preview::AUTHORIZATION_FILE))
-        {
+        if entry.file_name().to_str().is_some_and(|name| {
+            name.starts_with(preview::AUTHORIZATION_FILE)
+                || name.starts_with(preview::SECRET_FILE_PREFIX)
+                || (name.starts_with("project-") && name.ends_with("-field-key"))
+        }) {
             match fs::remove_file(entry.path()) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error).context("cannot remove the run's preview authorization");
+                    return Err(error)
+                        .context("cannot remove the run's preview authorization or secret");
                 }
                 _ => {}
             }
@@ -3931,8 +4053,9 @@ mod tests {
         flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
         File::create(base.join(dead).join("worker.lock")).unwrap();
 
-        assert_eq!(live_run_ids(&base), [live]);
-        let notice = live_run_notice(&live_run_ids(&base)).unwrap();
+        let ids = live_run_ids(&base).unwrap().ids;
+        assert_eq!(ids, [live]);
+        let notice = live_run_notice(&ids).unwrap();
         assert!(!notice.contains('\n'), "{notice}");
         assert!(notice.contains(live), "{notice}");
         assert!(
@@ -3940,7 +4063,7 @@ mod tests {
             "{notice}"
         );
         assert_eq!(live_run_notice(&[]), None);
-        assert!(live_run_ids(&base.join("missing")).is_empty());
+        assert!(live_run_ids(&base.join("missing")).unwrap().ids.is_empty());
     }
 
     #[test]
@@ -4219,7 +4342,11 @@ mod tests {
         );
         assert_eq!(
             provisioned_labels(scratch.path()).unwrap(),
-            [("breg_test", true), ("breg", true), ("casework", false)]
+            [
+                ("breg_test".to_owned(), true),
+                ("breg".to_owned(), true),
+                ("casework".to_owned(), false)
+            ]
         );
     }
 
@@ -4283,6 +4410,7 @@ mod tests {
         let actor_files = [
             format!("{}-applicant-breg", preview::AUTHORIZATION_FILE),
             format!("{}-officer-casework", preview::AUTHORIZATION_FILE),
+            format!("{}smskey", preview::SECRET_FILE_PREFIX),
         ];
         for file in &actor_files {
             fs::write(root.join(file), "Authorization: Bearer token\n").unwrap();
@@ -4672,6 +4800,7 @@ EOF
                 dev: String::new(),
                 service: None,
                 preview_native: None,
+                preview_projects: Default::default(),
             },
         };
         let input = capture_issuer_input(
@@ -4770,6 +4899,7 @@ EOF
             scenario_digest: String::new(),
             ttl_seconds: 1800,
             schema_people: Vec::new(),
+            breg_projects: Default::default(),
             breg_authority: Some(BregAuthority {
                 principal: "registry_principal".to_owned(),
                 purpose: false,

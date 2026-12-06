@@ -1179,9 +1179,7 @@ fn host_is_allowed_localhost(host: ::url::Host<&str>, resolved: &[IpAddr]) -> bo
 /// The list itself lives in `registry-platform-loopback`, the single source of
 /// truth for the metadata blocklist; crates that enforce their own
 /// outbound-fetch guards call this or that, never a private copy that can
-/// drift. IPv4 covers the AWS/GCP/Azure endpoint and the Alibaba Cloud
-/// endpoint; IPv6 covers the AWS link-local metadata address. IPv4-mapped IPv6 forms are
-/// normalized before comparison.
+/// drift. IPv4-mapped IPv6 forms are normalized before comparison.
 pub fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
     loopback::cloud_metadata_address(ip)
 }

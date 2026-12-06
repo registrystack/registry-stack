@@ -1,0 +1,130 @@
+apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+listener:
+  bind: 10.0.0.5:8120
+  tlsTermination: operator-controlled-upstream
+checkListener: 10.0.0.5:8121
+passCheckListener: 127.0.0.1:8124
+reviewCheckListener: 127.0.0.1:8125
+publicOrigin: https://app.example
+secretProviders:
+  file:
+    root: /run/secrets
+  environment: {}
+issuer:
+  id: https://id.example
+  authorization: https://id.example/oauth2/authorize
+  endSession: https://id.example/oauth2/logout
+  token: https://id.example/oauth2/token
+  revocation: https://id.example/oauth2/revoke
+  jwks: https://id.example/oauth2/jwks
+personAudience: https://api.example/person
+gateway:
+  service:
+    host: registry-session
+    publicPort: 8120
+    checkPort: 8121
+    passCheckPort: 8124
+    reviewCheckPort: 8125
+  hostFilters:
+    - envoy.filters.http.cors
+    - envoy.filters.http.basic_auth
+    - envoy.filters.http.rbac
+  internalDoors:
+    functions: unix:/run/registry/doors/functions.sock
+    review: unix:/run/registry/doors/review.sock
+  functionHost:
+    address: unix:/run/registry/functions/host.sock
+modules:
+  - id: registry
+    product: breg
+    prefix: /api/registry/
+    audience: person
+    upstream:
+      cluster: registry
+      prefixRewrite: /
+      timeoutSeconds: 30
+  - id: documents
+    product: documents
+    prefix: /api/documents/
+    audience: person
+    upstream:
+      cluster: documents
+      prefixRewrite: /
+      timeoutSeconds: 120
+  - id: functions
+    prefix: /api/extension/
+    audience: https://functions.example/api
+    upstream:
+      cluster: functions
+      prefixRewrite: /functions/v1/
+      timeoutSeconds: 60
+  - id: renew
+    prefix: /api/extension/renew
+    audience: https://functions.example/api
+    upstream:
+      cluster: functions
+      prefixRewrite: /functions/v1/renew
+      timeoutSeconds: 60
+  - id: casework
+    product: casework
+    prefix: /api/casework/
+    audience: https://casework.example/api
+    signIns: [staff]
+    sourceReads:
+      sourceAudience: person
+      sourceProfiles: {staff: reviewer}
+      upstream: registry
+    upstream:
+      cluster: casework
+      prefixRewrite: /
+  - id: data
+    prefix: /api/data/
+    audience: https://data.example/api
+    signIns: [citizen]
+    upstream:
+      cluster: data-api
+      prefixRewrite: /rest/v1/
+      timeoutSeconds: 30
+      keepHostFilters:
+        - envoy.filters.http.rbac
+functions:
+  serviceId: permits
+  passes:
+    perSession: 16
+    perFunction: 64
+    total: 1024
+  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+  entries:
+    renew:
+      prefix: /api/functions/renew
+      asCaller:
+        - {product: permits, module: registry}
+        - {product: casework, module: casework}
+      callers:
+        page:
+          signIns: [citizen, staff]
+      timeoutSeconds: 20
+pages:
+  - prefix: /apply/
+    signIn: citizen
+    upstream:
+      cluster: pages
+      timeoutSeconds: 15
+  - prefix: /staff/
+    signIn: staff
+    upstream:
+      cluster: pages
+      timeoutSeconds: 15
+signIns:
+  citizen:
+    clientId: citizen-app
+    clientSecretRef: secret:file/citizen-secret
+    scopes: [registry:read]
+  staff:
+    clientId: staff-app
+    clientSecretRef: secret:file/staff-secret
+    scopes: [registry:read, casework:work]
+audit:
+  hashKeyRef: secret:env/SESSION_AUDIT_KEY
+  path: /var/lib/session/audit.jsonl

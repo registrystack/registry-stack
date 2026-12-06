@@ -10061,7 +10061,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -10074,7 +10074,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -10467,7 +10467,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -10480,7 +10480,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -10873,7 +10873,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -10886,7 +10886,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -11279,7 +11279,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -11292,7 +11292,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -16079,7 +16079,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -16092,7 +16092,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -16395,7 +16395,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -16408,7 +16408,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -16733,7 +16733,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -16746,7 +16746,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -17764,7 +17764,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -17777,7 +17777,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -18228,7 +18228,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -18241,7 +18241,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -18692,7 +18692,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -18705,7 +18705,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -19156,7 +19156,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -19169,7 +19169,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -19496,7 +19496,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -19509,7 +19509,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -19846,7 +19846,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -19859,7 +19859,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -20163,7 +20163,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -20176,7 +20176,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -20586,7 +20586,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -20599,7 +20599,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -21025,7 +21025,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -21038,7 +21038,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -21440,7 +21440,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -21453,7 +21453,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -21757,7 +21757,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -21770,7 +21770,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -22210,7 +22210,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -22223,7 +22223,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -22649,7 +22649,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -22662,7 +22662,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -23055,7 +23055,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -23068,7 +23068,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -23371,7 +23371,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -23384,7 +23384,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -24165,7 +24165,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -24178,7 +24178,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -24480,7 +24480,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -24493,7 +24493,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,
@@ -25296,7 +25296,7 @@
             }
           },
           {
-            "description": "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
+            "description": "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider.",
             "in": "header",
             "name": "registry-source-profile",
             "required": false,
@@ -25309,7 +25309,7 @@
             }
           },
           {
-            "description": "Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source.",
+            "description": "Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode.",
             "in": "header",
             "name": "registry-source-authorization",
             "required": false,

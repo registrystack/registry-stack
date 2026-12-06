@@ -18,13 +18,15 @@ use std::{
     path::Path,
 };
 
-use registry_platform_config::{sha256_uri, ListenerNetworkExposure, TlsTermination};
+use registry_platform_config::{sha256_uri, TlsTermination};
 use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyle};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::config::ModuleProduct;
-use crate::wire::{CLIENT_HEADER, FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER};
+use crate::config::{door_sockets_overlap, FunctionConfig, GatewayAddress, ModuleProduct};
+use crate::wire::{
+    CALL_PASS_HEADER, CLIENT_HEADER, FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER,
+};
 
 /// The most bytes of an assembled configuration `--verify-assembled` reads.
 const MAXIMUM_ASSEMBLED_BYTES: u64 = 16 * 1024 * 1024;
@@ -35,11 +37,12 @@ pub(crate) const ROUTE_INVENTORY_KIND: &str = "PlatformSessionRouteInventory";
 const MANAGER_TYPE: &str =
     "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager";
 const ROUTER_TYPE: &str = "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router";
-const CREDENTIAL_HEADERS: [&str; 4] = [
+const CREDENTIAL_HEADERS: [&str; 5] = [
     AUTHORIZATION_HEADER,
     SOURCE_AUTHORIZATION_HEADER,
     COOKIE_HEADER,
     "set-cookie",
+    CALL_PASS_HEADER,
 ];
 /// The command operators that read what they format from an argument this
 /// check cannot match against a header name: an expression (`CEL`,
@@ -141,19 +144,16 @@ struct Expected {
     routes: Vec<Value>,
     /// The generated local reply mappers, which come first and in order.
     mappers: Vec<Value>,
-    /// The generated static runtime layer, with a source pair.
-    runtime_layer: Option<Value>,
     /// The Session clusters, in generation order; for a standalone file, the
     /// upstream clusters after them.
     clusters: Vec<Value>,
-    /// The generated Session clusters alone: two, or three with a source pair.
+    /// The Session clusters without the upstreams.
     session_clusters: Vec<Value>,
     /// Every address and port a Session listener is reached at, as the
     /// gateway block and the runtime listeners write them, normalised by
     /// [`endpoint_host`].
     session_endpoints: Vec<(String, u64)>,
-    /// The check and sender listeners, which answer a session cookie with
-    /// credentials.
+    /// The private check listeners, which may answer with credentials.
     private_listeners: Vec<PrivateListener>,
     /// The host's own filters the generated routes switch off.
     host_filters: Vec<String>,
@@ -164,8 +164,20 @@ struct Expected {
     /// The clusters only generated routes may reach: every module and page
     /// upstream and the service's own.
     protected: Vec<String>,
-    /// With a source pair, the sender routes' timeout in seconds.
-    sender_timeout_seconds: Option<u64>,
+    /// With a function, the generated internal listener, which the assembled
+    /// file holds exactly, and the address it binds.
+    internal_listener: Option<(Value, GatewayAddress)>,
+    /// The generated Casework-only review listener and its bind address.
+    review_listener: Option<(Value, GatewayAddress)>,
+    /// With a function, the generated cluster of the function host, which no
+    /// private manager may reach.
+    function_clusters: Vec<String>,
+    /// With a function, the generated internal listener's filters, which are
+    /// held there exactly as generated: its head filter reads the internal
+    /// door's prefix where the public one reads the functions'.
+    internal_filters: Vec<Value>,
+    /// With a function, the generated access log for the function routes.
+    access_log: Vec<Value>,
 }
 
 impl Expected {
@@ -197,40 +209,73 @@ impl Expected {
             .ok_or_else(|| {
                 GatewayError::Refused(vec!["local-reply.yaml has no mapper".to_owned()])
             })?;
+        fn route_upstream(
+            upstream: Option<&crate::config::UpstreamConfig>,
+        ) -> Option<(
+            &str,
+            &registry_platform_yaml::UniqueList<crate::config::FilterName>,
+        )> {
+            upstream.map(|upstream| (upstream.cluster.as_str(), &upstream.keep_host_filters))
+        }
         let upstreams = config
             .modules
             .iter()
-            .map(|module| (module.prefix.as_str(), module.upstream.as_ref()))
+            .map(|module| {
+                (
+                    module.prefix.clone(),
+                    route_upstream(module.upstream.as_ref()),
+                )
+            })
             .chain(
                 config
                     .pages
                     .iter()
-                    .map(|page| (page.prefix.as_str(), page.upstream.as_ref())),
+                    .map(|page| (page.prefix.clone(), route_upstream(page.upstream.as_ref()))),
+            )
+            .chain(
+                config
+                    .functions()
+                    .iter()
+                    .map(|function| (function.prefix(), None)),
             );
         let clusters = items(fragment("clusters.yaml")?);
-        let runtime_layer = files
-            .iter()
-            .find(|file| file.name == "runtime-layer.yaml")
-            .map(parse_fragment)
-            .transpose()?;
         let mut kept = Vec::new();
         let mut prefixes = vec![SESSION_PREFIX.to_owned()];
+        // With a function, the generated route for a path no function holds
+        // serves the whole of the functions' prefix.
+        if !config.functions().is_empty() {
+            prefixes.push(FUNCTIONS_PREFIX.to_owned());
+        }
+        if config.has_machine_door() {
+            prefixes.push(MACHINE_FUNCTIONS_PREFIX.to_owned());
+        }
         let mut protected: Vec<String> = clusters
             .iter()
             .map(|cluster| name_of(cluster).to_owned())
             .collect();
         for (prefix, upstream) in upstreams {
-            prefixes.push(prefix.to_owned());
-            if let Some(upstream) = upstream {
-                protected.push(upstream.cluster.as_str().to_owned());
+            prefixes.push(prefix);
+            if let Some((cluster, keep_host_filters)) = upstream {
+                protected.push(cluster.to_owned());
                 kept.extend(
-                    upstream
-                        .keep_host_filters
+                    keep_host_filters
                         .iter()
                         .map(|name| name.as_str().to_owned()),
                 );
             }
         }
+        let internal_listener = files
+            .iter()
+            .find(|file| file.name == "internal-listener.yaml")
+            .map(parse_fragment)
+            .transpose()?
+            .zip(config.internal_door().cloned());
+        let review_listener = files
+            .iter()
+            .find(|file| file.name == "review-listener.yaml")
+            .map(parse_fragment)
+            .transpose()?
+            .zip(config.review_door().cloned());
         Ok(Self {
             authority: config
                 .gateway_authority()
@@ -238,7 +283,6 @@ impl Expected {
             filters: items(fragment("http-filters.yaml")?),
             routes: items(fragment("routes.yaml")?),
             mappers,
-            runtime_layer,
             session_clusters: clusters.clone(),
             session_endpoints: session_endpoints(config),
             private_listeners: private_listeners(config),
@@ -252,7 +296,27 @@ impl Expected {
             kept,
             prefixes,
             protected,
-            sender_timeout_seconds: super::sender_of(config)?.map(|sender| sender.timeout_seconds),
+            function_clusters: internal_listener
+                .iter()
+                .map(|_| FUNCTIONS_CLUSTER.to_owned())
+                .collect(),
+            internal_filters: internal_listener
+                .iter()
+                .chain(review_listener.iter())
+                .filter_map(|(listener, _)| {
+                    listener.pointer("/filter_chains/0/filters/0/typed_config/http_filters")
+                })
+                .flat_map(|filters| filters.as_array().into_iter().flatten().cloned())
+                .collect(),
+            access_log: files
+                .iter()
+                .find(|file| file.name == "access-log.yaml")
+                .map(parse_fragment)
+                .transpose()?
+                .map(items)
+                .unwrap_or_default(),
+            internal_listener,
+            review_listener,
         })
     }
 
@@ -283,7 +347,9 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
         for port in [
             Some(service.public_port.get()),
             Some(service.check_port.get()),
-            service.sender_port.map(|port| port.get()),
+            service.pass_check_port.map(|port| port.get()),
+            service.machine_check_port.map(|port| port.get()),
+            service.review_check_port.map(|port| port.get()),
         ]
         .into_iter()
         .flatten()
@@ -294,7 +360,9 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
     for socket in [
         Some(config.listener.bind.0),
         Some(config.check_listener.0),
-        config.sender_listener.map(|bind| bind.0),
+        config.pass_check_listener.map(|bind| bind.0),
+        config.machine_check_listener.map(|bind| bind.0),
+        config.review_check_listener.map(|bind| bind.0),
     ]
     .into_iter()
     .flatten()
@@ -307,10 +375,11 @@ fn session_endpoints(config: &RuntimeConfig) -> Vec<(String, u64)> {
     endpoints
 }
 
-/// A private Session listener, the check's or the sender's: the ports it is
-/// reached and bound at, the addresses that are its own (its bind address and
-/// the gateway block's host, when that is an address), and whether it is
-/// bound to every address of its host.
+/// A private listener, a check listener on the
+/// service, or the gateway's internal listener: the ports it is reached and
+/// bound at, the addresses that are its own (its bind address and, for a
+/// Session listener, the gateway block's host when that is an address), and
+/// whether it is bound to every address of its host.
 struct PrivateListener {
     ports: Vec<u64>,
     addresses: Vec<IpAddr>,
@@ -328,12 +397,20 @@ fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
         .parse::<IpAddr>()
         .ok()
         .map(|ip| ip.to_canonical());
-    [
+    let mut listeners: Vec<PrivateListener> = [
         Some((service.check_port.get(), config.check_listener.0)),
         service
-            .sender_port
+            .pass_check_port
             .map(|port| port.get())
-            .zip(config.sender_listener.map(|bind| bind.0)),
+            .zip(config.pass_check_listener.map(|bind| bind.0)),
+        service
+            .machine_check_port
+            .map(|port| port.get())
+            .zip(config.machine_check_listener.map(|bind| bind.0)),
+        service
+            .review_check_port
+            .map(|port| port.get())
+            .zip(config.review_check_listener.map(|bind| bind.0)),
     ]
     .into_iter()
     .flatten()
@@ -345,7 +422,22 @@ fn private_listeners(config: &RuntimeConfig) -> Vec<PrivateListener> {
             .collect(),
         wildcard: bind.ip().to_canonical().is_unspecified(),
     })
-    .collect()
+    .collect();
+    // The internal listener lends a function host's pass to whoever reaches
+    // it: no cluster may lead a host route there. Its socket file, in the
+    // Unix form, is checked apart.
+    for bind in [config.internal_door(), config.review_door()]
+        .into_iter()
+        .flatten()
+        .filter_map(GatewayAddress::socket_addr)
+    {
+        listeners.push(PrivateListener {
+            ports: vec![u64::from(bind.port())],
+            addresses: vec![bind.ip().to_canonical()],
+            wildcard: bind.ip().to_canonical().is_unspecified(),
+        });
+    }
+    listeners
 }
 
 impl PrivateListener {
@@ -415,6 +507,7 @@ pub fn write_standalone<'a>(
         ));
     }
     let addresses = standalone_upstreams(&standalone_clusters(&expected), upstreams)?;
+    standalone_internal_listener(&loaded.config, listen, &addresses)?;
     if tls.is_some() {
         let ingress = validate_checked_transport(&loaded.config, addresses.values().copied())?;
         if ingress != listen {
@@ -431,6 +524,70 @@ pub fn write_standalone<'a>(
 
     write_output(output, &bytes)?;
     Ok(loaded.posture)
+}
+
+/// A standalone gateway's internal doors follow the runtime's private
+/// listener policy. Every socket is distinct from the other listeners and
+/// upstreams. The function host remains on a Unix or numeric loopback socket.
+fn standalone_internal_listener(
+    config: &RuntimeConfig,
+    listen: SocketAddr,
+    upstreams: &BTreeMap<&str, SocketAddr>,
+) -> Result<(), GatewayError> {
+    let mut taken: Vec<SocketAddr> = [config.listener.bind.0, config.check_listener.0]
+        .into_iter()
+        .chain(config.pass_check_listener.map(|bind| bind.0))
+        .chain(config.machine_check_listener.map(|bind| bind.0))
+        .chain(config.review_check_listener.map(|bind| bind.0))
+        .chain([listen])
+        .chain(upstreams.values().copied())
+        .collect();
+    for (address, member, private_door) in [
+        (
+            config.internal_door(),
+            "gateway.internalDoors.functions",
+            true,
+        ),
+        (config.review_door(), "gateway.internalDoors.review", true),
+        (
+            config.function_host(),
+            "gateway.functionHost.address",
+            false,
+        ),
+    ] {
+        let Some(address) = address.filter(|address| address.unix_path().is_none()) else {
+            continue;
+        };
+        let valid = |socket: SocketAddr| {
+            if private_door {
+                config.private_door_socket(socket)
+            } else {
+                loopback_socket(socket)
+            }
+        };
+        let distinct = |socket: SocketAddr| {
+            !taken
+                .iter()
+                .any(|other| door_sockets_overlap(socket, *other))
+        };
+        match address.socket_addr() {
+            Some(socket) if valid(socket) && distinct(socket) => {
+                taken.push(socket);
+            }
+            _ => {
+                let numeric = if private_door {
+                    "private numeric"
+                } else {
+                    "numeric loopback"
+                };
+                return Err(standalone_refusal(format!(
+                    "Set {member} to a Unix socket, or to a {numeric} socket no other \
+                     listener or upstream uses."
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// File paths as Envoy will see them. The generator reads neither file.
@@ -515,14 +672,22 @@ fn standalone_document(
                         },
                         "local_reply_config": {"mappers": &expected.mappers},
                         "http_filters": filters,
+                        "access_log": &expected.access_log,
                     },
                 }]}],
             }],
             "clusters": &expected.clusters,
         },
     });
-    if let Some(layer) = &expected.runtime_layer {
-        document["layered_runtime"] = json!({"layers": [layer]});
+    for (listener, _) in expected
+        .internal_listener
+        .iter()
+        .chain(expected.review_listener.iter())
+    {
+        document["static_resources"]["listeners"]
+            .as_array_mut()
+            .expect("the listener list")
+            .push(listener.clone());
     }
     if let Some(tls) = tls {
         let certificate = checked_tls_path(tls.certificate)?;
@@ -594,7 +759,6 @@ fn validate_checked_transport(
         .port()
         .map_or_else(|| ingress.ip().to_string(), |_| ingress.to_string());
     if config.gateway_authority().as_deref() != Some(origin_authority.as_str())
-        || config.listener.network_exposure != ListenerNetworkExposure::PrivateAddress
         || !matches!(
             config.listener.tls_termination,
             TlsTermination::LoopbackPlaintext | TlsTermination::OperatorControlledUpstream
@@ -619,13 +783,28 @@ fn validate_checked_transport(
         })?;
     let public = SocketAddr::from((host, gateway.service.public_port.get() as u16));
     let check = SocketAddr::from((host, gateway.service.check_port.get() as u16));
-    let sender = gateway
-        .service
-        .sender_port
-        .map(|port| SocketAddr::from((host, port.get() as u16)));
+    let pass = config.pass_check_listener.map(|bind| bind.0);
+    let review = config.review_check_listener.map(|bind| bind.0);
+    let machine = config.machine_check_listener.map(|bind| bind.0);
+    // The function host remains loopback or Unix in the checked transport.
+    // The two gateway-bound internal doors use the runtime's private policy.
+    let mut function_sockets = Vec::new();
+    for address in config
+        .function_host()
+        .into_iter()
+        .filter(|address| address.unix_path().is_none())
+    {
+        function_sockets.push(address.socket_addr().ok_or_else(|| {
+            standalone_refusal(
+                "Checked routes require a Unix socket or a numeric IPv4 loopback socket for the \
+                 function host.",
+            )
+        })?);
+    }
     if public != config.listener.bind.0
         || check != config.check_listener.0
-        || sender != config.sender_listener.map(|bind| bind.0)
+        || pass.map(|bind| u32::from(bind.port()))
+            != gateway.service.pass_check_port.map(|port| port.get())
     {
         return Err(standalone_refusal(
             "Match the gateway's Session sockets to the runtime listeners.",
@@ -634,7 +813,10 @@ fn validate_checked_transport(
     let mut sockets = BTreeSet::new();
     for socket in [ingress, public, check]
         .into_iter()
-        .chain(sender)
+        .chain(pass)
+        .chain(machine)
+        .chain(review)
+        .chain(function_sockets)
         .chain(upstreams)
     {
         if !socket.is_ipv4() || !loopback_socket(socket) || !sockets.insert(socket) {
@@ -646,14 +828,22 @@ fn validate_checked_transport(
         .iter()
         .map(|module| module.upstream.as_ref())
         .chain(config.pages.iter().map(|page| page.upstream.as_ref()));
-    let mut clusters = BTreeSet::from([PUBLIC_CLUSTER, CHECK_CLUSTER, SENDER_CLUSTER]);
+    let mut clusters = BTreeSet::from([
+        PUBLIC_CLUSTER,
+        CHECK_CLUSTER,
+        PASS_CLUSTER,
+        MACHINE_CLUSTER,
+        REVIEW_CLUSTER,
+        FUNCTIONS_CLUSTER,
+    ]);
     if !gateway.host_filters.is_empty()
-        || routes.into_iter().any(|upstream| {
-            upstream.is_none_or(|upstream| {
-                !upstream.keep_host_filters.is_empty()
-                    || !clusters.insert(upstream.cluster.as_str())
+        || routes
+            .map(|upstream| {
+                upstream.map(|upstream| (&upstream.keep_host_filters, upstream.cluster.as_str()))
             })
-        })
+            .any(|upstream| {
+                upstream.is_none_or(|(kept, cluster)| !kept.is_empty() || !clusters.insert(cluster))
+            })
     {
         return Err(standalone_refusal(
             "Checked routes require one exclusive cluster per route and no host filters.",
@@ -700,6 +890,7 @@ fn verify_checked_transport<'a>(
         .iter()
         .map(|(name, socket)| (name.as_str(), *socket))
         .collect();
+    standalone_internal_listener(config, ingress, &by_name)?;
     let wanted = standalone_document(&mut expected, ingress, by_name, Some(&tls))?;
     if document != &wanted {
         return Err(refusal());
@@ -790,7 +981,41 @@ pub fn verify_assembled(
     assembled: &Path,
     posture: DeclaredPosture,
 ) -> Result<PostureReport, GatewayError> {
+    verify_assembled_with_door_ports(runtime_config, assembled, posture, None, None)
+}
+
+/// Verify the assembly and any internal door ports selected by the deployment.
+pub fn verify_assembled_with_door_ports(
+    runtime_config: &Path,
+    assembled: &Path,
+    posture: DeclaredPosture,
+    functions: Option<u16>,
+    review: Option<u16>,
+) -> Result<PostureReport, GatewayError> {
+    use crate::config::AddressForm;
+
     let loaded = load_gateway_config(runtime_config, posture, false, true)?;
+    for (field, address, expected) in [
+        (
+            "gateway.internalDoors.functions",
+            loaded.config.internal_door(),
+            functions,
+        ),
+        (
+            "gateway.internalDoors.review",
+            loaded.config.review_door(),
+            review,
+        ),
+    ] {
+        if let Some(expected) = expected {
+            if !matches!(address.map(GatewayAddress::form), Some(AddressForm::Socket(_, port)) if port == expected)
+            {
+                return Err(standalone_refusal(format!(
+                    "{field} must listen on TCP port {expected} for this deployment."
+                )));
+            }
+        }
+    }
     verify_loaded(&loaded.config, assembled)?;
     Ok(loaded.posture)
 }
@@ -857,11 +1082,17 @@ pub fn write_verified_route_inventory(
             "Select a disjoint BReg module prefix that rewrites to the product root.",
         ));
     }
+    let function_prefixes: Vec<String> = config
+        .functions()
+        .iter()
+        .map(FunctionConfig::prefix)
+        .collect();
     let route_prefixes = config
         .modules
         .iter()
         .map(|module| &module.prefix)
-        .chain(config.pages.iter().map(|page| &page.prefix));
+        .chain(config.pages.iter().map(|page| &page.prefix))
+        .chain(function_prefixes.iter());
     if route_prefixes.into_iter().any(|prefix| {
         !prefix
             .bytes()
@@ -889,9 +1120,11 @@ pub fn write_verified_route_inventory(
         || sign_ins.len() > 64
         || config.pages.len() > 64
         || config.modules.len() > 64
+        || config.functions().len() > 64
     {
         return Err(standalone_refusal(
-            "Checked routes require an admitted sign-in and at most 64 sign-ins, modules and pages.",
+            "Checked routes require an admitted sign-in and at most 64 sign-ins, modules, pages \
+             and functions.",
         ));
     }
     let modules: Vec<_> = config
@@ -919,7 +1152,35 @@ pub fn write_verified_route_inventory(
         .iter()
         .map(|page| json!({"prefix": page.prefix, "signIn": page.sign_in.as_str()}))
         .collect();
-    let projection = serde_json::to_vec(&json!({"modules": modules, "pages": pages}))
+    // A function route is listed apart from the modules: its call carries a
+    // pass to the function's host, never a token.
+    let functions: Vec<_> = config
+        .functions()
+        .iter()
+        .map(|function| {
+            let callers: Vec<_> = sign_ins
+                .iter()
+                .filter(|id| function.admits_page(id))
+                .collect();
+            let mut modules: Vec<&str> = Vec::new();
+            for pair in &function.as_caller {
+                if !modules.contains(&pair.module.as_str()) {
+                    modules.push(pair.module.as_str());
+                }
+            }
+            json!({
+                "id": function.id.as_str(),
+                "prefix": function.prefix(),
+                "signIns": callers,
+                "modules": modules,
+            })
+        })
+        .collect();
+    let mut projection = json!({"modules": modules, "pages": pages});
+    if !functions.is_empty() {
+        projection["functions"] = json!(functions);
+    }
+    let projection = serde_json::to_vec(&projection)
         .map_err(|_| standalone_refusal("Could not serialize the sign-in projection."))?;
     let mut inventory = json!({
         "apiVersion": ROUTE_INVENTORY_API_VERSION,
@@ -931,23 +1192,8 @@ pub fn write_verified_route_inventory(
         "modules": modules,
         "pages": pages,
     });
-    // The sender routes go to the session service, not to the module's
-    // upstream: a client reading the inventory sees which calls the service
-    // sends itself.
-    if let Some(sender) = super::sender_of(config)? {
-        let routes: Vec<_> = sender
-            .routes
-            .iter()
-            .map(|route| {
-                json!({
-                    "module": sender.module,
-                    "operation": route.shape.operation,
-                    "method": route.shape.method,
-                    "path": route.template,
-                })
-            })
-            .collect();
-        inventory["senderRoutes"] = json!(routes);
+    if !functions.is_empty() {
+        inventory["functions"] = json!(functions);
     }
     let bytes = serde_json::to_vec_pretty(&inventory)
         .map_err(|_| standalone_refusal("Could not serialize the verified route inventory."))?;
@@ -1022,17 +1268,40 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
     }
     verify_clusters(expected, document, &mut findings);
     runtime_layers(document, &mut findings);
-    if expected.runtime_layer.is_some() {
-        regex_program_size(document, &mut findings);
-    }
     credential_logs(document, &mut findings);
-    if expected.sender_timeout_seconds.is_some() {
+    if expected.internal_listener.is_some() || expected.review_listener.is_some() {
         refused_extensions(expected, document, "", &mut findings);
     }
     let managers = listener_managers(document, &mut findings);
     stray_managers(document, &managers, &mut findings);
+    let internal = private_door_rules(
+        INTERNAL_LISTENER,
+        "listener registry-session.internal",
+        &expected.internal_listener,
+        document,
+        &mut findings,
+    );
+    let review = private_door_rules(
+        REVIEW_LISTENER,
+        "listener registry-session.review",
+        &expected.review_listener,
+        document,
+        &mut findings,
+    );
     let mut served = false;
     for (place, manager) in &managers {
+        if credential_tracing(manager) {
+            findings.push(format!(
+                "{place}: tracing references a credential header or an input other than correlation"
+            ));
+        }
+        // The generated internal listener is held whole, above: its route to
+        // the pass cluster and its catch-all virtual host are its own.
+        if internal.is_some_and(|internal| *place == internal)
+            || review.is_some_and(|review| *place == review)
+        {
+            continue;
+        }
         if let Some(configuration) = manager.get("route_config") {
             verify_route_shapes(configuration, place, &mut findings);
         }
@@ -1048,7 +1317,7 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
         }
         if !serves {
             let mut found = Vec::new();
-            verify_private_manager(manager, &mut found);
+            verify_private_manager(manager, &expected.function_clusters, &mut found);
             findings.extend(
                 found
                     .into_iter()
@@ -1079,11 +1348,121 @@ fn verify_document(expected: &Expected, document: &Value) -> Result<(), GatewayE
     }
 }
 
+/// The internal listener's rules. With a function, the file holds the
+/// generated internal listener once, exactly as generated, and no other
+/// listener binds its address; without one, no listener takes its name. The
+/// listener's own place name is returned when it is held as generated, so
+/// the manager rules skip it.
+fn private_door_rules(
+    listener_name: &str,
+    place: &'static str,
+    expected: &Option<(Value, GatewayAddress)>,
+    document: &Value,
+    findings: &mut Vec<String>,
+) -> Option<&'static str> {
+    let listeners = document
+        .get("static_resources")
+        .map_or(&[][..], |resources| array(resources, "listeners"));
+    let named: Vec<&Value> = listeners
+        .iter()
+        .filter(|listener| text(listener, "name") == Some(listener_name))
+        .collect();
+    let Some((want, door)) = expected else {
+        if !named.is_empty() {
+            let feature = if listener_name == INTERNAL_LISTENER {
+                "function"
+            } else {
+                "sourceReads"
+            };
+            findings.push(format!(
+                "a listener is named {listener_name}, but the runtime file declares no {feature}: remove it"
+            ));
+        }
+        return None;
+    };
+    for listener in listeners {
+        if text(listener, "name") == Some(listener_name) {
+            continue;
+        }
+        let mut addresses = Vec::new();
+        socket_addresses(
+            listener.get("address").unwrap_or(&Value::Null),
+            &mut addresses,
+        );
+        socket_addresses(
+            listener.get("additional_addresses").unwrap_or(&Value::Null),
+            &mut addresses,
+        );
+        if addresses
+            .iter()
+            .any(|address| address.get("named_port").is_some())
+        {
+            findings.push(format!(
+                "listener {} names its port (named_port), so this check cannot see whether it \
+                 binds the internal listener's address: write port_value",
+                name_of(listener)
+            ));
+        }
+        let mut pipes = Vec::new();
+        pipe_paths(listener.get("address").unwrap_or(&Value::Null), &mut pipes);
+        pipe_paths(
+            listener.get("additional_addresses").unwrap_or(&Value::Null),
+            &mut pipes,
+        );
+        let shared = match door.socket_addr() {
+            Some(bind) => addresses.iter().any(|address| {
+                let port = address.get("port_value").and_then(status_value);
+                let host = text(address, "address")
+                    .and_then(|host| host.parse::<IpAddr>().ok())
+                    .map(|ip| ip.to_canonical());
+                port == Some(u64::from(bind.port()))
+                    && host.is_none_or(|ip| {
+                        ip == bind.ip().to_canonical()
+                            || ip.is_unspecified()
+                            || bind.ip().is_unspecified()
+                    })
+            }),
+            None => door
+                .unix_path()
+                .is_some_and(|path| pipes.iter().any(|pipe| pipe == path)),
+        };
+        if shared {
+            findings.push(format!(
+                "listener {} could bind the internal listener's address: only the generated \
+                 internal listener may listen there",
+                name_of(listener)
+            ));
+        }
+    }
+    match named.as_slice() {
+        [] => {
+            findings.push(format!(
+                "the generated listener {listener_name} is missing from static_resources.listeners"
+            ));
+            None
+        }
+        [one] if *one == want => Some(place),
+        [_] => {
+            findings.push(format!(
+                "the listener {listener_name} differs from the generated one: it is held \
+                 exactly as generated, its routes, filters and address included"
+            ));
+            None
+        }
+        _ => {
+            findings.push(format!(
+                "the listener {listener_name} is defined more than once"
+            ));
+            None
+        }
+    }
+}
+
 /// The cluster rules. Routes name clusters, so a route rule alone cannot see a
-/// second cluster pointed at a Session listener; the sender's receives session
-/// cookies. The Session clusters are as generated, and no other cluster has an
+/// second cluster pointed at a private check listener. The Session clusters are
+/// as generated, and no other cluster has an
 /// endpoint at a Session listener's address and port or picks its endpoints
-/// where this check cannot see them. At the check or sender listener's port,
+/// where this check cannot see them. At a private Session listener's port,
 /// no other cluster has an endpoint that could be that listener (see
 /// [`PrivateListener::could_be`]). What the file cannot show is not seen: a
 /// literal address that is another address of the listener's host, or a
@@ -1112,7 +1491,9 @@ fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<Str
     }
     for cluster in clusters {
         let name = name_of(cluster);
-        if expected.is_session_cluster(name) {
+        // Pin the function host cluster above and check its endpoint as an
+        // upstream. Only clusters that actually serve Session are exempt.
+        if name != FUNCTIONS_CLUSTER && expected.is_session_cluster(name) {
             continue;
         }
         if let Some(how) = unseen_endpoints(cluster) {
@@ -1146,11 +1527,28 @@ fn verify_clusters(expected: &Expected, document: &Value, findings: &mut Vec<Str
             })
         }) {
             findings.push(format!(
-                "cluster {name} has an endpoint that could be the check or sender listener: a \
-                 name, a loopback or unspecified address, the listener's own address, or any \
-                 address when the listener is bound to all of them, at the listener's port. Only \
-                 the generated Session clusters may reach it, so put the host's endpoint on \
-                 another port or another literal address"
+                "cluster {name} has an endpoint that could be a private Session listener, or the internal listener: a name, a loopback or unspecified address, \
+                 the listener's own address, or any address when the listener is bound to all \
+                 of them, at the listener's port. Only the generated Session clusters may reach \
+                 it, so put the host's endpoint on another port or another literal address"
+            ));
+        }
+        let mut pipes = Vec::new();
+        pipe_paths(
+            cluster.get("load_assignment").unwrap_or(&Value::Null),
+            &mut pipes,
+        );
+        if expected
+            .internal_listener
+            .iter()
+            .chain(expected.review_listener.iter())
+            .filter_map(|(_, door)| door.unix_path())
+            .any(|path| pipes.iter().any(|pipe| pipe == path))
+        {
+            findings.push(format!(
+                "cluster {name} has an endpoint that reaches the internal listener's socket \
+                 file. Only the function host may reach it, so point the host's endpoint \
+                 elsewhere"
             ));
         }
         if addresses.iter().any(|address| {
@@ -1188,6 +1586,48 @@ fn unseen_endpoints(cluster: &Value) -> Option<&'static str> {
         "EDS" => Some("takes its endpoints from EDS"),
         "ORIGINAL_DST" => Some("sends to the request's original destination (ORIGINAL_DST)"),
         _ => None,
+    }
+}
+
+/// The path of every `pipe` address in `value`, read lexically: without
+/// empty or `.` segments, and with each `..` taking the segment before it.
+/// A link elsewhere that leads to the same file is not seen.
+fn pipe_paths(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if key == "pipe" {
+                    out.extend(text(child, "path").map(lexical_path));
+                } else {
+                    pipe_paths(child, out);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                pipe_paths(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn lexical_path(path: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    let joined = segments.join("/");
+    if path.starts_with('/') {
+        format!("/{joined}")
+    } else {
+        joined
     }
 }
 
@@ -1309,59 +1749,6 @@ fn runtime_layers(document: &Value, findings: &mut Vec<String>) {
                  this check cannot see whether it sets the service's runtime keys"
             ));
         }
-    }
-}
-
-/// The values a static runtime layer gives `key`, in any of the forms Envoy
-/// joins with `.`: written whole or nested.
-fn runtime_values<'a>(prefix: &str, value: &'a Value, key: &str, out: &mut Vec<&'a Value>) {
-    if let Value::Object(map) = value {
-        for (name, child) in map {
-            let joined = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}.{name}")
-            };
-            if joined == key {
-                out.push(child);
-            } else {
-                runtime_values(&joined, child, key, out);
-            }
-        }
-    }
-}
-
-/// With a source pair, the bound on a compiled regular expression that the
-/// sender routes' patterns need, as the generated runtime layer sets it.
-/// Envoy takes a runtime key from the last layer that sets it, so the last
-/// static layer that sets the bound must set it at least as high; an admin
-/// layer starts empty. Without it Envoy refuses the configuration at start.
-fn regex_program_size(document: &Value, findings: &mut Vec<String>) {
-    let layers = document
-        .get("layered_runtime")
-        .map_or(&[][..], |runtime| array(runtime, "layers"));
-    let last = layers.iter().rev().find_map(|layer| {
-        let mut values = Vec::new();
-        runtime_values("", layer.get("static_layer")?, REGEX_SIZE_KEY, &mut values);
-        // A layer that writes the key in two forms counts at its lower value.
-        let lowest = values
-            .iter()
-            .map(|value| status_value(value).unwrap_or(0))
-            .min()?;
-        Some((name_of(layer), lowest))
-    });
-    match last {
-        None => findings.push(format!(
-            "no static runtime layer sets {REGEX_SIZE_KEY}, which the sender routes' path \
-             patterns need at {REGEX_PROGRAM_SIZE} or more: add the generated \
-             runtime-layer.yaml after the host's other layers"
-        )),
-        Some((name, size)) if size < u64::from(REGEX_PROGRAM_SIZE) => findings.push(format!(
-            "runtime layer {name}, the last to set {REGEX_SIZE_KEY}, sets it below \
-             {REGEX_PROGRAM_SIZE}, which the sender routes' path patterns need: put the \
-             generated runtime-layer.yaml after it"
-        )),
-        Some(_) => {}
     }
 }
 
@@ -1743,6 +2130,84 @@ fn credential_logs(value: &Value, findings: &mut Vec<String>) {
     }
 }
 
+/// Tracing applies to both the manager and routes. Envoy merges route tags
+/// with the manager tags, and both scopes can format span names.
+fn credential_tracing(manager: &Value) -> bool {
+    let routes = array(&manager["route_config"], "virtual_hosts")
+        .iter()
+        .flat_map(|host| array(host, "routes"));
+    std::iter::once(manager)
+        .chain(routes)
+        .filter_map(|entry| entry.get("tracing"))
+        .any(|tracing| {
+            tracing.as_object().is_none_or(|members| {
+                members.iter().any(|(key, value)| match key.as_str() {
+                    "operation" | "upstream_operation" => {
+                        !value.as_str().is_some_and(correlation_format)
+                    }
+                    "custom_tags" => !value
+                        .as_array()
+                        .is_some_and(|tags| tags.iter().all(correlation_tag)),
+                    "client_sampling"
+                    | "random_sampling"
+                    | "overall_sampling"
+                    | "verbose"
+                    | "max_path_tag_length"
+                    | "provider"
+                    | "spawn_upstream_span"
+                    | "no_context_propagation" => false,
+                    _ => true,
+                })
+            })
+        })
+}
+
+fn correlation_tag(tag: &Value) -> bool {
+    tag.as_object().is_some_and(|fields| {
+        fields.len() == 2
+            && text(tag, "tag").is_some()
+            && (tag
+                .get("literal")
+                .and_then(|literal| text(literal, "value"))
+                .is_some()
+                || text(tag, "value").is_some_and(correlation_format)
+                || tag
+                    .get("request_header")
+                    .and_then(|header| text(header, "name"))
+                    .is_some_and(correlation_header))
+    })
+}
+
+fn correlation_header(header: &str) -> bool {
+    [
+        "x-request-id",
+        "x-correlation-id",
+        "traceparent",
+        "registry-call-id",
+    ]
+    .iter()
+    .any(|allowed| header.eq_ignore_ascii_case(allowed))
+}
+
+fn correlation_format(format: &str) -> bool {
+    let mut parts = format.split('%');
+    parts.next();
+    while let Some(command) = parts.next() {
+        if parts.next().is_none() {
+            return false;
+        }
+        if !matches!(command, "" | "TRACE_ID" | "SPAN_ID")
+            && !command
+                .strip_prefix("REQ(")
+                .and_then(|header| header.strip_suffix(')'))
+                .is_some_and(correlation_header)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn log_can_read_credentials(value: &Value) -> bool {
     let reads = |format: &str| {
         CREDENTIAL_HEADERS.contains(&format.to_ascii_lowercase().as_str())
@@ -1752,8 +2217,11 @@ fn log_can_read_credentials(value: &Value) -> bool {
         Value::String(format) => reads(format),
         Value::Array(items) => items.iter().any(log_can_read_credentials),
         Value::Object(map) => map.iter().any(|(key, value)| {
+            // A JSON format's text is written out as given: only a command
+            // operator in it reads anything. A literal that names a header,
+            // such as the door value `cookie`, reads nothing.
             if key == "json_format" {
-                return any_text(value, &reads);
+                return any_text(value, &formats_credential);
             }
             (key == "text_format_source" && text(value, "inline_string").is_none())
                 || (key == "formatters" && unnamed_formatters(value))
@@ -1876,16 +2344,16 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
         });
     if mappers.first() != expected.mappers.first() {
         findings.push(
-            "the first local reply mapper is not the generated one for a failed check (a mapper \
-             ahead of it that matches status 503 would answer instead)"
+            "the first local reply mapper is not the generated one that gives the check's own 503 \
+             back (a mapper ahead of it that matches the check's answers would answer instead)"
                 .to_owned(),
         );
     }
     for (index, want) in expected.mappers.iter().enumerate().skip(1) {
         if mappers.get(index) != Some(want) {
             findings.push(format!(
-                "local reply mapper {index} is not the generated one for an unreachable session \
-                 route: the generated mappers come first, as generated and in order"
+                "local reply mapper {index} is not the generated one: the generated mappers come \
+                 first, as generated and in order"
             ));
         }
     }
@@ -1902,6 +2370,30 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
         if mentions(mapper, SOURCE_AUTHORIZATION_HEADER) {
             findings.push(format!(
                 "local reply mapper {index} references {SOURCE_AUTHORIZATION_HEADER}"
+            ));
+        }
+        if mentions(mapper, CALL_HEADER_PREFIX) {
+            findings.push(format!(
+                "local reply mapper {index} references a {CALL_HEADER_PREFIX}* header"
+            ));
+        }
+        if added_headers(mapper, "headers_to_add")
+            .iter()
+            .any(|header| header == FUNCTION_OUTCOME_HEADER)
+        {
+            findings.push(format!(
+                "local reply mapper {index} adds {FUNCTION_OUTCOME_HEADER}, which only the function binding or a generated mapper may set"
+            ));
+        }
+        // A local reply skips the cookie strip: a filter ahead of it, such as
+        // the cross-site refusal, answers before the strip runs.
+        if added_headers(mapper, "headers_to_add")
+            .iter()
+            .any(|key| key == "set-cookie")
+        {
+            findings.push(format!(
+                "local reply mapper {index} adds set-cookie, which a local reply would hand the \
+                 browser past the cookie strip"
             ));
         }
         if copies_credential(mapper) {
@@ -1958,184 +2450,13 @@ fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<Strin
         ));
     }
     host_filter_overrides(configuration, findings);
-    if let Some(timeout) = expected.sender_timeout_seconds {
-        sender_call_timeouts(manager, timeout, findings);
-        closed_members(
-            manager,
-            "the connection manager",
-            &SENDER_MANAGER_KEYS,
-            findings,
-        );
-        // A host mapper or body format would rewrite the sender routes'
-        // answers the generated mappers leave alone, such as the CSRF
-        // refusal, and could put request data into a page.
-        let reply = manager.get("local_reply_config").unwrap_or(&Value::Null);
-        closed_members(
-            reply,
-            "the local reply configuration",
-            &["mappers"],
-            findings,
-        );
-        for index in expected.mappers.len()..array(reply, "mappers").len() {
-            findings.push(format!(
-                "local reply mapper {index} follows the generated mappers, which around the \
-                 sender routes must be the only ones: it could rewrite a sender route's answer"
-            ));
-        }
-        for router in array(manager, "http_filters")
-            .iter()
-            .filter(|filter| is_router(filter))
-        {
-            closed_members(
-                router.get("typed_config").unwrap_or(&Value::Null),
-                "the router",
-                &SENDER_ROUTER_KEYS,
-                findings,
-            );
-        }
-        closed_members(
-            configuration,
-            &format!("route configuration {}", name_of(configuration)),
-            &SENDER_ROUTE_CONFIGURATION_KEYS,
-            findings,
-        );
-    }
     verify_routes(expected, configuration, findings);
 }
 
-/// The manager's timeouts that could end a sender call before the sender
-/// answers at its deadline. Each must be off (zero) or at least the sender
-/// routes' timeout: a stream Envoy ends after the sender has sent the call on
-/// may follow a write that landed.
-fn sender_call_timeouts(manager: &Value, timeout: u64, findings: &mut Vec<String>) {
-    for (member, value) in [
-        ("stream_idle_timeout", manager.get("stream_idle_timeout")),
-        ("request_timeout", manager.get("request_timeout")),
-        (
-            "max_stream_duration",
-            manager.pointer("/common_http_protocol_options/max_stream_duration"),
-        ),
-    ] {
-        let Some(value) = value else {
-            continue;
-        };
-        let shorter = match duration_seconds(value) {
-            Some(seconds) => seconds > 0.0 && seconds < timeout as f64,
-            None => true,
-        };
-        if shorter {
-            findings.push(format!(
-                "the connection manager's {member} could end a call on the sender routes before \
-                 the sender answers at its deadline: leave it unset, set it to zero, or set it \
-                 to at least {timeout}s"
-            ));
-        }
-    }
-}
-
-/// An Envoy duration as JSON writes it, `"1.5s"` or `{"seconds": 1, "nanos":
-/// 500000000}`, in seconds. Any other form is none.
-fn duration_seconds(value: &Value) -> Option<f64> {
-    match value {
-        Value::String(text) => text
-            .strip_suffix('s')?
-            .parse::<f64>()
-            .ok()
-            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0),
-        Value::Object(map) => {
-            if map.keys().any(|key| key != "seconds" && key != "nanos") {
-                return None;
-            }
-            let part = |key: &str| match map.get(key) {
-                None => Some(0.0),
-                Some(value) => value.as_u64().map(|value| value as f64),
-            };
-            Some(part("seconds")? + part("nanos")? / 1e9)
-        }
-        _ => None,
-    }
-}
-
-/// The members a connection manager that holds the sender routes may set.
-/// Around the sender routes this check is closed: a member Envoy would apply
-/// to the sender's calls or answers, and that is not listed here, is refused,
-/// whatever it does. The specific checks still run, with their own findings.
-const SENDER_MANAGER_KEYS: [&str; 23] = [
-    // What the standalone generator writes.
-    "@type",
-    "stat_prefix",
-    "normalize_path",
-    "merge_slashes",
-    "path_with_escaped_slashes_action",
-    "strip_trailing_host_dot",
-    "strip_matching_host_port",
-    "route_config",
-    "local_reply_config",
-    "http_filters",
-    // Held to fixed rules by their own checks: the host port strip (only
-    // where the authority has no port), upgrades (no filters of their own),
-    // access logs (no credential), and the timeouts that could end a sender
-    // call (no shorter than the sender routes' timeout).
-    "strip_any_host_port",
-    "upgrade_configs",
-    "access_log",
-    "stream_idle_timeout",
-    "request_timeout",
-    "common_http_protocol_options",
-    // The protocol, the forwarded-for headers, which the sender neither reads
-    // nor passes on, and limits that end a request only before it reaches
-    // the sender (header time and size), or a connection after its answer
-    // (drain, close).
-    "codec_type",
-    "use_remote_address",
-    "xff_num_trusted_hops",
-    "request_headers_timeout",
-    "max_request_headers_kb",
-    "drain_timeout",
-    "delayed_close_timeout",
-];
-
-/// The members of the router filter's configuration a manager that holds the
-/// sender routes may set: its type, statistics and tracing spans, the
-/// `x-envoy-*` headers it adds, which the sender does not read, and upstream
-/// logs, which the log check holds to no credential.
-const SENDER_ROUTER_KEYS: [&str; 6] = [
-    "@type",
-    "dynamic_stats",
-    "start_child_span",
-    "suppress_envoy_headers",
-    "upstream_log",
-    "upstream_log_options",
-];
-
-/// The members a route configuration that holds the sender routes may set:
-/// the generator's own, and response headers, which the answer check limits
-/// to literal security headers that leave the sender's own in place.
-const SENDER_ROUTE_CONFIGURATION_KEYS: [&str; 3] =
-    ["name", "virtual_hosts", "response_headers_to_add"];
-
-/// The members the virtual host of the sender routes may set: the
-/// generator's own, and response headers, as for the route configuration.
-const SENDER_VIRTUAL_HOST_KEYS: [&str; 4] =
-    ["name", "domains", "routes", "response_headers_to_add"];
-
-/// A finding for every member of `value` outside `allowed`.
-fn closed_members(value: &Value, place: &str, allowed: &[&str], findings: &mut Vec<String>) {
-    for key in value.as_object().into_iter().flat_map(|map| map.keys()) {
-        if !allowed.contains(&key.as_str()) {
-            findings.push(format!(
-                "{place} sets {key}, which is not allowed around the sender routes: Envoy could \
-                 apply it to the sender's calls or answers, so only listed members may be set \
-                 there"
-            ));
-        }
-    }
-}
-
-/// The clusters of the check and sender listeners, which answer a session
-/// cookie with credentials and trust the gateway to hold the generated
+/// The clusters of private listeners that may answer with credentials and
+/// trust the gateway to hold the generated
 /// routes in front of them.
-const PRIVATE_CLUSTERS: [&str; 2] = [CHECK_CLUSTER, SENDER_CLUSTER];
+const PRIVATE_CLUSTERS: [&str; 4] = [CHECK_CLUSTER, PASS_CLUSTER, REVIEW_CLUSTER, MACHINE_CLUSTER];
 
 /// The packages of the Envoy extensions that run code this check cannot
 /// read, inline or loaded from elsewhere: Lua, Wasm, Go and dynamic modules,
@@ -2162,12 +2483,12 @@ fn runs_code(kind: &str) -> bool {
     in_packages(kind, &CODE_PACKAGES)
 }
 
-/// Why an extension of type `kind` may not appear beside the sender routes.
+/// Why an extension of type `kind` may not appear alongside a private door.
 fn refused_extension(kind: &str) -> Option<&'static str> {
     if runs_code(kind) {
         Some(
             "runs code (Lua, Wasm, Go or a dynamic module) this check cannot read, and could \
-             call the check or sender cluster or read a credential unseen",
+             call a private Session cluster or read a credential unseen",
         )
     } else if in_packages(kind, &TAP_PACKAGES) {
         Some(
@@ -2179,10 +2500,10 @@ fn refused_extension(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// With a source pair, a finding for every typed configuration anywhere in
-/// the file, wrapped or not, whose type runs code or taps traffic. Envoy
+/// With a review door or function, a finding for every typed configuration
+/// anywhere in the file, wrapped or not, whose type runs code or taps traffic. Envoy
 /// shares its clusters across listeners, loggers and extensions, so such code
-/// could call the check or sender cluster, or read a credential, without
+/// could call a private Session cluster, or read a credential, without
 /// naming either where this check reads, and a tap writes credentials out
 /// whatever its configuration names. The generated filters, as generated,
 /// are exempt, and so is a per-route configuration that only switches its
@@ -2190,14 +2511,17 @@ fn refused_extension(kind: &str) -> Option<&'static str> {
 fn refused_extensions(expected: &Expected, value: &Value, place: &str, findings: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
-            if expected.filters.contains(value) || only_disables(map) {
+            if expected.filters.contains(value)
+                || expected.internal_filters.contains(value)
+                || only_disables(map)
+            {
                 return;
             }
             if let Some(kind) = text(value, "@type") {
                 if let Some(reason) = refused_extension(kind) {
                     findings.push(format!(
-                        "{place} is {kind}, which {reason}: with a source pair nothing in the \
-                         file may"
+                        "{place} is {kind}, which {reason}: with a review door or a function \
+                         nothing in the file may"
                     ));
                     return;
                 }
@@ -2228,7 +2552,7 @@ fn only_disables(map: &serde_json::Map<String, Value>) -> bool {
 }
 
 /// Refuses a per-route configuration of a host filter, at any level of the
-/// route configuration, that names the check or sender cluster: the host
+/// route configuration, that names a private Session cluster: the host
 /// filter would call that listener outside the generated flow.
 fn host_filter_overrides(value: &Value, findings: &mut Vec<String>) {
     match value {
@@ -2272,14 +2596,8 @@ fn reaches_session(expected: &Expected, manager: &Value) -> bool {
         .any(|cluster| mentions(configuration, name_of(cluster)))
 }
 
-/// The path processing the generated routes rely on: none. A route matches
-/// the path as the browser sent it, the sender matches that same spelling
-/// again, and a near miss (an empty segment, a dot segment, an escaped slash)
-/// reaches the ordinary module route. A manager that merged slashes,
-/// normalised the path or unescaped slashes first would hand a near miss to a
-/// sender route in its canonical form. Each option is written out: left out,
-/// `normalize_path` and the escaped-slash action follow runtime keys. Refusing
-/// a path with an escaped slash rewrites nothing, so it passes too.
+/// The check and the router must judge the same path. A connection manager
+/// preserves its spelling or rejects escaped slashes before routing it.
 fn verify_path_processing(manager: &Value, findings: &mut Vec<String>) {
     let keeps_escapes = match manager.get("path_with_escaped_slashes_action") {
         Some(Value::String(action)) => ["KEEP_UNCHANGED", "REJECT_REQUEST"]
@@ -2308,8 +2626,7 @@ fn verify_path_processing(manager: &Value, findings: &mut Vec<String>) {
         if !holds {
             findings.push(format!(
                 "the connection manager must set {member} to {want}: the generated routes and \
-                 the sender read the path as the browser sent it, and a manager that rewrites \
-                 it first can turn a near miss into a sender path"
+                 checks read the path as the caller sent it"
             ));
         }
     }
@@ -2324,17 +2641,31 @@ fn verify_path_processing(manager: &Value, findings: &mut Vec<String>) {
 
 /// The rules for a connection manager that cannot serve the public authority.
 /// Its routes may reach the module and page clusters, as an internal hop
-/// does, but nothing in it may name the check or the sender cluster: those
-/// listeners answer a session cookie with credentials and trust the gateway
+/// does, but nothing in it may name a private Session cluster. These
+/// listeners may answer with credentials and trust the gateway
 /// in front of them to hold the generated routes. A route that picks its
 /// cluster at request time could reach either, so it is refused too, and so
 /// is a virtual host whose routes sit in a `matcher` this check cannot read.
-fn verify_private_manager(manager: &Value, findings: &mut Vec<String>) {
+fn verify_private_manager(
+    manager: &Value,
+    function_clusters: &[String],
+    findings: &mut Vec<String>,
+) {
     for cluster in PRIVATE_CLUSTERS {
         if mentions(manager, cluster) {
             findings.push(format!(
                 "the connection manager names the cluster {cluster}, which only the generated \
                  routes and filters of a manager that serves the public authority may reach"
+            ));
+        }
+    }
+    // A function's host takes the call headers as the service set them: a
+    // route that reaches it without the check could forge them.
+    for cluster in function_clusters {
+        if mentions(manager, &cluster.to_ascii_lowercase()) {
+            findings.push(format!(
+                "the connection manager names the cluster {cluster}, a function's host, which \
+                 only the generated function route may reach"
             ));
         }
     }
@@ -2364,8 +2695,8 @@ fn verify_private_manager(manager: &Value, findings: &mut Vec<String>) {
                 {
                     findings.push(format!(
                         "route {} of virtual host {} picks its cluster at request time \
-                         ({member}), so this check cannot see whether it reaches the check or \
-                         sender listener",
+                         ({member}), so this check cannot see whether it reaches a private \
+                         Session listener",
                         name_of(route),
                         name_of(host)
                     ));
@@ -2451,6 +2782,12 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
                 "the host filter {name} references {SOURCE_AUTHORIZATION_HEADER}, which only the session filters may handle"
             ));
         }
+        if mentions(filter, CALL_HEADER_PREFIX) {
+            findings.push(format!(
+                "the host filter {name} references a {CALL_HEADER_PREFIX}* header, which only the \
+                 session filters may handle"
+            ));
+        }
         if copies_credential(typed) {
             findings.push(format!(
                 "the host filter {name} copies a credential header, or holds text this check \
@@ -2465,12 +2802,17 @@ fn verify_chain(expected: &Expected, manager: &Value, findings: &mut Vec<String>
                 ));
             }
         }
-        if expected.kept.iter().any(|kept| kept == name)
-            && (mentions(typed, AUTHORIZATION_HEADER) || mentions(typed, SOURCE_PROFILE_HEADER))
-        {
-            findings.push(format!(
-                "the host filter {name}, which a generated route keeps, names authorization or the source profile"
-            ));
+        if expected.kept.iter().any(|kept| kept == name) {
+            if mentions(typed, AUTHORIZATION_HEADER) || mentions(typed, SOURCE_PROFILE_HEADER) {
+                findings.push(format!(
+                    "the host filter {name}, which a generated route keeps, names authorization or the source profile"
+                ));
+            }
+            if mentions(typed, FUNCTION_OUTCOME_HEADER) {
+                findings.push(format!(
+                    "the host filter {name}, which a generated route keeps, names {FUNCTION_OUTCOME_HEADER}"
+                ));
+            }
         }
     }
     for name in &expected.host_filters {
@@ -2525,19 +2867,30 @@ fn level_rules(
                  handle"
             ));
         }
+        if mentions(config, CALL_HEADER_PREFIX) {
+            refuse(&format!(
+                "references a {CALL_HEADER_PREFIX}* header, which only the session filters may \
+                 handle"
+            ));
+        }
         if copies_credential(config) {
             refuse(
                 "copies a credential header, or holds text this check cannot read (raw_value, \
                  a format file)",
             );
         }
-        if (above_generated || kept.iter().any(|kept| kept == name))
-            && (mentions(config, AUTHORIZATION_HEADER) || mentions(config, SOURCE_PROFILE_HEADER))
-        {
-            refuse(
-                "names authorization or the source profile, where it applies to a generated \
-                 route",
-            );
+        if above_generated || kept.iter().any(|kept| kept == name) {
+            if mentions(config, AUTHORIZATION_HEADER) || mentions(config, SOURCE_PROFILE_HEADER) {
+                refuse(
+                    "names authorization or the source profile, where it applies to a generated \
+                     route",
+                );
+            }
+            if mentions(config, FUNCTION_OUTCOME_HEADER) {
+                refuse(&format!(
+                    "references {FUNCTION_OUTCOME_HEADER}, where it applies to a generated route"
+                ));
+            }
         }
     }
     if adds_marker(value) {
@@ -2552,7 +2905,7 @@ fn level_rules(
     if above_generated {
         // A copy of a credential under another name is not removed where the
         // original is, so it would reach upstreams and logs: the check has put
-        // the bearer in `authorization`, and the cookie stays for the sender.
+        // the bearer in `authorization`.
         for entry in array(value, "request_headers_to_add") {
             if copies_credential(entry) {
                 findings.push(format!(
@@ -2574,6 +2927,11 @@ fn level_rules(
                      which would replace or add a credential on them"
                 ));
             }
+            if header == FUNCTION_OUTCOME_HEADER {
+                findings.push(format!(
+                    "{place} adds the {header} request header above the generated routes"
+                ));
+            }
         }
         for header in [AUTHORIZATION_HEADER, SOURCE_AUTHORIZATION_HEADER] {
             if names_header(value.get("request_headers_to_remove"), header) {
@@ -2582,9 +2940,8 @@ fn level_rules(
                 ));
             }
         }
-        // The check reads these inside the filter chain, before any route
-        // change; the sender reads them after the router, as the route
-        // configuration leaves them.
+        // The check reads these inside the filter chain, before route
+        // header changes apply.
         let added = added_headers(value, "request_headers_to_add");
         for header in [ORIGIN_HEADER, FETCH_SITE_HEADER, CLIENT_HEADER] {
             if names_header(value.get("request_headers_to_remove"), header)
@@ -2592,7 +2949,7 @@ fn level_rules(
             {
                 findings.push(format!(
                     "{place} adds or removes the {header} request header above the generated \
-                     routes, which the sender reads as the browser sent it"
+                     routes"
                 ));
             }
         }
@@ -2608,6 +2965,24 @@ fn level_rules(
             ));
         }
     }
+    // The call headers are the check's alone: a route or a level above it
+    // that sets, removes or copies one would forge or leak a call's facts.
+    for member in [
+        "request_headers_to_add",
+        "response_headers_to_add",
+        "request_headers_to_remove",
+        "response_headers_to_remove",
+    ] {
+        if value
+            .get(member)
+            .is_some_and(|entries| mentions(entries, CALL_HEADER_PREFIX))
+        {
+            findings.push(format!(
+                "{place} names a {CALL_HEADER_PREFIX}* header in {member}, which only the \
+                 service sets and the session filters remove"
+            ));
+        }
+    }
     for member in ["request_headers_to_add", "response_headers_to_add"] {
         if value
             .get(member)
@@ -2620,70 +2995,8 @@ fn level_rules(
     }
 }
 
-/// The request headers the sender reads, checks or copies to Casework, as
-/// the router hands the request on: the credentials and source selection it
-/// refuses, the page rules, the body's description, the write preconditions,
-/// and the headers it copies. A test holds this list to the sender's own.
-const SENDER_REQUEST_HEADERS: [&str; 16] = [
-    AUTHORIZATION_HEADER,
-    SOURCE_AUTHORIZATION_HEADER,
-    SOURCE_PROFILE_HEADER,
-    COOKIE_HEADER,
-    ORIGIN_HEADER,
-    CLIENT_HEADER,
-    FETCH_SITE_HEADER,
-    "content-type",
-    "content-length",
-    "content-encoding",
-    "transfer-encoding",
-    "accept",
-    "accept-language",
-    "idempotency-key",
-    "if-match",
-    "traceparent",
-];
-
-/// Above the sender routes, no member adds or removes a request header the
-/// sender reads: the router applies the change before the sender sees the
-/// request, so a fixed `If-Match` or a dropped `Idempotency-Key` would reach
-/// Casework as the reviewer's own.
-fn sender_request_rules(value: &Value, place: &str, findings: &mut Vec<String>) {
-    let added = added_headers(value, "request_headers_to_add");
-    for header in SENDER_REQUEST_HEADERS {
-        if added.iter().any(|added| added == header)
-            || names_header(value.get("request_headers_to_remove"), header)
-        {
-            findings.push(format!(
-                "{place} adds or removes the {header} request header above the sender routes, \
-                 which the sender reads as the browser sent it"
-            ));
-        }
-    }
-}
-
-/// The response headers added above the sender routes that may change their
-/// answers: each only tightens what a browser does with the answer, so none
-/// can carry a credential, make the answer cacheable, change its type, or
-/// open it to another origin.
-const SENDER_ANSWER_HEADERS: [&str; 5] = [
-    "strict-transport-security",
-    "x-content-type-options",
-    "x-frame-options",
-    "referrer-policy",
-    "content-security-policy",
-];
-
-/// The headers of [`SENDER_ANSWER_HEADERS`] the sender sets on every answer
-/// itself. Envoy applies a member's additions after the route's, to the
-/// sender's answer, so above the sender routes neither may replace the
-/// sender's value. A policy added beside it only tightens what the browser
-/// allows, as the browser applies every policy it gets, and a browser reads
-/// the first `x-content-type-options` value, so an appended one must be
-/// `nosniff` too. One added only where absent leaves the sender's answers and
-/// the generated mappers' answers alone, as both carry these headers; it does
-/// apply, as written, to a gateway answer on a sender route that no generated
-/// mapper matches, such as the CSRF refusal.
-const SENDER_SEALED_HEADERS: [&str; 2] = ["content-security-policy", "x-content-type-options"];
+/// The headers a function route seals its host's answers with.
+const FUNCTION_SEALED_HEADERS: [&str; 2] = ["cache-control", "x-content-type-options"];
 
 /// What a header addition does to a header the answer already has.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -2722,9 +3035,10 @@ fn addition(entry: &Value) -> Addition {
 /// changes, which every generated route inherits. No addition copies a
 /// credential header: the check puts the bearer in the request's
 /// `authorization` header, so a value formatted from it would hand the bearer
-/// to the browser. With a source pair, the sender's answer is as the sender
-/// filtered it, apart from the literal headers in [`SENDER_ANSWER_HEADERS`].
-fn answer_rules(value: &Value, place: &str, sender: bool, findings: &mut Vec<String>) {
+/// to the browser.
+/// With a function, nothing above the routes removes, replaces or weakens the
+/// headers the function route seals its host's answers with.
+fn answer_rules(value: &Value, place: &str, functions: bool, findings: &mut Vec<String>) {
     for entry in array(value, "response_headers_to_add") {
         let header = entry.get("header").unwrap_or(&Value::Null);
         let key = text(header, "key")
@@ -2742,39 +3056,49 @@ fn answer_rules(value: &Value, place: &str, sender: bool, findings: &mut Vec<Str
                  header, which would hand it to the browser on the generated routes"
             ));
         }
-        let literal =
-            header.get("raw_value").is_none() && value.is_some_and(|value| !value.contains('%'));
-        if sender && !(literal && SENDER_ANSWER_HEADERS.contains(&key.as_str())) {
-            findings.push(format!(
-                "{place} adds the response header {key} to the sender routes' answers: above \
-                 them only a literal {} may be added",
-                SENDER_ANSWER_HEADERS.join(", ")
-            ));
-        } else if sender && SENDER_SEALED_HEADERS.contains(&key.as_str()) {
+    }
+    if functions {
+        for entry in array(value, "response_headers_to_add") {
+            let header = entry.get("header").unwrap_or(&Value::Null);
+            let key = text(header, "key").unwrap_or("").to_ascii_lowercase();
+            if key == FUNCTION_OUTCOME_HEADER {
+                findings.push(format!(
+                    "{place} adds the response header {key}, which the function binding sets"
+                ));
+            }
+            if !FUNCTION_SEALED_HEADERS.contains(&key.as_str()) {
+                continue;
+            }
             let action = addition(entry);
             let weaker_nosniff = key == "x-content-type-options"
                 && action == Addition::Beside
-                && !value.is_some_and(|value| value.trim().eq_ignore_ascii_case("nosniff"));
+                && !text(header, "value")
+                    .is_some_and(|value| value.trim().eq_ignore_ascii_case("nosniff"));
             if action == Addition::Replaces || weaker_nosniff {
                 findings.push(format!(
-                    "{place} adds the response header {key} to the sender routes' answers in a \
-                     way that could replace or weaken the sender's own: append it \
-                     (APPEND_IF_EXISTS_OR_ADD, with nosniff for x-content-type-options) or add \
-                     it with ADD_IF_ABSENT, and never with an overwrite action or append: false"
+                    "{place} adds the response header {key} in a way that could replace or \
+                     weaken the function routes' own: append it (APPEND_IF_EXISTS_OR_ADD, with \
+                     nosniff for x-content-type-options) or add it with ADD_IF_ABSENT"
                 ));
             }
         }
-    }
-    if sender {
+        if names_header(
+            value.get("response_headers_to_remove"),
+            FUNCTION_OUTCOME_HEADER,
+        ) {
+            findings.push(format!(
+                "{place} removes the response header {FUNCTION_OUTCOME_HEADER}, which the function binding sets"
+            ));
+        }
         for name in array(value, "response_headers_to_remove")
             .iter()
             .filter_map(Value::as_str)
-            .filter(|name| !name.eq_ignore_ascii_case(ANSWER_MARKER_HEADER))
+            .map(str::to_ascii_lowercase)
+            .filter(|name| FUNCTION_SEALED_HEADERS.contains(&name.as_str()))
         {
             findings.push(format!(
-                "{place} removes the response header {} from the sender routes' answers, which \
-                 reach the browser as the sender filtered them",
-                name.to_ascii_lowercase()
+                "{place} removes the response header {name}, which the function routes seal \
+                 their hosts' answers with"
             ));
         }
     }
@@ -2782,7 +3106,6 @@ fn answer_rules(value: &Value, place: &str, sender: bool, findings: &mut Vec<Str
 
 fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<String>) {
     let configuration_name = name_of(configuration);
-    let sender = expected.is_session_cluster(SENDER_CLUSTER);
     level_rules(
         configuration,
         &format!("route configuration {configuration_name}"),
@@ -2790,19 +3113,13 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
         &expected.kept,
         findings,
     );
+    let functions = expected.internal_listener.is_some();
     answer_rules(
         configuration,
         &format!("route configuration {configuration_name}"),
-        sender,
+        functions,
         findings,
     );
-    if sender {
-        sender_request_rules(
-            configuration,
-            &format!("route configuration {configuration_name}"),
-            findings,
-        );
-    }
     let configuration_removes = names_marker(configuration.get("response_headers_to_remove"));
     let hosts = array(configuration, "virtual_hosts");
     let owning: Vec<usize> = hosts
@@ -2858,16 +3175,12 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
             findings,
         );
         if generated {
-            answer_rules(host, &format!("virtual host {host_name}"), sender, findings);
-            if sender {
-                sender_request_rules(host, &format!("virtual host {host_name}"), findings);
-                closed_members(
-                    host,
-                    &format!("virtual host {host_name}"),
-                    &SENDER_VIRTUAL_HOST_KEYS,
-                    findings,
-                );
-            }
+            answer_rules(
+                host,
+                &format!("virtual host {host_name}"),
+                functions,
+                findings,
+            );
         }
         let above_removes =
             configuration_removes || names_marker(host.get("response_headers_to_remove"));
@@ -2875,20 +3188,15 @@ fn verify_routes(expected: &Expected, configuration: &Value, findings: &mut Vec<
         let mut first_host_route = 0;
         if generated {
             if above_removes {
-                // The public routes and the sender routes keep the marker on
+                // The public routes keep the marker on
                 // the service's own answers.
                 for route in expected
                     .routes
                     .iter()
                     .filter(|route| !names_marker(route.get("response_headers_to_remove")))
                 {
-                    let kind = if route.pointer("/route/cluster") == Some(&json!(SENDER_CLUSTER)) {
-                        "a sender route"
-                    } else {
-                        "a public session route"
-                    };
                     findings.push(format!(
-                        "route {} is {kind} and loses the answer marker to a removal on virtual \
+                        "route {} is a public session route and loses the answer marker to a removal on virtual \
                          host {host_name} or its route configuration",
                         name_of(route)
                     ));
@@ -3103,7 +3411,7 @@ mod tests {
 
     use super::*;
     use crate::config::tests::TEST_PRODUCTION;
-    use crate::gateway::tests::{files, fragment_of, sequence, FIXTURE};
+    use crate::gateway::tests::{files, fragment_of, functions_fixture_text, sequence, FIXTURE};
 
     const MANAGER: &str = "/static_resources/listeners/0/filter_chains/0/filters/0/typed_config";
 
@@ -3158,12 +3466,619 @@ mod tests {
         }]}]}]}});
         if generated
             .iter()
-            .any(|file| file.name == "runtime-layer.yaml")
+            .any(|file| file.name == "internal-listener.yaml")
         {
-            document["layered_runtime"] =
-                json!({"layers": [fragment_of(&generated, "runtime-layer.yaml")]});
+            listeners(&mut document).push(fragment_of(&generated, "internal-listener.yaml"));
+        }
+        if generated
+            .iter()
+            .any(|file| file.name == "review-listener.yaml")
+        {
+            listeners(&mut document).push(fragment_of(&generated, "review-listener.yaml"));
+        }
+        if generated.iter().any(|file| file.name == "access-log.yaml") {
+            manager(&mut document)["access_log"] = fragment_of(&generated, "access-log.yaml");
         }
         document
+    }
+
+    fn internal(document: &mut Value) -> &mut Value {
+        listeners(document)
+            .iter_mut()
+            .find(|listener| text(listener, "name") == Some(INTERNAL_LISTENER))
+            .expect("the internal listener")
+    }
+
+    fn function_findings(document: &Value) -> Vec<String> {
+        match verified_against(&functions_fixture_text(), document) {
+            Err(GatewayError::Assembled(findings)) => findings,
+            other => panic!("expected findings, got {other:?}"),
+        }
+    }
+
+    fn function_refuses(document: &Value, needle: &str) {
+        let found = function_findings(document);
+        assert!(
+            found.iter().any(|finding| finding.contains(needle)),
+            "no finding mentions {needle:?}: {found:?}"
+        );
+    }
+
+    // The service functions: the internal listener and the pass door.
+
+    #[test]
+    fn an_assembly_with_the_generated_internal_listener_passes() {
+        let document = assembled_from(&functions_fixture_text());
+        verified_against(&functions_fixture_text(), &document).expect("the assembly passes");
+    }
+
+    #[test]
+    fn the_assembled_review_listener_must_keep_its_fixed_route_filters_and_headers() {
+        const ROUTE: &str = "/route_config/virtual_hosts/0/routes/0";
+        let runtime = include_str!("../../tests/gateway/runtime-review.yaml");
+        let valid = assembled_from(runtime);
+        verified_against(runtime, &valid).expect("the assembled review listener passes");
+
+        fn review(document: &mut Value) -> &mut Value {
+            listeners(document)
+                .iter_mut()
+                .find(|listener| text(listener, "name") == Some(REVIEW_LISTENER))
+                .expect("review listener")
+        }
+
+        type Mutation = (&'static str, fn(&mut Value));
+        let cases: [Mutation; 5] = [
+            ("different cluster", |manager| {
+                manager.pointer_mut(ROUTE).unwrap()["route"]["cluster"] = json!("casework");
+            }),
+            ("missing head filter", |manager| {
+                manager["http_filters"].as_array_mut().unwrap().remove(0);
+            }),
+            ("missing check", |manager| {
+                let filters = manager["http_filters"].as_array_mut().unwrap();
+                let at = filters
+                    .iter()
+                    .position(|filter| filter["name"] == REVIEW_LISTENER)
+                    .unwrap();
+                filters.remove(at);
+            }),
+            ("wider upstream headers", |manager| {
+                let filter = manager["http_filters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|filter| filter["name"] == REVIEW_LISTENER)
+                    .unwrap();
+                filter.pointer_mut("/typed_config/http_service/authorization_response/allowed_upstream_headers/patterns")
+                    .unwrap().as_array_mut().unwrap().push(json!({"exact": "cookie"}));
+            }),
+            ("missing header strip", |manager| {
+                manager.pointer_mut(ROUTE).unwrap()["request_headers_to_remove"] =
+                    json!(["cookie"]);
+            }),
+        ];
+        for (case, mutate) in cases {
+            let mut document = valid.clone();
+            let manager = review(&mut document)
+                .pointer_mut("/filter_chains/0/filters/0/typed_config")
+                .expect("review connection manager");
+            mutate(manager);
+            match verified_against(runtime, &document) {
+                Err(GatewayError::Assembled(findings)) => assert!(
+                    findings.iter().any(|finding| finding
+                        .contains("registry-session.review differs from the generated one")),
+                    "{case}: {findings:?}"
+                ),
+                other => panic!("{case}: expected a refusal, got {other:?}"),
+            }
+        }
+
+        let mut document = valid;
+        let mut second = review(&mut document).clone();
+        second["name"] = json!("another-listener");
+        second["address"] = json!({"pipe": {"path": "/run/registry/other.sock"}});
+        listeners(&mut document).push(second);
+        match verified_against(runtime, &document) {
+            Err(GatewayError::Assembled(findings)) => assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.contains("listener another-listener")
+                        && finding.contains("route registry-session.review.source")
+                        && finding.contains("which only the generated routes may reach")),
+                "review route on another listener: {findings:?}"
+            ),
+            other => panic!("review route on another listener: expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_internal_listener_must_be_held_exactly_once_as_generated() {
+        let mut document = assembled_from(&functions_fixture_text());
+        listeners(&mut document)
+            .retain(|listener| text(listener, "name") != Some(INTERNAL_LISTENER));
+        function_refuses(&document, "registry-session.internal is missing");
+
+        let mut document = assembled_from(&functions_fixture_text());
+        let copy = internal(&mut document).clone();
+        listeners(&mut document).push(copy);
+        function_refuses(&document, "defined more than once");
+
+        let edits: [(&str, Value); 7] = [
+            // A route to a module no function reaches.
+            (
+                "/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes/1/match",
+                json!({"prefix": "/api/documents/"}),
+            ),
+            // The incoming bearer reaching the product unchanged.
+            (
+                "/filter_chains/0/filters/0/typed_config/http_filters/1/typed_config/http_service/authorization_response/allowed_upstream_headers/patterns",
+                json!([]),
+            ),
+            // The pass door switched off.
+            (
+                "/filter_chains/0/filters/0/typed_config/http_filters/1/disabled",
+                json!(true),
+            ),
+            // The call and source headers no longer stripped.
+            (
+                "/filter_chains/0/filters/0/typed_config/http_filters/0/typed_config/default_source_code/inline_string",
+                json!("function envoy_on_request(handle)
+end
+"),
+            ),
+            // A cookie forwarded to the product.
+            (
+                "/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes/1/request_headers_to_remove",
+                json!(["registry-source-authorization"]),
+            ),
+            // Another address.
+            ("/address/pipe/path", json!("/tmp/doors/functions.sock")),
+            // A path rewritten before the routes read it.
+            (
+                "/filter_chains/0/filters/0/typed_config/normalize_path",
+                json!(true),
+            ),
+        ];
+        for (pointer, value) in edits {
+            let mut document = assembled_from(&functions_fixture_text());
+            let listener = internal(&mut document);
+            match listener.pointer_mut(pointer) {
+                Some(slot) => *slot = value,
+                None => {
+                    let (parent, key) = pointer.rsplit_once('/').expect("a parent");
+                    listener
+                        .pointer_mut(parent)
+                        .and_then(Value::as_object_mut)
+                        .unwrap_or_else(|| panic!("{parent}"))
+                        .insert(key.to_owned(), value);
+                }
+            }
+            function_refuses(&document, "differs from the generated one");
+        }
+    }
+
+    #[test]
+    fn without_functions_no_listener_takes_the_internal_name() {
+        let mut document = assembled();
+        let generated = files(
+            &crate::config::tests::load(&functions_fixture_text()).expect("the fixture loads"),
+        );
+        listeners(&mut document).push(fragment_of(&generated, "internal-listener.yaml"));
+        refuses(&document, "declares no function");
+    }
+
+    /// The functions fixture with its internal door on a private TCP socket.
+    fn socket_door() -> String {
+        functions_fixture_text().replace(
+            "    functions: unix:/run/registry/doors/functions.sock\n",
+            "    functions: 10.0.0.9:8130\n",
+        )
+    }
+
+    fn socket_door_refuses(document: &Value, needle: &str) {
+        match verified_against(&socket_door(), document) {
+            Err(GatewayError::Assembled(found)) => assert!(
+                found.iter().any(|finding| finding.contains(needle)),
+                "no finding mentions {needle:?}: {found:?}"
+            ),
+            other => panic!("expected findings, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_assembly_with_a_socket_internal_door_passes() {
+        let document = assembled_from(&socket_door());
+        verified_against(&socket_door(), &document).expect("the assembly passes");
+    }
+
+    #[test]
+    fn no_other_listener_binds_the_internal_listeners_address() {
+        for address in ["10.0.0.9", "0.0.0.0"] {
+            let mut document = assembled_from(&socket_door());
+            listeners(&mut document)[0]["address"] =
+                json!({"socket_address": {"address": address, "port_value": 8130}});
+            socket_door_refuses(&document, "could bind the internal listener's address");
+        }
+        let mut document = assembled_from(&socket_door());
+        listeners(&mut document)[0]["address"] =
+            json!({"socket_address": {"address": "127.0.0.1", "port_value": 8131}});
+        verified_against(&socket_door(), &document).expect("another port passes");
+    }
+
+    #[test]
+    fn no_other_listener_binds_the_internal_doors_socket_file() {
+        let door = json!({"pipe": {"path": "/run/registry/doors/functions.sock"}});
+        let mut document = assembled_from(&functions_fixture_text());
+        listeners(&mut document)[0]["address"] = door.clone();
+        function_refuses(&document, "could bind the internal listener's address");
+        // The same file by another spelling.
+        let mut document = assembled_from(&functions_fixture_text());
+        listeners(&mut document)[0]["address"] =
+            json!({"pipe": {"path": "/run/registry//doors/x/../functions.sock"}});
+        function_refuses(&document, "could bind the internal listener's address");
+        let mut document = assembled_from(&functions_fixture_text());
+        listeners(&mut document)[0]["additional_addresses"] = json!([{"address": door}]);
+        function_refuses(&document, "could bind the internal listener's address");
+        // Another socket file, or any TCP socket, is apart from it.
+        for address in [
+            json!({"pipe": {"path": "/run/registry/doors/other.sock"}}),
+            json!({"socket_address": {"address": "0.0.0.0", "port_value": 8130}}),
+        ] {
+            let mut document = assembled_from(&functions_fixture_text());
+            listeners(&mut document)[0]["additional_addresses"] = json!([{"address": address}]);
+            verified_against(&functions_fixture_text(), &document)
+                .unwrap_or_else(|error| panic!("{address}: {error:?}"));
+        }
+    }
+
+    #[test]
+    fn no_host_cluster_reaches_the_internal_doors_socket_file() {
+        let mut document = assembled_from(&functions_fixture_text());
+        document["static_resources"]["clusters"]
+            .as_array_mut()
+            .expect("clusters")
+            .push(json!({
+                "name": "side",
+                "type": "STATIC",
+                "load_assignment": {"cluster_name": "side", "endpoints": [{"lb_endpoints": [
+                    {"endpoint": {"address": {"pipe": {"path": "/run/registry/doors/functions.sock"}}}}
+                ]}]},
+            }));
+        function_refuses(&document, "reaches the internal listener's socket file");
+    }
+
+    #[test]
+    fn only_the_internal_listener_names_the_pass_cluster() {
+        // A host route to the pass cluster on the public manager.
+        let mut document = assembled_from(&functions_fixture_text());
+        host_routes(&mut document).push(json!({
+            "name": "late",
+            "match": {"prefix": "/door/"},
+            "route": {"cluster": PASS_CLUSTER},
+            "response_headers_to_remove": ["registry-session-answer"],
+        }));
+        assert!(!function_findings(&document).is_empty());
+        // A copy of the internal listener under another name is held to the
+        // public rules, which it fails.
+        let mut document = assembled_from(&functions_fixture_text());
+        let mut other = internal(&mut document).clone();
+        other["name"] = json!("side");
+        other["address"] = json!({"socket_address": {"address": "10.0.0.9", "port_value": 9000}});
+        listeners(&mut document).push(other);
+        assert!(function_findings(&document)
+            .iter()
+            .any(|finding| finding.starts_with("listener side:")));
+        // A private manager that names it.
+        let mut document = assembled_from(&functions_fixture_text());
+        listeners(&mut document).push(json!({"name": "side", "filter_chains": [{"filters": [{
+            "name": "envoy.filters.network.http_connection_manager",
+            "typed_config": {
+                "@type": MANAGER_TYPE,
+                "http_filters": [router()],
+                "route_config": {"name": "side", "virtual_hosts": [{
+                    "name": "side", "domains": ["internal.example"], "routes": [
+                        {"name": "x", "match": {"prefix": "/"}, "route": {"cluster": PASS_CLUSTER}}
+                    ]
+                }]},
+            },
+        }]}]}));
+        function_refuses(&document, "names the cluster registry-session-pass");
+        // A host cluster that could be the pass listener or the internal
+        // listener.
+        for (host, port) in [("localhost", 8124), ("127.0.0.1", 8130)] {
+            let mut document = assembled_from(&socket_door());
+            document["static_resources"]["clusters"]
+                .as_array_mut()
+                .expect("clusters")
+                .push(json!({
+                    "name": "side",
+                    "type": "STATIC",
+                    "load_assignment": {"cluster_name": "side", "endpoints": [{"lb_endpoints": [
+                        {"endpoint": {"address": {"socket_address": {"address": host, "port_value": port}}}}
+                    ]}]},
+                }));
+            socket_door_refuses(&document, "could be a private Session listener");
+        }
+    }
+
+    #[test]
+    fn nothing_but_the_service_handles_a_call_header() {
+        // Facts set over the check's.
+        let mut document = assembled_from(&functions_fixture_text());
+        manager(&mut document)["route_config"]["request_headers_to_add"] = json!([{
+            "header": {"key": "Registry-Call-Person", "value": "e30"},
+            "append_action": "OVERWRITE_IF_EXISTS_OR_ADD",
+        }]);
+        function_refuses(&document, "registry-call-");
+        // A pass copied to the browser under another name.
+        let mut document = assembled_from(&functions_fixture_text());
+        virtual_hosts_of(&mut document)[0]["response_headers_to_add"] = json!([{
+            "header": {"key": "x-debug", "value": "%REQ(registry-call-pass)%"},
+        }]);
+        function_refuses(&document, "registry-call-");
+        // A pass removed or a fact dropped above the routes.
+        let mut document = assembled_from(&functions_fixture_text());
+        manager(&mut document)["route_config"]["request_headers_to_remove"] =
+            json!(["registry-call-deadline"]);
+        function_refuses(&document, "registry-call-");
+        // A pass written to a log.
+        let mut document = assembled_from(&functions_fixture_text());
+        manager(&mut document)["access_log"] =
+            file_log(json!({"text_format": "%REQ(registry-call-pass)%"}));
+        function_refuses(&document, "credential");
+        // A pass in a local reply.
+        let mut document = assembled_from(&functions_fixture_text());
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .push(json!({
+                "filter": {"status_code_filter": {"comparison": {"op": "EQ", "value": {"default_value": 500, "runtime_key": "x"}}}},
+                "headers_to_add": [{"header": {"key": "x-pass", "value": "%REQ(Registry-Call-Pass)%"}}],
+            }));
+        function_refuses(&document, "copies a credential header");
+        // A host filter, and a per-route configuration, that reads a fact.
+        let mut document = assembled_from(&functions_fixture_text());
+        let at = chain(&mut document).len() - 1;
+        chain(&mut document).insert(
+            at,
+            json!({"name": "envoy.filters.http.rbac", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.rbac.v3.RBAC",
+                "rules": {"policies": {"p": {"permissions": [{"header": {"name": "registry-call-caller"}}]}}},
+            }}),
+        );
+        function_refuses(&document, "registry-call-");
+        let mut document = assembled_from(&functions_fixture_text());
+        virtual_hosts_of(&mut document)[0]["typed_per_filter_config"] = json!({
+            "envoy.filters.http.cors": {"@type": "type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy",
+                "allow_headers": "registry-call-id"},
+        });
+        function_refuses(&document, "registry-call-");
+    }
+
+    #[test]
+    fn with_a_function_no_extension_runs_code_anywhere_in_the_file() {
+        let mut document = assembled_from(&functions_fixture_text());
+        let mut side = listener(
+            "side",
+            json!(["internal.example"]),
+            json!([
+                {"name": "x", "match": {"prefix": "/"}, "direct_response": {"status": 204}}
+            ]),
+        );
+        side["filter_chains"][0]["filters"][0]["typed_config"]["http_filters"] = json!([
+            {"name": "envoy.filters.http.lua", "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua",
+                "default_source_code": {"inline_string": "function envoy_on_request(h) end"}}},
+            router(),
+        ]);
+        side["address"] = json!({"socket_address": {"address": "10.0.0.9", "port_value": 9000}});
+        listeners(&mut document).push(side);
+        function_refuses(&document, "envoy.extensions.filters.http.lua.v3.Lua");
+    }
+
+    #[test]
+    fn no_private_manager_reaches_a_function_host() {
+        let mut document = assembled_from(&functions_fixture_text());
+        let mut side = listener(
+            "side",
+            json!(["internal.example"]),
+            json!([
+                {"name": "x", "match": {"prefix": "/"}, "route": {"cluster": FUNCTIONS_CLUSTER}}
+            ]),
+        );
+        side["address"] = json!({"socket_address": {"address": "10.0.0.9", "port_value": 9000}});
+        listeners(&mut document).push(side);
+        function_refuses(&document, "names the cluster registry-session-functions");
+    }
+
+    #[test]
+    fn no_other_address_of_a_listener_binds_the_internal_listener() {
+        for extra in [
+            json!({"socket_address": {"address": "10.0.0.9", "port_value": 8130}}),
+            json!({"socket_address": {"address": "0.0.0.0", "port_value": 8130}}),
+        ] {
+            let mut document = assembled_from(&socket_door());
+            listeners(&mut document)[0]["additional_addresses"] = json!([{"address": extra}]);
+            socket_door_refuses(&document, "could bind the internal listener's address");
+        }
+        let mut document = assembled_from(&socket_door());
+        listeners(&mut document)[0]["additional_addresses"] = json!([{"address":
+            {"socket_address": {"address": "127.0.0.1", "named_port": "internal"}}}]);
+        socket_door_refuses(&document, "named_port");
+    }
+
+    #[test]
+    fn no_host_local_reply_sets_a_cookie() {
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .push(json!({
+                "filter": {"status_code_filter": {"comparison": {"op": "EQ", "value": {"default_value": 403, "runtime_key": "x"}}}},
+                "headers_to_add": [{"header": {"key": "Set-Cookie", "value": "__Host-registry-session=a; Path=/"}}],
+            }));
+        refuses(&document, "set-cookie");
+    }
+
+    #[test]
+    fn with_a_function_nothing_above_the_routes_weakens_the_sealing_headers() {
+        for header in ["x-content-type-options", "Cache-Control"] {
+            let mut document = assembled_from(&functions_fixture_text());
+            manager(&mut document)["route_config"]["response_headers_to_remove"] = json!([header]);
+            function_refuses(&document, "removes the response header");
+        }
+        for (header, value, action) in [
+            ("x-content-type-options", "sniff", "APPEND_IF_EXISTS_OR_ADD"),
+            (
+                "cache-control",
+                "public, max-age=600",
+                "OVERWRITE_IF_EXISTS_OR_ADD",
+            ),
+        ] {
+            let mut document = assembled_from(&functions_fixture_text());
+            virtual_hosts_of(&mut document)[0]["response_headers_to_add"] = json!([{
+                "header": {"key": header, "value": value},
+                "append_action": action,
+            }]);
+            function_refuses(&document, "replace or weaken");
+        }
+        // Appending a stricter value, or adding one where none is, stays allowed.
+        let mut document = assembled_from(&functions_fixture_text());
+        virtual_hosts_of(&mut document)[0]["response_headers_to_add"] = json!([
+            {"header": {"key": "x-content-type-options", "value": "nosniff"},
+             "append_action": "APPEND_IF_EXISTS_OR_ADD"},
+            {"header": {"key": "cache-control", "value": "no-store"},
+             "append_action": "ADD_IF_ABSENT"},
+        ]);
+        verified_against(&functions_fixture_text(), &document).expect("a stricter header passes");
+    }
+
+    #[test]
+    fn the_assembly_cannot_change_the_function_outcome_header() {
+        let header = "Registry-Function-Outcome";
+        for (member, value) in [
+            ("response_headers_to_remove", json!([header])),
+            (
+                "response_headers_to_add",
+                json!([{"header": {"key": header, "value": "unknown"}}]),
+            ),
+            (
+                "request_headers_to_add",
+                json!([{"header": {"key": header, "value": "unknown"}}]),
+            ),
+        ] {
+            let mut document = assembled_from(&functions_fixture_text());
+            manager(&mut document)["route_config"][member] = value.clone();
+            function_refuses(&document, "registry-function-outcome");
+            let mut document = assembled_from(&functions_fixture_text());
+            virtual_hosts_of(&mut document)[0][member] = value;
+            function_refuses(&document, "registry-function-outcome");
+        }
+
+        let mut document = assembled_from(&functions_fixture_text());
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("local reply mappers")
+            .push(json!({
+                "filter": {"status_code_filter": {"comparison": {"op": "EQ", "value": {"default_value": 409}}}},
+                "headers_to_add": [{"header": {"key": header, "value": "unknown"}}],
+            }));
+        function_refuses(&document, "registry-function-outcome");
+    }
+
+    #[test]
+    fn the_verifier_pins_the_direction_of_function_outcome_stripping() {
+        for (from, to) in [
+            ("  headers:remove(function_outcome_header)\n", ""),
+            (
+                "function envoy_on_response(handle)\n",
+                "function envoy_on_response(handle)\n  handle:headers():remove(function_outcome_header)\n",
+            ),
+        ] {
+            let mut document = assembled_from(&functions_fixture_text());
+            let head = chain(&mut document)
+                .iter_mut()
+                .find(|filter| name_of(filter) == SOURCE_STRIP_FILTER)
+                .expect("the generated head filter");
+            let script = &mut head["typed_config"]["default_source_code"]["inline_string"];
+            let original = script.as_str().expect("the generated Lua");
+            let tampered = original.replacen(from, to, 1);
+            assert_ne!(tampered, original);
+            *script = json!(tampered);
+            function_refuses(&document, SOURCE_STRIP_FILTER);
+        }
+    }
+
+    #[test]
+    fn a_function_route_is_held_as_generated() {
+        let mut document = assembled_from(&functions_fixture_text());
+        route(&mut document, "function-renew")["request_headers_to_remove"] =
+            json!(["cookie", "registry-source-authorization"]);
+        assert!(!function_findings(&document).is_empty());
+        let mut document = assembled_from(&functions_fixture_text());
+        host_routes(&mut document).retain(|route| text(route, "name") != Some("function-renew"));
+        assert!(!function_findings(&document).is_empty());
+        // A host route to the function's host cluster.
+        let mut document = assembled_from(&functions_fixture_text());
+        host_routes(&mut document).push(json!({
+            "name": "late",
+            "match": {"prefix": "/host/"},
+            "route": {"cluster": FUNCTIONS_CLUSTER},
+            "response_headers_to_remove": ["registry-session-answer"],
+        }));
+        function_refuses(&document, "reaches the cluster registry-session-functions");
+    }
+
+    /// The generated access logs pass the rule against credentials in a log,
+    /// which still refuses one that names a credential header beside them.
+    #[test]
+    fn the_generated_access_logs_pass_and_a_credential_beside_them_does_not() {
+        let document = assembled_from(&functions_fixture_text());
+        assert!(manager(&mut document.clone())["access_log"]
+            .as_array()
+            .is_some_and(|logs| !logs.is_empty()));
+        verified_against(&functions_fixture_text(), &document).expect("the assembly passes");
+        for field in [
+            "%REQ(registry-call-pass)%",
+            "%REQ(Authorization)%",
+            "%REQ(cookie)%",
+            "%RESP(set-cookie)%",
+        ] {
+            let mut document = assembled_from(&functions_fixture_text());
+            manager(&mut document)["access_log"][0]["typed_config"]["log_format"]["json_format"]
+                ["leak"] = json!(field);
+            function_refuses(&document, "access_log references a credential");
+        }
+    }
+
+    /// The route that sends a path no function holds to the check is held
+    /// as generated, and no host route below it may take a path under the
+    /// functions' prefix.
+    #[test]
+    fn the_unknown_function_route_is_held_as_generated() {
+        let mut document = assembled_from(&functions_fixture_text());
+        host_routes(&mut document)
+            .retain(|route| text(route, "name") != Some(UNKNOWN_FUNCTION_ROUTE));
+        function_refuses(
+            &document,
+            "registry-session.unknown-function is missing from virtual host",
+        );
+        let mut document = assembled_from(&functions_fixture_text());
+        route(&mut document, UNKNOWN_FUNCTION_ROUTE)["typed_per_filter_config"]
+            .as_object_mut()
+            .expect("per-filter configuration")
+            .remove(CHECK_FILTER);
+        assert!(!function_findings(&document).is_empty());
+        for prefix in ["/api/functions/other/", "/API/functions/x"] {
+            let mut document = assembled_from(&functions_fixture_text());
+            host_routes(&mut document).push(json!({
+                "name": "late",
+                "match": {"prefix": prefix},
+                "route": {"cluster": "api"},
+                "response_headers_to_remove": ["registry-session-answer"],
+            }));
+            function_refuses(&document, "under the generated prefix \"/api/functions/\"");
+        }
     }
 
     fn assembled() -> Value {
@@ -3302,6 +4217,14 @@ mod tests {
             verified_against(FIXTURE, &document),
             Err(GatewayError::Assembled(_))
         ));
+        // In a JSON format a literal that names a header is only text, and a
+        // command that reads one is refused.
+        manager(&mut document)["access_log"] =
+            file_log(json!({"json_format": {"door": "cookie", "kind": "Authorization"}}));
+        verified_against(FIXTURE, &document).expect("a literal in a JSON format");
+        manager(&mut document)["access_log"] =
+            file_log(json!({"json_format": {"door": "cookie", "seen": "%REQ(cookie)%"}}));
+        refuses(&document, "access_log references a credential");
     }
 
     #[test]
@@ -3532,21 +4455,62 @@ mod tests {
         verified_against(FIXTURE, &assembled()).expect("passes");
     }
 
-    // Test 17: what `--verify-assembled` refuses around the source pair.
-
-    fn paired_text() -> String {
-        crate::gateway::tests::paired_fixture_text()
+    #[test]
+    fn tracing_refuses_credential_tags_and_opaque_formats() {
+        for header in CREDENTIAL_HEADERS {
+            let mut document = assembled();
+            manager(&mut document)["tracing"] = json!({
+                "custom_tags": [{"tag": "fixture", "request_header": {"name": header.to_ascii_uppercase()}}]
+            });
+            refuses(&document, "tracing references a credential");
+        }
+        for (field, value) in [
+            ("operation", "%REQ(authorization)%"),
+            ("upstream_operation", "%REQ(registry-call-pass)%"),
+            ("operation", "%CEL('fixture')%"),
+        ] {
+            let mut document = assembled();
+            host_routes(&mut document)[0]["tracing"][field] = json!(value);
+            refuses(&document, "tracing references a credential");
+        }
+        let mut document = assembled();
+        host_routes(&mut document)[0]["tracing"]["custom_tags"] = json!([
+            {"tag": "fixture", "environment": {"name": "TRACE_TEST_ONLY"}}
+        ]);
+        refuses(&document, "tracing references a credential");
     }
 
-    fn paired_findings(document: &Value) -> Vec<String> {
-        match verified_against(&paired_text(), document) {
+    #[test]
+    fn correlation_only_tracing_passes() {
+        let mut document = assembled();
+        manager(&mut document)["tracing"] = json!({
+            "custom_tags": [{"tag": "request", "request_header": {"name": "X-Request-Id"}}],
+            "operation": "gateway %REQ(x-request-id)%"
+        });
+        let mut route = marker_removing_route("correlated", json!({"prefix": "/other/"}));
+        route["tracing"] = json!({
+            "custom_tags": [{"tag": "trace", "value": "%REQ(traceparent)%"}],
+            "upstream_operation": "product %REQ(registry-call-id)%"
+        });
+        host_routes(&mut document).push(route);
+        verified_against(FIXTURE, &document).expect("correlation tracing passes");
+    }
+
+    // Additional assembly checks with the review door configured.
+
+    fn review_text() -> String {
+        include_str!("../../tests/gateway/runtime-review.yaml").to_owned()
+    }
+
+    fn review_findings(document: &Value) -> Vec<String> {
+        match verified_against(&review_text(), document) {
             Err(GatewayError::Assembled(findings)) => findings,
             other => panic!("expected findings, got {other:?}"),
         }
     }
 
-    fn paired_refuses(document: &Value, needle: &str) {
-        let found = paired_findings(document);
+    fn review_refuses(document: &Value, needle: &str) {
+        let found = review_findings(document);
         assert!(
             found.iter().any(|finding| finding.contains(needle)),
             "no finding mentions {needle:?}: {found:?}"
@@ -3568,163 +4532,9 @@ mod tests {
         }})
     }
 
-    const LIST: &str = "registry-session.sender.listReviewTasks";
-
     #[test]
-    fn a_complete_assembly_with_a_source_pair_passes() {
-        let document = assembled_from(&paired_text());
-        verified_against(&paired_text(), &document).expect("passes");
-        let clusters = document["static_resources"]["clusters"]
-            .as_array()
-            .expect("clusters");
-        assert!(clusters
-            .iter()
-            .any(|cluster| cluster["name"] == "registry-session-sender"));
-    }
-
-    #[test]
-    fn a_paired_assembly_needs_the_regex_program_size_of_its_runtime_layer() {
-        let runtime = paired_text();
-        let generated = json!({"name": "registry-session",
-            "static_layer": {"re2.max_program_size.error_level": 1024}});
-        let key = "re2.max_program_size.error_level";
-        let document = assembled_from(&runtime);
-        assert_eq!(document["layered_runtime"], json!({"layers": [generated]}));
-        for layers in [
-            json!([{"name": "host", "static_layer": {"re2": {"max_program_size": {"error_level": 4096}}}}]),
-            json!([{"name": "host", "static_layer": {key: 100}}, generated]),
-            json!([generated, {"name": "host", "static_layer": {key: 2048}}, {"name": "admin", "admin_layer": {}}]),
-        ] {
-            let mut document = assembled_from(&runtime);
-            document["layered_runtime"] = json!({ "layers": layers });
-            verified_against(&runtime, &document)
-                .unwrap_or_else(|error| panic!("{layers}: {error}"));
-        }
-        let mut document = assembled_from(&runtime);
-        document
-            .as_object_mut()
-            .expect("document")
-            .remove("layered_runtime");
-        paired_refuses(&document, key);
-        for layers in [
-            json!([]),
-            json!([{"name": "host", "static_layer": {"overload.global_downstream_max_connections": 10}}]),
-            json!([generated, {"name": "host", "static_layer": {key: 100}}]),
-            json!([generated, {"name": "host", "static_layer": {"re2": {"max_program_size": {"error_level": 100}}}}]),
-            json!([generated, {"name": "host", "static_layer": {key: "many"}}]),
-            json!([{"name": "registry-session", "static_layer": {key: 1023}}]),
-        ] {
-            let mut document = assembled_from(&runtime);
-            document["layered_runtime"] = json!({ "layers": layers });
-            let found = paired_findings(&document);
-            assert!(
-                found.iter().any(|finding| finding.contains(key)),
-                "{layers}: {found:?}"
-            );
-        }
-        // Without a source pair no pattern needs the larger bound.
-        verified_against(FIXTURE, &assembled()).expect("no runtime layer needed");
-    }
-
-    #[test]
-    fn a_sender_route_changed_in_any_way_is_refused() {
-        /// One change to a sender route.
-        type Change = fn(&mut Value);
-        let changes: [(&str, Change); 7] = [
-            ("the check on", |route| {
-                route["typed_per_filter_config"]["registry-session.check"] = json!({
-                    "@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthzPerRoute",
-                    "check_settings": {},
-                });
-            }),
-            ("CSRF off", |route| {
-                route["typed_per_filter_config"]
-                    .as_object_mut()
-                    .expect("switches")
-                    .remove("registry-session.csrf");
-            }),
-            ("the cookie strip on", |route| {
-                route["typed_per_filter_config"]
-                    .as_object_mut()
-                    .expect("switches")
-                    .remove("registry-session.strip-cookies");
-            }),
-            ("the cookie removed", |route| {
-                route["request_headers_to_remove"] =
-                    json!(["cookie", "registry-source-authorization"]);
-            }),
-            ("a host filter kept", |route| {
-                route["typed_per_filter_config"]
-                    .as_object_mut()
-                    .expect("switches")
-                    .remove("envoy.filters.http.rbac");
-            }),
-            ("retries on", |route| {
-                route["route"]["retry_policy"]["num_retries"] = json!(2)
-            }),
-            ("the marker removed", |route| {
-                route["response_headers_to_remove"] =
-                    json!(["registry-session-answer", "registry-source-authorization"]);
-            }),
-        ];
-        for (change, apply) in changes {
-            let mut document = assembled_from(&paired_text());
-            apply(route(&mut document, LIST));
-            let found = paired_findings(&document);
-            assert!(
-                found.iter().any(|finding| finding.contains(LIST)
-                    && finding.contains("differs from the generated one")),
-                "{change}: {found:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_missing_or_reordered_sender_route_is_refused() {
-        let mut document = assembled_from(&paired_text());
-        host_routes(&mut document).retain(|route| route["name"] != LIST);
-        paired_refuses(&document, LIST);
-
-        let mut document = assembled_from(&paired_text());
-        let routes = host_routes(&mut document);
-        let first = routes
-            .iter()
-            .position(|route| route["name"] == LIST)
-            .expect("the task list route");
-        routes.swap(first, first + 1);
-        paired_refuses(&document, "is not at position");
-    }
-
-    #[test]
-    fn a_marker_removal_above_the_routes_strips_the_sender_routes_and_fails() {
-        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
-            let mut document = assembled_from(&paired_text());
-            manager(&mut document).pointer_mut(pointer).expect("level")
-                ["response_headers_to_remove"] = json!(["registry-session-answer"]);
-            let found = paired_findings(&document);
-            // One finding per public and sender route, and one for the
-            // member itself, which the closed check refuses around the sender
-            // routes.
-            assert_eq!(found.len(), 5 + 25 + 1, "{pointer}: {found:?}");
-            assert!(
-                found
-                    .iter()
-                    .any(|finding| finding.contains(LIST) && finding.contains("answer marker")),
-                "{found:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn no_host_route_reaches_the_sender_cluster() {
-        let mut document = assembled_from(&paired_text());
-        route(&mut document, "host-api")["route"]["cluster"] = json!("registry-session-sender");
-        paired_refuses(&document, "reaches the cluster registry-session-sender");
-    }
-
-    #[test]
-    fn no_level_above_the_generated_routes_changes_a_header_the_sender_reads() {
-        for runtime in [FIXTURE.to_owned(), paired_text()] {
+    fn no_level_above_the_generated_routes_changes_a_header_the_check_reads() {
+        for runtime in [FIXTURE.to_owned(), review_text()] {
             for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
                 for header in ["Origin", "sec-fetch-site", "Registry-Client"] {
                     for (member, value) in [
@@ -3753,6 +4563,33 @@ mod tests {
     }
 
     #[test]
+    fn even_a_generated_function_host_cluster_cannot_reach_a_session_listener() {
+        let mut config = crate::config::tests::load(&review_text()).expect("review fixture");
+        for address in ["10.0.0.5:8120", "127.0.0.1:8124", "127.0.0.1:8125"] {
+            // Exercise the cluster check independently of the runtime-file check.
+            config
+                .gateway
+                .as_mut()
+                .unwrap()
+                .function_host
+                .as_mut()
+                .unwrap()
+                .address = GatewayAddress::new(address).unwrap();
+            let expected = Expected::new(&config).expect("expected fragments");
+            let document = json!({"static_resources": {"clusters": expected.clusters}});
+            let mut findings = Vec::new();
+            verify_clusters(&expected, &document, &mut findings);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.contains(FUNCTIONS_CLUSTER)
+                        && finding.contains("Session listener")),
+                "{address}: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_host_cluster_whose_endpoint_is_a_session_listener_is_refused() {
         for (runtime, address, port) in [
             (FIXTURE.to_owned(), "registry-session", 8120),
@@ -3761,8 +4598,8 @@ mod tests {
             // The same IPv4 listener, written as an IPv4-mapped IPv6 address.
             (FIXTURE.to_owned(), "::ffff:10.0.0.5", 8120),
             (FIXTURE.to_owned(), "::FFFF:a00:5", 8120),
-            (paired_text(), "registry-session", 8122),
-            (paired_text(), "10.0.0.5", 8122),
+            (review_text(), "registry-session", 8125),
+            (review_text(), "127.0.0.1", 8125),
         ] {
             let mut document = assembled_from(&runtime);
             clusters_of(&mut document).push(endpoint_cluster("side", address, port));
@@ -3775,17 +4612,17 @@ mod tests {
                 "{address}:{port}: {found:?}"
             );
         }
-        let mut document = assembled_from(&paired_text());
+        let mut document = assembled_from(&review_text());
         clusters_of(&mut document).push(endpoint_cluster("side", "registry-session", 9000));
-        clusters_of(&mut document).push(endpoint_cluster("other", "10.0.0.6", 8122));
-        verified_against(&paired_text(), &document).expect("other endpoints pass");
+        clusters_of(&mut document).push(endpoint_cluster("other", "10.0.0.6", 8125));
+        verified_against(&review_text(), &document).expect("other endpoints pass");
     }
 
     #[test]
     fn an_ipv4_mapped_unspecified_bind_is_a_wildcard_listener() {
         // The runtime file refuses this bind for the check listener, so it is
         // set on the loaded configuration directly.
-        let mut config = crate::config::tests::load(&paired_text()).expect("paired fixture");
+        let mut config = crate::config::tests::load(&review_text()).expect("review fixture");
         config.check_listener = registry_platform_config::ListenerBind(
             "[::ffff:0.0.0.0]:8121".parse().expect("an address"),
         );
@@ -3796,7 +4633,7 @@ mod tests {
 
     #[test]
     fn a_deferred_listener_address_is_refused_rather_than_judged_by_its_stand_in() {
-        let document = assembled_from(&paired_text());
+        let document = assembled_from(&review_text());
         for (from, to, pointer) in [
             (
                 "bind: 10.0.0.5:8120",
@@ -3809,12 +4646,12 @@ mod tests {
                 "/checkListener",
             ),
             (
-                "senderListener: 10.0.0.5:8122",
-                "senderListener: ${SESSION_TEST_UNSET_SENDER}",
-                "/senderListener",
+                "reviewCheckListener: 127.0.0.1:8125",
+                "reviewCheckListener: ${SESSION_TEST_UNSET_REVIEW}",
+                "/reviewCheckListener",
             ),
         ] {
-            let runtime = paired_text();
+            let runtime = review_text();
             assert_eq!(runtime.matches(from).count(), 1, "{from}");
             let runtime = runtime.replacen(from, to, 1);
             match verify_with_posture(&runtime, &document, TEST_PRODUCTION) {
@@ -3830,9 +4667,9 @@ mod tests {
     }
 
     #[test]
-    fn a_host_cluster_that_could_be_the_check_or_sender_listener_is_refused() {
-        let paired = paired_text();
-        let wildcard = paired
+    fn a_host_cluster_that_could_be_a_private_listener_is_refused() {
+        let runtime = review_text();
+        let wildcard = runtime
             .replacen("bind: 10.0.0.5:8120", "bind: 0.0.0.0:8120", 1)
             .replacen(
                 "  tlsTermination: operator-controlled-upstream\n",
@@ -3846,15 +4683,15 @@ mod tests {
             );
         for (runtime, address, port) in [
             // A name may resolve to the listener, loopback included.
-            (&paired, "localhost", 8121),
-            (&paired, "session.localtest.me", 8122),
-            (&paired, "casework-relay.internal", 8121),
+            (&runtime, "localhost", 8121),
+            (&runtime, "session.localtest.me", 8125),
+            (&runtime, "casework-relay.internal", 8121),
             // The listener's own host, by loopback or the unspecified address.
-            (&paired, "127.0.0.1", 8121),
-            (&paired, "127.0.0.53", 8122),
-            (&paired, "::1", 8121),
-            (&paired, "::ffff:127.0.0.1", 8122),
-            (&paired, "0.0.0.0", 8121),
+            (&runtime, "127.0.0.1", 8121),
+            (&runtime, "127.0.0.53", 8125),
+            (&runtime, "::1", 8121),
+            (&runtime, "::ffff:127.0.0.1", 8125),
+            (&runtime, "0.0.0.0", 8121),
             // A wildcard-bound listener answers on every address of its host.
             (&wildcard, "10.0.0.9", 8121),
         ] {
@@ -3865,37 +4702,25 @@ mod tests {
             };
             assert!(
                 found.iter().any(|finding| finding.contains("cluster side")
-                    && finding.contains("could be the check or sender listener")),
+                    && finding.contains("could be a private Session listener")),
                 "{address}:{port}: {found:?}"
             );
         }
-        let mut document = assembled_from(&paired);
+        let mut document = assembled_from(&runtime);
         let mut named = endpoint_cluster("side", "10.0.0.6", 0);
         named["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"]
             ["socket_address"] = json!({"address": "10.0.0.6", "named_port": "check"});
         clusters_of(&mut document).push(named);
-        paired_refuses(&document, "cluster side");
+        review_refuses(&document, "cluster side");
         // Another address at a private port, and a name at another port, pass.
-        let mut document = assembled_from(&paired);
+        let mut document = assembled_from(&runtime);
         clusters_of(&mut document).push(endpoint_cluster("other", "10.0.0.6", 8121));
         clusters_of(&mut document).push(endpoint_cluster("named", "api.internal", 8120));
-        verified_against(&paired, &document).expect("separate endpoints pass");
+        verified_against(&runtime, &document).expect("separate endpoints pass");
     }
 
     #[test]
     fn the_session_clusters_are_the_generated_ones() {
-        let mut document = assembled_from(&paired_text());
-        let sender = clusters_of(&mut document)
-            .iter_mut()
-            .find(|cluster| cluster["name"] == "registry-session-sender")
-            .expect("the sender cluster");
-        sender["circuit_breakers"]["thresholds"][0]["max_requests"] = json!(1024);
-        paired_refuses(&document, "cluster registry-session-sender differs");
-
-        let mut document = assembled_from(&paired_text());
-        clusters_of(&mut document).retain(|cluster| cluster["name"] != "registry-session-sender");
-        paired_refuses(&document, "cluster registry-session-sender is missing");
-
         let mut document = assembled();
         let check = clusters_of(&mut document)
             .iter_mut()
@@ -4133,6 +4958,61 @@ mod tests {
     }
 
     #[test]
+    fn an_assembly_must_keep_the_machine_retry_header() {
+        let runtime = include_str!("../../tests/gateway/runtime-machine.yaml");
+        let mut document = assembled_from(runtime);
+        verified_against(runtime, &document).expect("the generated assembly passes");
+
+        let mappers = manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers");
+        let machine_failure = mappers
+            .iter_mut()
+            .find(|mapper| {
+                mapper["body_format_override"]["json_format"]["code"] == "function.upstream-failed"
+                    && mapper["body_format_override"]["json_format"]["status"] == 503
+            })
+            .expect("machine upstream failure mapper");
+        machine_failure["headers_to_add"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|header| header["header"]["key"] != "retry-after");
+
+        let Err(GatewayError::Assembled(findings)) = verified_against(runtime, &document) else {
+            panic!("the assembly must keep the retry header");
+        };
+        assert!(findings
+            .iter()
+            .any(|finding| finding.contains("is not the generated one")));
+    }
+
+    #[test]
+    fn an_assembly_must_keep_the_post_dispatch_outcome_marker() {
+        let runtime = include_str!("../../tests/gateway/runtime-machine.yaml");
+        let mut document = assembled_from(runtime);
+        verified_against(runtime, &document).expect("the generated assembly passes");
+        let mappers = manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .unwrap();
+        let headers = mappers
+            .iter_mut()
+            .filter_map(|mapper| mapper["headers_to_add"].as_array_mut())
+            .find(|headers| {
+                headers
+                    .iter()
+                    .any(|header| header["header"]["key"] == FUNCTION_OUTCOME_HEADER)
+            })
+            .expect("a gateway outcome mapper");
+        headers.retain(|header| header["header"]["key"] != FUNCTION_OUTCOME_HEADER);
+        let Err(GatewayError::Assembled(findings)) = verified_against(runtime, &document) else {
+            panic!("an assembly must keep the generated outcome header");
+        };
+        assert!(findings
+            .iter()
+            .any(|finding| finding.contains("is not the generated one")));
+    }
+
+    #[test]
     fn a_host_mapper_ahead_of_the_generated_one_fails() {
         let mut document = assembled();
         manager(&mut document)["local_reply_config"]["mappers"]
@@ -4156,13 +5036,13 @@ mod tests {
         let mappers = manager(&mut document)["local_reply_config"]["mappers"]
             .as_array_mut()
             .expect("mappers");
-        let filters = mappers[1]["filter"]["and_filter"]["filters"]
+        let filters = mappers[2]["filter"]["and_filter"]["filters"]
             .as_array_mut()
             .expect("the session mapper's filters");
         let before = filters.len();
         filters.retain(|filter| filter.get("header_filter").is_none());
         assert_eq!(filters.len(), before - 1, "the path condition was there");
-        refuses(&document, "local reply mapper 1");
+        refuses(&document, "local reply mapper 2");
     }
 
     #[test]
@@ -4171,7 +5051,36 @@ mod tests {
         manager(&mut document)["local_reply_config"]["mappers"]
             .as_array_mut()
             .expect("mappers")
-            .truncate(1);
+            .truncate(2);
+        refuses(&document, "local reply mapper 2");
+    }
+
+    /// Without the mapper that gives the check's own 503 back, a carried
+    /// answer would reach the browser as 424.
+    #[test]
+    fn a_missing_restoring_mapper_fails() {
+        let mut document = assembled();
+        manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers")
+            .remove(0);
+        refuses(&document, "first local reply mapper");
+    }
+
+    /// The mapper for a failed check must not lose its condition, or it
+    /// would rewrite the check's own marked answers.
+    #[test]
+    fn a_failed_check_mapper_without_its_marker_condition_fails() {
+        let mut document = assembled();
+        let mappers = manager(&mut document)["local_reply_config"]["mappers"]
+            .as_array_mut()
+            .expect("mappers");
+        let filters = mappers[1]["filter"]["and_filter"]["filters"]
+            .as_array_mut()
+            .expect("the failed check mapper's filters");
+        let before = filters.len();
+        filters.retain(|filter| filter.get("extension_filter").is_none());
+        assert_eq!(filters.len(), before - 1, "the marker condition was there");
         refuses(&document, "local reply mapper 1");
     }
 
@@ -4179,20 +5088,20 @@ mod tests {
     fn an_exact_path_module_passes_and_host_routes_beside_it_are_judged_by_segment() {
         assert!(serde_json::to_string(&assembled())
             .expect("json")
-            .contains("\"path_separated_prefix\":\"/api/functions/renew\""));
-        assert!(lies_under("/api/functions/renew", "/api/functions/renew"));
-        assert!(lies_under("/API/functions/renew/x", "/api/functions/renew"));
+            .contains("\"path_separated_prefix\":\"/api/extension/renew\""));
+        assert!(lies_under("/api/extension/renew", "/api/extension/renew"));
+        assert!(lies_under("/API/extension/renew/x", "/api/extension/renew"));
         assert!(!lies_under(
-            "/api/functions/renewal",
-            "/api/functions/renew"
+            "/api/extension/renewal",
+            "/api/extension/renew"
         ));
-        assert!(lies_under("/api/functions/renewal", "/api/functions/"));
-        assert!(!lies_under("/api/functions", "/api/functions/"));
+        assert!(lies_under("/api/extension/renewal", "/api/extension/"));
+        assert!(!lies_under("/api/extension", "/api/extension/"));
         for matcher in [
-            json!({ "path": "/api/functions/renew" }),
-            json!({ "path": "/API/functions/renew" }),
-            json!({ "prefix": "/api/functions/renew/x" }),
-            json!({ "path_separated_prefix": "/api/functions/renew" }),
+            json!({ "path": "/api/extension/renew" }),
+            json!({ "path": "/API/extension/renew" }),
+            json!({ "prefix": "/api/extension/renew/x" }),
+            json!({ "path_separated_prefix": "/api/extension/renew" }),
         ] {
             let mut document = assembled();
             host_routes(&mut document).push(marker_removing_route("late", matcher.clone()));
@@ -4202,15 +5111,15 @@ mod tests {
 
     #[test]
     fn a_host_prefix_that_reaches_an_exact_path_module_through_its_query_fails() {
-        // Envoy's `prefix` match reads the query too, so `/API/functions/renew?`
-        // matches `/API/functions/renew?x`, the exact path in another case.
+        // Envoy's `prefix` match reads the query too, so `/API/extension/renew?`
+        // matches `/API/extension/renew?x`, the exact path in another case.
         let mut document = assembled();
         host_routes(&mut document).push(marker_removing_route(
             "late",
-            json!({ "prefix": "/API/functions/renew?" }),
+            json!({ "prefix": "/API/extension/renew?" }),
         ));
         refuses(&document, "matches a path under the generated prefix");
-        assert!(lies_under("/API/functions/renew?", "/api/functions/renew"));
+        assert!(lies_under("/API/extension/renew?", "/api/extension/renew"));
         assert!(!lies_under("/api/documents?", "/api/documents/"));
     }
 
@@ -4552,22 +5461,22 @@ mod tests {
     }
 
     #[test]
-    fn an_internal_manager_may_not_reach_the_check_or_sender_listener() {
-        let runtime = paired_text();
+    fn an_internal_manager_may_not_reach_a_private_listener() {
+        let runtime = review_text();
         for (cluster, action) in [
             (
                 "registry-session-check",
                 json!({"cluster": "registry-session-check"}),
             ),
             (
-                "registry-session-sender",
-                json!({"cluster": "registry-session-sender"}),
+                "registry-session-review",
+                json!({"cluster": "registry-session-review"}),
             ),
             (
-                "registry-session-sender",
+                "registry-session-review",
                 json!({"weighted_clusters": {"clusters": [
                     {"name": "documents", "weight": 1},
-                    {"name": "registry-session-sender", "weight": 1},
+                    {"name": "registry-session-review", "weight": 1},
                 ]}}),
             ),
         ] {
@@ -4577,7 +5486,7 @@ mod tests {
                 json!(["documents.internal"]),
                 json!([{"name": "direct", "match": {"prefix": "/"}, "route": action}]),
             ));
-            let found = paired_findings(&document);
+            let found = review_findings(&document);
             assert!(
                 found
                     .iter()
@@ -4596,7 +5505,7 @@ mod tests {
                 json!(["documents.internal"]),
                 json!([{"name": "direct", "match": {"prefix": "/"}, "route": action}]),
             ));
-            paired_refuses(&document, "cluster_header");
+            review_refuses(&document, "cluster_header");
         }
         // A host filter of its own that calls the check listener.
         let mut document = assembled_from(&runtime);
@@ -4610,7 +5519,7 @@ mod tests {
                 json!({"name": "internal.check", "typed_config": check["typed_config"]}),
             );
         listeners(&mut document).push(internal);
-        paired_refuses(&document, "registry-session-check");
+        review_refuses(&document, "registry-session-check");
         // Internal routes to product clusters stay the host's.
         let mut document = assembled_from(&runtime);
         listeners(&mut document).push(listener(
@@ -4622,14 +5531,14 @@ mod tests {
     }
 
     #[test]
-    fn a_host_filter_in_the_public_manager_may_not_reach_the_check_or_sender_listener() {
-        let runtime = paired_text();
+    fn a_host_filter_in_the_public_manager_may_not_reach_a_private_listener() {
+        let runtime = review_text();
         let calls = |cluster: &str| {
             json!({"@type": "type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz",
                    "http_service": {"server_uri": {"uri": "http://side", "cluster": cluster,
                                                    "timeout": "1s"}}})
         };
-        for cluster in ["registry-session-check", "registry-session-sender"] {
+        for cluster in ["registry-session-check", "registry-session-review"] {
             // A listed host filter whose own configuration calls the listener.
             let mut document = assembled_from(&runtime);
             let at = chain(&mut document)
@@ -4637,7 +5546,7 @@ mod tests {
                 .position(|filter| filter["name"] == "envoy.filters.http.cors")
                 .expect("a host filter");
             chain(&mut document)[at]["typed_config"] = calls(cluster);
-            let found = paired_findings(&document);
+            let found = review_findings(&document);
             assert!(
                 found
                     .iter()
@@ -4655,7 +5564,7 @@ mod tests {
                 let mut document = assembled_from(&runtime);
                 manager(&mut document).pointer_mut(pointer).expect("level")
                     ["typed_per_filter_config"] = per_route();
-                let found = paired_findings(&document);
+                let found = review_findings(&document);
                 assert!(
                     found
                         .iter()
@@ -4666,7 +5575,7 @@ mod tests {
             }
             let mut document = assembled_from(&runtime);
             route(&mut document, "host-api")["typed_per_filter_config"] = per_route();
-            let found = paired_findings(&document);
+            let found = review_findings(&document);
             assert!(
                 found
                     .iter()
@@ -4678,7 +5587,7 @@ mod tests {
             route(&mut document, "host-api")["route"] = json!({"weighted_clusters": {"clusters": [
                 {"name": "api", "weight": 1, "typed_per_filter_config": per_route()},
             ]}});
-            let found = paired_findings(&document);
+            let found = review_findings(&document);
             assert!(
                 found
                     .iter()
@@ -4698,64 +5607,6 @@ mod tests {
                 "@type": "type.googleapis.com/envoy.config.route.v3.FilterConfig",
                 "config": calls("auth-side")}});
         verified_against(&runtime, &document).expect("another service passes");
-    }
-
-    #[test]
-    fn a_manager_timeout_that_could_end_a_sender_call_first_is_refused() {
-        // The paired fixture's sender deadline is 14 seconds, so its routes
-        // time out at 15.
-        let runtime = paired_text();
-        let set = |document: &mut Value, member: &str, value: Value| {
-            let manager = manager(document);
-            if member == "max_stream_duration" {
-                manager["common_http_protocol_options"] = json!({member: value});
-            } else {
-                manager[member] = value;
-            }
-        };
-        for (member, value) in [
-            ("stream_idle_timeout", json!("5s")),
-            (
-                "stream_idle_timeout",
-                json!({"seconds": 14, "nanos": 999_000_000}),
-            ),
-            ("request_timeout", json!("14.5s")),
-            ("max_stream_duration", json!("3s")),
-            ("request_timeout", json!("soon")),
-        ] {
-            let mut document = assembled_from(&runtime);
-            set(&mut document, member, value.clone());
-            let found = paired_findings(&document);
-            assert!(
-                found
-                    .iter()
-                    .any(|finding| finding.contains(member) && finding.contains("sender")),
-                "{member} {value}: {found:?}"
-            );
-        }
-        for (member, value) in [
-            ("stream_idle_timeout", json!("300s")),
-            ("stream_idle_timeout", json!("0s")),
-            ("request_timeout", json!("15s")),
-            ("request_timeout", json!({"seconds": 0})),
-            ("max_stream_duration", json!("60s")),
-        ] {
-            let mut document = assembled_from(&runtime);
-            set(&mut document, member, value.clone());
-            verified_against(&runtime, &document)
-                .unwrap_or_else(|error| panic!("{member} {value}: {error:?}"));
-        }
-        // A sender route's own timeout is the generated one.
-        let mut document = assembled_from(&runtime);
-        route(
-            &mut document,
-            &format!("registry-session.sender.{}", "listReviewTasks"),
-        )["route"]["timeout"] = json!("1s");
-        paired_refuses(&document, "registry-session.sender.listReviewTasks");
-        // Without a source pair the manager's timeouts are the host's.
-        let mut document = assembled();
-        manager(&mut document)["stream_idle_timeout"] = json!("1s");
-        verified_against(FIXTURE, &document).expect("no sender route");
     }
 
     #[test]
@@ -4838,151 +5689,9 @@ mod tests {
         refuses(&document, "copies a credential");
     }
 
-    /// Whether the paired assembly with `edit` applied is refused for setting
-    /// `key` around the sender routes.
-    fn closed_world_refuses(edit: impl FnOnce(&mut Value), key: &str) {
-        let mut document = assembled_from(&paired_text());
-        edit(&mut document);
-        let found = paired_findings(&document);
-        assert!(
-            found
-                .iter()
-                .any(|finding| finding.contains(&format!("sets {key},"))
-                    && finding.contains("sender routes")),
-            "{key}: {found:?}"
-        );
-    }
-
     #[test]
-    fn around_the_sender_routes_the_route_configuration_takes_only_listed_keys() {
-        for (key, value) in [
-            ("internal_only_headers", json!(["if-match"])),
-            ("most_specific_header_mutations_wins", json!(true)),
-            ("ignore_path_parameters_in_path_matching", json!(true)),
-            (
-                "request_headers_to_add",
-                json!([{"header": {"key": "x-site", "value": "a"}}]),
-            ),
-            ("request_headers_to_remove", json!(["x-debug"])),
-            ("typed_per_filter_config", json!({})),
-            ("cluster_specifier_plugins", json!([])),
-            ("validate_clusters", json!(false)),
-        ] {
-            closed_world_refuses(
-                |document| manager(document)["route_config"][key] = value,
-                key,
-            );
-        }
-    }
-
-    #[test]
-    fn the_virtual_host_of_the_sender_routes_takes_only_listed_keys() {
-        // A retry policy here would not replay a sender call today, as each
-        // sender route sets its own policy with no retry, and Envoy does not
-        // merge the two; it is refused all the same.
-        for (key, value) in [
-            ("retry_policy", json!({"retry_on": "5xx", "num_retries": 2})),
-            ("hedge_policy", json!({"initial_requests": 2})),
-            ("request_mirror_policies", json!([{"cluster": "api"}])),
-            ("rate_limits", json!([])),
-            ("cors", json!({})),
-            ("virtual_clusters", json!([])),
-            ("matcher", json!({})),
-            ("typed_per_filter_config", json!({})),
-            (
-                "request_headers_to_add",
-                json!([{"header": {"key": "x-site", "value": "a"}}]),
-            ),
-            ("request_headers_to_remove", json!(["x-debug"])),
-            ("response_headers_to_remove", json!(["x-debug"])),
-            ("include_request_attempt_count", json!(true)),
-            ("include_attempt_count_in_response", json!(true)),
-            ("per_request_buffer_limit_bytes", json!(1024)),
-            ("require_tls", json!("NONE")),
-        ] {
-            closed_world_refuses(|document| virtual_hosts_of(document)[0][key] = value, key);
-        }
-        // The generated sender routes keep their own policy, with no retry.
-        let mut document = assembled_from(&paired_text());
-        let senders: Vec<&Value> = host_routes(&mut document)
-            .iter()
-            .filter(|route| route["route"]["cluster"] == "registry-session-sender")
-            .collect();
-        assert_eq!(senders.len(), 25);
-        for route in senders {
-            assert_eq!(route["route"]["retry_policy"], json!({"num_retries": 0}));
-        }
-        // Another virtual host, and a file without a source pair, stay open.
-        let mut document = assembled();
-        virtual_hosts_of(&mut document)[0]["retry_policy"] = json!({"num_retries": 2});
-        verified_against(FIXTURE, &document).expect("no sender route");
-    }
-
-    #[test]
-    fn a_manager_that_holds_the_sender_routes_takes_only_listed_keys() {
-        for (key, value) in [
-            ("early_header_mutation_extensions", json!([])),
-            ("tracing", json!({})),
-            ("internal_address_config", json!({})),
-            ("scheme_header_transformation", json!({})),
-            ("request_id_extension", json!({})),
-            ("add_user_agent", json!(true)),
-        ] {
-            closed_world_refuses(|document| manager(document)[key] = value, key);
-        }
-        let runtime = paired_text();
-        let mut document = assembled_from(&runtime);
-        let hcm = manager(&mut document);
-        for (key, value) in [
-            ("stat_prefix", json!("ingress")),
-            ("codec_type", json!("AUTO")),
-            ("use_remote_address", json!(true)),
-            ("xff_num_trusted_hops", json!(1)),
-            ("stream_idle_timeout", json!("300s")),
-            ("request_headers_timeout", json!("10s")),
-            ("drain_timeout", json!("5s")),
-            ("delayed_close_timeout", json!("1s")),
-            ("max_request_headers_kb", json!(60)),
-            (
-                "common_http_protocol_options",
-                json!({"idle_timeout": "3600s"}),
-            ),
-            ("strip_trailing_host_dot", json!(true)),
-            ("access_log", json!([])),
-        ] {
-            hcm[key] = value;
-        }
-        verified_against(&runtime, &document).expect("listed keys pass");
-    }
-
-    #[test]
-    fn the_router_of_the_sender_routes_takes_only_listed_keys() {
-        for (key, value) in [
-            ("respect_expected_rq_timeout", json!(true)),
-            (
-                "strict_check_headers",
-                json!(["x-envoy-upstream-rq-timeout-ms"]),
-            ),
-        ] {
-            closed_world_refuses(
-                |document| {
-                    chain(document).last_mut().expect("router")["typed_config"][key] = value;
-                },
-                key,
-            );
-        }
-        let runtime = paired_text();
-        let mut document = assembled_from(&runtime);
-        let router = &mut chain(&mut document).last_mut().expect("router")["typed_config"];
-        router["suppress_envoy_headers"] = json!(true);
-        router["dynamic_stats"] = json!(false);
-        router["start_child_span"] = json!(false);
-        verified_against(&runtime, &document).expect("listed router keys pass");
-    }
-
-    #[test]
-    fn around_the_sender_routes_a_host_filter_that_runs_code_is_refused() {
-        let runtime = paired_text();
+    fn with_a_review_door_a_host_filter_that_runs_code_is_refused() {
+        let runtime = review_text();
         let lua = "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua";
         for typed in [
             json!({"@type": lua, "default_source_code": {"inline_string": "function envoy_on_request(h) end"}}),
@@ -5000,7 +5709,7 @@ mod tests {
                 .position(|filter| filter["name"] == "envoy.filters.http.cors")
                 .expect("a host filter");
             chain(&mut document)[at]["typed_config"] = typed.clone();
-            let found = paired_findings(&document);
+            let found = review_findings(&document);
             assert!(
                 found
                     .iter()
@@ -5038,7 +5747,7 @@ mod tests {
                     ]}});
                 }
             }
-            let found = paired_findings(&document);
+            let found = review_findings(&document);
             assert!(
                 found
                     .iter()
@@ -5047,16 +5756,16 @@ mod tests {
                 "{level}: {found:?}"
             );
         }
-        // Without a source pair a host may run its own code.
+        // Without a private door a host may run its own code.
         let mut document = assembled();
         chain(&mut document)[4]["typed_config"] =
             json!({"@type": lua, "default_source_code": {"filename": "/etc/envoy/host.lua"}});
-        verified_against(FIXTURE, &document).expect("no sender route");
+        verified_against(FIXTURE, &document).expect("no private door");
     }
 
     #[test]
-    fn beside_the_sender_routes_no_connection_manager_runs_a_host_filter_that_runs_code() {
-        let runtime = paired_text();
+    fn with_a_review_door_no_connection_manager_runs_a_host_filter_that_runs_code() {
+        let runtime = review_text();
         let lua = "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua";
         let internal_with = |filter: Option<Value>, per_route: Option<(&str, Value)>| {
             let mut internal = listener(
@@ -5079,7 +5788,7 @@ mod tests {
         let refused = |internal: Value, what: &str| {
             let mut document = assembled_from(&runtime);
             listeners(&mut document).push(internal);
-            let found = paired_findings(&document);
+            let found = review_findings(&document);
             assert!(
                 found
                     .iter()
@@ -5129,24 +5838,24 @@ mod tests {
         );
         listeners(&mut document).push(internal_with(Some(generated), None));
         verified_against(&runtime, &document).expect("a generated filter copy passes");
-        // Without a source pair another manager may run the host's code.
+        // Without a private door another manager may run the host's code.
         let mut document = assembled();
         listeners(&mut document).push(internal_with(
             Some(json!({"name": "side", "typed_config":
                 {"@type": lua, "default_source_code": {"filename": "/etc/envoy/side.lua"}}})),
             None,
         ));
-        verified_against(FIXTURE, &document).expect("no sender route");
+        verified_against(FIXTURE, &document).expect("no private door");
     }
 
     #[test]
-    fn with_a_source_pair_no_extension_anywhere_in_the_file_runs_code() {
+    fn with_a_review_door_no_extension_anywhere_in_the_file_runs_code() {
         fn wasm_log() -> Value {
             json!([{"name": "side", "typed_config": {
                 "@type": "type.googleapis.com/envoy.extensions.access_loggers.wasm.v3.WasmAccessLog",
                 "config": {}}}])
         }
-        let runtime = paired_text();
+        let runtime = review_text();
         type Change = fn(&mut Value);
         let cases: [(&str, Change); 8] = [
             (
@@ -5217,7 +5926,7 @@ mod tests {
         for (place, change) in cases {
             let mut document = assembled_from(&runtime);
             change(&mut document);
-            let found = paired_findings(&document);
+            let found = review_findings(&document);
             assert!(
                 found
                     .iter()
@@ -5237,59 +5946,12 @@ mod tests {
                 "path": "/dev/stdout"},
         }]);
         verified_against(&runtime, &document).expect("a CEL access log filter passes");
-        // Without a source pair the host's extensions are its own.
+        // Without a private door the host's extensions are its own.
         let mut document = assembled();
         manager(&mut document)["access_log"] = wasm_log();
         document["bootstrap_extensions"] = json!([{"name": "side", "typed_config": {
             "@type": "type.googleapis.com/envoy.extensions.wasm.v3.WasmService", "config": {}}}]);
-        verified_against(FIXTURE, &document).expect("no sender route");
-    }
-
-    #[test]
-    fn around_the_sender_routes_the_local_reply_holds_only_the_generated_mappers() {
-        let runtime = paired_text();
-        let mut document = assembled_from(&runtime);
-        manager(&mut document)["local_reply_config"]["mappers"]
-            .as_array_mut()
-            .expect("mappers")
-            .push(json!({
-                "filter": {"status_code_filter": {"comparison": {
-                    "op": "EQ", "value": {"default_value": 403, "runtime_key": "host.403"}}}},
-                "body_format_override": {"text_format": "<h1>Refused</h1>", "content_type": "text/html"},
-            }));
-        let found = paired_findings(&document);
-        assert!(
-            found
-                .iter()
-                .any(|finding| finding.contains("local reply mapper 8")
-                    && finding.contains("sender routes")),
-            "{found:?}"
-        );
-        let mut document = assembled_from(&runtime);
-        manager(&mut document)["local_reply_config"]["body_format"] = json!({"text_format_source": {"inline_string": "%REQ(:path)%"}, "content_type": "text/html"});
-        closed_world_refuses_in(&mut document, "body_format");
-        // Without a source pair, a host mapper after the generated ones stays.
-        let mut document = assembled();
-        manager(&mut document)["local_reply_config"]["mappers"]
-            .as_array_mut()
-            .expect("mappers")
-            .push(json!({
-                "filter": {"status_code_filter": {"comparison": {
-                    "op": "EQ", "value": {"default_value": 403, "runtime_key": "host.403"}}}},
-                "body_format_override": {"text_format": "Refused", "content_type": "text/plain"},
-            }));
-        verified_against(FIXTURE, &document).expect("no sender route");
-    }
-
-    fn closed_world_refuses_in(document: &mut Value, key: &str) {
-        let found = paired_findings(document);
-        assert!(
-            found
-                .iter()
-                .any(|finding| finding.contains(&format!("sets {key},"))
-                    && finding.contains("sender routes")),
-            "{key}: {found:?}"
-        );
+        verified_against(FIXTURE, &document).expect("no private door");
     }
 
     #[test]
@@ -5300,11 +5962,11 @@ mod tests {
                 "key": "x-copy", "value": "%REQ(authorization)%"}}}]},
         }}]);
         // On the public manager's router.
-        let runtime = paired_text();
+        let runtime = review_text();
         let mut document = assembled_from(&runtime);
         chain(&mut document).last_mut().expect("router")["typed_config"]["upstream_http_filters"] =
             upstream.clone();
-        let found = paired_findings(&document);
+        let found = review_findings(&document);
         assert!(
             found
                 .iter()
@@ -5318,7 +5980,7 @@ mod tests {
         internal["filter_chains"][0]["filters"][0]["typed_config"]["http_filters"][0]
             ["typed_config"]["upstream_http_filters"] = upstream;
         listeners(&mut document).push(internal);
-        paired_refuses(&document, "upstream_http_filters");
+        review_refuses(&document, "upstream_http_filters");
     }
 
     #[test]
@@ -5384,45 +6046,6 @@ mod tests {
             &document,
             "listener internal: the connection manager must set merge_slashes",
         );
-    }
-
-    #[test]
-    fn a_near_miss_becomes_a_sender_path_only_when_the_manager_rewrites_it() {
-        use crate::gateway::tests::{matching_sender_routes, paired_fixture, sender_routes_of};
-        let routes = sender_routes_of(&paired_fixture());
-        let canonical = "/api/casework/v1/review-tasks";
-        assert_eq!(
-            matching_sender_routes(&routes, "GET", canonical),
-            [LIST.to_owned()]
-        );
-        // Each near miss is the path a browser sends; each option, set, hands
-        // the routes and the sender the canonical path instead.
-        for (member, value, near_miss) in [
-            (
-                "merge_slashes",
-                json!(true),
-                "/api/casework//v1/review-tasks",
-            ),
-            (
-                "normalize_path",
-                json!(true),
-                "/api/casework/v1/./review-tasks",
-            ),
-            (
-                "path_with_escaped_slashes_action",
-                json!("UNESCAPE_AND_FORWARD"),
-                "/api/casework/v1%2Freview-tasks",
-            ),
-        ] {
-            assert_eq!(
-                matching_sender_routes(&routes, "GET", near_miss),
-                Vec::<String>::new(),
-                "{near_miss} as sent reaches the ordinary route"
-            );
-            let mut document = assembled_from(&paired_text());
-            manager(&mut document)[member] = value;
-            paired_refuses(&document, member);
-        }
     }
 
     #[test]
@@ -5532,7 +6155,7 @@ mod tests {
                 "status_code": 302,
                 "headers_to_add": [{"header": {"key": "location", "value": "/"}}],
             }));
-        refuses(&document, "local reply mapper 2");
+        refuses(&document, "local reply mapper 3");
     }
 
     #[test]
@@ -5597,7 +6220,7 @@ mod tests {
 
     #[test]
     fn a_response_header_above_the_routes_that_copies_a_credential_is_refused() {
-        for runtime in [FIXTURE.to_owned(), paired_text()] {
+        for runtime in [FIXTURE.to_owned(), review_text()] {
             for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
                 for (key, value) in [
                     ("x-echo", "%REQ(Authorization)%"),
@@ -5789,8 +6412,8 @@ mod tests {
     }
 
     #[test]
-    fn with_a_source_pair_no_tap_anywhere_in_the_file() {
-        let runtime = paired_text();
+    fn with_a_review_door_no_tap_anywhere_in_the_file() {
+        let runtime = review_text();
         let mut document = assembled_from(&runtime);
         let router = chain(&mut document).pop().expect("the router");
         chain(&mut document).push(json!({"name": "envoy.filters.http.tap", "typed_config": {
@@ -5798,7 +6421,7 @@ mod tests {
             "common_config": {"static_config": {"output_config": {"sinks": [
                 {"file_per_tap": {"path_prefix": "/tmp/tap"}}]}}}}}));
         chain(&mut document).push(router);
-        let found = paired_findings(&document);
+        let found = review_findings(&document);
         assert!(
             found
                 .iter()
@@ -5814,7 +6437,7 @@ mod tests {
             "common_config": {"static_config": {"output_config": {"sinks": [
                 {"file_per_tap": {"path_prefix": "/tmp/tap"}}]}}},
             "transport_socket": inner}});
-        let found = paired_findings(&document);
+        let found = review_findings(&document);
         assert!(
             found.iter().any(|finding| finding.contains("transport_socket")
                 && finding.contains("captures")),
@@ -5855,188 +6478,8 @@ mod tests {
     }
 
     #[test]
-    fn above_the_sender_routes_only_listed_literal_answer_headers_are_added() {
-        let runtime = paired_text();
-        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
-            for (member, value) in [
-                (
-                    "response_headers_to_add",
-                    response_header("set-cookie", "registry-session=x"),
-                ),
-                (
-                    "response_headers_to_add",
-                    response_header("Content-Type", "text/html"),
-                ),
-                (
-                    "response_headers_to_add",
-                    response_header("cache-control", "max-age=600"),
-                ),
-                (
-                    "response_headers_to_add",
-                    response_header("access-control-allow-origin", "*"),
-                ),
-                (
-                    "response_headers_to_add",
-                    response_header("x-frame-options", "%REQ(x-frame)%"),
-                ),
-                (
-                    "response_headers_to_add",
-                    json!([{"header": {"key": "x-frame-options", "raw_value": "REVOWQ=="}}]),
-                ),
-                ("response_headers_to_remove", json!(["content-type"])),
-                ("response_headers_to_remove", json!(["cache-control"])),
-            ] {
-                let mut document = assembled_from(&runtime);
-                manager(&mut document).pointer_mut(pointer).expect("level")[member] = value.clone();
-                let Err(GatewayError::Assembled(found)) = verified_against(&runtime, &document)
-                else {
-                    panic!("{pointer} {member} {value} passed");
-                };
-                assert!(
-                    found
-                        .iter()
-                        .any(|finding| finding.contains("the sender routes' answers")),
-                    "{pointer} {member} {value}: {found:?}"
-                );
-            }
-            let mut document = assembled_from(&runtime);
-            manager(&mut document).pointer_mut(pointer).expect("level")
-                ["response_headers_to_add"] = json!([
-                {"header": {"key": "Strict-Transport-Security", "value": "max-age=63072000"}},
-                {"header": {"key": "x-content-type-options", "value": "nosniff"},
-                 "append_action": "ADD_IF_ABSENT"},
-                {"header": {"key": "x-frame-options", "value": "DENY"}},
-                {"header": {"key": "referrer-policy", "value": "no-referrer"}},
-                {"header": {"key": "content-security-policy", "value": "default-src 'none'"},
-                 "append_action": "ADD_IF_ABSENT"},
-            ]);
-            verified_against(&runtime, &document).expect("listed literal headers pass");
-        }
-        // Without a source pair the same additions are the host's to make.
-        let mut document = assembled();
-        virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
-            response_header("cache-control", "max-age=600");
-        verified_against(FIXTURE, &document).expect("no sender route");
-    }
-
-    #[test]
-    fn host_security_headers_leave_the_senders_own_policy_in_place() {
-        let runtime = paired_text();
-        // The host's site-wide security headers, as a virtual host or route
-        // configuration commonly adds them.
-        let site = |csp: Value, nosniff: &str, nosniff_action: Value| {
-            let mut headers = vec![
-                json!({"header": {"key": "strict-transport-security", "value": "max-age=63072000"},
-                       "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
-                json!({"header": {"key": "x-frame-options", "value": "SAMEORIGIN"},
-                       "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
-                json!({"header": {"key": "referrer-policy", "value": "strict-origin"}}),
-            ];
-            for (key, value, action) in [
-                ("Content-Security-Policy", "default-src 'self'", csp),
-                ("x-content-type-options", nosniff, nosniff_action),
-            ] {
-                let mut entry = json!({"header": {"key": key, "value": value}});
-                if let Value::Object(action) = action {
-                    entry.as_object_mut().expect("entry").extend(action);
-                }
-                headers.push(entry);
-            }
-            Value::Array(headers)
-        };
-        let keeps = || json!({"append_action": "ADD_IF_ABSENT"});
-        let appends = || json!({"append_action": "APPEND_IF_EXISTS_OR_ADD"});
-        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
-            // Added only where absent, or beside the sender's: a browser
-            // applies every policy it gets, and reads the first nosniff.
-            for (csp, nosniff, nosniff_action) in [
-                (keeps(), "nosniff", keeps()),
-                (
-                    json!({"append_action": "add_if_absent"}),
-                    "off",
-                    json!({"append_action": 1}),
-                ),
-                (Value::Null, "nosniff", Value::Null),
-                (appends(), "NoSniff", json!({"append": true})),
-                (
-                    json!({"append": true}),
-                    "nosniff",
-                    json!({"append_action": 0}),
-                ),
-            ] {
-                let mut document = assembled_from(&runtime);
-                manager(&mut document).pointer_mut(pointer).expect("level")
-                    ["response_headers_to_add"] = site(csp, nosniff, nosniff_action);
-                verified_against(&runtime, &document).expect(pointer);
-            }
-            for (name, csp, nosniff, nosniff_action) in [
-                (
-                    "content-security-policy",
-                    json!({"append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
-                    "nosniff",
-                    keeps(),
-                ),
-                (
-                    "content-security-policy",
-                    json!({"append_action": "OVERWRITE_IF_EXISTS"}),
-                    "nosniff",
-                    keeps(),
-                ),
-                (
-                    "content-security-policy",
-                    json!({"append_action": 2}),
-                    "nosniff",
-                    keeps(),
-                ),
-                (
-                    "content-security-policy",
-                    json!({"append": false}),
-                    "nosniff",
-                    keeps(),
-                ),
-                (
-                    "content-security-policy",
-                    json!({"append": true, "append_action": "ADD_IF_ABSENT"}),
-                    "nosniff",
-                    keeps(),
-                ),
-                (
-                    "x-content-type-options",
-                    keeps(),
-                    "nosniff",
-                    json!({"append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
-                ),
-                (
-                    "x-content-type-options",
-                    keeps(),
-                    "nosniff",
-                    json!({"append": false}),
-                ),
-                ("x-content-type-options", keeps(), "none", Value::Null),
-                ("x-content-type-options", keeps(), "sniff", appends()),
-            ] {
-                let mut document = assembled_from(&runtime);
-                manager(&mut document).pointer_mut(pointer).expect("level")
-                    ["response_headers_to_add"] = site(csp, nosniff, nosniff_action.clone());
-                let found = paired_findings(&document);
-                assert!(
-                    found
-                        .iter()
-                        .any(|finding| finding.contains(name) && finding.contains("ADD_IF_ABSENT")),
-                    "{pointer} {name} {nosniff} {nosniff_action}: {found:?}"
-                );
-            }
-        }
-        // Without a source pair the host's policy is the host's.
-        let mut document = assembled();
-        virtual_hosts_of(&mut document)[0]["response_headers_to_add"] =
-            response_header("content-security-policy", "default-src 'self'");
-        verified_against(FIXTURE, &document).expect("no sender route");
-    }
-
-    #[test]
     fn a_request_header_above_the_routes_that_copies_a_credential_is_refused() {
-        for runtime in [FIXTURE.to_owned(), paired_text()] {
+        for runtime in [FIXTURE.to_owned(), review_text()] {
             for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
                 for header in [
                     json!({"key": "x-copy", "value": "%REQ(authorization)%"}),
@@ -6064,142 +6507,6 @@ mod tests {
         virtual_hosts_of(&mut document)[0]["request_headers_to_add"] =
             json!([{"header": {"key": "x-request", "value": "%REQ(x-request-id)%"}}]);
         verified_against(FIXTURE, &document).expect("another header passes");
-    }
-
-    #[test]
-    fn inherited_changes_to_a_header_the_sender_reads_are_refused() {
-        let runtime = paired_text();
-        for pointer in ["/route_config", "/route_config/virtual_hosts/0"] {
-            for (header, member, change) in [
-                (
-                    "if-match",
-                    "request_headers_to_add",
-                    json!([{"header": {"key": "If-Match", "value": "\"7\""},
-                         "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}]),
-                ),
-                (
-                    "idempotency-key",
-                    "request_headers_to_add",
-                    json!([{"header": {"key": "idempotency-key", "value": "fixed"}}]),
-                ),
-                (
-                    "content-type",
-                    "request_headers_to_add",
-                    json!([{"header": {"key": "content-type", "value": "application/json"},
-                         "append_action": "ADD_IF_ABSENT"}]),
-                ),
-                (
-                    "content-length",
-                    "request_headers_to_remove",
-                    json!(["Content-Length"]),
-                ),
-                (
-                    "traceparent",
-                    "request_headers_to_remove",
-                    json!(["traceparent"]),
-                ),
-                (
-                    "accept-language",
-                    "request_headers_to_add",
-                    json!([{"header": {"key": "accept-language", "value": "en"}}]),
-                ),
-            ] {
-                let mut document = assembled_from(&runtime);
-                manager(&mut document).pointer_mut(pointer).expect("level")[member] = change;
-                let found = paired_findings(&document);
-                assert!(
-                    found
-                        .iter()
-                        .any(|finding| finding.contains(header)
-                            && finding.contains("the sender reads")),
-                    "{pointer} {header}: {found:?}"
-                );
-            }
-            // Around the sender routes no request header change is listed, so
-            // even one the sender does not read is refused, by the closed check.
-            for member in ["request_headers_to_add", "request_headers_to_remove"] {
-                let mut document = assembled_from(&runtime);
-                manager(&mut document).pointer_mut(pointer).expect("level")[member] =
-                    if member == "request_headers_to_add" {
-                        json!([{"header": {"key": "x-site", "value": "main"}}])
-                    } else {
-                        json!(["x-debug"])
-                    };
-                let found = paired_findings(&document);
-                assert!(
-                    found
-                        .iter()
-                        .any(|finding| finding.contains(&format!("sets {member},"))),
-                    "{pointer} {member}: {found:?}"
-                );
-            }
-        }
-        // Without a source pair nothing reads them after the router.
-        let mut document = assembled();
-        virtual_hosts_of(&mut document)[0]["request_headers_to_add"] =
-            json!([{"header": {"key": "if-match", "value": "\"7\""}}]);
-        verified_against(FIXTURE, &document).expect("no sender route");
-    }
-
-    /// Every request header the sender's browser checks name is in
-    /// [`SENDER_REQUEST_HEADERS`], so the verifier's list follows the
-    /// sender's.
-    #[test]
-    fn the_sender_request_headers_cover_what_the_sender_reads() {
-        let source = include_str!("../sender/browser.rs");
-        let constants = [
-            ("ORIGIN_HEADER", ORIGIN_HEADER),
-            ("CLIENT_HEADER", CLIENT_HEADER),
-            ("FETCH_SITE_HEADER", FETCH_SITE_HEADER),
-            ("SOURCE_AUTHORIZATION_HEADER", SOURCE_AUTHORIZATION_HEADER),
-            ("SOURCE_PROFILE_HEADER", SOURCE_PROFILE_HEADER),
-        ];
-        let mut read = Vec::new();
-        for list in [
-            "CREDENTIAL_HEADERS",
-            "SINGLE_VALUE_HEADERS",
-            "COPIED_ALWAYS",
-            "COPIED_WHEN_NAMED",
-        ] {
-            let start = source
-                .find(&format!("const {list}: ["))
-                .unwrap_or_else(|| panic!("{list} in sender/browser.rs"));
-            let body = &source[start..];
-            let body = &body[body.find("= [").expect("array") + 3..body.find("];").expect("end")];
-            for item in body
-                .split(',')
-                .map(str::trim)
-                .filter(|item| !item.is_empty())
-            {
-                let name = item
-                    .strip_prefix('"')
-                    .and_then(|item| item.strip_suffix('"'));
-                read.push(name.map(str::to_owned).unwrap_or_else(|| {
-                    constants
-                        .iter()
-                        .find(|(constant, _)| *constant == item)
-                        .unwrap_or_else(|| panic!("{item} in {list}: map it here"))
-                        .1
-                        .to_owned()
-                }));
-            }
-        }
-        for (at, _) in source.match_indices("header::") {
-            let constant: String = source[at + 8..]
-                .chars()
-                .take_while(|c| c.is_ascii_uppercase() || *c == '_')
-                .collect();
-            if !constant.is_empty() {
-                read.push(constant.to_ascii_lowercase().replace('_', "-"));
-            }
-        }
-        assert!(read.len() > 15, "{read:?}");
-        for name in read {
-            assert!(
-                SENDER_REQUEST_HEADERS.contains(&name.as_str()),
-                "the sender reads {name}, which SENDER_REQUEST_HEADERS leaves out"
-            );
-        }
     }
 
     #[test]
@@ -6290,7 +6597,7 @@ mod tests {
 
     #[test]
     fn a_virtual_host_matcher_in_an_internal_manager_is_refused() {
-        let runtime = paired_text();
+        let runtime = review_text();
         let mut document = assembled_from(&runtime);
         let mut internal = listener("internal", json!(["documents.internal"]), json!([]));
         internal["filter_chains"][0]["filters"][0]["typed_config"]["route_config"]
@@ -6302,7 +6609,7 @@ mod tests {
                     "typed_config": {"@type": "type.googleapis.com/envoy.config.route.v3.Route",
                         "match": {"prefix": "/"}, "route": {"cluster_header": "x-target"}}}}}}}});
         listeners(&mut document).push(internal);
-        paired_refuses(
+        review_refuses(
             &document,
             "listener internal: virtual host internal has matcher",
         );

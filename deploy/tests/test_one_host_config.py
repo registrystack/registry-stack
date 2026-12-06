@@ -26,7 +26,6 @@ CHART_PATHS = [
 UPSTREAMS = [
     "--upstream", "registry=127.0.0.1:8100",
     "--upstream", "pages=127.0.0.1:8200",
-    "--upstream", "functions=127.0.0.1:8300",
 ]
 
 # A stand-in for the registry-session executable. It records each call and
@@ -42,6 +41,14 @@ FAKE_SESSION = textwrap.dedent("""\
     if os.environ.get("FAKE_SESSION_REFUSE") in args:
         print("refused by the fake session", file=sys.stderr)
         sys.exit(1)
+    if "check" in args and "json" in args:
+        code = os.environ.get("FAKE_SESSION_WARNING", "platform.session-runtime.internal-door-unspecified")
+        path = "/gateway/internalDoors/functions" if b"0.0.0.0:8130" in runtime else "/gateway/internalDoors/review"
+        diagnostics = []
+        if b"0.0.0.0:8130" in runtime or b"0.0.0.0:8131" in runtime:
+            diagnostics.append({"severity": "warning", "code": code,
+                                "path": os.environ.get("FAKE_SESSION_WARNING_PATH", path)})
+        print(json.dumps({"diagnostics": diagnostics}))
     if "--standalone-out" in args:
         out = args[args.index("--standalone-out") + 1]
         rest = [a for a in args[2:] if a != out]
@@ -102,6 +109,39 @@ class GeneratorTest(unittest.TestCase):
             self.assertNotEqual(call[1], runtime)
         document = json.loads((out / "envoy.json").read_text())
         self.assertNotIn(str(self.scratch), json.dumps(document))
+
+    def test_functions_door_addresses_are_translated_for_the_chart(self):
+        result = self.generate("--chart-functions-door")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.scratch / "out" / "session.yaml").read_text()
+        self.assertIn("  networkExposure: container-private", written)
+        self.assertEqual(written, COMPOSE_SESSION.read_text()
+                         .replace("networkExposure: private-address", "networkExposure: container-private")
+                         .replace("unix:/run/registry/functions/host.sock", "127.0.0.1:8300")
+                         .replace("unix:/run/registry/doors/functions/functions.sock", "0.0.0.0:8130"))
+
+    def test_review_door_address_is_translated_for_the_chart(self):
+        source = COMPOSE_SESSION.parent / "reviewed-source" / "session.yaml"
+        result = self.generate("--source", str(source), "--chart-review-door")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = (self.scratch / "out" / "session.yaml").read_text()
+        self.assertIn("  networkExposure: container-private", written)
+        self.assertIn("    review: 0.0.0.0:8131", written)
+        self.assertNotIn("functions:", written)
+        self.assertIn("--format", self.calls()[0])
+
+    def test_the_chart_review_door_does_not_accept_an_unrelated_door_warning(self):
+        source = COMPOSE_SESSION.parent / "reviewed-source" / "session.yaml"
+        result = self.generate("--source", str(source), "--chart-review-door",
+                               env={**self.env, "FAKE_SESSION_WARNING_PATH": "/gateway/internalDoors/functions"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unexpected diagnostic", result.stderr)
+
+    def test_the_chart_functions_door_allows_only_its_own_warning(self):
+        result = self.generate("--chart-functions-door",
+                               env={**self.env, "FAKE_SESSION_WARNING": "platform.session-runtime.other"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("platform.session-runtime.other", result.stderr)
 
     def test_overrides_change_only_the_origins(self):
         result = self.generate("--public-origin", "https://apply.example.org",
@@ -738,6 +778,27 @@ class OverrideTest(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("REGISTRY_SESSION_BIN"), "set REGISTRY_SESSION_BIN to run the real CLI")
 class RealSessionTest(unittest.TestCase):
     """With the matching Session CLI, the Compose source generates and verifies."""
+
+    def test_chart_doors_generate_verified_gateways(self):
+        review = COMPOSE_SESSION.parent / "reviewed-source" / "session.yaml"
+        for name, source, upstreams in (
+            ("functions", COMPOSE_SESSION, UPSTREAMS),
+            ("review", review, (*UPSTREAMS, "--upstream", "review-tasks=127.0.0.1:8500",
+                                "--upstream", "admin-pages=127.0.0.1:8501",
+                                "--upstream", "operator-pages=127.0.0.1:8502",
+                                "--upstream", "review-admin=127.0.0.1:8503")),
+        ):
+            with self.subTest(door=name), tempfile.TemporaryDirectory() as scratch:
+                out = Path(scratch).resolve() / "out"
+                command = [
+                    sys.executable, "-I", str(SCRIPT), "--session-bin", os.environ["REGISTRY_SESSION_BIN"],
+                    "--source", str(source), f"--chart-{name}-door", "--listen", "127.0.0.1:8443", *upstreams,
+                    "--tls-certificate", "/run/tls/app.crt", "--tls-key", "/run/tls/app.key",
+                ]
+                result = subprocess.run(command + ["--output", str(out)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                result = subprocess.run(command + ["--check", str(out)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_compose_source_generates_a_verified_gateway(self):
         with tempfile.TemporaryDirectory() as scratch:

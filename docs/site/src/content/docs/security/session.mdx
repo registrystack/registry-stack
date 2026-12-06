@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-12-01"
+last_reviewed: "2026-12-05"
 doc_type: explanation
 locale: en
 standards_referenced: []
@@ -34,6 +34,7 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
 - The check listener trusts the gateway's request headers and has no authentication of its own.
   Anyone reaching it with a valid session cookie can obtain a bearer token.
   Only the gateway may reach it.
+- Session's own refusals, 503s included, reach callers with their status, `Retry-After` and call id, and only an unreachable or failing check becomes the generic `session.unavailable`.
 - The runtime declares one session issuer under `issuer`. It identifies the person and issues their tokens.
   The service verifies the ID token and requires the same subject across sign-in hops.
   It checks the access token's audience from the declared token endpoint's response.
@@ -66,65 +67,82 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
     crates/registry-session/tests/public.rs every_callback_refusal_consumes_the_flow;
     crates/registry-session/README.md. */}
 
-### Casework staff calls
+### Casework source reads
 
-A Casework module with a `sourcePair` changes one part of this boundary.
-The 25 Casework calls that take a source credential go to a third listener, the sender, instead of the check.
+With `sourceReads`, Casework receives the person's Casework bearer through its ordinary checked route.
+Session applies the same-origin page entry rule to browser reads.
+For a source read, Casework presents that bearer on a private gateway listener, which checks the call with Session over loopback.
+Keep the gateway listener reachable only from Casework and the loopback check reachable only from the gateway.
 
-- The gateway only selects the route.
-  The sender is the only decider: it matches the method and path to one of its 25 calls again.
-  It applies the page rules on reads and writes, checks the query, the session and its caps, and rebuilds the request from its own table.
-  Casework publishes the list, and the service keeps its own copy, tested equal to it, so the runtime file cannot widen it.
-- The sender attaches the Casework bearer, the source bearer and the source profile configured for the session's sign-in kind.
-  It sends the call to the one configured Casework peer, with no redirect, proxy or retry.
-  That hop uses TLS verified against the configured CA bundle, or a declared loopback hop.
-  For these calls the source bearer leaves the service only on that connection.
-  The check refuses the 25 calls, a `HEAD` on their `GET` paths, and every other spelling Casework reads as one of them.
-  So no check response carries the source bearer for them.
-- A page sends no token and no source profile of its own.
-  The sender refuses a browser `Authorization` or `Registry-Source-Profile`.
-  The generated gateway removes a browser `Registry-Source-Authorization` on every route, so the sender never sees one.
-  The preview gateway refuses that header, and so does the sender when reached without that gateway.
-- A path that the gateway, the service and Casework read differently can only reach the ordinary Casework route, without the source bearer, or a refusal.
-  The gateway matches the method and path only.
-  So a sent call with a query name Casework does not define stays on the sender route and gets a marked 400.
-  `--verify-assembled` requires the generated sender routes, in order, before the Casework route.
-- The sender passes on only an answer that is not a redirect, is unencoded, bounded, empty or declared JSON, and holds neither token.
-  It does not parse JSON: it checks the declared content type, not that the body decodes.
-  It looks for each token as written, and in the body also as spelled with JSON string escapes.
-  In production it also refuses an answer marked `Registry-Posture: development`.
-  These rules apply to the answer: the call has already reached Casework, so a refused write may have taken effect.
-  It drops every response header except a short allow-list, and drops any answer marker from Casework's answers.
-- The sender listener trusts the gateway's request headers and receives the session cookie and request bodies.
-  It sends calls with a reviewer's tokens for anyone holding a session cookie.
-  Only the gateway may reach it.
-- The separate listener gives the gateway a separate cluster and circuit breaker, so sender load cannot hold up `/session/` routes at the gateway.
-  Inside the process the sender shares the session store, the renewal permits and the runtime with the check.
+Session looks up the bearer's digest in its index of live person sessions and refuses a digest shared by two sessions.
+A renewal keeps the previous Casework bearer usable until its expiry.
+Ending the session removes all of its indexed bearers, and a source read leaves the session's idle deadline unchanged.
 
-{/* Evidence: crates/registry-session/src/sender.rs Sender, sender_call, seal;
-    crates/registry-session/src/sender/browser.rs page_rules, query, no_credentials;
-    crates/registry-session/src/gateway.rs http_filters, service_route_rules;
-    crates/registry-session/src/sender/peer.rs Peer, PASSED_HEADERS;
-    crates/registry-session/src/sender/shapes.rs the_built_in_table_equals_the_casework_shape_file;
-    crates/registry-session/src/sender/tests.rs no_check_response_on_a_casework_route_carries_the_source_bearer,
-    the_check_refuses_every_sender_shape, near_misses_are_refused_before_the_session_is_read,
-    the_peer_receives_the_pair_the_profile_and_allow_listed_headers_only,
-    an_answer_carries_only_allow_listed_headers_and_the_senders_own,
-    only_the_shapes_query_names_are_sent_and_as_written, a_development_peer_is_refused_in_production_only,
-    an_answer_that_echoes_a_token_in_json_escapes_is_refused;
-    crates/registry-session/src/gateway.rs clusters, the_sender_cluster_is_bounded_by_the_global_cap;
-    crates/registry-session/src/gateway/verify.rs a_missing_or_reordered_sender_route_is_refused. */}
+An allowed check attaches the person's Base Registry Engine (BReg) bearer. It requires GET or HEAD on an allow-listed review path with the configured access profile for that person's sign-in kind.
+The private gateway route sends the call to the fixed BReg cluster and removes cookies and source credential headers.
+Session records the decision for each indexed bearer before answering the check.
 
-The source bearer can travel further.
-Casework sends it to the source for a current-source read.
-A module on the source audience may also admit the reviewer's sign-in kind.
-The check then attaches the same token to that kind's calls to that module.
-To keep that path closed, admit the reviewer kind to no module on the source audience: `sourceAudience` makes sign-in fetch the token without one.
-Each hop needs its own protection: the hop from Casework to the source is Casework's configuration, not the service's.
+{/* Evidence: crates/registry-session/src/check/review_door.rs decide_review, review_router;
+    crates/registry-session/src/check.rs decide_route;
+    crates/registry-session/src/store.rs ReviewIndex, review_session, apply_renewed;
+    crates/registry-session/src/config/source_reads.rs SourceReadsConfig;
+    crates/registry-session/src/gateway.rs review_listener;
+    crates/registry-session/src/check/review_door_tests.rs the_review_door_swaps_only_the_three_profile_bound_reads. */}
 
-{/* Evidence: crates/registry-session/src/config.rs audiences;
-    crates/registry-session/src/config/source_pair.rs the_source_audience_enters_every_admitted_kind_without_a_breg_route;
-    crates/registry-casework/src/http/source_credentials.rs. */}
+### Service function calls
+
+A runtime file with `functions` changes the boundary for calls under `/api/functions/<id>`.
+
+Declared machine and Coordinator clients use the dedicated machine audience and HTTP route.
+Session verifies the bearer and checks the addressed function's scope and client list.
+The declaration supplies the role. Session sets the deadline and forwards verified run metadata for a Coordinator call.
+Session records the admission before returning a call pass, and the gateway removes the bearer before forwarding to the function host.
+
+{/* Evidence: crates/registry-session/src/check/machine_door.rs MachineVerifier, machine_admission;
+    crates/registry-session/src/gateway.rs machine_filter;
+    crates/registry-session/tests/machine.rs machine_admission_uses_the_declared_role_and_audits_the_caller. */}
+
+- The check never attaches a token to a function call.
+  It removes the cookie, any `Authorization` and `Registry-Source-Authorization`.
+  It sets a call pass and the call's facts in `registry-call-*` headers instead.
+  It answers only a call from the service's own page, on every method.
+  That call carries the page header exactly, and any `Origin` and `Sec-Fetch-Site` equal the public origin and `same-origin`.
+  It needs a live session of a kind the function names.
+- A pass is 256 random bits behind the prefix `rsp1_` and an id the service draws at each start, so a pass from before a restart is told apart from one that ended.
+  The service holds only its SHA-256 digest, bound to the session, the sign-in kind and the function.
+  The digest also binds the call id, a deadline of at most 60 seconds, and the declared products whose module admits that kind.
+  The number of live passes is bounded per session, per function and in total, and a call over any bound is refused at once.
+- The function's host calls a product only through the gateway's internal listener, at `/products/<product>`, with the pass as its one bearer and `caller` as its one authority.
+  The internal listener routes only the products some function reaches, each to the module the runtime file pairs with it, and asks the pass door on a separate private listener before each call.
+  The door reads only that bearer and refuses a cookie or a source profile.
+  It answers with the person's token for the product's module only while the pass is live and the session lives.
+  The product must be one the pass may reach, and its module must admit the person's sign-in kind.
+  A module's own path is refused there.
+  A sign-out or a refused renewal ends every pass of the session at once.
+  The gateway puts the token in place of the pass, so the incoming bearer never reaches the product.
+- The admission and every swap are recorded in the audit journal before the pass or the token leaves the service.
+  A call the journal cannot record gets no pass, and a swap gets no token.
+  A call refused for a signed-in caller, and a swap refused on a live pass, are recorded before the answer too, and one the journal cannot record is `session.unavailable`.
+  Each pass's end is recorded once, without holding up the request that ended it.
+  While the journal cannot write, function calls and swaps are refused with `session.unavailable` and browser calls to products keep working.
+  The fault shows as `"journal": "unavailable"` in the body of `/readyz`, which stays 200, and as one error log line per failed recovery attempt.
+  When the destination takes entries again, the service resumes without a restart, and its first entry, `journal-resumed`, records when the fault began.
+  The records name pseudonyms, the function, the call id, the module and the route value with every segment that could name a record replaced, never a raw path, query, record id, pass or token.
+- With functions declared, the generated head filter removes every `registry-call-*` header from requests before the check and from every answer.
+  On every route but the service's own, the cookie strip removes from the upstream's answer any `Set-Cookie` naming a service cookie.
+
+{/* Evidence: crates/registry-session/src/check.rs function_call, function_entry, Decision::into_response;
+    crates/registry-session/src/pass.rs PassTable, well_formed_pass;
+    crates/registry-session/src/check/pass_door.rs decide_pass, swap_live, refuse_swap, record_swap;
+    crates/registry-session/src/journal.rs record_call, record_end, reopen, record_resumed;
+    crates/registry-session/src/check.rs readiness;
+    crates/registry-session/src/call_ends.rs CallEnds;
+    crates/registry-session/src/gateway.rs internal_listener, call_strip_source, lua_source;
+    crates/registry-session/src/gateway/verify.rs private_door_rules;
+    crates/registry-session/src/check.rs the_entry_rule_holds_for_every_method, a_function_call_the_journal_cannot_record_gets_no_pass;
+    crates/registry-session/src/check/pass_door.rs a_pass_of_a_signed_out_session_is_refused, a_swap_the_journal_cannot_record_carries_no_token, readiness_names_the_journal_and_health_is_unaffected, each_refused_swap_on_a_live_pass_is_journaled_once, a_released_pass_ends_once_with_its_swaps_and_status;
+    crates/registry-session/src/journal.rs the_first_entry_after_a_recovery_records_when_the_fault_began;
+    crates/registry-session/tests/functions.rs. */}
 
 ## Operator obligations
 
@@ -133,12 +151,11 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    Keep secret values out of the runtime file.
 2. Run one replica.
    A second replica has a different session store and cannot accept the first replica's cookies.
-3. Keep the check listener, and the sender listener when you configure one, unreachable from browsers and every caller except the gateway.
+3. Keep the public check and the private checks unreachable except from the gateway.
    The gateway reaches every Session listener over cleartext HTTP, so run them on the same host or in the same pod.
-   The sender listener receives session cookies and request bodies on that hop.
    A private bind alone does not establish that restriction.
    The assembled verifier checks only the gateway file.
-   At the check or sender port, it refuses another cluster's endpoint that is a DNS name or a loopback or unspecified address.
+   At a private check port, it refuses another cluster's endpoint that is a DNS name or a loopback or unspecified address.
    It also refuses the listener's own address and `gateway.service.host` there.
    It compares addresses in canonical form, so an IPv4-mapped IPv6 address counts as its IPv4 address.
    For a listener bound to every address, it refuses any address at that port. An IPv4-mapped unspecified bind counts as bound to every address.
@@ -155,15 +172,10 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    That scan for copied credentials and refused format operators covers headers added on the route configuration and on the generated routes' virtual host.
    On sibling virtual hosts and host routes, it still checks the shape of added headers.
    There it also refuses a reference to `registry-source-authorization` and adding the answer marker.
-   It refuses any other connection manager that can reach the check or sender listener.
-   It also refuses a host filter in the public manager that names either listener's cluster.
+   It refuses any other connection manager that can reach a private Session listener.
+   It also refuses a host filter in the public manager that names a private Session cluster.
    It holds a host filter's per-route configuration to the rules for the filter itself, and refuses `upstream_http_filters` on any router.
-   With a source pair, it is closed around the sender routes: their virtual host, route configuration, connection manager and router may set only listed members.
-   Any other member is refused, even a harmless one, and so is a host local reply mapper or a local reply `body_format` in that manager.
-   A refused virtual host member belongs on a separate virtual host.
-   A refused route configuration, manager or router member, a host local reply mapper or a `body_format` belongs on a separate listener.
-   With a source pair, it refuses a Lua, Wasm, Go or dynamic-module extension anywhere in the file, wrapped or not.
-   That covers every category, and any tap.
+   With a functions or review door, the verifier refuses extensions that run code and any tap in the assembled file.
    It reads a `CEL`, `TYPED_CEL` or `COALESCE` format, or an unlisted formatter extension, as one that copies a credential, and refuses `SECRET` and `FILE_CONTENT` formats too.
    It checks `access_log` and `upstream_log` formats anywhere in the file.
    In a manager serving the public authority, it checks reply formats and host filter configurations.
@@ -171,16 +183,6 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    A format on the separate listener that holds a moved local reply mapper or `body_format` is yours to keep free of credentials and secrets.
    `%ENVIRONMENT(NAME)%` stays allowed and prints a variable of the Envoy process, so keep secrets out of Envoy's environment.
    Host code and any tap belong in a separate Envoy process.
-   The gateway seals the sender's answers and its six generated sender mappers with `nosniff` and the sender's content security policy.
-   The generated routes and mappers do not seal other answers on a sender route, none of which carries data from Casework.
-   A literal security header the host adds on the route configuration or virtual host may still apply to them, once Envoy has matched the route.
-   These include the cross-site 403, Envoy's 408 before dispatch, and codec refusals such as 400 or 431.
-   They also include an overload 503 and a 500 from a failed source-authorization filter.
-   With a source pair, it refuses headers removed from the sender's answers above its routes.
-   It refuses headers added there too, except a short list of literal security headers.
-   A content security policy or `x-content-type-options` may be appended beside the sender's own, or added only where the answer has none, but never replace it.
-   It refuses a request header added or removed above the sender routes when the sender reads that header.
-   It refuses a manager timeout that could end a sender call before the sender answers at its deadline.
    For a checked standalone assembly, regenerate the assembly and re-export the inventory after
    every runtime change. The inventory describes every configured module and page and names one
    selected browser binding. Its two digests bind the Envoy JSON bytes and the sign-in projection.
@@ -201,22 +203,25 @@ Each hop needs its own protection: the hop from Casework to the source is Casewo
    Treat local session termination and the provider's browser session as separate outcomes.
 9. Use explicit inline file log formats limited to literals and stream statistics for listener, connection manager, and router logs.
    This keeps credential headers and callback query values out of those logs.
-10. With a Casework source pair, reach the Casework peer over `https` with a CA bundle.
-    Write `peerTransport: controlled-loopback` only when every process that can bind or read that loopback hop may be trusted with reviewers' tokens.
-11. With a Casework source pair, set the container's memory limit above the sender's bound: `maximumConcurrentSends` x (`maximumRequestBytes` + 4 MiB).
-    That is about 136 MiB at the defaults and about 320 MiB at the largest accepted values, on top of the session store.
-12. With a Casework source pair, add the generated `runtime-layer.yaml` after any other layer of the gateway's `layered_runtime`, and set its key lower in no later layer.
+   With functions, the generated access log on the function routes and the internal door writes the method, a route value with each record identifier replaced by `{id}`, the call id and stream statistics, and reads no other header, path or query.
+10. With functions, run the session service and the gateway in one network namespace, and run the function hosts outside it.
+    The runtime file refuses a `passCheckListener` that is not loopback.
+    A function host that reached the pass door directly could keep the person's token it swapped for, until that token's own expiry, instead of using it for at most 60 seconds through the gateway.
+    Put the internal listener, `gateway.internalDoors.functions`, on a Unix socket only the gateway and the function host mount, or on a network only they share, not on loopback beside the pass door.
+    The runtime file refuses a loopback internal door.
+    Add the generated `internal-listener.yaml` whole.
+    The assembled verifier requires it exactly as generated and once, and refuses another listener at its address or socket file.
+    It refuses anything else that names the `registry-session-pass` cluster.
+    By the same rules as for the check listener, it refuses a host cluster endpoint that could be the pass listener or the internal listener, or that names the internal listener's socket file.
+    It cannot see the network or the file system: who else can reach either address stays your duty.
 
 {/* Evidence: crates/registry-session/src/runtime.rs build_with_clock;
     crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK;
     crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, verify_manager, credential_logs,
-    verify_path_processing, SENDER_ANSWER_HEADERS,
+    verify_path_processing, refused_extensions,
     a_response_header_above_the_routes_that_copies_a_credential_is_refused,
-    an_internal_manager_may_not_reach_the_check_or_sender_listener;
+    an_internal_manager_may_not_reach_a_private_listener;
     crates/registry-session/src/public.rs sign_out;
-    crates/registry-session/src/config/source_pair.rs CONTROLLED_LOOPBACK, MAXIMUM_REQUEST_BYTES, MAXIMUM_CONCURRENT_SENDS;
-    crates/registry-session/src/sender/peer.rs MAXIMUM_ANSWER_BYTES;
-    crates/registry-session/src/gateway.rs runtime_layer;
     crates/registry-session/README.md. */}
 
 Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
@@ -335,56 +340,30 @@ service alone under one runtime identity.
 {/* Evidence: crates/registry-session/src/check.rs decide_route, renew;
     crates/registry-session/README.md. */}
 
-### SESSION-RES-11: the source bearer reaches Casework on every sender call
-
-- Condition: a Casework module has a `sourcePair`.
-- Consequence: the sender attaches the reviewer's source bearer to every one of the 25 calls.
-  That includes inbox polls and submitted-context tasks that never use it.
-  That token is the reviewer's ordinary token for the source audience.
-  It can also write the register under the reviewer's own grant there.
-  Casework sends it to the source only for a current-source read.
-- Mitigation: trust the Casework deployment with that token, and keep the reviewer's own grant at the source as narrow as review needs.
-  No read-only token for pairing is available today.
-
-{/* Evidence: crates/registry-session/src/sender/peer.rs Peer;
-    crates/registry-session/src/sender/tests.rs every_shape_is_sent_with_the_pair_to_its_canonical_path. */}
-
-### SESSION-RES-12: a Casework call can end the session
-
-- Condition: a sender call finds either token due for renewal, and the issuer refuses that renewal.
-  The sender reads the session when the call arrives and again just before it sends, under the same deadline, and renews at either read.
-- Consequence: the whole session ends, not only the Casework call.
-  The person signs in again.
-  A session that ends before the second read answers 401 `session.expired`, and nothing is sent.
-- Mitigation: none in the service. A refused renewal on the check ends the session the same way.
-
-{/* Evidence: crates/registry-session/src/sender/tests.rs a_refused_renewal_ends_the_session,
-    a_session_ended_while_its_body_arrives_sends_nothing,
-    a_token_that_falls_due_while_the_body_arrives_is_renewed_before_the_send. */}
-
 ### SESSION-RES-13: the source audience is required at sign-in
 
-- Condition: a Casework module has a `sourcePair`, so every kind it admits gets `sourceAudience` in its audience set.
-- Consequence: sign-in completes only when every audience hop completes.
-  A staff member whom the issuer will not give a token for the source audience cannot sign in at all, administrators included.
-  Casework accepts one audience per token, while the service checks only that `aud` contains the requested resource.
-  A token with two audiences passes sign-in and is refused by Casework.
-- Mitigation: grant the source audience to every staff application the Casework module admits, with one audience per token.
-  Compare the runtime with the identity receipt.
+- Condition: a Casework module configures `sourceReads`.
+- Consequence: each admitted sign-in kind needs a source token. Sign-in fails if the issuer cannot supply a token with exactly the requested audience.
+- Mitigation: grant the source audience to every admitted staff application. Compare the runtime configuration with the identity receipt.
 
-{/* Evidence: crates/registry-session/src/config/source_pair.rs the_source_audience_enters_every_admitted_kind_without_a_breg_route;
-    crates/registry-session/src/offline.rs the_receipt_holds_the_source_audience_of_a_source_pair_kind;
+{/* Evidence: crates/registry-session/src/config.rs audience_set;
+    crates/registry-session/src/offline.rs the_receipt_holds_the_source_audience_of_a_review_kind;
     crates/registry-session/src/signin.rs open_session;
-    crates/registry-casework/src/auth.rs TokenAudience. */}
+    crates/registry-session/src/issuer.rs access_token_accepted. */}
 
-### SESSION-RES-14: replacing the Casework CA signs everyone out
+### SESSION-RES-15: a function host acts as the person until the pass's deadline
 
-- Condition: the CA in the bundle `caBundleRef` names is replaced.
-- Consequence: the service reads the bundle only at start, so it needs a restart, and a restart drops every session.
-- Mitigation: use a long-lived CA for the Casework edge and rotate its leaf certificate.
+- Condition: the file declares a function.
+- Consequence: the host holding a pass reaches the declared modules as the person, within what the session reaches, until the pass's deadline.
+  Anyone who reads a pass from the host, or reaches the internal listener with it, can do the same for that time.
+  The host may keep or pass on what it reads, and its answer to the page is its own.
+- Mitigation: run only trusted code as a function host, keep `timeoutSeconds` short, give passes back early, and keep the internal listener reachable only by the hosts.
+  A sign-out, a refused renewal or any other end of the session removes every pass of that session at once, and a swap whose renewal was under way when the pass or session ended carries no token.
 
-{/* Evidence: crates/registry-session/src/runtime.rs source_pair_sender;
-    crates/registry-session/src/store.rs Store. */}
+{/* Evidence: crates/registry-session/src/pass.rs PassTable;
+    crates/registry-session/src/check/pass_door.rs decide_pass;
+    crates/registry-session/src/config/functions.rs MAXIMUM_PAGE_FUNCTION_SECONDS;
+    crates/registry-platform-config/src/session_functions.rs MAXIMUM_FUNCTION_SECONDS. */}
 
 ## Report a vulnerability
 

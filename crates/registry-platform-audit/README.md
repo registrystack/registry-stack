@@ -92,13 +92,51 @@ async fn write_audit_entries() -> Result<(), Box<dyn std::error::Error>> {
   never the bytes. An entry is acknowledged only after its batch is synced, so
   no acknowledged entry is lost. An existing side file holding other bytes is
   never overwritten; open refuses until it is archived.
-- `AuditSegments` names the files a stream owns beside its active file (sealed
-  segments, `.lock`, `.seq`, `.seq.tmp`, `.torn`) and lists sealed segments
-  oldest first, read-only, so inspection tooling reads the namespace the writer
-  manages. A configured path whose file name ends in one of those suffixes is
-  refused, because a stream at the shorter name would own it.
+  Always reopen the stream with the exact spelling of its active path, even
+  on a filesystem that accepts another spelling. At open, the writer repairs
+  a staged publication only when the staging name is the extra hard link to
+  that stream's canonical `.torn` archive. It leaves other
+  `<path>.torn-stage-<uuid>` and legacy `.audit-torn-<uuid>` files in place
+  and warns with their names and sizes. To free space, stop the affected
+  writers and inspect the named files alongside the active journal and
+  archive. Preserve any unique or uncertain bytes with the audit records.
+  Remove a staging file only after confirming it is a redundant copy.
+- `AuditSegments` names the files a stream owns beside its active file, including
+  sealed segments, `.lock`, `.seq`, `.<uuid>.seq.tmp`, and `.torn`. It lists sealed
+  segments oldest first, read-only, so inspection tooling reads the namespace
+  the writer manages. Configured file basenames are limited to 193 bytes,
+  including the extension. This leaves room for operator companion streams
+  and their recovery files. Basenames use ASCII letters, digits, dots,
+  underscores, and hyphens. They cannot start with a hyphen or two dots or
+  use the reserved companion or staging names.
 - `stdout` is best-effort by nature: a flush does not prove the entry reached
   durable storage.
+
+## Migrate an audit journal basename
+
+Carry the stream history forward if the configured name is refused.
+
+1. Choose an unused, compliant basename. Check that the new namespace is
+   unused for the service stream and for each operator companion stream.
+2. Stop the service writers, operator commands that write audit records, and
+   log shippers. Keep them stopped until the configuration and files agree.
+3. Keep a rollback copy of the audit directory and the configuration that
+   points to it. Preserve file ownership, permissions, and the audit records.
+4. Rename the active file, its numbered sealed segments, its `.seq` file, and
+   any `.torn` archive together. Keep each segment number and the contents of
+   the sequence file. Repeat for every operator companion, including its own
+   sequence file. For example, if `audit.jsonl` becomes `events.jsonl`,
+   `audit.schedulingctl.jsonl.seq` becomes `events.schedulingctl.jsonl.seq`.
+   Keep the old lock with the rollback files. The writer creates a lock for
+   the new path.
+5. Retain and inspect any ambiguous staging files alongside the rollback
+   copy and audit records. This includes legacy `.audit-torn-<uuid>` files,
+   stream-specific torn-line stages, and unpublished sequence temporaries.
+   Keep any unique or uncertain bytes.
+6. Update the configured audit path, every reader, and the shippers to the
+   new names. Carry over the shippers' progress through the renamed files.
+7. Restart the writers and check their readiness. Resume the shippers and
+   confirm they collect from the renamed streams.
 
 ## Security Notes
 

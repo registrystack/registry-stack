@@ -34,6 +34,12 @@ PREVIEW = "products/platform/examples/service-previews/business-registration"
 LOCK_HELPER = "products/platform/scripts/prepare-service-preview-locks.mjs"
 PROFILES = ("breg", "casework", "coordinator", "workflow", "source")
 MAX_COORDINATOR_RECEIPT_BYTES = 256 * 1024
+# The authenticated completion the machine-door workflow proof requires.
+COORDINATOR_OUTPUT = {
+    "issuer": "https://identity.reference.test:9443",
+    "functionStatus": 200,
+    "functionMessage": "Coordinator admitted by Session.",
+}
 RECEIPT_SHA256_FIELDS = {"schema_test_receipt_sha256", "gateway_sha256", "preview_bundle_sha256"}
 SOURCE_PATHS = (
     RECIPE,
@@ -48,7 +54,6 @@ SOURCE_PATHS = (
     "products/coordinator/examples/reviewed-notice-service",
     "release/scripts/candidate-host-workflow.compose.yaml",
     "products/breg/acceptance/reviewed-evidence-journey",
-    "products/casework/contracts/source-pair-routes.json",
     "release/scripts/candidate-host-smoke.sh",
 )
 
@@ -191,12 +196,14 @@ def verify_coordinator_receipt(stage, receipt):
         "runId": run_id,
         "state": "finished",
         "outcome": "issuer-checked",
-        "output": {"issuer": "https://identity.reference.test:9443"},
+        "output": COORDINATOR_OUTPUT,
         "uncertain": False,
         "restoreReviewRequired": False,
     }
+    # Compare JSON text, not values, so 400.0 or true never passes for 400 or 1.
     if (
-        runtime != expected_runtime
+        not isinstance(runtime, dict)
+        or json.dumps(runtime, sort_keys=True) != json.dumps(expected_runtime, sort_keys=True)
         or runtime["uncertain"] is not False
         or runtime["restoreReviewRequired"] is not False
     ):

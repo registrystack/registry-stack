@@ -117,12 +117,14 @@ fi
 scratch=$(realpath -- "$(mktemp -d)")
 project=reference-${profile}-$(openssl rand -hex 8)
 export REFERENCE_CONFIG="$scratch/input"
-export REFERENCE_HOST_CLIENT="$scratch/host-client"
-export BUSINESS_BUNDLE="$scratch/bundle"
-export BUSINESS_BUNDLE_SHA256=preparing
+export REGISTRY_FUNCTIONS_BUNDLE="$scratch/bundle"
+export REGISTRY_FUNCTIONS_BUNDLE_SHA256=preparing
 export RSTACK_BREG_BIN="$REFERENCE_ARTIFACTS/breg"
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
 export RSTACK_CASEWORKCTL_BIN="$REFERENCE_ARTIFACTS/caseworkctl"
+if [[ "$profile" == coordinator ]]; then
+  export RSTACK_COORDINATORCTL_BIN="$REFERENCE_ARTIFACTS/coordinatorctl"
+fi
 export RSTACK_DEV_STATE_DIR="$scratch/dev-state"
 unset RSTACK_DEV_DATABASE_URL RSTACK_DEV_DATABASE_CA RSTACK_PREVIEW_CONFIG COMPOSE_PROFILES
 rstack="$REFERENCE_ARTIFACTS/rstack"
@@ -134,7 +136,7 @@ if [[ "$profile" == coordinator ]]; then
   if ! "$candidate"; then compose_files+=("$recipe/coordinator/compose.local.yaml"); fi
 fi
 if "$candidate"; then
-  export REFERENCE_HOST="$REFERENCE_HOST_CLIENT"
+  export REFERENCE_HOST="$scratch/host"
   export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"
   export PLAYWRIGHT_BROWSERS_PATH="$scratch/chromium"
   compose_files+=("$repo/release/scripts/candidate-host.compose.yaml")
@@ -148,6 +150,20 @@ compose=(docker compose --env-file /dev/null --project-name "$project")
 for path in "${compose_files[@]}"; do
   compose+=(--file "$path")
 done
+if [[ "$profile" == breg ]]; then
+  # The timeout journey overlays only the staged runtime input on the checked
+  # recipe. Session and the gateway verifier read the same file as generation.
+  cat >"$scratch/timed-session.compose.yaml" <<'YAML'
+services:
+  session:
+    volumes:
+      - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
+  gateway-check:
+    volumes:
+      - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
+YAML
+  compose+=(--file "$scratch/timed-session.compose.yaml")
+fi
 run=("${compose[@]}" run -T --rm)
 up=("${compose[@]}" up --wait --wait-timeout 60 --no-build)
 down=("${compose[@]}" --profile setup down --volumes --remove-orphans)
@@ -160,6 +176,7 @@ fi
 
 proof_path="$scratch/browser-receipt.json"
 browser_edge_pid=
+mounted_journal=false
 stop_browser_edge() {
   local status=0 pid=$browser_edge_pid
   [[ -n "$pid" ]] || return 0
@@ -183,6 +200,7 @@ cleanup() {
   bash "$recipe/tests/cleanup-preview.sh" "$RSTACK_DEV_STATE_DIR" || status=1
   phase 'tear down Compose project'
   "${down[@]}" || status=1
+  if "$mounted_journal"; then sudo -n umount "$REFERENCE_CONFIG/session/audit" || status=1; fi
   phase 'verify Compose teardown'
   if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
     ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$project") ||
@@ -241,17 +259,25 @@ if "$candidate"; then
 
   dependencies="$scratch/client"
   install -d "$REFERENCE_HOST" "$dependencies"
-  cp "$recipe/"{package.json,package-lock.json,host.mjs} "$REFERENCE_HOST/"
+  cp "$recipe/"{package.json,package-lock.json,host.mjs,function-node.sh,egress-fetch.mjs} "$REFERENCE_HOST/"
   cp "$client/"{package.json,package-lock.json} "$dependencies/"
   npm --prefix "$REFERENCE_HOST" ci --omit=dev --ignore-scripts --no-audit --no-fund
   npm --prefix "$dependencies" ci --ignore-scripts --no-audit --no-fund
   node "$dependencies/node_modules/playwright-core/cli.js" install "${chromium_options[@]}" chromium
   playwright="$dependencies/node_modules/playwright-core/index.mjs"
   yaml="$dependencies/node_modules/yaml/dist/index.js"
+  # The staged workflow check needs the yaml package staged above, so it runs here and
+  # fails, rather than skips, without it.
+  if [[ "$profile" == coordinator ]]; then
+    REFERENCE_YAML_MODULE="$yaml" REFERENCE_YAML_REQUIRED=1 node --test "$recipe/tests/coordinator.test.mjs"
+  fi
   archive="$REFERENCE_ARTIFACTS/client.tgz"
 else
   archive=$(npm pack "$client" --ignore-scripts --silent --pack-destination "$scratch")
   archive="$scratch/$archive"
+fi
+if [[ "$profile" == coordinator ]]; then
+  node "$recipe/coordinator/prepare-service.mjs" "$preview" "$yaml"
 fi
 node --input-type=module - "$repo" "$preview" "$archive" "${version:-}" <<'JS'
 import assert from 'node:assert/strict'
@@ -265,15 +291,69 @@ if (version) assert.equal(client.version, version)
 await stagePreviewClient(preview, client, { pin: true })
 JS
 npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
-if ! "$rstack" dev export-preview "$preview" --output "$BUSINESS_BUNDLE" --format json >"$scratch/export.json"; then
+if [[ "$profile" == breg ]]; then
+  phase 'stage the long-deadline function probe'
+  node --input-type=module - "$yaml" "$preview" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [yaml, preview] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const servicePath = join(preview, 'service.yaml')
+const service = parse(readFileSync(servicePath, 'utf8'))
+const registration = service.functions['register-business']
+const timeoutSeconds = 22
+registration.limits = { ...registration.limits, timeoutSeconds }
+writeFileSync(servicePath, stringify(service))
+const codePath = join(preview, 'functions/register-business/index.ts')
+const source = readFileSync(codePath, 'utf8')
+const handler = "defineFunction('register-business', async (request, ctx) => {"
+if (!source.includes(handler)) throw new Error('The registration function entry has changed.')
+writeFileSync(codePath, source.replace(handler, handler + `
+  const probePath = '/api/functions/register-business/__reference-timeout/'
+  const requestPath = new URL(request.url).pathname
+  if (requestPath === probePath + 'near' || requestPath === probePath + 'late') {
+    const near = requestPath === probePath + 'near'
+    await new Promise(resolve => setTimeout(resolve, ${timeoutSeconds} * 1000 + (near ? -2500 : 3000)))
+    return Response.json({ answered: near ? 'near' : 'late' })
+  }`))
+JS
+fi
+if ! "$rstack" dev export-preview "$preview" --output "$REGISTRY_FUNCTIONS_BUNDLE" --format json >"$scratch/export.json"; then
   jq -r '.error.message // "Preview export failed."' "$scratch/export.json" >&2
   exit 1
 fi
-BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
+REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
+
+# Keep the declaration and build inputs and change only the staged handler source.
+phase 'export code-only rollout bundle'
+function_entry="$preview/functions/register-business/index.ts"
+node --input-type=module - "$function_entry" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs'
+const path = process.argv[2]
+const source = readFileSync(path, 'utf8')
+const handler = "defineFunction('register-business', async (request, ctx) => {"
+if (!source.includes(handler)) throw new Error('The registration function entry has changed.')
+writeFileSync(path, source.replace(handler, handler + `
+  if (new URL(request.url).pathname === '/api/functions/register-business/__reference-rollout') {
+    return Response.json({ revision: 'code-only-rollout' })
+  }`))
+JS
+export REFERENCE_ROLLOUT_BUNDLE="$scratch/rollout-bundle"
+if ! "$rstack" dev export-preview "$preview" --output "$REFERENCE_ROLLOUT_BUNDLE" --format json >"$scratch/rollout-export.json"; then
+  jq -r '.error.message // "Code-only preview export failed."' "$scratch/rollout-export.json" >&2
+  exit 1
+fi
+export REFERENCE_ROLLOUT_SHA256
+REFERENCE_ROLLOUT_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/rollout-export.json")
 
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords}
 install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
-install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay}
+install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay,products-relay,functions,doors/functions,machine-edge}
+if [[ "$profile" == breg ]]; then
+  sudo -n mount -t tmpfs -o "size=128k,mode=0700,uid=$REFERENCE_UID,gid=$REFERENCE_GID,nosuid,nodev,noexec" tmpfs "$REFERENCE_CONFIG/session/audit"
+  mounted_journal=true
+fi
 ca="$scratch/reference-ca"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj '/CN=Business registration smoke CA' -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout "$ca.key" -out "$ca.pem" 2>"$scratch/tls.log"
 issue() {
@@ -288,19 +368,16 @@ install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/https-ca.pem"
 install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
 chmod 0755 "$REFERENCE_CONFIG/trust"
 fixture="$recipe/tests/prepare-inputs.mjs"
-node "$fixture" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project"
-# The host's register-business client, generated from the sealed project with the same bregctl.
-node "$recipe/tests/build-host-client.mjs" "$preview" "$REFERENCE_HOST_CLIENT"
-node "$recipe/tests/build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"
+node "$fixture" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project" "$REGISTRY_FUNCTIONS_BUNDLE"
 
 if "$candidate"; then
   node_image=$(jq -er '.services.application.image' <<<"$model")
   host_bundle_digest=$(docker run --rm --pull never --network none \
     --user "$REFERENCE_UID:$REFERENCE_GID" \
     --mount "type=bind,source=$REFERENCE_HOST,target=/app,readonly" \
-    --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
+    --mount "type=bind,source=$REGISTRY_FUNCTIONS_BUNDLE,target=/run/bundle,readonly" \
     "$node_image" node /app/host.mjs --digest /run/bundle)
-  [[ "$host_bundle_digest" == "$BUSINESS_BUNDLE_SHA256" ]] ||
+  [[ "$host_bundle_digest" == "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" ]] ||
     refuse 'The host bundle digest differs from the preview export.'
 else
   "${compose[@]}" build application
@@ -331,7 +408,7 @@ digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scrat
 cp -R "$scratch/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/package"
 
 identity_extra=()
-upstreams=(--upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300)
+upstreams=(--upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200)
 if [[ "$profile" == casework ]]; then
   identity_extra=(--casework-project "$REFERENCE_CONFIG/casework/project" --casework-runtime-config "$REFERENCE_CONFIG/casework/identity-runtime.yaml")
   upstreams+=(--upstream reviewer-tasks=127.0.0.1:8500 --upstream admin-pages=127.0.0.1:8501)
@@ -364,8 +441,29 @@ if (profile === 'casework') {
 }
 JS
 session_file="$recipe/session.yaml"
-if [[ "$profile" == casework ]]; then
+if [[ "$profile" == casework || "$profile" == coordinator ]]; then
   session_file="$REFERENCE_CONFIG/session.yaml"
+fi
+if [[ "$profile" == breg ]]; then
+  session_file="$REFERENCE_CONFIG/session.yaml"
+  "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
+    --identity "$generated/identity-receipt.json" >"$scratch/timed-functions.yaml"
+  node --input-type=module - "$yaml" "$session_file" "$scratch/timed-functions.yaml" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+const [yaml, session, functions] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const runtime = parse(readFileSync(session, 'utf8'))
+runtime.functions = parse(readFileSync(functions, 'utf8')).functions
+writeFileSync(session, stringify(runtime))
+JS
+fi
+if [[ "$profile" == breg || "$profile" == coordinator ]]; then
+  "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
+    --identity "$generated/identity-receipt.json" --check
+fi
+if [[ "$profile" == coordinator ]]; then
+  node "$recipe/tests/stage-unlisted-coordinator.mjs" "$yaml" "$REFERENCE_CONFIG" "$generated"
 fi
 session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$session_file")
 "${session[@]}" gateway envoy --posture production \
@@ -379,21 +477,32 @@ sudo -n chown -R 10001:10001 "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deplo
 sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets}
 "${run[@]}" thunderid-setup
 
-if [[ "$profile" == casework ]]; then
+if [[ "$profile" == casework || "$profile" == coordinator ]]; then
   # The stock first bootstrap creates the password flow. A second setup admits
   # only this recipe's generated agent and its exact public key.
   install -d "$REFERENCE_CONFIG/thunderid/agent-secrets"
-  sudo -n cp "$REFERENCE_CONFIG/thunderid/bootstrap-secrets/ADMIN_PASSWORD" \
-    "$REFERENCE_CONFIG/thunderid/secrets/"{DB_CONFIG_PASSWORD,REGISTRAR_CLIENT_SECRET,REGISTRAR_PASSWORD,SECOND_REGISTRAR_PASSWORD,CASEWORK_ADMIN_CLIENT_SECRET,ADMIN_REVIEW_PASSWORD} \
-    "$REFERENCE_CONFIG/thunderid/agent-secrets/"
+  agent_secrets=(DB_CONFIG_PASSWORD REGISTRAR_CLIENT_SECRET REGISTRAR_PASSWORD SECOND_REGISTRAR_PASSWORD)
+  if [[ "$profile" == casework ]]; then
+    agent_secrets+=(CASEWORK_ADMIN_CLIENT_SECRET ADMIN_REVIEW_PASSWORD)
+  fi
+  sudo -n cp "$REFERENCE_CONFIG/thunderid/bootstrap-secrets/ADMIN_PASSWORD" "$REFERENCE_CONFIG/thunderid/agent-secrets/"
+  for secret in "${agent_secrets[@]}"; do
+    sudo -n cp "$REFERENCE_CONFIG/thunderid/secrets/$secret" "$REFERENCE_CONFIG/thunderid/agent-secrets/"
+  done
   sudo -n chown -R 10001:10001 "$REFERENCE_CONFIG/thunderid/agent-secrets"
   sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/thunderid/agent-secrets"
   agents=("$generated/registry-schema/agents/"*.yaml)
-  [[ ${#agents[@]} == 1 && -f "${agents[0]}" ]]
-  sudo -n chown 10001:10001 "$generated/registry-schema/agent-type.yaml" "${agents[0]}"
-  "${run[@]}" --volume "$REFERENCE_CONFIG/thunderid/deployment.yaml:/opt/thunderid/deployment.yaml:ro" --volume "$REFERENCE_CONFIG/thunderid/resources:/opt/thunderid/config/resources:ro" --volume "$REFERENCE_CONFIG/thunderid/agent-secrets:/run/identity-secrets:ro" --volume "$generated/registry-schema/agent-type.yaml:/opt/thunderid/bootstrap/70-registry-agent-type.yaml:ro" --volume "${agents[0]}:/opt/thunderid/bootstrap/80-registry-agent.yaml:ro" thunderid-setup setup-casework
+  [[ -f "${agents[0]}" ]]
+  sudo -n chown 10001:10001 "$generated/registry-schema/agent-type.yaml" "${agents[@]}"
+  agent_mounts=()
+  for agent in "${!agents[@]}"; do
+    agent_mounts+=(--volume "${agents[$agent]}:/opt/thunderid/bootstrap/8$agent-registry-agent.yaml:ro")
+  done
+  "${run[@]}" --volume "$REFERENCE_CONFIG/thunderid/deployment.yaml:/opt/thunderid/deployment.yaml:ro" --volume "$REFERENCE_CONFIG/thunderid/resources:/opt/thunderid/config/resources:ro" --volume "$REFERENCE_CONFIG/thunderid/agent-secrets:/run/identity-secrets:ro" --volume "$generated/registry-schema/agent-type.yaml:/opt/thunderid/bootstrap/70-registry-agent-type.yaml:ro" "${agent_mounts[@]}" thunderid-setup setup-casework
   # The agent bootstrap has read the copied issuer secrets; keep no second copy.
   sudo -n rm -r -- "$REFERENCE_CONFIG/thunderid/agent-secrets"
+fi
+if [[ "$profile" == casework ]]; then
   "$REFERENCE_ARTIFACTS/caseworkctl" package "$REFERENCE_CONFIG/casework/project" --posture production --output "$REFERENCE_CONFIG/casework/admin/package"
   "${run[@]}" casework-admin provision --posture production --runtime-config /run/casework/runtime.yaml --admin-url-file /run/casework/secrets/admin-database-url
   "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
@@ -404,7 +513,17 @@ bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key
 if [[ "$profile" == casework ]]; then bash "$recipe/stage-runtime.sh" "$REFERENCE_CONFIG" casework; fi
 if [[ "$profile" == coordinator ]]; then
   phase 'package and activate the synthetic Coordinator workflow'
-  install -d "$REFERENCE_CONFIG/coordinator"
+  node --input-type=module - "$yaml" "$generated/secrets/caller" "$REFERENCE_CONFIG/coordinator/default-caller.jwk" <<'JS'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [yaml, caller, destination] = process.argv.slice(2)
+const { parse } = await import(pathToFileURL(yaml))
+const config = parse(await readFile(join(caller, 'function-caller.yaml'), 'utf8'))
+const key = /^secret:file\/(signing-[a-z0-9-]+\.jwk)$/u.exec(config.signingKeyRef)?.[1]
+if (!key) throw new Error('The generated function caller has no local signing key reference.')
+await writeFile(destination, await readFile(join(caller, key)), { mode: 0o600, flag: 'wx' })
+JS
   "$REFERENCE_ARTIFACTS/coordinatorctl" --format json package \
     --project "$recipe/coordinator/workflow" --output "$REFERENCE_CONFIG/coordinator/package" >"$scratch/coordinator-package.json"
   coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/coordinator-package.json")
@@ -431,22 +550,12 @@ if "$candidate"; then
   done
 fi
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
-if [[ "$profile" == coordinator ]]; then
-  phase 'read back an authenticated Coordinator completion'
-  timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"
-  jq -es 'select(length == 1) | .[0] |
-    select(.workflow == "reference-coordinator" and .state == "finished"
-      and (.runId | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
-      and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
-    {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
-    "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
-fi
-
 app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mapping.'
 issuer_mapping=$("${compose[@]}" port edge 9443) || refuse 'Missing issuer edge mapping.'
 
-# TLS requests through the published gateway reach both Session listeners.
-# The application reaches BReg, and Casework with that overlay, through its own relays.
+# TLS requests through the published gateway reach Session. The application
+# probes the functions door and its own listeners. The issuer check's image
+# probes serving products on their private loopback.
 serving_ready() {
   local status
   local -a https=(curl --disable --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem"
@@ -454,24 +563,34 @@ serving_ready() {
     --max-time 2 --output /dev/null --write-out '%{http_code}')
   status=$("${https[@]}" https://127.0.0.1:8443/session/me) && [[ "$status" == 401 ]] || return 1
   status=$("${https[@]}" https://127.0.0.1:8443/apply/) && [[ "$status" == 302 ]] || return 1
-  timeout --kill-after=1s 4s "${compose[@]}" exec -T application node --input-type=module - "$profile" <<'JS'
+  timeout --kill-after=1s 4s "${compose[@]}" exec -T application node --input-type=module - <<'JS' || return 1
+import { request } from 'node:http'
+
 const endpoints = [
-  ['http://127.0.0.1:8100/ready', 200],
-  ['http://127.0.0.1:8200/', 200],
-  ['http://127.0.0.1:8300/functions/register-business', 405],
+  ['http://127.0.0.1:8130/registry-call-pass', 'DELETE', 403],
+  ['http://127.0.0.1:8200/', 'HEAD', 200],
+  [{ socketPath: '/run/registry/functions/host.sock', path: '/api/functions/register-business' }, 'TRACE', 405],
 ]
-if (process.argv[2] === 'casework') endpoints.push(['http://127.0.0.1:8500/ready', 200])
-const ready = await Promise.all(endpoints.map(async ([url, expected]) => {
-  try {
-    const response = await fetch(url, {
-      method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(1500),
-    })
-    return response.status === expected
-  } catch {
-    return false
+const ready = await Promise.all(endpoints.map(([url, method, expected]) => new Promise(resolve => {
+  const address = typeof url === 'string' ? new URL(url) : url
+  const options = { method, signal: AbortSignal.timeout(1500) }
+  const report = response => {
+    response.resume()
+    resolve(response.statusCode === expected)
   }
-}))
+  const probe = address instanceof URL ? request(address, options, report) : request({ ...address, ...options }, report)
+  probe.once('error', () => resolve(false))
+  probe.end()
+})))
 if (!ready.every(Boolean)) process.exitCode = 1
+JS
+  timeout --kill-after=1s 10s "${run[@]}" --no-deps issuer-ready node --input-type=module - "$profile" <<'JS'
+const urls = ['http://127.0.0.1:8100/ready']
+if (process.argv[2] === 'casework') urls.push('http://127.0.0.1:8500/ready')
+const responses = await Promise.all(urls.map(url => fetch(url, {
+  redirect: 'manual', signal: AbortSignal.timeout(1500),
+})))
+if (responses.some(response => response.status !== 200)) process.exitCode = 1
 JS
 }
 wait_for_serving() {
@@ -485,6 +604,36 @@ wait_for_serving() {
   return 1
 }
 wait_for_serving || refuse "The $profile reference host did not become ready."
+if [[ "$profile" == coordinator ]]; then
+  phase 'read back an authenticated Coordinator completion'
+  # Every line the application logged for a Coordinator call, as logged, so an
+  # extra field fails the exact check below.
+  coordinator_calls() {
+    "${compose[@]}" logs --no-log-prefix --no-color application |
+      jq -Rsc '[split("\n")[] | fromjson? | select(type == "object" and .caller == "coordinator")]'
+  }
+  # Function code runs in the host's process and can log its own objects with a
+  # caller field. A failed proof prints only each line's caller, its function
+  # when the bundle serves it, and a valid status, to show which side answered.
+  coordinator_outcome_fields='[.[] | {function: (.function | select(. == "coordinator-check") // null), caller, status: (.status | select(type == "number" and . == floor and . >= 100 and . <= 599) // null)}]'
+  coordinator_outcomes() { coordinator_calls | jq -c "$coordinator_outcome_fields"; }
+  if ! timeout --kill-after=5s 45s "${run[@]}" --no-deps machine-door-proof; then
+    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
+    refuse 'Session did not enforce the function machine-door admission rules.'
+  fi
+  if ! timeout --kill-after=5s 90s "${run[@]}" --no-deps coordinator-proof >"$scratch/coordinator-runtime.json"; then
+    printf 'Coordinator calls the reference host logged: %s\n' "$(coordinator_outcomes)" >&2
+    refuse 'The Coordinator proof failed.'
+  fi
+  jq -es 'select(length == 1) | .[0] |
+    select(.workflow == "reference-coordinator" and .state == "finished"
+      and (.runId | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
+      and (.workflowRevision | test("^sha256:[0-9a-f]{64}$"))) |
+    {workflow_id:.workflow, workflow_revision:.workflowRevision, run_id:.runId, state}' \
+    "$scratch/coordinator-runtime.json" >"$scratch/coordinator-receipt.json"
+  coordinator_calls | jq -e '. == [{"function":"coordinator-check","caller":"coordinator","status":200}]' >/dev/null ||
+    refuse 'Only the completed Coordinator run should reach the reference host.'
+fi
 
 phase 'start test-only browser edge'
 edge_ready="$scratch/browser-edge-ready"
@@ -507,7 +656,7 @@ writeFileSync(join(process.argv[2], 'browser-authorization.jsonl'), '', { flag: 
 JS
 phase 'run browser proof'
 browser_command=(node "$recipe/tests/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords"
-  "$BUSINESS_BUNDLE" "$profile" "${compose[@]:1}")
+  "$REGISTRY_FUNCTIONS_BUNDLE" "$profile" "${compose[@]:1}")
 if [[ "$profile" != casework ]] && ! "$candidate"; then
   # Bound the browser phase within the reference-host step's 15-minute budget.
   browser_command=(timeout --kill-after=10s 180s "${browser_command[@]}")
@@ -522,6 +671,11 @@ fi
 stop_browser_edge || refuse 'The browser edge did not finish cleanly.'
 node "$recipe/tests/receipt.mjs" "$profile" "$scratch/browser-receipt.json" "$REFERENCE_CONFIG/browser-authorization.jsonl"
 phase 'browser receipt validated'
+phase 'prove the call pass doors from the function host and products positions'
+REFERENCE_JOURNAL_PROOF="$mounted_journal" node "$recipe/tests/door-proof.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" "$REGISTRY_FUNCTIONS_BUNDLE" \
+  "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" "${app_mapping##*:}" "${issuer_mapping##*:}" "${compose[@]:1}" >"$scratch/door-proof.json" ||
+  refuse 'The call pass door proof failed.'
+jq -c '{registrationReplay,codeOnlyRollout,functionTimeouts,hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2
 coordinator_receipt=()
 if [[ "$profile" == coordinator ]]; then
   coordinator_receipt=(--slurpfile coordinator "$scratch/coordinator-receipt.json")
@@ -535,7 +689,7 @@ if "$candidate"; then
   schema_receipt=$(sha256sum "$scratch/rehearsal/receipt.json" | cut -d' ' -f1)
   proof_path="$scratch/proof.json"
   jq --arg digest "$digest" --arg schema_receipt "$schema_receipt" --arg gateway "$gateway" \
-    --arg bundle "$BUSINESS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" "${coordinator_receipt[@]}" '
+    --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" "${coordinator_receipt[@]}" '
     . + {package_digest:$digest, schema_test_receipt_sha256:$schema_receipt,
          gateway_sha256:$gateway, preview_bundle_sha256:$bundle, browser:$browser[0]}
     | if .profile == "coordinator" then

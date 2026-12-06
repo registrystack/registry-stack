@@ -26,14 +26,15 @@ authentication:
 audit:
   path: /var/lib/casework/audit.jsonl
   hashKeyRef: secret:file/audit-key
-# BReg shares the private upstream namespace, so Casework reads the live
-# record on loopback: with the reviewer's own BReg token for what a person
-# sees, and as the context-status machine client for a proposal's status.
+# Casework uses the review door for human disclosure and the direct BReg
+# address for service-identity status reads.
 contextProviders:
   registry:
-    humanSourceAuthentication:
-      audience: urn:example:registry
     baseUrl: http://127.0.0.1:8100
+    humanSourceReads:
+      mode: session
+      readUrl: http://127.0.0.1:8601/source/
+      accessProfile: reviewer
     statusProfile: review-status
     tokenEndpoint: https://identity.reference.test:9443/oauth2/token
     clientAssertionAudience: https://identity.reference.test:9443

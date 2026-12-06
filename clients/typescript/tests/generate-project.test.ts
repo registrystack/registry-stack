@@ -37,9 +37,11 @@ for (const scenario of ['renamed writable registry', 'two registers', 'missing b
     const output = scenario === 'inside package'
       ? fileURLToPath(new URL('../round5-refused.ts', import.meta.url))
       : join(dir, 'app', 'service.ts')
+    const installed = join(dir, 'node_modules', name)
+    // Resolution stops at the first folder for the package, so an empty one keeps a client
+    // installed above the temporary directory from answering for the missing package.
+    mkdirSync(installed, { recursive: true })
     if (scenario !== 'missing package') {
-      const installed = join(dir, 'node_modules', name)
-      mkdirSync(installed, { recursive: true })
       writeFileSync(join(installed, 'package.json'), JSON.stringify({
         name, version: scenario === 'incompatible package' ? '999.0.0' : scenario === 'compatible patch' ? version.replace(/\.\d+$/u, '.999') : version,
       }))

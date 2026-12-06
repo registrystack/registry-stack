@@ -123,13 +123,10 @@ proof.messageId = finished.output.messageId
 proof.resultId = finished.output.resultId
 check('run-finished-notice-accepted')
 
-// The mail sink listens on the products' loopback, so a test-only probe joins
-// that namespace for one read; no recipe service outside it can reach the sink.
-const mailbox = JSON.parse(inProducts(`
-  const response = await fetch('http://127.0.0.1:8025/api/v1/messages', { signal: AbortSignal.timeout(5000) })
-  const { messages } = await response.json()
-  console.log(JSON.stringify(messages.map(item => ({ to: item.To.map(to => to.Address), subject: item.Subject }))))
-`).trim())
+// One test-only probe waits inside the products' namespace, where the mail
+// sink listens on loopback.
+const mailboxProbe = readFileSync(new URL('./reviewed-notice-mailbox.mjs', import.meta.url), 'utf8')
+const mailbox = JSON.parse(inProducts(mailboxProbe))
 assert.deepEqual(mailbox, [{ to: [applicant.email], subject: 'Application approved' }])
 check('one-notice-delivered-to-the-address-on-record')
 

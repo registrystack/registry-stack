@@ -138,17 +138,16 @@ await yaml('breg/rehearsal/credentials.yaml', {
 await copyFile(new URL('identity-deployment.yaml', here), join(root, 'identity/identity-deployment.yaml'))
 await symlink(join(service, 'service.yaml'), join(root, 'identity/service.yaml'))
 
-// Session and the relays carry exactly the BReg, desk page and Casework first
-// hops. The desk runs in the function host's namespace, which reaches only
-// BReg. Session's sender reaches Casework on the edge's review-tasks relay,
-// the same loopback hop the gateway's ordinary Casework route takes.
+// The desk runs in the function host's namespace with no product route.
+// Casework's relay reaches the gateway's review socket from the products'
+// namespace.
 await copyFile(new URL('session.yaml', here), join(root, 'session.yaml'))
 const edge = await read(new URL('edge.yaml', base))
 const upstreams = await read(new URL('upstreams.yaml', base))
 const functionRelay = await read(new URL('function-relay.yaml', base))
 const keep = new Set([
   'app_tcp', 'issuer_https', 'to_registry', 'to_pages', 'app_tls', 'issuer_front', 'registry_socket', 'pages_socket',
-  'from_registry', 'from_function_host', 'registry', 'from_pages', 'pages',
+  'from_registry', 'registry', 'from_pages', 'pages',
 ])
 for (const config of [edge, upstreams, functionRelay]) {
   config.static_resources.listeners = config.static_resources.listeners.filter(item => keep.has(item.name))
@@ -172,7 +171,7 @@ function addRelay(config, name, listen, target) {
   })
   config.static_resources.clusters.push(cluster(name, target))
 }
-const relay = name => `/run/relay/${name}.sock`
+const relay = name => `${name === 'review-tasks' ? '/run/products-relay' : '/run/relay'}/${name}.sock`
 addRelay(edge, 'review-tasks', loopback(8500), { pipe: { path: relay('review-tasks') } })
 addRelay(edge, 'admin-pages', loopback(8501), { pipe: { path: relay('admin-pages') } })
 // Each checked route has its own gateway cluster, so the operator's page and
@@ -181,10 +180,13 @@ addRelay(edge, 'admin-pages', loopback(8501), { pipe: { path: relay('admin-pages
 addRelay(edge, 'operator-pages', loopback(8502), { pipe: { path: relay('pages') } })
 addRelay(edge, 'review-admin', loopback(8503), { pipe: { path: relay('review-tasks') } })
 addRelay(functionRelay, 'admin-pages', { pipe: { path: relay('admin-pages'), mode: 0o600 } }, loopback(8501))
-// Casework's side of the review-tasks relay reads each request as HTTP, so
-// its access log records, for every call that reaches Casework, whether the
-// source pair came with it: the profile, and only the first character of
-// the source authorization, never a token.
+const caseworkRelay = { static_resources: { listeners: [], clusters: [] } }
+const caseworkAddress = { pipe: { path: '/run/products-relay/casework.sock' } }
+addRelay(caseworkRelay, 'casework-api', { pipe: { ...caseworkAddress.pipe, mode: 0o600 } }, loopback(8500))
+addRelay(caseworkRelay, 'casework-to-registry', loopback(8100), { pipe: { path: '/run/products-relay/registry.sock' } })
+addRelay(caseworkRelay, 'review-door', loopback(8601), { pipe: { path: '/run/registry/doors/review/review.sock' } })
+addRelay(upstreams, 'to_casework', loopback(8500), caseworkAddress)
+// The Casework relay logs only the presence of authorization headers.
 upstreams.static_resources.listeners.push({
   name: 'review-tasks', address: { pipe: { path: relay('review-tasks'), mode: 0o600 } },
   filter_chains: [{ filters: [{
@@ -198,7 +200,8 @@ upstreams.static_resources.listeners.push({
           '@type': 'type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog',
           log_format: { json_format: {
             relay: 'review-tasks', method: '%REQ(:METHOD)%', path: '%REQ(:PATH)%',
-            sourceProfile: '%REQ(REGISTRY-SOURCE-PROFILE)%',
+            authorization: '%REQ(AUTHORIZATION):1%',
+            sourceProfile: '%REQ(REGISTRY-SOURCE-PROFILE):1%',
             sourceAuthorization: '%REQ(REGISTRY-SOURCE-AUTHORIZATION):1%',
           } },
         },
@@ -211,7 +214,8 @@ upstreams.static_resources.listeners.push({
     },
   }] }],
 })
-upstreams.static_resources.clusters.push(cluster('review-tasks', loopback(8500)))
+upstreams.static_resources.clusters.push(cluster('review-tasks', caseworkAddress))
 await yaml('casework/edge.yaml', edge)
 await yaml('casework/upstreams.yaml', upstreams)
 await yaml('casework/function-relay.yaml', functionRelay)
+await yaml('casework/isolated-review-relay.yaml', caseworkRelay)

@@ -37,6 +37,7 @@ services:
       - ./edge.yaml:/run/reference/edge.yaml:ro
       - ${REFERENCE_CONFIG:?Set REFERENCE_CONFIG}/issuer-tls:/run/tls:ro
       - ${REFERENCE_CONFIG}/relay:/run/relay:ro
+      - ${REFERENCE_CONFIG}/products-relay:/run/products-relay:ro
     networks:
       ingress:
       issuer:
@@ -48,20 +49,41 @@ services:
     command: [-c, /run/reference/upstreams.yaml]
     volumes:
       - ./upstreams.yaml:/run/reference/upstreams.yaml:ro
-      - ${REFERENCE_CONFIG}/relay:/run/relay
+      - ${REFERENCE_CONFIG}/relay:/run/relay:ro
+      - ${REFERENCE_CONFIG}/products-relay:/run/products-relay
     networks: [issuer, database]
 
-  # The function host's own namespace. It holds no network, so adopter code
-  # cannot bind or read the products' loopback hops or reach PostgreSQL. Its
-  # relay serves the host's page and function ports to Session's Envoy and
-  # reaches BReg at 127.0.0.1:8100, the address the holder binding uses.
+  # The function host's namespace shares a private bridge with the proxy.
+  # Product calls go through the Unix socket for the gateway's functions door.
   function-relay:
     <<: *envoy
-    network_mode: none
+    networks:
+      function-egress:
+        ipv4_address: 172.30.51.3
     command: [-c, /run/reference/function-relay.yaml]
     volumes:
       - ./function-relay.yaml:/run/reference/function-relay.yaml:ro
       - ${REFERENCE_CONFIG}/relay:/run/relay
+      - ${REFERENCE_CONFIG}/doors/functions:/run/registry/doors/functions:ro
+
+  egress:
+    image: ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029
+    user: "13:13"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: [/bin/bash, /run/reference/egress.sh]
+    tmpfs: [/tmp]
+    environment:
+      REGISTRY_FUNCTIONS_PRIVATE_DESTINATION: ${REGISTRY_FUNCTIONS_PRIVATE_DESTINATION:-}
+    volumes:
+      - ./egress.conf:/run/reference/egress.conf:ro
+      - ./egress.sh:/run/reference/egress.sh:ro
+    networks:
+      function-egress:
+        ipv4_address: 172.30.51.2
+      proxy-outbound:
+        gw_priority: 1
 
   gateway-check:
     <<: *native
@@ -87,6 +109,8 @@ services:
     volumes:
       - ${REFERENCE_CONFIG}/gateway-checked:/run/gateway:ro
       - ${REFERENCE_CONFIG}/app-tls:/run/tls:ro
+      - ${REFERENCE_CONFIG}/functions:/run/registry/functions:ro
+      - ${REFERENCE_CONFIG}/doors/functions:/run/registry/doors/functions
     depends_on:
       gateway-check:
         condition: service_completed_successfully
@@ -110,9 +134,6 @@ services:
   application:
     build:
       context: .
-      # The register-business client the recipe step generated, never the function bundle.
-      additional_contexts:
-        host-client: ${REFERENCE_HOST_CLIENT:?Set REFERENCE_HOST_CLIENT}
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
     network_mode: service:function-relay
     read_only: true
@@ -120,10 +141,18 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
-      BUSINESS_BUNDLE: /run/bundle
-      BUSINESS_BUNDLE_SHA256: ${BUSINESS_BUNDLE_SHA256:?Set BUSINESS_BUNDLE_SHA256}
+      REGISTRY_FUNCTIONS_LISTEN: unix:/run/registry/functions/host.sock
+      REGISTRY_FUNCTIONS_BUNDLE: /run/bundle
+      REGISTRY_FUNCTIONS_PRODUCTS_URL: 127.0.0.1:8130
+      REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: https://127.0.0.1:8443
+      REGISTRY_FUNCTIONS_EGRESS_PROXY: ${REGISTRY_FUNCTIONS_EGRESS_PROXY:-http://egress:3128}
+      REGISTRY_FUNCTIONS_BUNDLE_SHA256: ${REGISTRY_FUNCTIONS_BUNDLE_SHA256:?Set REGISTRY_FUNCTIONS_BUNDLE_SHA256}
     volumes:
-      - ${BUSINESS_BUNDLE:?Set BUSINESS_BUNDLE}:/run/bundle:ro
+      - ${REGISTRY_FUNCTIONS_BUNDLE:?Set REGISTRY_FUNCTIONS_BUNDLE}:/run/bundle:ro
+      - ${REFERENCE_CONFIG}/functions:/run/registry/functions
+    depends_on:
+      egress:
+        condition: service_started
 
   issuer-ready:
     image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
@@ -242,6 +271,14 @@ services:
     networks: [database, identity-database]
 
 networks:
+  function-egress:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+    ipam:
+      config:
+        - subnet: 172.30.51.0/28
+  proxy-outbound:
   ingress:
   issuer:
     internal: true

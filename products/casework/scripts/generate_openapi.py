@@ -278,11 +278,11 @@ def document(contract: dict, wire: dict) -> dict:
             source_description = (
                 "The source profile admitted by the selected delegated reader policy. The source provider acquires separate per-call downstream authority."
                 if endpoint.delegated
-                else "Current-source lists, open work, source context, task mutations and new notes require the human caller's source-valid profile and credential. Retained terminal task and history reads use Casework authority. Submitted context requires no provider."
+                else "In pair mode, current-source lists, open work, source context, task mutations and new notes use the human caller's source-valid profile and credential. In session mode Casework uses the provider's configured source profile. Retained terminal task and history reads use Casework authority. Submitted context requires no provider."
             )
             parameters.append(parameter(SOURCE_PROFILE,"header",bounded_identifier(),False,source_description))
             if not endpoint.delegated:
-                parameters.append(parameter("registry-source-authorization","header",{"type":"string","minLength":1,"maxLength":131079,"writeOnly":True},False,"Required separate human source bearer for every human read of a current source, paired with Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Never persisted or used as Casework authority; omitting it on a current-source target is refused before any call to the source."))
+                parameters.append(parameter("registry-source-authorization","header",{"type":"string","minLength":1,"maxLength":131079,"writeOnly":True},False,"Required in pair mode for a human read of a current source, alongside Registry-Source-Profile. Both credentials must independently verify as the same direct human for their own scalar audience. Casework refuses this header in session mode."))
         for name in re.findall(r"\{([^}]+)\}",endpoint.path):
             schema={"type":"string","format":"uuid"}
             if name in ("policy_id","team_id","id"):schema=bounded_identifier()

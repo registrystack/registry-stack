@@ -80,6 +80,7 @@ session:
             port: 443
 
 application:
+  publicOrigin: https://apply.registry.example
   enabled: true
   serve: true
   image:
@@ -88,3 +89,6 @@ application:
   bundle:
     existingClaim: business-bundle
     expectedDigest: "7777777777777777777777777777777777777777777777777777777777777777"
+
+functions:
+  manifest: '{"connections":{},"functions":[]}'

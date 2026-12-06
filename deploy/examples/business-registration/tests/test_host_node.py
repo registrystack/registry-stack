@@ -4,37 +4,79 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 EXAMPLE = Path(__file__).resolve().parents[1]
-# The host tests take the binding from the client source, as the generated host client bundles it.
-HOLDER_MODULE = EXAMPLE.parents[2] / "clients" / "typescript" / "holder-function.ts"
 NODE = shutil.which("node")
 NPM = shutil.which("npm")
+# The service function tests build a preview bundle with the client package's own preview
+# build, so they need it installed and built: `npm ci` and `npm run build` in clients/typescript.
+# REFERENCE_CLIENT_PACKAGE names another such package, and then the tests must run: a missing
+# Node.js or npm fails them.
+REQUIRED = bool(os.environ.get("REFERENCE_CLIENT_PACKAGE"))
+CLIENT = Path(os.environ.get("REFERENCE_CLIENT_PACKAGE") or EXAMPLE.parents[2] / "clients" / "typescript")
+CLIENT_READY = (CLIENT / "node_modules" / "esbuild").is_dir() and (CLIENT / "dist" / "generate-project.js").is_file()
 
 
-@unittest.skipUnless(NODE and NPM, "Node.js and npm are needed to test the reference host")
 class ReferenceHost(unittest.TestCase):
-    def test_host_node_suite_passes(self):
+    @classmethod
+    def setUpClass(cls):
+        if NODE and NPM:
+            return
+        missing = "Node.js and npm are needed to test the reference host"
+        if REQUIRED:
+            raise AssertionError(missing + ", and REFERENCE_CLIENT_PACKAGE is set")
+        raise unittest.SkipTest(missing)
+
+    def run_suite(self, script, env):
         # Install the locked dependencies in a scratch copy so the recipe stays unchanged.
         with tempfile.TemporaryDirectory(prefix="reference-host-") as scratch:
-            work = Path(scratch)
+            source_root = EXAMPLE.parents[2]
+            root = Path(scratch)
+            work = root / EXAMPLE.relative_to(source_root)
+            work.mkdir(parents=True)
+            for shared_fixture in (
+                Path("clients/typescript/preview/tests/route-parity-fixtures.mjs"),
+                Path("crates/registry-session/tests/fixtures/function-problem-markers.json"),
+            ):
+                (root / shared_fixture).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source_root / shared_fixture, root / shared_fixture)
             for name in ("package.json", "package-lock.json", "host.mjs"):
                 shutil.copy2(EXAMPLE / name, work / name)
             shutil.copytree(EXAMPLE / "tests", work / "tests")
             for command in (
                 [NPM, "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
-                [NPM, "test"],
+                [NPM, "run", script],
             ):
-                result = subprocess.run(
-                    command, cwd=work, capture_output=True, text=True,
-                    env=dict(os.environ, REFERENCE_HOLDER_MODULE=str(HOLDER_MODULE)),
-                )
+                result = subprocess.run(command, cwd=work, capture_output=True, text=True, env=env)
                 self.assertEqual(
                     result.returncode, 0, f"{' '.join(command[1:])} failed:\n{result.stdout}\n{result.stderr}"
                 )
+
+    def test_host_node_suite_passes(self):
+        self.run_suite("test", dict(os.environ))
+
+    @unittest.skipUnless(CLIENT_READY or REQUIRED, "Install and build clients/typescript to run the service function tests")
+    def test_service_functions_run_unchanged_and_match_rstack_dev(self):
+        self.assertTrue(CLIENT_READY, "REFERENCE_CLIENT_PACKAGE names a client package that is not installed and built")
+        self.run_suite("test:functions", dict(os.environ, REFERENCE_CLIENT_PACKAGE=str(CLIENT)))
+
+
+class RequiredRun(unittest.TestCase):
+    def test_a_required_run_fails_without_node_or_npm(self):
+        # The host tests run in a child whose empty PATH finds neither tool.
+        env = dict(os.environ, PATH="", REFERENCE_CLIENT_PACKAGE=str(CLIENT))
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "unittest", "test_host_node.ReferenceHost"],
+            cwd=Path(__file__).parent, env=env, capture_output=True, text=True,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Node.js and npm are needed to test the reference host, and REFERENCE_CLIENT_PACKAGE is set",
+                      result.stderr)
+        self.assertNotIn("skipped", result.stderr)
 
 
 if __name__ == "__main__":

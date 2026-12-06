@@ -185,6 +185,8 @@ pub enum ReviewContextError {
     Concealed,
     #[error("the context provider refused this read")]
     Denied,
+    #[error("the source read session has expired")]
+    SourceAuthorizationExpired,
     #[error("the context provider is temporarily unavailable")]
     Unavailable,
     #[error("the subject binding is no longer current")]
@@ -205,6 +207,10 @@ pub enum ReviewContextError {
 #[async_trait]
 pub trait ReviewContextProvider: Send + Sync {
     fn provider_id(&self) -> &str;
+    /// The configured source profile for browser-session reads, when enabled.
+    fn session_read_profile(&self) -> Option<&str> {
+        None
+    }
     fn capabilities(&self) -> &[crate::ReviewContextCapability];
     async fn human_display(
         &self,

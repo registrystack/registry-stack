@@ -28779,6 +28779,33 @@
                       "environment": null
                     },
                     {
+                      "display": "--reuse-keys-from <DIR>",
+                      "description": "Reuse function keys from the previous complete identity bundle",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--rotate-function-key <CLIENT>",
+                      "description": "Publish a new function signing key alongside this client's existing public keys",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--retire-function-key <CLIENT KID>",
+                      "description": "Remove a retired public key from this client, after its callers have switched",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
                       "display": "--breg-project <DIR>",
                       "description": "Base Registry Engine project directory",
                       "always_required": false,
@@ -29156,6 +29183,20 @@
                   "constraints": [
                     {
                       "kind": "requires-all",
+                      "when": "--rotate-function-key <CLIENT>",
+                      "arguments": [
+                        "--reuse-keys-from <DIR>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
+                      "when": "--retire-function-key <CLIENT KID>",
+                      "arguments": [
+                        "--reuse-keys-from <DIR>"
+                      ]
+                    },
+                    {
+                      "kind": "requires-all",
                       "when": "--breg-project <DIR>",
                       "arguments": [
                         "--breg-runtime-config <FILE>"
@@ -29349,6 +29390,14 @@
                         "--adapter-project <DIR>",
                         "--adapter-runtime-config <FILE>"
                       ]
+                    },
+                    {
+                      "kind": "mutually-exclusive",
+                      "when": null,
+                      "arguments": [
+                        "--retire-function-key <CLIENT KID>",
+                        "--rotate-function-key <CLIENT>"
+                      ]
                     }
                   ],
                   "subcommands": []
@@ -29358,13 +29407,13 @@
             {
               "name": "check",
               "invocation": "rstack identity check",
-              "about": "Check an identity facts document or deployment file offline",
+              "about": "Check identity facts, deployment configuration, or a generated receipt offline",
               "long_about": null,
               "usage": "rstack identity check [OPTIONS] <FILE>",
               "arguments": [
                 {
                   "display": "<FILE>",
-                  "description": "Identity facts document or identity deployment file",
+                  "description": "Identity facts, deployment configuration, or generated receipt",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -29385,6 +29434,197 @@
                 {
                   "display": "--deny-warnings",
                   "description": "Exit 1 when any unaccepted warning is reported. Development posture listings do not count",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--install-root <INSTALL_ROOT>",
+                  "description": "Installation generation storage directory",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--bin-dir <BIN_DIR>",
+                  "description": "Directory for the single public rstack executable link",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--asset-dir <ASSET_DIR>",
+                  "description": "Directory of already downloaded, verified release assets",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "name": "function",
+          "invocation": "rstack function",
+          "about": "Call a deployed service function as its machine caller",
+          "long_about": null,
+          "usage": "rstack function [OPTIONS] <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--format <FORMAT>",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--install-root <INSTALL_ROOT>",
+              "description": "Installation generation storage directory",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--bin-dir <BIN_DIR>",
+              "description": "Directory for the single public rstack executable link",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--asset-dir <ASSET_DIR>",
+              "description": "Directory of already downloaded, verified release assets",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "call",
+              "invocation": "rstack function call",
+              "about": "Send one request and print the function's response body",
+              "long_about": null,
+              "usage": "rstack function call [OPTIONS] <FUNCTION>",
+              "arguments": [
+                {
+                  "display": "<FUNCTION>",
+                  "description": "Function ID declared in service.yaml",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--path <PATH>",
+                  "description": "Path below the function's machine route",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--method <METHOD>",
+                  "description": "HTTP request method",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "POST"
+                  ],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--body <BODY>",
+                  "description": "File containing the request body",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--key <KEY>",
+                  "description": "Idempotency key. Defaults to the function ID and current UTC minute",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--caller <CALLER>",
+                  "description": "Generated caller file. Defaults to RSTACK_FUNCTION_CALLER",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--as <ROLE>",
+                  "description": "Service role to call as in the running development preview",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -29599,7 +29839,186 @@
                 },
                 {
                   "display": "--deny-warnings",
-                  "description": "Exit 1 for an unaccepted warning. Service validation currently reports errors only",
+                  "description": "Exit 1 for an unaccepted warning",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--install-root <INSTALL_ROOT>",
+                  "description": "Installation generation storage directory",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--bin-dir <BIN_DIR>",
+                  "description": "Directory for the single public rstack executable link",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--asset-dir <ASSET_DIR>",
+                  "description": "Directory of already downloaded, verified release assets",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "check-connections",
+              "invocation": "rstack service check-connections",
+              "about": "Check a deployment's function connection mappings offline",
+              "long_about": null,
+              "usage": "rstack service check-connections [OPTIONS] <FILE>",
+              "arguments": [
+                {
+                  "display": "<FILE>",
+                  "description": "Operator connections.yaml file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--deny-warnings",
+                  "description": "Exit 1 for an unaccepted warning",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--install-root <INSTALL_ROOT>",
+                  "description": "Installation generation storage directory",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--bin-dir <BIN_DIR>",
+                  "description": "Directory for the single public rstack executable link",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--asset-dir <ASSET_DIR>",
+                  "description": "Directory of already downloaded, verified release assets",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "session-functions",
+              "invocation": "rstack service session-functions",
+              "about": "Generate or check the functions block of a Session runtime file",
+              "long_about": null,
+              "usage": "rstack service session-functions [OPTIONS] --service <SERVICE> --session <SESSION> --identity <IDENTITY>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--service <SERVICE>",
+                  "description": "Checked service declaration and its local projects",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--session <SESSION>",
+                  "description": "Session runtime configuration containing modules and sign-ins",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--identity <IDENTITY>",
+                  "description": "Generated identity-receipt.json from this deployment",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--check",
+                  "description": "Check the existing functions block without writing YAML",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],

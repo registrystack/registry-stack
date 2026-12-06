@@ -439,6 +439,23 @@ fn scenarios_interpret_provider_responses_with_the_pinned_function() {
 }
 
 #[test]
+fn a_generic_command_can_interpret_a_conflict_as_accepted() {
+    let root = tempfile::tempdir().unwrap();
+    project(root.path(), &[]);
+    fs::write(
+        root.path().join("functions.rhai"),
+        replaced(FUNCTIONS, &[("status == 201", "status == 409")]),
+    )
+    .unwrap();
+    let definition = Definition::load(root.path()).unwrap();
+    let fixture = replaced(FIXTURE_BILLED, &[("status: 201", "status: 409")]);
+    let document = scenarios::decode(&fixture, "fixture.yaml").unwrap();
+    let report = scenarios::check(&definition, &document).unwrap().remove(0);
+    assert_eq!(report.outcome.as_deref(), Some("billed"));
+    assert_eq!(report.output, Some(json!({"billId":"bill-001"})));
+}
+
+#[test]
 fn a_synthetic_response_is_held_to_the_declared_response_schema() {
     let error = scenario_reports(&FIXTURE_BILLED.replacen(
         "        billId: bill-001",

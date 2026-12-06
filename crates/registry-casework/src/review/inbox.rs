@@ -38,6 +38,7 @@ impl InboxRefusalSummary {
             ReviewContextError::BindingMoved => self.binding_moved = true,
             ReviewContextError::ContractChanged => self.contract_changed = true,
             ReviewContextError::Unavailable
+            | ReviewContextError::SourceAuthorizationExpired
             | ReviewContextError::Unsupported
             | ReviewContextError::VersionMismatch
             | ReviewContextError::VersionUnavailable
@@ -101,9 +102,6 @@ impl InboxObservations {
         deadline: tokio::time::Instant,
         with_status: bool,
     ) -> Result<(), ReviewRuntimeError> {
-        let Some(profile) = profile else {
-            return Ok(());
-        };
         let mut groups: BTreeMap<String, Vec<(Uuid, ReviewContextIdentity)>> = BTreeMap::new();
         for (id, record) in records {
             if self.human.contains_key(id) {
@@ -112,6 +110,12 @@ impl InboxObservations {
             if let ReviewContextPolicy::CurrentSource { provider, contract } =
                 &record.policy.context
             {
+                if profile.is_none()
+                    && (credential.delegated.is_some()
+                        || service.session_source_profile(provider).is_none())
+                {
+                    continue;
+                }
                 groups.entry(provider.clone()).or_default().push((
                     *id,
                     ReviewContextIdentity {
@@ -122,10 +126,12 @@ impl InboxObservations {
             }
         }
         let needed: usize = groups.values().map(Vec::len).sum();
-        if needed > 0
-            && credential.delegated.is_none()
+        if credential.delegated.is_none()
             && !service.source_admitted
             && credential.token.trim().is_empty()
+            && groups
+                .keys()
+                .any(|provider| service.session_source_profile(provider).is_none())
         {
             return Err(ReviewRuntimeError::SourceAuthorizationRequired);
         }
@@ -135,19 +141,37 @@ impl InboxObservations {
         let concurrency = service.project.inbox.maximum_concurrent_source_reads;
         let mut batches = Vec::new();
         for (provider_id, entries) in groups {
-            let provider = service
-                .providers
-                .get(&provider_id)
-                .ok_or(ReviewRuntimeError::SourceUnavailable)?;
+            let session_profile = if credential.delegated.is_none() {
+                service.session_source_profile(&provider_id)
+            } else {
+                None
+            };
+            let provider = if session_profile.is_some() {
+                tokio::time::timeout_at(
+                    deadline,
+                    service.resolve_human_source_provider(&provider_id, credential.token),
+                )
+                .await
+                .map_err(|_| ReviewRuntimeError::SourceUnavailable)??
+            } else {
+                service
+                    .providers
+                    .get(&provider_id)
+                    .cloned()
+                    .ok_or(ReviewRuntimeError::SourceUnavailable)?
+            };
+            let profile = session_profile
+                .or(profile)
+                .ok_or(ReviewRuntimeError::SourceProfileRequired)?;
             // Legacy supervision feeds can return a partial deadline page.
             // Keep completed request observations available independently there.
             let chunk_size = if with_status { 1 } else { 100 };
             for entries in entries.chunks(chunk_size) {
-                batches.push((provider.clone(), entries.to_vec()));
+                batches.push((provider.clone(), profile, entries.to_vec()));
             }
         }
         let mut jobs = Vec::new();
-        for (provider, entries) in batches {
+        for (provider, profile, entries) in batches {
             jobs.push(
                 async move {
                     let identities = entries

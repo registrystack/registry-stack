@@ -562,6 +562,34 @@ fn audit_file_offline_validation_matches_the_writer_path_contract() {
 }
 
 #[test]
+fn legacy_audit_basename_refusals_are_positioned_and_value_free() {
+    let runtime_file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(
+        runtime_file.path(),
+        include_str!("../../../products/coordinator/examples/single-flow-runtime.yaml"),
+    )
+    .unwrap();
+    let runtime = RuntimeConfig::load(&runtime_file.path().canonicalize().unwrap()).unwrap();
+    let mut config = deployment::config(&runtime).unwrap().clone();
+
+    for (basename, reason) in [
+        ("legacy audit canary.jsonl", "ASCII letters"),
+        ("legacy-audit-canary.seq", "sequence companion"),
+    ] {
+        config.audit_path = format!("/var/lib/{basename}").into();
+        let error = config.validate(&runtime.secret_providers).unwrap_err();
+        assert_eq!(error.field.as_deref(), Some("/deployment/auditFile"));
+        assert!(error.message.contains(reason), "{}", error.message);
+        assert!(error
+            .suggested_action
+            .as_deref()
+            .unwrap()
+            .contains("Choose"));
+        assert!(!error.to_string().contains("canary"));
+    }
+}
+
+#[test]
 fn oversized_authored_snapshot_cannot_write_a_successful_unloadable_package() {
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("project");

@@ -7,7 +7,21 @@ import { pathToFileURL } from 'node:url'
 const workflow = 'reference-coordinator'
 const outcome = 'issuer-checked'
 const issuer = 'https://identity.reference.test:9443'
+const expectedOutput = { issuer, functionStatus: 200, functionMessage: 'Coordinator admitted by Session.' }
 const service = 'http://127.0.0.1:8108'
+
+const exactOutput = output => output !== null && typeof output === 'object'
+  && Object.keys(output).length === Object.keys(expectedOutput).length
+  && Object.entries(expectedOutput).every(([name, value]) => output[name] === value)
+
+// Which step a run stopped or waits at, and what the function answered, so a
+// failed proof shows whether the call step or another one decided. Only a step
+// identifier and an HTTP status are printed, never other run data.
+const atStep = readback => typeof readback.step === 'string' && /^[a-z][a-z0-9-]{0,63}$/u.test(readback.step)
+  ? ' at step ' + readback.step : ''
+const answered = output => Number.isInteger(output?.functionStatus)
+  && output.functionStatus >= 100 && output.functionStatus <= 599
+  ? '; the function answered HTTP ' + output.functionStatus : ''
 
 function fixtureToken(key) {
   const now = Math.floor(Date.now() / 1000)
@@ -83,16 +97,16 @@ export async function proveCoordinator(key, { fetch = globalThis.fetch, pause = 
   if (refusal.status !== 401) throw new Error('Coordinator did not refuse the unauthenticated run read.')
 
   const deadline = performance.now() + 35_000
+  let waiting
   for (let attempt = 0; attempt < 40 && performance.now() < deadline; attempt++) {
     const readback = await json(await request(path, 'GET', auth), 200, 'run read')
     if (readback.runId !== runId || readback.workflow !== workflow || readback.workflowRevision !== workflowRevision) {
       throw new Error('Coordinator returned a different run.')
     }
     if (readback.state === 'finished') {
-      if (readback.outcome !== outcome || readback.output?.issuer !== issuer
-        || Object.keys(readback.output).length !== 1 || readback.uncertain !== false
+      if (readback.outcome !== outcome || !exactOutput(readback.output) || readback.uncertain !== false
         || readback.restoreReviewRequired !== false) {
-        throw new Error('Coordinator did not return the expected completion.')
+        throw new Error('Coordinator did not return the expected completion' + answered(readback.output) + '.')
       }
       return {
         workflow: readback.workflow,
@@ -108,11 +122,13 @@ export async function proveCoordinator(key, { fetch = globalThis.fetch, pause = 
     if (readback.state !== 'running') {
       const state = ['failed', 'cancelled', 'expired', 'attention', 'cancel-requested', 'cancelled-after-effect']
         .includes(readback.state) ? readback.state : 'unknown'
-      throw new Error(`Coordinator run reached state ${state}.`)
+      throw new Error(`Coordinator run reached state ${state}${atStep(readback)}.`)
     }
+    waiting = readback
     await pause(1000)
   }
-  throw new Error('Coordinator did not finish within the completion deadline.')
+  const waits = atStep(waiting ?? {})
+  throw new Error('Coordinator did not finish within the completion deadline' + (waits && '; the run waits' + waits) + '.')
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

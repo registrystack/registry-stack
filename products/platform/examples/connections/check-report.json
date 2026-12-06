@@ -1,0 +1,9 @@
+{
+    "ok": true,
+    "command": "service-check-connections",
+    "status": "complete",
+    "apiVersion": "id.registrystack.org/formats/platform/connections-check-report/v1alpha1",
+    "kind": "PlatformConnectionsCheckReport",
+    "version": "0.53.0-dev",
+    "diagnostics": []
+}

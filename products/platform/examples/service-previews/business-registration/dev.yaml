@@ -19,4 +19,3 @@ preview:
     get:
       - /v1/records/businesses
       - "/v1/records/businesses/{recordId}"
-  functions: [register-business]

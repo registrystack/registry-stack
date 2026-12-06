@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Rust clients configured for a trusted gateway can opt into recognising its
+  marked 401, 403 and 503 answers before decoding engine Problems. Direct
+  engine clients keep the existing response handling by default.
+
 - Proposal Actions can require a filing channel to attest the applicant's
   identity. Declare `submitGuards.identity` on the Action and `attests` on
   every Submit grant. BReg freezes the attesting channel's label with the

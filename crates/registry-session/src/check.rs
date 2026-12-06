@@ -20,18 +20,28 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode}
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use registry_platform_httputil::BearerToken;
 use tokio::sync::{OwnedMutexGuard, Semaphore};
 use tokio::time::{timeout_at, Instant};
-use zeroize::Zeroizing;
 
-use crate::config::{ModuleConfig, ModuleProduct, Route, RuntimeConfig, SESSION_COOKIE};
+use crate::call_ends::{CallEnds, LiveCalls};
+use crate::config::{
+    prefix_holds, FunctionConfig, ModuleConfig, ModuleProduct, Route, RuntimeConfig,
+    FUNCTIONS_PREFIX, SESSION_COOKIE,
+};
 use crate::grants::{GrantError, Grants};
-use crate::journal::{Action, Journal, Outcome};
-use crate::store::{well_formed_token, Access, CheckedAccess, Live, Store};
+use crate::journal::{Action, CallFacts, Journal, Outcome};
+use crate::pass::{BootId, MintError, Pass, PassGrant, PassHolder, PassProduct, PassTable};
+use crate::store::{
+    random_token, well_formed_token, Access, CheckedAccess, Live, SessionKey, Store,
+};
 use crate::wire::{
-    problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CLIENT_HEADER,
-    FETCH_SITE_HEADER, ORIGIN_HEADER, SOURCE_PROFILE_HEADER,
+    problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_CALLER_HEADER,
+    CALL_ID_HEADER, CALL_PASS_HEADER, CALL_TIMEOUT_HEADER, CARRIER_STATUS, CLIENT_HEADER,
+    FETCH_SITE_HEADER, ORIGIN_HEADER, SESSION_STATUS_HEADER, SOURCE_PROFILE_HEADER,
+    TRACEPARENT_HEADER,
 };
 
 /// The path prefix the gateway adds to the original path.
@@ -52,8 +62,71 @@ pub enum Decision {
     Refused,
     /// 401 `session.expired`.
     Expired,
+    /// A machine bearer failed an admission rule.
+    MachineRefused,
+    /// A machine write did not carry its caller's idempotency key.
+    MissingMachineKey,
+    /// A verified Coordinator caller sent malformed run headers.
+    CoordinatorRunHeaders,
+    /// A verified Coordinator caller had no time left to start.
+    CoordinatorTimeout,
+    /// A function call exceeded its available capacity or service call budget.
+    RateLimited { retry_after: u64 },
     /// 503 `session.unavailable`.
     Unavailable,
+    /// Let a page's call to a service function through with a call pass and
+    /// no token.
+    Call(Box<CallHeaders>),
+    /// 503 `session.busy`: no pass may be minted now.
+    Busy,
+    /// 403 `session.call-ended`: the pass is unknown, given back or past its
+    /// deadline.
+    CallEnded,
+    /// 503 `session.restarted`: the pass is from before a restart.
+    Restarted,
+    /// 409 `session.declaration-mismatch`: the swap names another
+    /// declaration than the runtime file's.
+    DeclarationMismatch,
+    /// 404 `session.not-found`: a path under the functions' prefix that no
+    /// declared function holds. It is no function call.
+    NotFound,
+    /// Any other answer to a function call, with the id the call was given,
+    /// so a page can report it.
+    CallRefused {
+        call_id: String,
+        answer: Box<Decision>,
+    },
+}
+
+/// What the check tells a function's host about one call.
+pub struct CallHeaders {
+    pass: Pass,
+    /// 32 lower-case hex, also the trace id.
+    call_id: String,
+    /// [`crate::wire::CALL_CALLER_HEADER`]'s value.
+    caller: String,
+    /// The time the call has left, in milliseconds.
+    timeout_milliseconds: u128,
+    /// [`crate::wire::TRACEPARENT_HEADER`]'s value.
+    traceparent: String,
+    machine: Option<machine_door::MachineHeaders>,
+}
+
+impl std::fmt::Debug for CallHeaders {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CallHeaders")
+            .field("pass", &self.pass)
+            .field("call_id", &self.call_id)
+            .field("caller", &"..")
+            .field("timeout_milliseconds", &self.timeout_milliseconds)
+            .field("traceparent", &self.traceparent)
+            .finish()
+    }
+}
+
+fn header_value(value: &str) -> HeaderValue {
+    HeaderValue::from_str(value).expect("a call header value is base64url, hex or digits")
 }
 
 impl Decision {
@@ -89,8 +162,82 @@ impl Decision {
             }
             Self::Refused => return problem(ProblemKind::Refused, StatusCode::FORBIDDEN),
             Self::Expired => return problem(ProblemKind::Expired, StatusCode::UNAUTHORIZED),
+            Self::MachineRefused => {
+                let mut answer = problem(ProblemKind::Refused, StatusCode::UNAUTHORIZED);
+                answer
+                    .headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+                return answer;
+            }
+            Self::MissingMachineKey => {
+                return crate::wire::problem_detail(
+                    ProblemKind::Refused,
+                    StatusCode::BAD_REQUEST,
+                    Some("Machine requests other than GET or HEAD require one idempotency-key header."),
+                );
+            }
+            Self::CoordinatorRunHeaders => {
+                return problem(ProblemKind::CoordinatorRunHeaders, StatusCode::BAD_REQUEST);
+            }
+            Self::CoordinatorTimeout => {
+                return problem(ProblemKind::CoordinatorTimeout, StatusCode::GATEWAY_TIMEOUT);
+            }
+            Self::RateLimited { retry_after } => {
+                let mut answer = problem(ProblemKind::RateLimited, StatusCode::TOO_MANY_REQUESTS);
+                answer
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, header_value(&retry_after.to_string()));
+                return answer;
+            }
             Self::Unavailable => {
                 return problem(ProblemKind::Unavailable, StatusCode::SERVICE_UNAVAILABLE);
+            }
+            Self::Busy => return problem(ProblemKind::Busy, StatusCode::SERVICE_UNAVAILABLE),
+            Self::CallEnded => return problem(ProblemKind::CallEnded, StatusCode::FORBIDDEN),
+            Self::Restarted => {
+                return problem(ProblemKind::Restarted, StatusCode::SERVICE_UNAVAILABLE);
+            }
+            Self::NotFound => return problem(ProblemKind::NotFound, StatusCode::NOT_FOUND),
+            Self::DeclarationMismatch => {
+                return problem(ProblemKind::DeclarationMismatch, StatusCode::CONFLICT);
+            }
+            Self::CallRefused { call_id, answer } => {
+                let mut response = answer.into_response();
+                response.headers_mut().insert(
+                    HeaderName::from_static(CALL_ID_HEADER),
+                    header_value(&call_id),
+                );
+                return response;
+            }
+            Self::Call(call) => {
+                let mut response = Response::new(Body::empty());
+                let headers = response.headers_mut();
+                // The function's host is not a product: it never sees the
+                // person's token, the browser's bearer or Session's cookies.
+                headers.insert(
+                    HeaderName::from_static("x-envoy-auth-headers-to-remove"),
+                    HeaderValue::from_static(if call.machine.is_some() {
+                        crate::wire::MACHINE_REMOVES
+                    } else {
+                        "authorization"
+                    }),
+                );
+                if let Some(machine) = &call.machine {
+                    machine.attach(headers);
+                }
+                for (name, value) in [
+                    (CALL_PASS_HEADER, header_value(call.pass.expose())),
+                    (CALL_ID_HEADER, header_value(&call.call_id)),
+                    (
+                        CALL_TIMEOUT_HEADER,
+                        header_value(&call.timeout_milliseconds.to_string()),
+                    ),
+                    (CALL_CALLER_HEADER, header_value(&call.caller)),
+                    (TRACEPARENT_HEADER, header_value(&call.traceparent)),
+                ] {
+                    headers.insert(HeaderName::from_static(name), value);
+                }
+                return response;
             }
         };
         let mut response = Response::new(Body::empty());
@@ -113,7 +260,19 @@ impl Decision {
             Self::SignIn(_) => "sign-in",
             Self::Refused => "refused",
             Self::Expired => "expired",
+            Self::MachineRefused
+            | Self::MissingMachineKey
+            | Self::CoordinatorRunHeaders
+            | Self::CoordinatorTimeout => "refused",
+            Self::RateLimited { .. } => "rate-limited",
             Self::Unavailable => "unavailable",
+            Self::Call(_) => "call",
+            Self::Busy => "busy",
+            Self::CallEnded => "call-ended",
+            Self::Restarted => "restarted",
+            Self::NotFound => "not-found",
+            Self::DeclarationMismatch => "declaration-mismatch",
+            Self::CallRefused { answer, .. } => answer.outcome(),
         }
     }
 }
@@ -126,8 +285,14 @@ struct Inner<G> {
     config: Arc<RuntimeConfig>,
     store: Arc<Store>,
     grants: G,
-    /// Where a session ended by a refused renewal is recorded.
+    /// Where a session ended by a refused renewal, and each function call, is
+    /// recorded. A function call is refused without one.
     journal: Option<Arc<Journal>>,
+    /// Where the end of each call's pass is written, with a journal.
+    ends: Option<Arc<CallEnds>>,
+    /// The live call passes.
+    passes: Arc<PassTable>,
+    service_tokens: Option<crate::service_tokens::ServiceTokens>,
     refresh_permits: Semaphore,
     /// How many renewals have reached the session's renewal lock.
     #[cfg(test)]
@@ -150,12 +315,24 @@ impl<G: Grants> Clone for Checker<G> {
 impl<G: Grants> Checker<G> {
     #[must_use]
     pub fn new(config: Arc<RuntimeConfig>, store: Arc<Store>, grants: G) -> Self {
+        // A service whose random source fails at start cannot mint a pass;
+        // it stops here, before it serves.
+        let boot = BootId::random().expect("the operating system random source failed at start");
+        let mut passes = PassTable::new(config.passes(), store.clock(), boot);
+        if let Some(functions) = &config.functions {
+            passes = passes.with_service_rate(functions.service_calls_per_person);
+        }
+        let passes = Arc::new(passes);
+        store.attach_passes(passes.clone());
         Self {
             inner: Arc::new(Inner {
                 config,
                 store,
                 grants,
                 journal: None,
+                ends: None,
+                passes,
+                service_tokens: None,
                 refresh_permits: Semaphore::new(MAXIMUM_CONCURRENT_REFRESHES),
                 #[cfg(test)]
                 lock_requests: std::sync::atomic::AtomicUsize::new(0),
@@ -173,19 +350,46 @@ impl<G: Grants> Checker<G> {
         self
     }
 
-    /// Record sessions that end because the issuer refused their renewal.
-    /// Only call this before the checker is cloned.
+    /// Record sessions that end because the issuer refused their renewal,
+    /// and each function call. Only call this before the checker is cloned.
     #[must_use]
     pub fn with_journal(mut self, journal: Arc<Journal>) -> Self {
-        Arc::get_mut(&mut self.inner)
-            .expect("a checker is configured before it is cloned")
-            .journal = Some(journal);
+        let inner =
+            Arc::get_mut(&mut self.inner).expect("a checker is configured before it is cloned");
+        let ends = CallEnds::new(journal.clone());
+        let sink = ends.clone();
+        inner
+            .passes
+            .on_end(Box::new(move |ended| sink.record(ended)));
+        inner.ends = Some(ends);
+        inner.journal = Some(journal);
         self
     }
 
-    /// The session store the check reads.
-    pub(crate) fn store(&self) -> &Store {
-        &self.inner.store
+    pub(crate) fn with_service_tokens(
+        mut self,
+        tokens: crate::service_tokens::ServiceTokens,
+    ) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("a checker is configured before it is cloned")
+            .service_tokens = Some(tokens);
+        self
+    }
+
+    /// The passes of this checker and where their ends are written, so the
+    /// service's stop can end them.
+    #[must_use]
+    pub fn live_calls(&self) -> LiveCalls {
+        LiveCalls {
+            passes: self.inner.passes.clone(),
+            ends: self.inner.ends.clone(),
+        }
+    }
+
+    /// The call passes the check mints and the pass door swaps.
+    #[must_use]
+    pub fn passes(&self) -> &Arc<PassTable> {
+        &self.inner.passes
     }
 
     /// Decide the request the gateway forwarded: `target` is the path with
@@ -200,29 +404,64 @@ impl<G: Grants> Checker<G> {
             return Decision::Refused;
         }
         let config = &self.inner.config;
-        let Some(route) = config.route(path) else {
+        let route = config.route(path);
+        // With a function declared, nothing else may hold the functions'
+        // prefix, so a path under it that no function holds names a function
+        // that does not exist. It is no call: it gets no call id and no
+        // journal entry, whoever asks.
+        if !config.functions().is_empty()
+            && prefix_holds(FUNCTIONS_PREFIX, path)
+            && !matches!(route, Some(Route::Function(_)))
+        {
+            tracing::info!(
+                outcome = Decision::NotFound.outcome(),
+                module = "unknown-function",
+                "session check"
+            );
+            return Decision::NotFound;
+        }
+        let Some(route) = route else {
             return Decision::Refused;
         };
         let label = match route {
             Route::Module(module) => module.id.as_str(),
             Route::Page(_) => "page",
+            Route::Function(function) => function.id.as_str(),
         };
-        // An operation the sender sends is never checked: the gateway routes
-        // it to the sender, and a check reaching for one, as a HEAD on a
-        // sender read or in any spelling Casework reads as the same
-        // operation, means a route out of place.
-        let decision = if crate::sender::reaches_a_sender_operation(config, method.as_str(), path) {
-            Decision::Refused
-        } else {
-            self.decide_route(route, method, stripped, headers, deadline)
-                .await
+        // A function call has its id before anything is decided, so every
+        // answer to it, a refusal included, can carry it.
+        let call_id = match route {
+            Route::Function(_) => match random_call_id() {
+                Ok(id) => Some(id),
+                Err(error) => {
+                    tracing::error!(%error, "the operating system random source failed");
+                    return Decision::Unavailable;
+                }
+            },
+            _ => None,
         };
+        let decision = self
+            .decide_route(
+                route,
+                method,
+                stripped,
+                headers,
+                deadline,
+                call_id.as_deref(),
+            )
+            .await;
         tracing::info!(
             outcome = decision.outcome(),
             module = label,
             "session check"
         );
-        decision
+        match (call_id, decision) {
+            (_, decision @ Decision::Call(_)) | (None, decision) => decision,
+            (Some(call_id), answer) => Decision::CallRefused {
+                call_id,
+                answer: Box::new(answer),
+            },
+        }
     }
 
     async fn decide_route(
@@ -232,6 +471,7 @@ impl<G: Grants> Checker<G> {
         original: &str,
         headers: &HeaderMap,
         deadline: Instant,
+        call_id: Option<&str>,
     ) -> Decision {
         let config = &self.inner.config;
         let read = method == Method::GET || method == Method::HEAD;
@@ -247,8 +487,9 @@ impl<G: Grants> Checker<G> {
             return Decision::Refused;
         }
         // A request another site started never carries a token to a module,
-        // whatever its method: it could trigger a read with side effects.
-        if matches!(route, Route::Module(_))
+        // or starts a function, whatever its method: it could trigger a read
+        // with side effects.
+        if matches!(route, Route::Module(_) | Route::Function(_))
             && matches!(
                 single_header(headers, FETCH_SITE_HEADER),
                 Ok(Some("cross-site")) | Err(())
@@ -258,31 +499,247 @@ impl<G: Grants> Checker<G> {
         }
         let allowed = match route {
             Route::Page(_) => read,
+            Route::Module(module) if read && module.source_reads.is_some() => {
+                function_entry(headers, &config.origin())
+            }
             Route::Module(_) => read || same_origin_page_call(headers, &config.origin()),
+            // A function may act for the person on any method, so every
+            // method must come from the service's own page.
+            Route::Function(_) => function_entry(headers, &config.origin()),
         };
         if !allowed {
             return Decision::Refused;
         }
-        let cookie = session_cookie(headers, SESSION_COOKIE);
-        let live =
-            cookie.and_then(|cookie| self.inner.store.live(cookie).map(|live| (cookie, live)));
-        let Some((cookie, live)) = live else {
+        let key = session_cookie(headers, SESSION_COOKIE).map(SessionKey::of_cookie);
+        let live = key.and_then(|key| self.inner.store.live(&key).map(|live| (key, live)));
+        let Some((key, live)) = live else {
             return match route {
-                Route::Module(_) => Decision::Expired,
+                Route::Module(_) | Route::Function(_) => Decision::Expired,
                 Route::Page(_) => sign_in(original),
             };
         };
         match route {
             Route::Page(page) if live.kind == page.sign_in.as_str() => Decision::allow(None),
             Route::Page(_) => sign_in(original),
-            Route::Module(module) => self.module_call(module, cookie, &live, deadline).await,
+            Route::Module(module) => self.module_call(module, &key, &live, deadline).await,
+            Route::Function(function) => {
+                let (Some(call_id), Some(declaration)) = (call_id, config.declaration_digest())
+                else {
+                    return Decision::Unavailable;
+                };
+                let facts = CallFacts::admission(function.id.as_str(), call_id, declaration);
+                if function.admits_page(&live.kind) {
+                    return self
+                        .function_call(function, &key, &live, call_id, facts)
+                        .await;
+                }
+                let refused = AdmitRefusal {
+                    outcome: Outcome::Refused,
+                    problem: ProblemKind::Refused,
+                    answer: Decision::Refused,
+                };
+                match self.caller_pseudonym(&key) {
+                    Ok((journal, person)) => {
+                        refused.record(journal, &live.kind, &person, facts).await
+                    }
+                    Err(answer) => answer,
+                }
+            }
         }
     }
 
+    /// The journal and the pseudonym of the person of `key`, or the answer
+    /// when either is missing.
+    fn caller_pseudonym(&self, key: &SessionKey) -> Result<(&Journal, String), Decision> {
+        let inner = &self.inner;
+        let Some(journal) = &inner.journal else {
+            tracing::error!("a function call was refused: the service has no audit journal");
+            return Err(Decision::Unavailable);
+        };
+        let Some((issuer, subject)) = inner.store.person(key) else {
+            return Err(Decision::Expired);
+        };
+        let Ok(pseudonym) = journal.person_at(&issuer, &subject) else {
+            tracing::error!("a function call was refused: no pseudonym could be derived");
+            return Err(Decision::Unavailable);
+        };
+        Ok((journal, pseudonym))
+    }
+
+    /// Mint a pass for a page's call to `function` and record the admission
+    /// before the pass is given out. A call the journal cannot record does
+    /// not go ahead, and its pass is released.
+    async fn function_call(
+        &self,
+        function: &FunctionConfig,
+        key: &SessionKey,
+        live: &Live,
+        call_id: &str,
+        facts: CallFacts,
+    ) -> Decision {
+        let inner = &self.inner;
+        let (journal, pseudonym) = match self.caller_pseudonym(key) {
+            Ok(found) => found,
+            Err(answer) => return answer,
+        };
+        let Some((issuer, subject)) = inner.store.person(key) else {
+            return Decision::Expired;
+        };
+        let call_id = call_id.to_owned();
+        let as_caller = function
+            .as_caller
+            .iter()
+            .filter(|pair| {
+                inner
+                    .config
+                    .modules
+                    .iter()
+                    .any(|module| module.id == pair.module && module.admits(&live.kind))
+            })
+            .map(|pair| PassProduct {
+                product: pair.product.as_str().to_owned(),
+                module: pair.module.as_str().to_owned(),
+            })
+            .collect();
+        let lifetime = Duration::from_secs(u64::from(function.timeout_seconds.get()));
+        let grant = PassGrant {
+            holder: PassHolder::Person {
+                session: *key,
+                kind: live.kind.clone(),
+                principal: pseudonym.clone(),
+            },
+            function: function.id.as_str().to_owned(),
+            as_caller,
+            as_service: crate::pass::PassService::declared(function),
+            call_id: call_id.clone(),
+            deadline: inner.passes.now() + lifetime,
+        };
+        let Some(claims) = inner.store.claims(key) else {
+            return Decision::Expired;
+        };
+        let caller = caller_header(&issuer, &subject, &live.kind, claims);
+        let traceparent = match random_hex(8) {
+            Ok(span) => format!("00-{call_id}-{span}-01"),
+            Err(error) => {
+                tracing::error!(%error, "the operating system random source failed");
+                return Decision::Unavailable;
+            }
+        };
+        let pass = match inner.passes.mint(grant) {
+            Ok(pass) => MintedPass {
+                table: &inner.passes,
+                pass: Some(pass),
+            },
+            Err(MintError::Busy) => {
+                let busy = AdmitRefusal {
+                    outcome: Outcome::Busy,
+                    problem: ProblemKind::Busy,
+                    answer: Decision::Busy,
+                };
+                return busy.record(journal, &live.kind, &pseudonym, facts).await;
+            }
+            Err(MintError::Random(error)) => {
+                tracing::error!(%error, "the operating system random source failed");
+                return Decision::Unavailable;
+            }
+        };
+        if let Err(error) = journal
+            .record_call(
+                Action::FunctionAdmit,
+                &live.kind,
+                Some(&pseudonym),
+                facts,
+                Outcome::Ok,
+                None,
+            )
+            .await
+        {
+            tracing::error!(%error, "a function call was refused: it could not be audited");
+            return Decision::Unavailable;
+        }
+        let pass = pass.keep();
+        let Some(remaining) = inner.passes.finish_admission(&pass) else {
+            return Decision::CallRefused {
+                call_id,
+                answer: Box::new(Decision::CoordinatorTimeout),
+            };
+        };
+        Decision::Call(Box::new(CallHeaders {
+            pass,
+            call_id,
+            caller,
+            timeout_milliseconds: remaining,
+            traceparent,
+            machine: None,
+        }))
+    }
+}
+
+/// A function call refused for a known caller: journaled before the answer
+/// leaves, as an admission is.
+struct AdmitRefusal {
+    outcome: Outcome,
+    problem: ProblemKind,
+    answer: Decision,
+}
+
+impl AdmitRefusal {
+    /// Record the function admission refusal, then give
+    /// the answer; one the journal cannot record is unavailable.
+    async fn record(
+        self,
+        journal: &Journal,
+        kind: &str,
+        person: &str,
+        facts: CallFacts,
+    ) -> Decision {
+        match journal
+            .record_call(
+                Action::FunctionAdmit,
+                kind,
+                Some(person),
+                facts,
+                self.outcome,
+                Some(self.problem.suffix()),
+            )
+            .await
+        {
+            Ok(()) => self.answer,
+            Err(error) => {
+                tracing::error!(%error, "a function call refusal could not be audited");
+                Decision::Unavailable
+            }
+        }
+    }
+}
+
+/// A pass minted for a call not yet given out: discarded when dropped, so a
+/// call refused or dropped before [`MintedPass::keep`] leaves no pass behind
+/// and no end.
+struct MintedPass<'a> {
+    table: &'a PassTable,
+    pass: Option<Pass>,
+}
+
+impl MintedPass<'_> {
+    fn keep(mut self) -> Pass {
+        self.pass.take().expect("a minted pass is kept once")
+    }
+}
+
+impl Drop for MintedPass<'_> {
+    fn drop(&mut self) {
+        if let Some(pass) = &self.pass {
+            self.table.discard(pass.expose());
+        }
+    }
+}
+
+impl<G: Grants> Checker<G> {
     async fn module_call(
         &self,
         module: &ModuleConfig,
-        cookie: &str,
+        key: &SessionKey,
         live: &Live,
         deadline: Instant,
     ) -> Decision {
@@ -293,7 +750,18 @@ impl<G: Grants> Checker<G> {
         let Some(audience) = inner.config.module_audience(module) else {
             return Decision::Refused;
         };
-        let (now, access) = match inner.store.checked_access(cookie, [audience]) {
+        self.audience_call(key, live, audience, deadline).await
+    }
+
+    async fn audience_call(
+        &self,
+        key: &SessionKey,
+        live: &Live,
+        audience: &str,
+        deadline: Instant,
+    ) -> Decision {
+        let inner = &self.inner;
+        let (now, access) = match inner.store.checked_access(key, [audience]) {
             CheckedAccess::Present {
                 now,
                 grants: [access],
@@ -302,23 +770,22 @@ impl<G: Grants> Checker<G> {
             CheckedAccess::Missing => return Decision::Refused,
         };
         match self
-            .freshen(cookie, live, audience, &access, now, deadline)
+            .freshen(key, live, audience, &access, now, deadline)
             .await
         {
             Freshness::Current => Decision::allow(Some(access.token)),
             Freshness::Failed => Decision::Unavailable,
-            Freshness::Reread => single_decision(&inner.store, cookie, audience),
+            Freshness::Reread => single_decision(&inner.store, key, audience),
         }
     }
 
-    /// The renewal every caller that sends a session's token shares: the
-    /// check, and the sender for each audience of its pair. `access` is the
+    /// The renewal shared by checks that attach a session's token. `access` is the
     /// token read for `audience` at `now`. It is renewed when due, in its own
     /// task under the session's renewal lock and one of the shared permits,
     /// waiting no later than `deadline`.
     pub(crate) async fn freshen(
         &self,
-        cookie: &str,
+        key: &SessionKey,
         live: &Live,
         audience: &str,
         access: &Access,
@@ -347,7 +814,7 @@ impl<G: Grants> Checker<G> {
         // stored.
         let task = tokio::spawn(renew(
             inner.clone(),
-            Zeroizing::new(cookie.to_owned()),
+            *key,
             audience.to_owned(),
             live.kind.clone(),
             live.renewal.clone(),
@@ -376,8 +843,8 @@ pub(crate) enum Freshness {
     Failed,
 }
 
-fn single_decision(store: &Store, cookie: &str, audience: &str) -> Decision {
-    match store.checked_access(cookie, [audience]) {
+fn single_decision(store: &Store, key: &SessionKey, audience: &str) -> Decision {
+    match store.checked_access(key, [audience]) {
         CheckedAccess::Gone => Decision::Expired,
         CheckedAccess::Missing => Decision::Refused,
         CheckedAccess::Present {
@@ -396,7 +863,7 @@ fn renew_before(config: &RuntimeConfig) -> Duration {
 /// the token another caller already renewed, or renew it.
 async fn renew<G: Grants>(
     inner: Arc<Inner<G>>,
-    cookie: Zeroizing<String>,
+    key: SessionKey,
     audience: String,
     kind: String,
     renewal: Arc<tokio::sync::Mutex<()>>,
@@ -417,16 +884,16 @@ async fn renew<G: Grants>(
         }
     };
     if Instant::now() < deadline {
-        renew_locked(&inner, &cookie, &audience, &kind).await;
+        renew_locked(&inner, &key, &audience, &kind).await;
     }
 }
 
-async fn renew_locked<G: Grants>(inner: &Inner<G>, cookie: &str, audience: &str, kind: &str) {
+async fn renew_locked<G: Grants>(inner: &Inner<G>, key: &SessionKey, audience: &str, kind: &str) {
     let store = &inner.store;
     let CheckedAccess::Present {
         now,
         grants: [access],
-    } = store.checked_access(cookie, [audience])
+    } = store.checked_access(key, [audience])
     else {
         return;
     };
@@ -436,7 +903,7 @@ async fn renew_locked<G: Grants>(inner: &Inner<G>, cookie: &str, audience: &str,
     if access.retry_after.is_some_and(|after| after > now) {
         return;
     }
-    let Some(refresh_token) = store.refresh_token(cookie, audience) else {
+    let Some(refresh_token) = store.refresh_token(key, audience) else {
         return;
     };
     let Ok(permit) = inner.refresh_permits.try_acquire() else {
@@ -446,7 +913,7 @@ async fn renew_locked<G: Grants>(inner: &Inner<G>, cookie: &str, audience: &str,
     drop(permit);
     match result {
         Ok(renewed) => {
-            match store.apply_renewed(cookie, audience, renewed) {
+            match store.apply_renewed(key, audience, renewed) {
                 Ok(()) => {}
                 Err(gone) => {
                     // The session ended during the renewal. The rotated
@@ -460,13 +927,13 @@ async fn renew_locked<G: Grants>(inner: &Inner<G>, cookie: &str, audience: &str,
             }
         }
         Err(GrantError::Refused) => {
-            if let Some(session) = store.remove(cookie) {
+            if let Some(session) = store.remove(key) {
                 store.release(&session);
                 record_ended(inner, &session).await;
             }
         }
         Err(GrantError::Unavailable) => {
-            store.note_unavailable(cookie);
+            store.note_unavailable(key);
         }
     }
 }
@@ -524,6 +991,70 @@ fn same_origin_page_call(headers: &HeaderMap, origin: &str) -> bool {
         && single_header(headers, ORIGIN_HEADER) == Ok(Some(origin))
         && single_header(headers, FETCH_SITE_HEADER)
             .is_ok_and(|value| value.is_none_or(|v| v == "same-origin"))
+}
+
+/// Whether a call to a function comes from the service's own page: the page
+/// header exactly, an `Origin` equal to the public origin when present, and a
+/// `Sec-Fetch-Site` of `same-origin` when present. A cross-site request can
+/// set neither a custom header nor its own `Origin` without a preflight the
+/// service never answers.
+fn function_entry(headers: &HeaderMap, origin: &str) -> bool {
+    single_header(headers, CLIENT_HEADER) == Ok(Some("page"))
+        && single_header(headers, ORIGIN_HEADER)
+            .is_ok_and(|value| value.is_none_or(|v| v == origin))
+        && single_header(headers, FETCH_SITE_HEADER)
+            .is_ok_and(|value| value.is_none_or(|v| v == "same-origin"))
+}
+
+/// Who a page's function call comes from, as the host reads it: base64url
+/// of the caller's JSON, with the person's allow-listed who-am-I claims.
+fn caller_header(
+    issuer: &str,
+    subject: &str,
+    kind: &str,
+    claims: serde_json::Map<String, serde_json::Value>,
+) -> String {
+    let caller = serde_json::json!({
+        "kind": "person",
+        "via": "page",
+        "person": {
+            "subject": subject,
+            "issuer": issuer,
+            "signInKind": kind,
+            "claims": claims,
+        },
+    });
+    URL_SAFE_NO_PAD.encode(caller.to_string())
+}
+
+/// The call id doubles as a W3C trace id, which cannot be all zero bytes.
+fn call_id_from_bytes(bytes: [u8; 16]) -> Option<String> {
+    (bytes != [0; 16]).then(|| bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn random_call_id() -> Result<String, registry_platform_crypto::RandomTokenError> {
+    loop {
+        let encoded = registry_platform_crypto::random_base64url(16)?;
+        let drawn = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .expect("the random bytes are base64url");
+        if let Some(id) = call_id_from_bytes(drawn.try_into().expect("16 random bytes")) {
+            return Ok(id);
+        }
+    }
+}
+
+/// `bytes` random bytes from the operating system, as lower-case hex.
+pub(crate) fn random_hex(
+    bytes: usize,
+) -> Result<String, registry_platform_crypto::RandomTokenError> {
+    let drawn = URL_SAFE_NO_PAD
+        .decode(random_token()?)
+        .expect("a random token is base64url");
+    Ok(drawn[..bytes]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 /// The one value of cookie `name` a request presents, when it presents
@@ -596,17 +1127,62 @@ pub(crate) fn percent_encode(value: &str) -> String {
     encoded
 }
 
+pub mod pass_door;
+pub use pass_door::{pass_router, PASS_CHECK_PREFIX, PRODUCTS_PREFIX};
+pub(crate) mod machine_door;
+mod review_door;
+pub use review_door::{review_router, REVIEW_CHECK_PREFIX, SOURCE_PREFIX};
+#[cfg(test)]
+#[path = "check/review_door_tests.rs"]
+mod review_door_tests;
+
 /// The router for the check listener: the check itself, `/healthz`, `/readyz`.
 pub fn check_router<G: Grants>(checker: Checker<G>) -> Router {
     Router::new()
         .route("/healthz", get(healthy))
-        .route("/readyz", get(healthy))
+        .route("/readyz", get(readiness::<G>))
         .fallback(check_handler::<G>)
         .with_state(checker)
 }
 
+/// The check and pass listeners' answers as they leave: a 5xx goes out as
+/// [`CARRIER_STATUS`] with its real status in [`SESSION_STATUS_HEADER`],
+/// its body and other headers untouched, since Envoy's HTTP check client
+/// drops a 5xx answer whole. Every other answer passes unchanged. Applied
+/// with `axum::middleware::map_response` where the service builds the two
+/// routers.
+pub async fn carry_server_error(mut response: Response) -> Response {
+    let status = response.status();
+    if status.is_server_error() {
+        *response.status_mut() =
+            StatusCode::from_u16(CARRIER_STATUS).expect("the carrier status is a valid status");
+        response.headers_mut().insert(
+            HeaderName::from_static(SESSION_STATUS_HEADER),
+            HeaderValue::from(status.as_u16()),
+        );
+    }
+    response
+}
+
 async fn healthy() -> Response {
     let mut response = Response::new(Body::empty());
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Readiness stays 200, so a journal fault never takes the gateway out with
+/// the service. Its body names the journal's state: `unavailable` while a
+/// fault refuses function calls and swaps.
+pub(crate) async fn readiness<G: Grants>(State(checker): State<Checker<G>>) -> Response {
+    let journal = match &checker.inner.journal {
+        Some(journal) => journal.state().await,
+        None => "unavailable",
+    };
+    let mut response = axum::response::IntoResponse::into_response(axum::Json(
+        serde_json::json!({"ready": true, "journal": journal}),
+    ));
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -658,17 +1234,17 @@ pub(crate) mod tests {
     use crate::store::{random_token, Access, AudienceGrant, Session};
     use crate::wire::SOURCE_AUTHORIZATION_HEADER;
 
-    const PERSON: &str = "https://api.example/person";
+    pub(crate) const PERSON: &str = "https://api.example/person";
     const CASEWORK: &str = "https://casework.example/api";
 
-    struct Reply {
-        status: StatusCode,
-        headers: HeaderMap,
-        body: Vec<u8>,
+    pub(crate) struct Reply {
+        pub(crate) status: StatusCode,
+        pub(crate) headers: HeaderMap,
+        pub(crate) body: Vec<u8>,
     }
 
     impl Reply {
-        fn header(&self, name: &str) -> Option<&str> {
+        pub(crate) fn header(&self, name: &str) -> Option<&str> {
             self.headers
                 .get(name)
                 .map(|value| value.to_str().expect("ascii"))
@@ -678,17 +1254,25 @@ pub(crate) mod tests {
             serde_json::from_slice(&self.body).expect("json body")
         }
 
-        fn authorization(&self) -> Option<HeaderValue> {
+        /// The problem code of a refusal.
+        pub(crate) fn code(&self) -> String {
+            self.json()["code"]
+                .as_str()
+                .expect("a problem code")
+                .to_owned()
+        }
+
+        pub(crate) fn authorization(&self) -> Option<HeaderValue> {
             self.headers.get(header::AUTHORIZATION).cloned()
         }
     }
 
-    struct Harness {
-        clock: Arc<ManualClock>,
-        issuer: Arc<FakeIssuer>,
-        store: Arc<Store>,
-        config: Arc<RuntimeConfig>,
-        checker: Checker<Arc<FakeIssuer>>,
+    pub(crate) struct Harness {
+        pub(crate) clock: Arc<ManualClock>,
+        pub(crate) issuer: Arc<FakeIssuer>,
+        pub(crate) store: Arc<Store>,
+        pub(crate) config: Arc<RuntimeConfig>,
+        pub(crate) checker: Checker<Arc<FakeIssuer>>,
         router: Router,
     }
 
@@ -721,6 +1305,7 @@ pub(crate) mod tests {
             tokio::spawn(revoker.run(issuer.clone()));
             let store = Arc::new(
                 Store::new(clock.clone(), 100, 100)
+                    .with_review_audience(config.review_audience())
                     .with_idle_lifetime(Duration::from_secs(config.session.idle_lifetime_seconds()))
                     .with_ended_sessions(ended),
             );
@@ -740,20 +1325,26 @@ pub(crate) mod tests {
 
         /// A signed-in session of `kind` with a token for each audience of
         /// the kind, returning its cookie value.
-        fn sign_in(&self, kind: &str) -> String {
+        pub(crate) fn sign_in(&self, kind: &str) -> String {
             self.sign_in_with(kind, true)
         }
 
         fn sign_in_with(&self, kind: &str, refreshable: bool) -> String {
-            self.sign_in_for(kind, refreshable, None)
+            self.sign_in_for(kind, refreshable, None, None)
         }
 
         /// A session whose tokens last `lifetime` instead of the issuer's.
-        fn sign_in_short(&self, kind: &str, lifetime: Duration) -> String {
-            self.sign_in_for(kind, true, Some(lifetime))
+        pub(crate) fn sign_in_short(&self, kind: &str, lifetime: Duration) -> String {
+            self.sign_in_for(kind, true, Some(lifetime), None)
         }
 
-        fn sign_in_for(&self, kind: &str, refreshable: bool, lifetime: Option<Duration>) -> String {
+        fn sign_in_for(
+            &self,
+            kind: &str,
+            refreshable: bool,
+            lifetime: Option<Duration>,
+            person: Option<(String, Map<String, Value>)>,
+        ) -> String {
             let cookie = random_token().expect("random");
             let audiences = self
                 .config
@@ -772,51 +1363,227 @@ pub(crate) mod tests {
                 })
                 .collect();
             let lifetime = self.config.session.absolute_lifetime_seconds.get();
+            let (subject, claims) =
+                person.unwrap_or_else(|| (format!("subject-{cookie}"), Map::new()));
             let session = Session::new(
                 kind.to_owned(),
                 "https://id.example".to_owned(),
-                format!("subject-{cookie}"),
-                Map::new(),
+                subject,
+                claims,
                 audiences,
                 self.clock.now() + Duration::from_secs(lifetime),
             );
-            let _ = self.store.insert(&cookie, session).expect("room");
+            let _ = self
+                .store
+                .insert(&SessionKey::of_cookie(&cookie), session)
+                .expect("room");
             cookie
         }
 
-        fn cookie_header(&self, cookie: &str) -> String {
+        pub(crate) fn cookie_header(&self, cookie: &str) -> String {
             format!("{SESSION_COOKIE}={cookie}")
         }
 
         /// The `Authorization` value the session holds for `audience`.
-        fn bearer(&self, cookie: &str, audience: &str) -> HeaderValue {
+        pub(crate) fn bearer(&self, cookie: &str, audience: &str) -> HeaderValue {
             self.store
-                .access(cookie, audience)
+                .access(&SessionKey::of_cookie(cookie), audience)
                 .expect("a token")
                 .token
                 .authorization_header_value()
         }
 
-        async fn call(&self, method: &str, target: &str, headers: &[(&str, &str)]) -> Reply {
+        pub(crate) async fn call(
+            &self,
+            method: &str,
+            target: &str,
+            headers: &[(&str, &str)],
+        ) -> Reply {
+            self.send(&self.router, method, target, headers).await
+        }
+
+        pub(crate) async fn send(
+            &self,
+            router: &Router,
+            method: &str,
+            target: &str,
+            headers: &[(&str, &str)],
+        ) -> Reply {
             let mut request = Request::builder().method(method).uri(target);
             for (name, value) in headers {
                 request = request.header(*name, *value);
             }
             let request = request.body(Body::empty()).expect("request");
-            reply(
-                self.router
-                    .clone()
-                    .oneshot(request)
-                    .await
-                    .expect("response"),
-            )
-            .await
+            reply(router.clone().oneshot(request).await.expect("response")).await
+        }
+
+        /// The pass listener's router over the same checker.
+        pub(crate) fn pass_router(&self) -> Router {
+            pass_router(self.checker.clone())
         }
 
         /// A request with the session cookie of `cookie`.
         async fn get(&self, cookie: &str, target: &str) -> Reply {
             let header = self.cookie_header(cookie);
             self.call("GET", target, &[("cookie", &header)]).await
+        }
+    }
+
+    /// An audit sink a test can read and make fail.
+    #[derive(Clone, Default)]
+    pub(crate) struct AuditLines {
+        lines: Arc<std::sync::Mutex<Vec<u8>>>,
+        failing: Arc<std::sync::atomic::AtomicBool>,
+        /// While set, a write waits until [`AuditLines::resume`].
+        held: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl std::io::Write for AuditLines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let (held, resumed) = &*self.held;
+            let mut waiting = held.lock().expect("held");
+            while *waiting {
+                waiting = resumed.wait(waiting).expect("held");
+            }
+            drop(waiting);
+            if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(std::io::Error::other("the audit sink is down"));
+            }
+            self.lines.lock().expect("lines").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl AuditLines {
+        pub(crate) fn fail(&self) {
+            self.failing
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// Hold every write until [`AuditLines::resume`].
+        pub(crate) fn hold(&self) {
+            *self.held.0.lock().expect("held") = true;
+        }
+
+        pub(crate) fn resume(&self) {
+            *self.held.0.lock().expect("held") = false;
+            self.held.1.notify_all();
+        }
+
+        /// Take writes again after [`AuditLines::fail`].
+        pub(crate) fn heal(&self) {
+            self.failing
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        pub(crate) fn text(&self) -> String {
+            String::from_utf8(self.lines.lock().expect("lines").clone()).expect("utf-8")
+        }
+
+        /// The records of the response entries of `action`, in order.
+        pub(crate) fn responses(&self, action: &str) -> Vec<Value> {
+            self.text()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).expect("json line"))
+                .filter(|entry| entry["phase"] == "response" && entry["record"]["action"] == action)
+                .map(|entry| entry["record"].clone())
+                .collect()
+        }
+
+        pub(crate) fn journal(&self, config: &RuntimeConfig) -> Arc<Journal> {
+            Arc::new(self.unshared_journal(config))
+        }
+
+        /// [`AuditLines::journal`] that opens a fresh writer over this sink
+        /// once the one in use stops, at most once a second by `clock`.
+        pub(crate) fn reopening_journal(
+            &self,
+            config: &RuntimeConfig,
+            clock: Arc<ManualClock>,
+        ) -> Arc<Journal> {
+            let lines = self.clone();
+            let open: crate::journal::OpenWriter = Arc::new(move || {
+                let writer = registry_platform_audit::AuditWriter::from_line_sink_without_posture(
+                    Box::new(lines.clone()),
+                );
+                Box::pin(async move { Ok(writer) })
+            });
+            Arc::new(self.unshared_journal(config).with_reopen(open, clock))
+        }
+
+        fn unshared_journal(&self, config: &RuntimeConfig) -> Journal {
+            let writer = registry_platform_audit::AuditWriter::from_line_sink_without_posture(
+                Box::new(self.clone()),
+            );
+            Journal::new(
+                writer,
+                registry_platform_audit::AuditProfile::unkeyed_dev_only().key_hasher(),
+                &config.issuer.id,
+                config
+                    .sign_ins
+                    .iter()
+                    .map(|kind| (kind.id.as_str(), kind.client_id.as_str())),
+            )
+            .expect("journal")
+        }
+    }
+
+    impl Harness {
+        /// A harness over [`crate::config::functions_tests::with_function`],
+        /// with `text` edited as given, auditing to `lines`.
+        pub(crate) fn with_functions(text: &str, lines: &AuditLines) -> Self {
+            let harness =
+                Self::with_config(crate::config::tests::load(text).expect("config"), None);
+            let journal = lines.journal(&harness.config);
+            harness.journaling(journal)
+        }
+
+        /// [`Harness::with_functions`] whose journal reopens a stopped writer
+        /// over `lines`, at most once a second by the harness clock.
+        pub(crate) fn with_functions_reopening(text: &str, lines: &AuditLines) -> Self {
+            let harness =
+                Self::with_config(crate::config::tests::load(text).expect("config"), None);
+            let journal = lines.reopening_journal(&harness.config, harness.clock.clone());
+            harness.journaling(journal)
+        }
+
+        fn journaling(mut self, journal: Arc<Journal>) -> Self {
+            self.checker =
+                Checker::new(self.config.clone(), self.store.clone(), self.issuer.clone())
+                    .with_journal(journal);
+            self.router = check_router(self.checker.clone());
+            self
+        }
+
+        /// Wait until every pass end handed to the journal is written.
+        pub(crate) async fn ends_settled(&self) {
+            self.checker
+                .inner
+                .ends
+                .as_ref()
+                .expect("a journal")
+                .settled()
+                .await;
+        }
+
+        /// A function call from the service's own page.
+        pub(crate) async fn function(&self, cookie: &str, method: &str) -> Reply {
+            let session = self.cookie_header(cookie);
+            self.call(
+                method,
+                "/check/api/functions/renew",
+                &[
+                    ("cookie", &session),
+                    ("registry-client", "page"),
+                    ("origin", "https://app.example"),
+                    ("sec-fetch-site", "same-origin"),
+                ],
+            )
+            .await
         }
     }
 
@@ -862,216 +1629,6 @@ pub(crate) mod tests {
             reply.header("x-envoy-auth-headers-to-remove"),
             Some("cookie,registry-source-authorization")
         );
-    }
-
-    /// The check refuses a sender shape only on a module that has a source
-    /// pair. A Casework module without one keeps its ordinary checked route
-    /// on the same path.
-    #[tokio::test]
-    async fn only_a_module_with_a_source_pair_refuses_its_sender_shapes_at_the_check() {
-        let path = "/check/api/casework/v1/review-tasks";
-        let plain = Harness::new();
-        let cookie = plain.sign_in("staff");
-        let reply = plain
-            .call("GET", path, &[("cookie", &plain.cookie_header(&cookie))])
-            .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(
-            reply.headers.get_all(header::AUTHORIZATION).iter().count(),
-            1
-        );
-        assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
-
-        let paired = Harness::with_document(&crate::config::source_pair_tests::paired());
-        let cookie = paired.sign_in("staff");
-        let reply = paired
-            .call("GET", path, &[("cookie", &paired.cookie_header(&cookie))])
-            .await;
-        assert_eq!(reply.status, StatusCode::FORBIDDEN);
-        assert_eq!(reply.header(ANSWER_MARKER_HEADER), Some("1"));
-        assert!(reply.authorization().is_none());
-        // A Casework path outside the shapes is still checked on the paired module.
-        let reply = paired
-            .call(
-                "GET",
-                "/check/api/casework/v1/review-policies",
-                &[("cookie", &paired.cookie_header(&cookie))],
-            )
-            .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(
-            reply.authorization(),
-            Some(paired.bearer(&cookie, CASEWORK))
-        );
-    }
-
-    /// A HEAD to a path the sender reads with GET is refused on a module
-    /// with a source pair: the operation has one door, the sender's. Other
-    /// HEAD calls, and every call on a module without a pair, keep the
-    /// ordinary checked route.
-    #[tokio::test]
-    async fn a_head_on_a_sender_read_is_refused_only_on_a_module_with_a_source_pair() {
-        let task = "/check/api/casework/v1/review-tasks/00000000-0000-4000-8000-000000000001";
-        let paired = Harness::with_document(&crate::config::source_pair_tests::paired());
-        let cookie = paired.sign_in("staff");
-        let cookie_header = paired.cookie_header(&cookie);
-        for path in [
-            "/check/api/casework/v1/review-tasks".to_owned(),
-            "/check/api/casework/v1/review-tasks/supervision?queue=a".to_owned(),
-            task.to_owned(),
-            format!("{task}/draft"),
-        ] {
-            let reply = paired
-                .call("HEAD", &path, &[("cookie", &cookie_header)])
-                .await;
-            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{path}");
-            assert_eq!(reply.header(ANSWER_MARKER_HEADER), Some("1"));
-            assert!(reply.authorization().is_none());
-        }
-        // A HEAD on no GET shape: a POST-only shape's path, and a path outside
-        // the shapes.
-        for path in [
-            format!("{task}/claim"),
-            "/check/api/casework/v1/review-policies".to_owned(),
-        ] {
-            let reply = paired
-                .call("HEAD", &path, &[("cookie", &cookie_header)])
-                .await;
-            assert_eq!(reply.status, StatusCode::OK, "{path}");
-            assert_eq!(
-                reply.authorization(),
-                Some(paired.bearer(&cookie, CASEWORK))
-            );
-        }
-
-        let plain = Harness::new();
-        let cookie = plain.sign_in("staff");
-        let reply = plain
-            .call(
-                "HEAD",
-                "/check/api/casework/v1/review-tasks",
-                &[("cookie", &plain.cookie_header(&cookie))],
-            )
-            .await;
-        assert_eq!(reply.status, StatusCode::OK);
-        assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
-    }
-
-    /// Casework reads an identifier in a path in every spelling its UUID
-    /// parser accepts, after percent-decoding. On a module with a source pair,
-    /// a path that names a sender operation in any such spelling is refused,
-    /// so the sender stays the only door to it. A path naming no operation
-    /// keeps the ordinary route, and a module without a pair is unchanged.
-    #[tokio::test]
-    async fn every_spelling_of_a_sender_operation_is_refused_only_on_a_module_with_a_source_pair() {
-        let base = "/check/api/casework/v1";
-        let id = "00000000-0000-4000-8000-00000000000a";
-        let paired = Harness::with_document(&crate::config::source_pair_tests::paired());
-        let cookie = paired.sign_in("staff");
-        let session = paired.cookie_header(&cookie);
-        let page = [
-            ("cookie", session.as_str()),
-            ("registry-client", "page"),
-            ("origin", "https://app.example"),
-            ("sec-fetch-site", "same-origin"),
-        ];
-        for (method, path) in [
-            (
-                "GET",
-                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A"),
-            ),
-            (
-                "GET",
-                format!("{base}/review-tasks/0000000000004000800000000000000a"),
-            ),
-            (
-                "GET",
-                format!("{base}/review-tasks/0000000000004000800000000000000A"),
-            ),
-            ("GET", format!("{base}/review-tasks/{{{id}}}")),
-            ("GET", format!("{base}/review-tasks/%7B{id}%7D")),
-            ("GET", format!("{base}/review-tasks/urn:uuid:{id}")),
-            ("GET", format!("{base}/review-tasks/URN:UUID:{id}")),
-            (
-                "GET",
-                format!("{base}/review-tasks/00000000%2D0000-4000-8000-00000000000a"),
-            ),
-            (
-                "GET",
-                format!("{base}/review-tasks/00000000%2d0000-4000-8000-00000000000a"),
-            ),
-            (
-                "GET",
-                format!("{base}/review-tasks/%30%30000000-0000-4000-8000-00000000000%61"),
-            ),
-            ("GET", format!("{base}/review%2Dtasks/{id}")),
-            ("GET", format!("{base}/review-tasks%2Fsupervision")),
-            (
-                "HEAD",
-                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A/draft"),
-            ),
-            (
-                "PUT",
-                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A/draft"),
-            ),
-            (
-                "POST",
-                format!("{base}/review-tasks/0000000000004000800000000000000a/claim"),
-            ),
-            (
-                "GET",
-                format!("{base}/review-requests/urn:uuid:{id}/history"),
-            ),
-        ] {
-            let reply = paired.call(method, &path, &page).await;
-            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method} {path}");
-            assert_eq!(
-                reply.header(ANSWER_MARKER_HEADER),
-                Some("1"),
-                "{method} {path}"
-            );
-            assert!(reply.authorization().is_none(), "{method} {path}");
-        }
-        // Near misses that name no operation keep the ordinary route.
-        for (method, path) in [
-            ("GET", format!("{base}/review-tasks/{id}/")),
-            ("GET", format!("{base}/review-tasks/{id}/draft/extra")),
-            ("GET", format!("{base}/review-tasks/not-a-task")),
-            (
-                "GET",
-                format!("{base}/review-tasks/{{0000000000004000800000000000000a}}"),
-            ),
-            (
-                "POST",
-                format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A/release"),
-            ),
-        ] {
-            let reply = paired.call(method, &path, &page).await;
-            assert_eq!(reply.status, StatusCode::OK, "{method} {path}");
-            assert_eq!(
-                reply.authorization(),
-                Some(paired.bearer(&cookie, CASEWORK)),
-                "{method} {path}"
-            );
-        }
-
-        let plain = Harness::new();
-        let cookie = plain.sign_in("staff");
-        let session = plain.cookie_header(&cookie);
-        let page = [
-            ("cookie", session.as_str()),
-            ("registry-client", "page"),
-            ("origin", "https://app.example"),
-            ("sec-fetch-site", "same-origin"),
-        ];
-        for path in [
-            format!("{base}/review-tasks/{id}"),
-            format!("{base}/review-tasks/00000000-0000-4000-8000-00000000000A"),
-        ] {
-            let reply = plain.call("GET", &path, &page).await;
-            assert_eq!(reply.status, StatusCode::OK, "{path}");
-            assert_eq!(reply.authorization(), Some(plain.bearer(&cookie, CASEWORK)));
-        }
     }
 
     #[tokio::test]
@@ -1553,7 +2110,10 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(lifetime));
         let module = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&module, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness.store.live(&cookie).is_none());
+        assert!(harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .is_none());
         let page = harness.get(&cookie, "/check/apply/form").await;
         assert_eq!(page.status, StatusCode::FOUND);
     }
@@ -1807,15 +2367,20 @@ pub(crate) mod tests {
             }],
             harness_clock.now() + Duration::from_secs(3600),
         );
-        let _ = store.insert("c", session).expect("room");
+        let _ = store
+            .insert(&SessionKey::of_cookie("c"), session)
+            .expect("room");
         assert!(store
-            .access("c", PERSON)
+            .access(&SessionKey::of_cookie("c"), PERSON)
             .expect("access")
             .retry_after
             .is_none());
         for seconds in [5, 10, 20, 40, 60, 60, 60] {
-            store.note_unavailable("c");
-            let retry_after = store.access("c", PERSON).expect("access").retry_after;
+            store.note_unavailable(&SessionKey::of_cookie("c"));
+            let retry_after = store
+                .access(&SessionKey::of_cookie("c"), PERSON)
+                .expect("access")
+                .retry_after;
             assert_eq!(
                 retry_after,
                 Some(harness_clock.now() + Duration::from_secs(seconds))
@@ -1826,9 +2391,11 @@ pub(crate) mod tests {
             expires_at: harness_clock.now() + Duration::from_secs(300),
             refresh_token: None,
         };
-        store.apply_renewed("c", PERSON, renewed).expect("stored");
+        store
+            .apply_renewed(&SessionKey::of_cookie("c"), PERSON, renewed)
+            .expect("stored");
         assert!(store
-            .access("c", PERSON)
+            .access(&SessionKey::of_cookie("c"), PERSON)
             .expect("access")
             .retry_after
             .is_none());
@@ -1937,22 +2504,35 @@ pub(crate) mod tests {
         let idle = harness.sign_in("citizen");
         let absolute_token = harness
             .store
-            .refresh_token(&absolute, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&absolute), PERSON)
             .expect("refresh");
-        let idle_token = harness.store.refresh_token(&idle, PERSON).expect("refresh");
+        let idle_token = harness
+            .store
+            .refresh_token(&SessionKey::of_cookie(&idle), PERSON)
+            .expect("refresh");
         // One session is used once and then left idle. The other keeps being
         // used until its absolute deadline.
         let idle_lifetime = harness.config.session.idle_lifetime_seconds();
         harness.clock.advance(Duration::from_secs(1000));
-        assert!(harness.store.live(&absolute).is_some());
+        assert!(harness
+            .store
+            .live(&SessionKey::of_cookie(&absolute))
+            .is_some());
         harness
             .clock
             .advance(Duration::from_secs(idle_lifetime - 1000));
-        assert!(harness.store.live(&idle).is_none(), "idle for its lifetime");
+        assert!(
+            harness.store.live(&SessionKey::of_cookie(&idle)).is_none(),
+            "idle for its lifetime"
+        );
         until_revoked(&harness, 1).await;
         assert!(harness.issuer.family_revoked(&idle_token));
         assert!(!harness.issuer.family_revoked(&absolute_token));
-        while harness.store.live(&absolute).is_some() {
+        while harness
+            .store
+            .live(&SessionKey::of_cookie(&absolute))
+            .is_some()
+        {
             harness.clock.advance(Duration::from_secs(1000));
         }
         until_revoked(&harness, 2).await;
@@ -1965,11 +2545,11 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("staff");
         let person = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         let casework = harness
             .store
-            .refresh_token(&cookie, CASEWORK)
+            .refresh_token(&SessionKey::of_cookie(&cookie), CASEWORK)
             .expect("refresh");
         harness
             .issuer
@@ -2080,6 +2660,675 @@ pub(crate) mod tests {
         String::from_utf8(buffer.lock().expect("logs").clone()).expect("utf8")
     }
 
+    fn functions() -> String {
+        crate::config::functions_tests::with_function()
+    }
+
+    fn pass_of(reply: &Reply) -> &str {
+        reply.header("registry-call-pass").expect("a call pass")
+    }
+
+    /// A flood of anonymous or malformed function calls adds nothing to the
+    /// audit journal, so it cannot fill the audit disk: only a known
+    /// caller's call is journaled.
+    #[tokio::test]
+    async fn refused_anonymous_function_calls_write_no_journal_entry() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let unknown = harness.cookie_header(&random_token().expect("random"));
+        let page = [
+            ("registry-client", "page"),
+            ("origin", "https://app.example"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let with_cookie = [
+            ("cookie", unknown.as_str()),
+            ("registry-client", "page"),
+            ("origin", "https://app.example"),
+        ];
+        let cases: [(&str, &[(&str, &str)]); 5] = [
+            // No session at all.
+            ("/check/api/functions/renew", &page),
+            // A session the service does not hold.
+            ("/check/api/functions/renew", &with_cookie),
+            // The entry rule fails: no page header, or another origin.
+            (
+                "/check/api/functions/renew",
+                &[("cookie", unknown.as_str())],
+            ),
+            (
+                "/check/api/functions/renew",
+                &[
+                    ("cookie", unknown.as_str()),
+                    ("registry-client", "page"),
+                    ("origin", "https://evil.example"),
+                ],
+            ),
+            // No such function.
+            ("/check/api/functions/missing", &page),
+        ];
+        for _ in 0..20 {
+            for (target, headers) in cases {
+                let reply = harness.call("POST", target, headers).await;
+                assert_ne!(reply.status, StatusCode::OK, "{target}");
+                assert!(reply.header("registry-call-pass").is_none(), "{target}");
+            }
+        }
+        assert_eq!(lines.text(), "");
+        // A known caller's call is journaled, so the capture above sees what
+        // the journal writes.
+        let cookie = harness.sign_in("citizen");
+        assert_eq!(
+            harness.function(&cookie, "POST").await.status,
+            StatusCode::OK
+        );
+        assert!(lines.text().contains("\"action\":\"function-admit\""));
+    }
+
+    /// A known caller refused at admission is journaled once, with the
+    /// problem code's suffix as the reason, before the answer leaves.
+    #[tokio::test]
+    async fn a_refused_admission_of_a_known_caller_is_journaled_once() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        // A kind the function does not admit.
+        let staff = harness.sign_in("staff");
+        let reply = harness.function(&staff, "POST").await;
+        assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+        let call_id = reply
+            .header("registry-call-id")
+            .expect("call id")
+            .to_owned();
+        let refused = lines.responses("function-admit");
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let record = &refused[0];
+        assert_eq!(record["outcome"], "refused");
+        assert_eq!(record["reason"], "refused");
+        assert_eq!(record["callId"], call_id.as_str());
+        assert_eq!(record["function"], "renew");
+        assert_eq!(record["door"], "cookie");
+        assert_eq!(record["declarationDigest"], "d".repeat(64));
+        assert_eq!(record["via"], "page");
+        assert_eq!(record["callerKind"], "person");
+        assert_eq!(record["signIn"], "staff");
+        assert!(record["principalPseudonym"].is_string());
+        assert!(record["clientPseudonym"].is_string());
+
+        // A session at its bound of live passes is busy.
+        let citizen = harness.sign_in("citizen");
+        for _ in 0..16 {
+            assert_eq!(
+                harness.function(&citizen, "POST").await.status,
+                StatusCode::OK
+            );
+        }
+        let reply = harness.function(&citizen, "POST").await;
+        assert_problem(&reply, StatusCode::SERVICE_UNAVAILABLE, "session.busy");
+        let busy: Vec<Value> = lines
+            .responses("function-admit")
+            .into_iter()
+            .filter(|record| record["outcome"] == "busy")
+            .collect();
+        assert_eq!(busy.len(), 1, "{busy:?}");
+        assert_eq!(busy[0]["reason"], "busy");
+        assert_eq!(busy[0]["signIn"], "citizen");
+        assert_eq!(
+            busy[0]["callId"],
+            reply.header("registry-call-id").expect("call id")
+        );
+        assert_eq!(lines.responses("function-admit").len(), 18);
+    }
+
+    /// A refusal the journal cannot record is unavailable, as an admission
+    /// is.
+    #[tokio::test]
+    async fn a_refused_admission_the_journal_cannot_record_is_unavailable() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let staff = harness.sign_in("staff");
+        let citizen = harness.sign_in("citizen");
+        for _ in 0..16 {
+            harness.function(&citizen, "POST").await;
+        }
+        lines.fail();
+        for cookie in [&staff, &citizen] {
+            let reply = harness.function(cookie, "POST").await;
+            assert_problem(
+                &reply,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session.unavailable",
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn page_caller_header_matches_the_golden_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/caller-headers.json")).unwrap();
+        let person = &fixture["person"];
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let claims = serde_json::json!({"name": "Fixture Person"});
+        let cookie = harness.sign_in_for(
+            "citizen",
+            true,
+            None,
+            Some((
+                "fixture-person".to_owned(),
+                claims.as_object().unwrap().clone(),
+            )),
+        );
+        let reply = harness.function(&cookie, "POST").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let header = reply.header("registry-call-caller").expect("caller header");
+        assert_eq!(Some(header), person["header"].as_str());
+        let decoded: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).unwrap()).unwrap();
+        assert_eq!(decoded, person["decoded"]);
+    }
+
+    #[tokio::test]
+    async fn a_page_call_to_a_function_gets_a_pass_and_never_a_token() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let cookie = harness.sign_in("citizen");
+        let reply = harness.function(&cookie, "POST").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.authorization(), None);
+        assert_eq!(
+            reply.header("x-envoy-auth-headers-to-remove"),
+            Some("authorization")
+        );
+        let pass = pass_of(&reply);
+        assert!(crate::pass::well_formed_pass(pass));
+        let call_id = reply.header("registry-call-id").expect("call id");
+        assert_eq!(call_id.len(), 32);
+        assert!(call_id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+        // The call id is the trace id; the span id is the check's own.
+        let trace = reply.header("traceparent").expect("traceparent");
+        let parts: Vec<&str> = trace.split('-').collect();
+        assert_eq!(parts.len(), 4, "{trace}");
+        assert_eq!((parts[0], parts[1], parts[3]), ("00", call_id, "01"));
+        assert_eq!(parts[2].len(), 16);
+        assert!(parts[2]
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        let caller: Value = serde_json::from_slice(
+            &URL_SAFE_NO_PAD
+                .decode(reply.header("registry-call-caller").expect("caller"))
+                .expect("base64url"),
+        )
+        .expect("json");
+        assert_eq!(
+            caller,
+            serde_json::json!({
+                "kind": "person",
+                "via": "page",
+                "person": {
+                    "subject": format!("subject-{cookie}"),
+                    "issuer": "https://id.example",
+                    "signInKind": "citizen",
+                    "claims": harness.store.claims(&SessionKey::of_cookie(&cookie)).expect("claims"),
+                },
+            })
+        );
+        // The time the call has left, in milliseconds: the function's own
+        // timeout at the moment of the call.
+        assert_eq!(reply.header("registry-call-timeout"), Some("10000"));
+        // Only the pass and the call's facts: no header carries a token.
+        for (name, value) in &reply.headers {
+            assert!(
+                name.as_str().starts_with("registry-call-")
+                    || name == "traceparent"
+                    || name == "x-envoy-auth-headers-to-remove"
+                    || name == header::CONTENT_LENGTH,
+                "{name}"
+            );
+            assert!(!value.to_str().expect("ascii").contains("access-"));
+        }
+        let grant = harness.checker.passes().find(pass).expect("live");
+        assert_eq!(grant.function, "renew");
+        assert_eq!(grant.call_id, call_id);
+        assert_eq!(
+            grant.as_caller,
+            [
+                PassProduct {
+                    product: "permits".to_owned(),
+                    module: "breg".to_owned()
+                },
+                PassProduct {
+                    product: "documents".to_owned(),
+                    module: "documents".to_owned()
+                }
+            ]
+        );
+        assert_eq!(
+            grant.holder,
+            PassHolder::Person {
+                session: SessionKey::of_cookie(&cookie),
+                kind: "citizen".to_owned(),
+                principal: harness
+                    .checker
+                    .inner
+                    .journal
+                    .as_ref()
+                    .expect("journal")
+                    .person_at("https://id.example", &format!("subject-{cookie}"))
+                    .expect("pseudonym"),
+            }
+        );
+        let audit = lines.text();
+        assert!(audit.contains("\"action\":\"function-admit\""), "{audit}");
+        assert_eq!(
+            lines.responses("function-admit")[0]["declarationDigest"],
+            "d".repeat(64)
+        );
+        assert!(audit.contains(call_id));
+        assert!(!audit.contains(pass));
+        assert!(!audit.contains(&cookie));
+        assert!(!audit.contains("subject-"));
+        assert!(!audit.contains("/api/functions"));
+    }
+
+    #[tokio::test]
+    async fn a_pass_reaches_only_the_declared_products_whose_module_admits_the_kind() {
+        let lines = AuditLines::default();
+        let text = functions()
+            .replace(
+                "    prefix: /api/documents/\n    audience: person\n",
+                "    prefix: /api/documents/\n    audience: person\n    signIns: [staff]\n",
+            )
+            .replace(
+                "signIns: [citizen]\npages",
+                "signIns: [citizen, staff]\npages",
+            );
+        let harness = Harness::with_functions(&text, &lines);
+        let cookie = harness.sign_in("citizen");
+        let reply = harness.function(&cookie, "GET").await;
+        let grant = harness
+            .checker
+            .passes()
+            .find(pass_of(&reply))
+            .expect("live");
+        assert_eq!(grant.module_of("permits"), Some("breg"));
+        assert_eq!(grant.module_of("documents"), None);
+        assert_eq!(grant.as_caller.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_entry_rule_holds_for_every_method() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let cookie = harness.sign_in("citizen");
+        let session = harness.cookie_header(&cookie);
+        let origin = "https://app.example";
+        let refused: [&[(&str, &str)]; 9] = [
+            &[],
+            &[("registry-client", "Page")],
+            &[("registry-client", "page"), ("registry-client", "page")],
+            &[
+                ("registry-client", "page"),
+                ("origin", "https://evil.example"),
+            ],
+            &[("registry-client", "page"), ("origin", "null")],
+            &[
+                ("registry-client", "page"),
+                ("origin", origin),
+                ("origin", origin),
+            ],
+            &[
+                ("registry-client", "page"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+            &[("registry-client", "page"), ("sec-fetch-site", "same-site")],
+            &[("registry-client", "page"), ("sec-fetch-site", "none")],
+        ];
+        let allowed: [&[(&str, &str)]; 4] = [
+            &[("registry-client", "page")],
+            &[("registry-client", "page"), ("origin", origin)],
+            &[
+                ("registry-client", "page"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+            &[
+                ("registry-client", "page"),
+                ("origin", origin),
+                ("sec-fetch-site", "same-origin"),
+            ],
+        ];
+        for method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+            for extra in refused {
+                let mut headers = vec![("cookie", session.as_str())];
+                headers.extend_from_slice(extra);
+                let reply = harness
+                    .call(method, "/check/api/functions/renew/step", &headers)
+                    .await;
+                if method == "HEAD" {
+                    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+                } else {
+                    assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+                }
+                assert_eq!(
+                    reply.header("registry-call-pass"),
+                    None,
+                    "{method} {extra:?}"
+                );
+            }
+            for extra in allowed {
+                // A fresh session each time: one holds at most 16 passes.
+                let session = harness.cookie_header(&harness.sign_in("citizen"));
+                let mut headers = vec![("cookie", session.as_str())];
+                headers.extend_from_slice(extra);
+                let reply = harness
+                    .call(method, "/check/api/functions/renew/step", &headers)
+                    .await;
+                assert_eq!(reply.status, StatusCode::OK, "{method} {extra:?}");
+                assert!(reply.header("registry-call-pass").is_some());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_function_call_needs_a_live_session_of_a_caller_kind() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let reply = harness
+            .function(&random_token().expect("random"), "POST")
+            .await;
+        assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
+        let staff = harness.sign_in("staff");
+        let reply = harness.function(&staff, "POST").await;
+        assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+        assert_eq!(harness.checker.passes().live(), 0);
+        let reply = harness
+            .call(
+                "GET",
+                "/check/api/functions/renewal",
+                &[("registry-client", "page")],
+            )
+            .await;
+        assert_problem(&reply, StatusCode::NOT_FOUND, "session.not-found");
+    }
+
+    /// A path under the functions' prefix that no declared function holds is
+    /// a 404 `session.not-found`, whoever asks and however: it is no function
+    /// call, so it gets no call id, no pass and no journal entry, and only
+    /// the one operational log line.
+    #[tokio::test]
+    async fn a_path_no_function_holds_is_not_found_and_is_no_call() {
+        captured_logs();
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let citizen = harness.sign_in("citizen");
+        let session = harness.cookie_header(&citizen);
+        let page = [
+            ("cookie", session.as_str()),
+            ("registry-client", "page"),
+            ("origin", "https://app.example"),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let cross = [
+            ("cookie", session.as_str()),
+            ("sec-fetch-site", "cross-site"),
+        ];
+        type Headers<'a> = &'a [(&'a str, &'a str)];
+        let cases: [(&str, &str, Headers<'_>); 7] = [
+            ("POST", "/check/api/functions/missing", &page),
+            ("GET", "/check/api/functions/missing/step?x=1", &page),
+            ("POST", "/check/api/functions/renewal", &page),
+            ("DELETE", "/check/api/functions/missing", &[]),
+            ("GET", "/check/api/functions/missing", &[]),
+            ("POST", "/check/api/functions/missing", &cross),
+            ("GET", "/check/api/functions/", &page),
+        ];
+        for (method, target, headers) in cases {
+            let reply = harness.call(method, target, headers).await;
+            assert_problem(&reply, StatusCode::NOT_FOUND, "session.not-found");
+            assert_eq!(reply.header("registry-call-id"), None, "{method} {target}");
+            assert_eq!(reply.header("registry-call-pass"), None, "{target}");
+            assert_eq!(reply.header("retry-after"), None, "{target}");
+        }
+        assert_eq!(harness.checker.passes().live(), 0);
+        assert_eq!(lines.text(), "");
+        assert!(captured_logs().contains("not-found"));
+        // A declared function's own paths are still its own.
+        let reply = harness.function(&citizen, "POST").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        // A path that fails the path rules is refused before any lookup.
+        let reply = harness
+            .call("GET", "/check/api/functions/missing/../renew", &page)
+            .await;
+        assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+    }
+
+    /// Without a declared function, the functions' prefix is no different
+    /// from any other path: one no module or page holds is refused.
+    #[tokio::test]
+    async fn without_functions_a_path_under_their_prefix_is_refused() {
+        let harness = Harness::new();
+        let reply = harness
+            .call("GET", "/check/api/functions/missing", &[])
+            .await;
+        assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+    }
+
+    #[tokio::test]
+    async fn a_function_call_the_journal_cannot_record_gets_no_pass() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let cookie = harness.sign_in("citizen");
+        lines.fail();
+        let reply = harness.function(&cookie, "POST").await;
+        assert_problem(
+            &reply,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session.unavailable",
+        );
+        assert_eq!(reply.header("registry-call-pass"), None);
+        assert_eq!(harness.checker.passes().live(), 0);
+    }
+
+    #[test]
+    fn a_call_id_needs_at_least_one_nonzero_byte() {
+        assert_eq!(super::call_id_from_bytes([0; 16]), None);
+        assert_eq!(
+            super::call_id_from_bytes([0x3a; 16]).as_deref(),
+            Some("3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a")
+        );
+    }
+
+    /// Every answer to a function call carries a call id a page can report:
+    /// the pass's on an allow, a fresh one on each refusal. Each refusal is
+    /// the service's own marked problem.
+    #[tokio::test]
+    async fn every_answer_to_a_function_call_carries_a_call_id() {
+        fn call_id(reply: &Reply) -> String {
+            let id = reply.header("registry-call-id").expect("a call id");
+            assert_eq!(id.len(), 32, "{id}");
+            assert!(id
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')));
+            assert!(id.bytes().any(|byte| byte != b'0'));
+            id.to_owned()
+        }
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let mut seen = std::collections::BTreeSet::new();
+
+        let reply = harness
+            .function(&random_token().expect("random"), "POST")
+            .await;
+        assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
+        seen.insert(call_id(&reply));
+
+        let staff = harness.sign_in("staff");
+        let reply = harness.function(&staff, "POST").await;
+        assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+        seen.insert(call_id(&reply));
+
+        let citizen = harness.sign_in("citizen");
+        let session = harness.cookie_header(&citizen);
+        for extra in [
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+        ] {
+            let reply = harness
+                .call(
+                    "POST",
+                    "/check/api/functions/renew",
+                    &[
+                        ("cookie", session.as_str()),
+                        ("registry-client", "page"),
+                        extra,
+                    ],
+                )
+                .await;
+            assert_problem(&reply, StatusCode::FORBIDDEN, "session.refused");
+            seen.insert(call_id(&reply));
+        }
+
+        for _ in 0..16 {
+            let reply = harness.function(&citizen, "POST").await;
+            assert_eq!(reply.status, StatusCode::OK);
+            let id = call_id(&reply);
+            let grant = harness
+                .checker
+                .passes()
+                .find(pass_of(&reply))
+                .expect("live");
+            assert_eq!(grant.call_id, id);
+            seen.insert(id);
+        }
+        let reply = harness.function(&citizen, "POST").await;
+        assert_problem(&reply, StatusCode::SERVICE_UNAVAILABLE, "session.busy");
+        seen.insert(call_id(&reply));
+
+        let other = harness.sign_in("citizen");
+        lines.fail();
+        let reply = harness.function(&other, "POST").await;
+        assert_problem(
+            &reply,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session.unavailable",
+        );
+        seen.insert(call_id(&reply));
+        assert_eq!(seen.len(), 22, "every call has its own id");
+
+        // A module call is no function call: its answers carry none.
+        let reply = harness
+            .call("GET", "/check/api/registry/records", &[])
+            .await;
+        assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
+        assert_eq!(reply.header("registry-call-id"), None);
+    }
+
+    /// A function call the journal cannot record is refused; once the audit
+    /// destination heals, the next call is recorded and gets its pass, with
+    /// no restart. A reopen is tried at most once a second.
+    #[tokio::test]
+    async fn a_function_call_is_admitted_again_once_the_journal_recovers() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions_reopening(&functions(), &lines);
+        let cookie = harness.sign_in("citizen");
+        lines.fail();
+        for _ in 0..2 {
+            let reply = harness.function(&cookie, "POST").await;
+            assert_problem(
+                &reply,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "session.unavailable",
+            );
+        }
+        lines.heal();
+        let reply = harness.function(&cookie, "POST").await;
+        assert_problem(
+            &reply,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session.unavailable",
+        );
+        assert_eq!(harness.checker.passes().live(), 0);
+
+        harness.clock.advance(Duration::from_secs(1));
+        let reply = harness.function(&cookie, "POST").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.header("registry-call-pass").is_some());
+        assert_eq!(
+            lines
+                .text()
+                .matches("\"action\":\"function-admit\"")
+                .count(),
+            2,
+            "one request and one response"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_function_call_without_a_journal_gets_no_pass() {
+        let harness = Harness::with_document(&functions());
+        let cookie = harness.sign_in("citizen");
+        let reply = harness.function(&cookie, "POST").await;
+        assert_problem(
+            &reply,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "session.unavailable",
+        );
+        assert_eq!(harness.checker.passes().live(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_seventeenth_live_pass_of_a_session_is_busy() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let cookie = harness.sign_in("citizen");
+        for _ in 0..16 {
+            assert_eq!(
+                harness.function(&cookie, "POST").await.status,
+                StatusCode::OK
+            );
+        }
+        let reply = harness.function(&cookie, "POST").await;
+        assert_problem(&reply, StatusCode::SERVICE_UNAVAILABLE, "session.busy");
+        let other = harness.sign_in("citizen");
+        assert_eq!(
+            harness.function(&other, "POST").await.status,
+            StatusCode::OK
+        );
+        harness.clock.advance(Duration::from_secs(10));
+        assert_eq!(
+            harness.function(&cookie, "POST").await.status,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn no_log_line_carries_a_pass_or_the_caller() {
+        captured_logs();
+        let lines = AuditLines::default();
+        let harness = Harness::with_functions(&functions(), &lines);
+        let cookie = harness.sign_in("citizen");
+        let reply = harness.function(&cookie, "POST").await;
+        let pass = pass_of(&reply).to_owned();
+        let person = reply
+            .header("registry-call-caller")
+            .expect("caller")
+            .to_owned();
+        lines.fail();
+        harness.function(&cookie, "POST").await;
+        let text = captured_logs();
+        assert!(text.contains("session check"));
+        for secret in [
+            pass.as_str(),
+            &pass[pass.len() - 43..],
+            person.as_str(),
+            &cookie,
+            "subject-",
+        ] {
+            assert!(!text.contains(secret), "a log line carries a secret value");
+        }
+    }
+
     #[tokio::test]
     async fn no_log_line_carries_a_cookie_a_token_or_a_path() {
         captured_logs();
@@ -2087,7 +3336,7 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("staff");
         let person = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         let access = harness.bearer(&cookie, PERSON);
         let session = harness.cookie_header(&cookie);
@@ -2133,7 +3382,7 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("citizen");
         let original = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         harness.clock.advance(Duration::from_secs(250));
         harness.issuer.close_gate();
@@ -2145,7 +3394,10 @@ pub(crate) mod tests {
         let router = harness.router.clone();
         let call = tokio::spawn(async move { router.oneshot(request).await.expect("response") });
         harness.issuer.refresh_started().await;
-        assert!(harness.store.remove(&cookie).is_some());
+        assert!(harness
+            .store
+            .remove(&SessionKey::of_cookie(&cookie))
+            .is_some());
         harness.issuer.open_gate();
         let reply = reply(call.await.expect("task")).await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
@@ -2164,13 +3416,16 @@ pub(crate) mod tests {
             harness.store.clone(),
             harness.issuer.clone(),
         );
-        let live = harness.store.live(&cookie).expect("live");
-        harness.store.remove(&cookie);
+        let live = harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .expect("live");
+        harness.store.remove(&SessionKey::of_cookie(&cookie));
         let module = &harness.config.modules[0];
         let decision = checker
             .module_call(
                 module,
-                &cookie,
+                &SessionKey::of_cookie(&cookie),
                 &live,
                 Instant::now() + Duration::from_secs(3),
             )
@@ -2194,7 +3449,7 @@ pub(crate) mod tests {
         }
         let refresh = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         assert!(!harness.issuer.family_revoked(&refresh));
     }
@@ -2206,7 +3461,7 @@ pub(crate) mod tests {
         let old = harness.bearer(&cookie, PERSON);
         let first_refresh = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         harness.clock.advance(Duration::from_secs(250));
         harness.issuer.close_gate();
@@ -2231,7 +3486,7 @@ pub(crate) mod tests {
         .expect("the renewal finished and was stored");
         let rotated = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         assert_ne!(rotated.expose(), first_refresh.expose());
         // The next renewal presents the rotated token, not the used one.
@@ -2248,7 +3503,7 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("citizen");
         let refresh = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         harness
             .issuer
@@ -2258,7 +3513,10 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(250));
         let reply = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness.store.live(&cookie).is_none());
+        assert!(harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .is_none());
         let page = harness.get(&cookie, "/check/apply/form").await;
         assert_eq!(page.status, StatusCode::FOUND);
     }
@@ -2269,7 +3527,7 @@ pub(crate) mod tests {
         let cookie = harness.sign_in("citizen");
         let refresh = harness
             .store
-            .refresh_token(&cookie, PERSON)
+            .refresh_token(&SessionKey::of_cookie(&cookie), PERSON)
             .expect("refresh");
         // Someone else spends the token first.
         harness
@@ -2280,7 +3538,10 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(250));
         let reply = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness.store.live(&cookie).is_none());
+        assert!(harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .is_none());
     }
 
     #[tokio::test]
@@ -2301,7 +3562,13 @@ pub(crate) mod tests {
             StatusCode::SERVICE_UNAVAILABLE,
             "session.unavailable",
         );
-        assert!(harness.store.live(&cookie).is_some(), "the session is kept");
+        assert!(
+            harness
+                .store
+                .live(&SessionKey::of_cookie(&cookie))
+                .is_some(),
+            "the session is kept"
+        );
         // The refresh token was never spent, so the issuer coming back recovers
         // once the backoff has passed.
         harness.issuer.set_unavailable(false);
@@ -2323,7 +3590,10 @@ pub(crate) mod tests {
         harness.clock.advance(Duration::from_secs(60));
         let reply = harness.get(&cookie, "/check/api/registry/records").await;
         assert_problem(&reply, StatusCode::UNAUTHORIZED, "session.expired");
-        assert!(harness.store.live(&cookie).is_none());
+        assert!(harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .is_none());
         assert_eq!(harness.issuer.refresh_calls(), 0);
     }
 
@@ -2375,8 +3645,14 @@ pub(crate) mod tests {
         let harness = Harness::new();
         let cookie = harness.sign_in("citizen");
         let old = harness.bearer(&cookie, PERSON);
-        let live = harness.store.live(&cookie).expect("live");
-        let read = |harness: &Harness| match harness.store.checked_access(&cookie, [PERSON]) {
+        let live = harness
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .expect("live");
+        let read = |harness: &Harness| match harness
+            .store
+            .checked_access(&SessionKey::of_cookie(&cookie), [PERSON])
+        {
             CheckedAccess::Present {
                 now,
                 grants: [access],
@@ -2387,7 +3663,14 @@ pub(crate) mod tests {
         let (now, access) = read(&harness);
         let fresh = harness
             .checker
-            .freshen(&cookie, &live, PERSON, &access, now, deadline)
+            .freshen(
+                &SessionKey::of_cookie(&cookie),
+                &live,
+                PERSON,
+                &access,
+                now,
+                deadline,
+            )
             .await;
         assert!(matches!(fresh, Freshness::Current));
         assert_eq!(harness.issuer.refresh_calls(), 0);
@@ -2396,7 +3679,14 @@ pub(crate) mod tests {
         let (now, access) = read(&harness);
         let fresh = harness
             .checker
-            .freshen(&cookie, &live, PERSON, &access, now, deadline)
+            .freshen(
+                &SessionKey::of_cookie(&cookie),
+                &live,
+                PERSON,
+                &access,
+                now,
+                deadline,
+            )
             .await;
         assert!(matches!(fresh, Freshness::Reread));
         assert_eq!(harness.issuer.refresh_calls(), 1);
@@ -2406,9 +3696,15 @@ pub(crate) mod tests {
         // the session again and finds the token it had.
         let limited = Harness::with_refresh_limit(0);
         let cookie = limited.sign_in("citizen");
-        let live = limited.store.live(&cookie).expect("live");
+        let live = limited
+            .store
+            .live(&SessionKey::of_cookie(&cookie))
+            .expect("live");
         limited.clock.advance(Duration::from_secs(250));
-        let (now, access) = match limited.store.checked_access(&cookie, [PERSON]) {
+        let (now, access) = match limited
+            .store
+            .checked_access(&SessionKey::of_cookie(&cookie), [PERSON])
+        {
             CheckedAccess::Present {
                 now,
                 grants: [access],
@@ -2417,10 +3713,211 @@ pub(crate) mod tests {
         };
         let fresh = limited
             .checker
-            .freshen(&cookie, &live, PERSON, &access, now, deadline)
+            .freshen(
+                &SessionKey::of_cookie(&cookie),
+                &live,
+                PERSON,
+                &access,
+                now,
+                deadline,
+            )
             .await;
         assert!(matches!(fresh, Freshness::Reread));
         assert_eq!(limited.issuer.refresh_calls(), 0);
+    }
+
+    /// A marked busy refusal of a function call, as the check gives it.
+    fn busy_call() -> Response {
+        Decision::CallRefused {
+            call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            answer: Box::new(Decision::Busy),
+        }
+        .into_response()
+    }
+
+    #[tokio::test]
+    async fn a_server_error_goes_out_as_the_carrier_with_its_status() {
+        let before = reply(busy_call()).await;
+        assert_eq!(before.status, StatusCode::SERVICE_UNAVAILABLE);
+        let carried = reply(carry_server_error(busy_call()).await).await;
+        assert_eq!(carried.status.as_u16(), CARRIER_STATUS);
+        assert_eq!(carried.status, StatusCode::FAILED_DEPENDENCY);
+        let mut expected = before.headers.clone();
+        expected.insert(SESSION_STATUS_HEADER, HeaderValue::from_static("503"));
+        assert_eq!(carried.headers, expected);
+        assert_eq!(carried.header("retry-after"), Some("1"));
+        assert_eq!(carried.header(ANSWER_MARKER_HEADER), Some("1"));
+        assert_eq!(
+            carried.header(CALL_ID_HEADER),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(carried.body, before.body);
+        assert_eq!(carried.code(), "session.busy");
+        for status in [
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            let carried =
+                reply(carry_server_error(problem(ProblemKind::Unavailable, status)).await).await;
+            assert_eq!(carried.status.as_u16(), CARRIER_STATUS, "{status}");
+            assert_eq!(
+                carried.header(SESSION_STATUS_HEADER),
+                Some(status.as_str()),
+                "{status}"
+            );
+        }
+
+        // Every other answer passes unchanged.
+        let others = || {
+            [
+                Decision::allow(None),
+                Decision::SignIn("/session/sign-in?return=%2Fapply%2F".to_owned()),
+                Decision::Refused,
+                Decision::Expired,
+                Decision::CallEnded,
+                Decision::NotFound,
+                Decision::DeclarationMismatch,
+                Decision::CallRefused {
+                    call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                    answer: Box::new(Decision::Expired),
+                },
+            ]
+        };
+        for (decision, again) in others().into_iter().zip(others()) {
+            let before = reply(decision.into_response()).await;
+            let after = reply(carry_server_error(again.into_response()).await).await;
+            assert_eq!(after.status, before.status);
+            assert_eq!(after.headers, before.headers, "{:?}", before.status);
+            assert_eq!(after.body, before.body, "{:?}", before.status);
+            assert_eq!(after.header(SESSION_STATUS_HEADER), None);
+        }
+    }
+
+    /// The carrier status means a carried 5xx and nothing else: no answer
+    /// either router gives has it before the carrier runs.
+    #[tokio::test]
+    async fn neither_router_answers_the_carrier_status_for_another_reason() {
+        for kind in ProblemKind::ALL {
+            assert!(!kind.http_statuses().contains(&CARRIER_STATUS), "{kind:?}");
+        }
+        let harness = Harness::new();
+        let pass = harness
+            .checker
+            .passes()
+            .mint(PassGrant {
+                holder: PassHolder::Person {
+                    session: SessionKey::of_cookie("a"),
+                    kind: "citizen".to_owned(),
+                    principal: "person-pseudonym".to_owned(),
+                },
+                function: "renew".to_owned(),
+                as_caller: vec![],
+                as_service: None,
+                call_id: "call".to_owned(),
+                deadline: harness.checker.passes().now() + Duration::from_secs(10),
+            })
+            .expect("minted");
+        let decisions = [
+            Decision::allow(None),
+            Decision::allow(Some(BearerToken::new("token-value").expect("token"))),
+            Decision::SignIn("/session/sign-in".to_owned()),
+            Decision::Refused,
+            Decision::Expired,
+            Decision::MachineRefused,
+            Decision::MissingMachineKey,
+            Decision::CoordinatorRunHeaders,
+            Decision::CoordinatorTimeout,
+            Decision::RateLimited { retry_after: 1 },
+            Decision::Unavailable,
+            Decision::Call(Box::new(CallHeaders {
+                pass,
+                call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                caller: "e30".to_owned(),
+                timeout_milliseconds: 10,
+                traceparent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".to_owned(),
+                machine: None,
+            })),
+            Decision::Busy,
+            Decision::CallEnded,
+            Decision::Restarted,
+            Decision::DeclarationMismatch,
+            Decision::NotFound,
+            Decision::CallRefused {
+                call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                answer: Box::new(Decision::Busy),
+            },
+        ];
+        for decision in decisions {
+            // A variant added to `Decision` fails to compile here until this
+            // test lists it.
+            match &decision {
+                Decision::Allow { .. }
+                | Decision::SignIn(_)
+                | Decision::Refused
+                | Decision::MachineRefused
+                | Decision::MissingMachineKey
+                | Decision::CoordinatorRunHeaders
+                | Decision::CoordinatorTimeout
+                | Decision::RateLimited { .. }
+                | Decision::Expired
+                | Decision::Unavailable
+                | Decision::Call(_)
+                | Decision::Busy
+                | Decision::CallEnded
+                | Decision::Restarted
+                | Decision::DeclarationMismatch
+                | Decision::NotFound
+                | Decision::CallRefused { .. } => {}
+            }
+            let outcome = decision.outcome();
+            assert_ne!(
+                decision.into_response().status().as_u16(),
+                CARRIER_STATUS,
+                "{outcome}"
+            );
+        }
+        // Every status the routers write is a named constant: nothing in
+        // their served source, but the carrier, builds one from a number.
+        for (name, source) in [
+            ("check.rs", include_str!("check.rs")),
+            ("check/pass_door.rs", include_str!("check/pass_door.rs")),
+        ] {
+            let served = source
+                .split_once("\n#[cfg(test)]\n")
+                .expect("a test module")
+                .0;
+            let served = match served.split_once("pub async fn carry_server_error") {
+                Some((before, rest)) => {
+                    format!("{before}{}", rest.split_once("\n}\n").expect("its end").1)
+                }
+                None => served.to_owned(),
+            };
+            for word in [
+                "FAILED_DEPENDENCY",
+                "424",
+                "from_u16",
+                "try_from",
+                "parse::<StatusCode>",
+            ] {
+                assert!(!served.contains(word), "{name} holds {word}");
+            }
+        }
+        // The health routes answer 200.
+        for path in ["/healthz", "/readyz"] {
+            let response = harness
+                .router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+        }
     }
 
     #[tokio::test]

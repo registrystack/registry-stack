@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
 use registry_platform_config::{has_repeated_posture_flag, LoadedRuntimeConfig};
 use registry_platform_posture::{declared, POSTURE_FLAG};
 use registry_platform_yaml::Report;
@@ -14,6 +15,7 @@ use registry_session::offline::{self, CheckRequest, OutputFormat};
 use registry_session::runtime::{serve, Service};
 use tracing::Level;
 use tracing_subscriber::filter::Targets;
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::prelude::*;
 
 const LOG_VARIABLE: &str = "REGISTRY_SESSION_LOG";
@@ -42,6 +44,15 @@ fn operational_log_level(
             "{LOG_VARIABLE} must be one of error, warn, or info"
         )),
     }
+}
+
+fn operational_targets(level: Level) -> Targets {
+    Targets::new()
+        .with_target("registry_session", level)
+        .with_target("registry_session_bin", level)
+        .with_target("registry_platform_config::posture", Level::INFO)
+        .with_target("registry_platform_config::secrets", Level::WARN)
+        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
 }
 
 #[tokio::main]
@@ -106,7 +117,13 @@ async fn main() -> ExitCode {
                         .expect("inventory requires a module"),
                     posture,
                 ),
-                None => gateway::verify_assembled(path, assembled, posture),
+                None => gateway::verify_assembled_with_door_ports(
+                    path,
+                    assembled,
+                    posture,
+                    arguments.get_one::<u16>("functions-door-port").copied(),
+                    arguments.get_one::<u16>("review-door-port").copied(),
+                ),
             }
         } else if let Some(out) = arguments.get_one::<PathBuf>("standalone-out") {
             let listen = *arguments
@@ -180,15 +197,14 @@ async fn main() -> ExitCode {
                 .json()
                 .with_target(false)
                 .with_current_span(false)
-                .with_span_list(false),
+                .with_span_list(false)
+                .with_writer(
+                    std::io::stderr
+                        .with_filter(|meta| meta.target() == AUDIT_WRITER_LOG_TARGET)
+                        .or_else(std::io::stdout),
+                ),
         )
-        .with(
-            Targets::new()
-                .with_target("registry_session", level)
-                .with_target("registry_session_bin", level)
-                .with_target("registry_platform_config::posture", Level::INFO)
-                .with_target("registry_platform_config::secrets", Level::WARN),
-        )
+        .with(operational_targets(level))
         .init();
 
     loaded.posture.log_startup_with_files(path, &[]);
@@ -204,9 +220,17 @@ async fn main() -> ExitCode {
 async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), String> {
     let public_bind = loaded.config.listener.bind.socket_addr();
     let check_bind = loaded.config.check_listener.socket_addr();
-    let sender_bind = loaded
+    let pass_bind = loaded
         .config
-        .sender_listener
+        .pass_check_listener
+        .map(registry_platform_config::ListenerBind::socket_addr);
+    let review_bind = loaded
+        .config
+        .review_check_listener
+        .map(registry_platform_config::ListenerBind::socket_addr);
+    let machine_bind = loaded
+        .config
+        .machine_check_listener
         .map(registry_platform_config::ListenerBind::socket_addr);
     let service = Service::build(loaded, None)
         .await
@@ -217,24 +241,39 @@ async fn run_serve(loaded: LoadedRuntimeConfig<RuntimeConfig>) -> Result<(), Str
     let check = tokio::net::TcpListener::bind(check_bind)
         .await
         .map_err(|error| format!("could not listen on {check_bind}: {error}"))?;
-    let sender = match sender_bind {
-        Some(sender_bind) => Some(
-            tokio::net::TcpListener::bind(sender_bind)
+    let pass = match pass_bind {
+        Some(pass_bind) => Some(
+            tokio::net::TcpListener::bind(pass_bind)
                 .await
-                .map_err(|error| format!("could not listen on {sender_bind}: {error}"))?,
+                .map_err(|error| format!("could not listen on {pass_bind}: {error}"))?,
         ),
         None => None,
     };
-    match sender_bind {
-        Some(sender_bind) => tracing::info!(
-            %public_bind,
-            %check_bind,
-            %sender_bind,
-            "the session service is listening"
+    let review = match review_bind {
+        Some(bind) => Some(
+            tokio::net::TcpListener::bind(bind)
+                .await
+                .map_err(|error| format!("could not listen on {bind}: {error}"))?,
         ),
-        None => tracing::info!(%public_bind, %check_bind, "the session service is listening"),
-    }
-    serve(public, check, sender, service)
+        None => None,
+    };
+    let machine = match machine_bind {
+        Some(bind) => Some(
+            tokio::net::TcpListener::bind(bind)
+                .await
+                .map_err(|error| format!("could not listen on {bind}: {error}"))?,
+        ),
+        None => None,
+    };
+    tracing::info!(
+        %public_bind,
+        %check_bind,
+        pass_bind = pass_bind.map(tracing::field::display),
+        review_bind = review_bind.map(tracing::field::display),
+        machine_bind = machine_bind.map(tracing::field::display),
+        "the session service is listening"
+    );
+    serve(public, check, pass, review, machine, service)
         .await
         .map_err(|error| format!("the session service stopped: {error}"))?;
     tracing::info!("the session service stopped");
@@ -261,5 +300,14 @@ mod tests {
             Ok(Level::ERROR)
         );
         assert!(operational_log_level(Ok("debug".to_owned()), LogLevel::Info).is_err());
+    }
+}
+
+#[cfg(test)]
+mod audit_logging_tests {
+    #[test]
+    fn the_default_filter_reports_audit_warnings() {
+        let filter = super::operational_targets(tracing::Level::INFO);
+        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
     }
 }

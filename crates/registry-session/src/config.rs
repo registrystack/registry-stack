@@ -26,11 +26,11 @@ use registry_platform_audit::{
 pub use registry_platform_config::describe_secret_failure;
 use registry_platform_config::{
     AuditKeyConfig, ConfigBlockError, ConfigBlockErrorKind, DevelopmentSetting, FoundSetting,
-    ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig, PrivateListenerConfig,
+    ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig, PrivateListenerConfig, RemovedKey,
     RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvidersConfig, SecretReference,
     SettingOrigin, TlsTermination,
 };
-use registry_platform_httputil::{loopback::loopback_host, valid_resource_uri, valid_scope_token};
+use registry_platform_httputil::{loopback::loopback_host, valid_scope_token};
 use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{
     escape_pointer_segment, BoundedU32, BoundedU64, Diagnostic, ExternalId, Identified, Invalid,
@@ -68,8 +68,6 @@ const MAXIMUM_CLAIMS: usize = 32;
 const MAXIMUM_TOKEN_BYTES: usize = 512;
 /// The longest module or page path prefix, in bytes.
 const MAXIMUM_PREFIX_BYTES: usize = 256;
-/// The most requests a rate limit may admit per minute or in one burst.
-const MAXIMUM_RATE: u32 = 1_000_000;
 /// The most sessions, or sign-ins in progress, the service may hold.
 const MAXIMUM_STORE_ENTRIES: u32 = 1_000_000;
 /// The shortest and longest absolute session lifetime: five minutes to a day.
@@ -102,6 +100,22 @@ const RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
     api_version: RUNTIME_API_VERSION,
     kind: RUNTIME_KIND,
 };
+
+const RETIRED_SENDER_KEYS: &[RemovedKey] = &[
+    RemovedKey {
+        path: "modules.*.sourcePair",
+        replacement: "Configure sourceReads on the Casework module.",
+    },
+    RemovedKey {
+        path: "senderListener",
+        replacement: "Remove this listener and configure sourceReads with a reviewCheckListener.",
+    },
+    RemovedKey {
+        path: "gateway.service.senderPort",
+        replacement:
+            "Remove this port and configure sourceReads with gateway.service.reviewCheckPort.",
+    },
+];
 
 const TLS_TERMINATION_POINTER: &str = "/listener/tlsTermination";
 const DEVELOPMENT_LOOPBACK: DevelopmentSetting = DevelopmentSetting {
@@ -156,15 +170,30 @@ pub struct RuntimeConfig {
     /// public listener's `tlsTermination` and `networkExposure` and must
     /// differ from `listener.bind`.
     pub check_listener: ListenerBind,
-    /// The address the gateway sends the source-pair calls of a Casework
-    /// module to. Required when a module has `sourcePair`, refused otherwise.
-    /// It follows `checkListener`'s rules and differs from both listeners.
+    /// The loopback address the gateway's internal listener checks a
+    /// function's call pass at, in the network namespace the service shares
+    /// with the gateway. Required when the file declares a function, refused
+    /// otherwise. It differs from every other listener.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
     )]
-    pub sender_listener: Option<ListenerBind>,
+    pub pass_check_listener: Option<ListenerBind>,
+    /// Loopback check for bearer-authenticated function calls.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
+    )]
+    pub machine_check_listener: Option<ListenerBind>,
+    /// The gateway's loopback check for Casework source reads.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "ListenerBind", skip_serializing_if = "Option::is_none")
+    )]
+    pub review_check_listener: Option<ListenerBind>,
     /// The browser-facing origin of the gateway, such as
     /// `https://app.example`: an https URL with no path, query, or fragment;
     /// plain http is accepted only on a loopback host under
@@ -184,6 +213,17 @@ pub struct RuntimeConfig {
     pub modules: UniqueIdList<ModuleConfig>,
     /// The page routes that need a session of one kind.
     pub pages: Vec<PageConfig>,
+    /// The service functions and the bounds on their call passes. A call to
+    /// a function gets a call pass, never a product token.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "SessionFunctionsBlock",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub functions: Option<SessionFunctionsBlock>,
     /// One confidential client per kind of sign-in, keyed by kind.
     #[serde(deserialize_with = "registry_platform_yaml::id_keyed_by_local_id")]
     #[cfg_attr(
@@ -353,14 +393,13 @@ pub struct ModuleConfig {
         schemars(with = "UpstreamConfig", skip_serializing_if = "Option::is_none")
     )]
     pub upstream: Option<UpstreamConfig>,
-    /// On a Casework module: the service sends the calls that need a source
-    /// credential to Casework itself, with the source pair this block fixes.
+    /// On a Casework module: server-held credentials for BReg review reads.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "SourcePairConfig", skip_serializing_if = "Option::is_none")
+        schemars(with = "SourceReadsConfig", skip_serializing_if = "Option::is_none")
     )]
-    pub source_pair: Option<SourcePairConfig>,
+    pub source_reads: Option<SourceReadsConfig>,
 }
 
 impl Identified for ModuleConfig {
@@ -379,10 +418,13 @@ impl ModuleConfig {
     }
 
     /// The audiences a kind admitted to the module needs: the module's own,
-    /// then the source audience of its `sourcePair`.
+    /// then the source audience of its review configuration.
     pub fn audiences(&self) -> impl Iterator<Item = &ModuleAudience> {
-        std::iter::once(&self.audience)
-            .chain(self.source_pair.as_ref().map(|pair| &pair.source_audience))
+        std::iter::once(&self.audience).chain(
+            self.source_reads
+                .as_ref()
+                .map(|reads| &reads.source_audience),
+        )
     }
 }
 
@@ -436,6 +478,23 @@ pub struct GatewayConfig {
     /// keeps one.
     #[serde(default)]
     pub host_filters: UniqueList<FilterName>,
+    /// The gateway's internal doors: listeners that only one kind of caller
+    /// reaches. Required, with its `functions` door, when the file declares a
+    /// function.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "InternalDoorsConfig", skip_serializing_if = "Option::is_none")
+    )]
+    pub internal_doors: Option<InternalDoorsConfig>,
+    /// Where the gateway forwards every function's calls. Required when the
+    /// file declares a function, refused otherwise.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "FunctionHostConfig", skip_serializing_if = "Option::is_none")
+    )]
+    pub function_host: Option<FunctionHostConfig>,
 }
 
 /// The service's address as the gateway reaches it.
@@ -449,14 +508,28 @@ pub struct GatewayServiceConfig {
     pub public_port: BoundedU32<1, 65535>,
     /// The port of the service's check listener.
     pub check_port: BoundedU32<1, 65535>,
-    /// The port of the service's sender listener. Required when a module has
-    /// `sourcePair`, refused otherwise.
+    /// The port of the service's pass check listener. Required when the
+    /// file declares a function, refused otherwise.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
         schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
     )]
-    pub sender_port: Option<BoundedU32<1, 65535>>,
+    pub pass_check_port: Option<BoundedU32<1, 65535>>,
+    /// The port of the machine check listener.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
+    )]
+    pub machine_check_port: Option<BoundedU32<1, 65535>>,
+    /// The port of the service's review check listener.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, 65535>", skip_serializing_if = "Option::is_none")
+    )]
+    pub review_check_port: Option<BoundedU32<1, 65535>>,
 }
 
 /// Where the gateway forwards the calls of one module or page route.
@@ -583,16 +656,6 @@ impl AuditConfig {
             self.retention_days.map(BoundedU32::get),
         )
     }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RateLimitConfig {
-    /// Requests admitted per minute, on average.
-    pub requests_per_minute: BoundedU32<1, MAXIMUM_RATE>,
-    /// Requests admitted at once before the average applies.
-    pub burst: BoundedU32<1, MAXIMUM_RATE>,
 }
 
 /// The service's own request limits. It reads neither peer addresses nor
@@ -827,19 +890,6 @@ checked_text!(
 );
 
 checked_text!(
-    /// An RFC 8707 resource indicator of at most 512 bytes: an absolute URI
-    /// without a fragment or user information, checked with the platform's
-    /// own resource grammar.
-    ResourceUri,
-    |text| text.len() <= MAXIMUM_TOKEN_BYTES && valid_resource_uri(text),
-    Invalid::expected(
-        "an absolute URI of at most 512 characters, without a fragment or user information",
-        "Write the token audience as an absolute URI, such as a urn: name or an https URL, \
-         without a fragment or credentials."
-    )
-);
-
-checked_text!(
     /// An ID-token claim name: 1 to 64 ASCII letters, digits, `_`, `-`, `.`
     /// or `:`.
     ClaimName,
@@ -928,10 +978,39 @@ checked_text!(
     )
 );
 
-mod source_pair;
+checked_text!(
+    /// A source access profile identifier, as Casework reads it from
+    /// `Registry-Source-Profile`: 1 to 128 ASCII letters, digits, `-`, `_`,
+    /// `.` or `:`.
+    SourceProfile,
+    |text| {
+        (1..=128).contains(&text.len())
+            && text
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+    },
+    Invalid::expected(
+        "a source access profile of 1 to 128 ASCII letters, digits, hyphens, underscores, dots, \
+         or colons",
+        "Write the source access profile exactly as the source declares it."
+    )
+);
+
+mod address;
+mod functions;
+mod source_reads;
+pub(crate) use address::door_sockets_overlap;
+pub use address::{AddressForm, GatewayAddress};
 #[cfg(test)]
-pub(crate) use source_pair::tests as source_pair_tests;
-pub use source_pair::{PeerTransport, SourcePairConfig, SourceProfile};
+pub(crate) use functions::tests as functions_tests;
+pub use functions::{FunctionHostConfig, InternalDoorsConfig, RELEASE_PATH};
+pub(crate) use registry_platform_config::session_functions::MACHINE_FUNCTIONS_PREFIX;
+pub use registry_platform_config::session_functions::{
+    FunctionCallers as FunctionCallersConfig, PageCaller as PageCallerConfig,
+    PassCaps as PassesConfig, ProductModule, ResourceUri, ServiceCallsPerPerson as RateLimitConfig,
+    SessionFunction as FunctionConfig, SessionFunctionsBlock, FUNCTIONS_PREFIX,
+};
+pub use source_reads::SourceReadsConfig;
 
 fn name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':')
@@ -1021,6 +1100,8 @@ pub enum Route<'a> {
     Module(&'a ModuleConfig),
     /// A page: the service only requires a session of the page's kind.
     Page(&'a PageConfig),
+    /// A service function: the service attaches a call pass, never a token.
+    Function(&'a FunctionConfig),
 }
 
 /// The generated gateway route name, shared by validation and generation.
@@ -1028,6 +1109,7 @@ pub(crate) fn gateway_route_name(route: Route<'_>) -> String {
     match route {
         Route::Module(module) => format!("module-{}", module.id.as_str()),
         Route::Page(page) => format!("page-{}", page.prefix.trim_matches('/').replace('/', "-")),
+        Route::Function(function) => format!("function-{}", function.id.as_str()),
     }
 }
 
@@ -1068,7 +1150,9 @@ impl RuntimeConfig {
     /// The loader for the session service runtime file.
     #[must_use]
     pub const fn loader(posture: DeclaredPosture) -> RuntimeConfigLoader {
-        RuntimeConfigLoader::new(RUNTIME_ENVELOPE, posture).require_trusted_ownership()
+        RuntimeConfigLoader::new(RUNTIME_ENVELOPE, posture)
+            .removed_keys(RETIRED_SENDER_KEYS)
+            .require_trusted_ownership()
     }
 
     /// Whether the document declares the loopback-only development mode.
@@ -1125,8 +1209,18 @@ impl RuntimeConfig {
         )
     }
 
+    /// The audience `audience` names: its own URI, or the person audience.
+    /// `None` only for a document the loader refuses.
+    #[must_use]
+    pub fn audience_of<'a>(&'a self, audience: &'a ModuleAudience) -> Option<&'a str> {
+        match audience {
+            ModuleAudience::Person => self.person_audience.as_ref().map(ResourceUri::as_str),
+            ModuleAudience::Resource(resource) => Some(resource.as_str()),
+        }
+    }
+
     /// The distinct audiences of the modules `kind` may call, with the source
-    /// audience of a module's `sourcePair` right after the module's own: the
+    /// audience of a module's `sourceReads` right after the module's own: the
     /// person audience first when any of them uses it, then the others in
     /// module order.
     #[must_use]
@@ -1165,6 +1259,15 @@ impl RuntimeConfig {
     /// query.
     #[must_use]
     pub fn route(&self, path: &str) -> Option<Route<'_>> {
+        // No module or page may sit under the functions' prefix, so a
+        // function's own path is never anyone else's.
+        if let Some(function) = self
+            .functions()
+            .iter()
+            .find(|function| prefix_holds(&function.prefix(), path))
+        {
+            return Some(Route::Function(function));
+        }
         let module = self
             .modules
             .iter()
@@ -1316,7 +1419,7 @@ fn deferred_audience_inputs(config: &RuntimeConfig, defers: &dyn Fn(&str) -> boo
                 "audience",
                 "signIns",
                 "product",
-                "sourcePair/sourceAudience",
+                "sourceReads/sourceAudience",
             ]
             .iter()
             .any(|member| defers(&format!("/modules/{index}/{member}")))
@@ -1398,7 +1501,8 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
     }
     route_findings(config, defers, &mut findings);
     module_findings(config, defers, &mut findings);
-    source_pair::source_pair_findings(config, defers, &mut findings);
+    source_reads::findings(config, defers, &mut findings);
+    functions::function_findings(config, defers, &mut findings);
     kind_findings(config, &mut findings);
     let check_timeout = config
         .gateway
@@ -1872,13 +1976,18 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
             || config
                 .pages
                 .iter()
-                .any(|page| page.sign_in.as_str() == kind);
+                .any(|page| page.sign_in.as_str() == kind)
+            || config
+                .functions()
+                .iter()
+                .any(|function| function.admits_page(kind));
         if !reaches {
             findings.push(Finding::new(
                 "platform.session-runtime.unreachable-sign-in-kind",
                 &pointer,
-                "no module and no page uses the sign-in kind",
-                "Name the kind in a module's signIns or a page's signIn, or remove it.",
+                "no module, page or function uses the sign-in kind",
+                "Name the kind in a module's signIns, a page's signIn or a function's page \
+                 caller, or remove it.",
             ));
         }
         if config.audience_set(kind).len() > MAXIMUM_AUDIENCES_PER_KIND {
@@ -1997,7 +2106,12 @@ fn stand_in_for(pointer: &str) -> &'static str {
     match pointer {
         "/listener/bind" => "127.0.0.1:8080",
         "/checkListener" => "127.0.0.1:8081",
-        "/senderListener" => "127.0.0.1:8082",
+        "/passCheckListener" => "127.0.0.1:8083",
+        "/machineCheckListener" => "127.0.0.1:8086",
+        "/reviewCheckListener" => "127.0.0.1:8087",
+        "/functions/machineAudience" => "urn:deferred:machine",
+        "/gateway/internalDoors/functions" => "127.0.0.1:8084",
+        "/gateway/functionHost/address" => "127.0.0.1:8085",
         TLS_TERMINATION_POINTER => "operator-controlled-upstream",
         "/listener/networkExposure" => "private-address",
         "/publicOrigin" => "https://deferred.invalid",
@@ -2009,12 +2123,9 @@ fn stand_in_for(pointer: &str) -> &'static str {
         }
         other if other.starts_with("/modules/") && other.ends_with("/audience") => "person",
         other
-            if other.starts_with("/modules/") && other.ends_with("/sourcePair/sourceAudience") =>
+            if other.starts_with("/modules/") && other.ends_with("/sourceReads/sourceAudience") =>
         {
             "urn:deferred"
-        }
-        other if other.starts_with("/modules/") && other.ends_with("/sourcePair/peer") => {
-            "https://deferred.invalid/"
         }
         other if other.starts_with("/modules/") && other.ends_with("/product") => "breg",
         other if other.starts_with("/modules/") && other.ends_with("/prefix") => "/deferred/",
@@ -2400,6 +2511,48 @@ audit:
     }
 
     #[test]
+    fn retired_sender_keys_point_to_source_reads() {
+        let runtime = include_str!("../tests/gateway/runtime-review.yaml");
+        for (from, to, pointer) in [
+            (
+                "reviewCheckListener:",
+                "senderListener: 127.0.0.1:8122\nreviewCheckListener:",
+                "/senderListener",
+            ),
+            (
+                "    reviewCheckPort:",
+                "    senderPort: 8122\n    reviewCheckPort:",
+                "/gateway/service/senderPort",
+            ),
+            (
+                "    sourceReads:",
+                "    sourcePair: {}\n    sourceReads:",
+                "/modules/4/sourcePair",
+            ),
+        ] {
+            assert!(runtime.contains(from), "missing fixture member {from}");
+            let text = runtime.replacen(from, to, 1);
+            let (_dir, path) = written(&text);
+            for substitute in [false, true] {
+                let report = check_runtime(&path, substitute, TEST_PRODUCTION);
+                let rejection = report
+                    .diagnostics
+                    .iter()
+                    .find(|diagnostic| {
+                        diagnostic.path == pointer && diagnostic.code == "config.removed-key"
+                    })
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "expected a removed key at {pointer}: {:?}",
+                            report.diagnostics
+                        )
+                    });
+                assert!(rejection.suggested_action.contains("sourceReads"));
+            }
+        }
+    }
+
+    #[test]
     fn a_production_document_loads_with_its_defaults() {
         let (_directory, path) = written(&document());
         let loaded = RuntimeConfig::load(&path, TEST_PRODUCTION).expect("valid document");
@@ -2595,11 +2748,11 @@ audit:
     /// and is checked once it resolves.
     #[test]
     fn a_deferred_source_audience_skips_its_value_checks() {
-        let text = crate::config::source_pair_tests::paired().replace(
+        let text = include_str!("../tests/gateway/runtime-review.yaml").replace(
             "      sourceAudience: person\n",
             "      sourceAudience: ${SESSION_TEST_UNSET_SOURCE_AUDIENCE}\n",
         );
-        assert_ne!(text, crate::config::source_pair_tests::paired());
+        assert_ne!(text, include_str!("../tests/gateway/runtime-review.yaml"));
         let (_directory, path) = written(&text);
         let check = check_runtime(&path, false, TEST_PRODUCTION);
         assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
@@ -2624,6 +2777,29 @@ audit:
                 "token: https://id.example/oauth2/token",
                 "token: ${SESSION_TEST_UNSET_TOKEN}",
             );
+        let (_directory, path) = written(&text);
+        let check = check_runtime(&path, false, TEST_PRODUCTION);
+        assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+    }
+
+    /// The function members still to come from the environment load
+    /// offline too.
+    #[test]
+    fn deferred_function_members_skip_their_value_checks() {
+        let text = include_str!("../tests/gateway/runtime-functions.yaml")
+            .replace(
+                "passCheckListener: 127.0.0.1:8124",
+                "passCheckListener: ${SESSION_TEST_UNSET_PASS}",
+            )
+            .replace(
+                "functions: unix:/run/registry/doors/functions.sock",
+                "functions: ${SESSION_TEST_UNSET_INTERNAL}",
+            )
+            .replace(
+                "address: unix:/run/registry/functions/host.sock",
+                "address: ${SESSION_TEST_UNSET_HOST}",
+            );
+        assert_eq!(text.matches("SESSION_TEST_UNSET").count(), 3);
         let (_directory, path) = written(&text);
         let check = check_runtime(&path, false, TEST_PRODUCTION);
         assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
@@ -3115,7 +3291,7 @@ audit:
             findings_of(&fixture.replace("prefixRewrite: /functions/v1/\n", "prefixRewrite: /\n")),
             []
         );
-        // /api/functions/renew/x would become //x.
+        // /api/extension/renew/x would become //x.
         refused(
             &fixture.replace("prefixRewrite: /functions/v1/renew\n", "prefixRewrite: /\n"),
             &code("prefix-rewrite-slash-mismatch"),
@@ -3353,28 +3529,28 @@ audit:
     #[test]
     fn a_prefix_without_a_slash_holds_its_path_and_the_paths_below_it() {
         let text = document()
-            .replace("/api/documents/", "/api/functions/renew")
-            .replace("/apply/", "/api/functions/renew/form");
+            .replace("/api/documents/", "/api/extension/renew")
+            .replace("/apply/", "/api/extension/renew/form");
         let config = load(&text).expect("valid document");
         let module = |path: &str| match config.route(path) {
             Some(Route::Module(module)) => module.id.as_str().to_owned(),
             other => panic!("{path}: {other:?}"),
         };
-        assert_eq!(module("/api/functions/renew"), "documents");
-        assert_eq!(module("/api/functions/renew/"), "documents");
-        assert_eq!(module("/api/functions/renew/x"), "documents");
+        assert_eq!(module("/api/extension/renew"), "documents");
+        assert_eq!(module("/api/extension/renew/"), "documents");
+        assert_eq!(module("/api/extension/renew/x"), "documents");
         assert!(matches!(
-            config.route("/api/functions/renew/form"),
+            config.route("/api/extension/renew/form"),
             Some(Route::Page(_))
         ));
         assert!(matches!(
-            config.route("/api/functions/renew/form/step"),
+            config.route("/api/extension/renew/form/step"),
             Some(Route::Page(_))
         ));
-        assert_eq!(module("/api/functions/renew/formal"), "documents");
-        assert!(config.route("/api/functions/renewal").is_none());
-        assert!(config.route("/api/functions/rene").is_none());
-        assert!(config.route("/api/functions/").is_none());
+        assert_eq!(module("/api/extension/renew/formal"), "documents");
+        assert!(config.route("/api/extension/renewal").is_none());
+        assert!(config.route("/api/extension/rene").is_none());
+        assert!(config.route("/api/extension/").is_none());
         assert_eq!(module("/api/registry/x"), "breg");
         assert!(config.route("/api/registry").is_none());
         assert!(config.route("/api/registryx/").is_none());

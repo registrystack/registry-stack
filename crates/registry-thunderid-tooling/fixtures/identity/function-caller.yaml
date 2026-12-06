@@ -1,0 +1,11 @@
+apiVersion: id.registrystack.org/formats/rstack/function-caller/v1alpha1
+kind: RStackFunctionCaller
+baseUrl: https://service.example.test
+tokenEndpoint: https://issuer.example.test/oauth2/token
+clientAssertionAudience: https://issuer.example.test
+clientId: permits-functions-caller
+audience: urn:registry:service:permits:functions
+signingKeyRef: secret:file/signing-permits-functions-caller.jwk
+secretProviders:
+  file:
+    root: /run/secrets/registry-functions

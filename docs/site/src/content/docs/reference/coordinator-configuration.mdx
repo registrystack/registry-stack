@@ -249,9 +249,11 @@ connections:
           type: integer
 ```
 
-The function host must pass the `Idempotency-Key` it receives to any effect the function makes, as an external provider must deduplicate on it.
+By default, generated product clients derive stable per-operation keys from the incoming `Idempotency-Key`.
+Use deliberate deduplication for effects outside those clients, such as database writes or direct HTTP calls.
 
 {/* Evidence: crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig;
+    clients/typescript/generate-service.ts writeIdempotencyKey;
     crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references;
     crates/registry-coordinator/tests/service_function.rs. */}
 

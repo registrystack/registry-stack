@@ -87,6 +87,14 @@ pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
             replacement: "Move the inline journey steps into a journeys file (for example dev-journeys.yaml, under `journeys`) and set `journeyFile` to its project-relative path.",
         },
         RemovedKey {
+            pointer: "/preview/functions",
+            replacement: "Remove `preview.functions`. Declare who may call each function under `functions.<id>.callers` in `service.yaml`. The preview serves every function with a page, machine or Coordinator caller.",
+        },
+        RemovedKey {
+            pointer: "/preview/coordinatorFunctions",
+            replacement: "Remove `preview.coordinatorFunctions`. For a function only Coordinator calls, set `coordinator: {}` and no page caller under `functions.<id>.callers` in `service.yaml`.",
+        },
+        RemovedKey {
             pointer: "/people/*/caseworkContext",
             replacement: "Remove `caseworkContext` and assign roles with separate BReg and Casework profiles in `service.yaml`. `rstack dev` issues one-audience tokens for each product and sends the BReg token in `Registry-Source-Authorization` when calling Casework.",
         },
@@ -417,6 +425,17 @@ pub(super) struct Plan<Person = TestPerson> {
         schemars(schema_with = "keyed_schema::<LocalId, Person>")
     )]
     pub people: BTreeMap<String, Person>,
+    /// Checked private service identities projected from function declarations.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub function_identities: BTreeMap<String, TestPerson>,
+    /// Addresses for the service's declared TCP connections when running a preview.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "super::connections::tcp_addresses_schema")
+    )]
+    pub connections: BTreeMap<LocalId, super::connections::TcpAddress>,
     /// Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.
     pub journey_file: PathBuf,
     /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
@@ -489,6 +508,10 @@ pub(super) struct ApplicationPlan {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(super) struct ProductPlan {
+    /// Project reference projected from service.yaml for a repeated kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub id: Option<LocalId>,
     /// Which product to start.
     pub product: Product,
     /// Relative path from the plan's directory to the product project, or `.` for the plan's own directory. It must contain the product’s project manifest.
@@ -496,6 +519,41 @@ pub(super) struct ProductPlan {
     /// Token audience this product accepts: 1 to 256 characters without whitespace or control characters, distinct from the other products' audiences. BReg may instead equal `personAudience`.
     #[cfg_attr(feature = "schema", schemars(with = "ExternalId"))]
     pub audience: String,
+}
+
+impl ProductPlan {
+    pub(super) fn key(&self) -> &str {
+        self.id
+            .as_ref()
+            .map_or_else(|| self.product.name(), LocalId::as_str)
+    }
+
+    pub(super) fn resource_name(&self) -> String {
+        self.id.as_ref().map_or_else(
+            || self.product.name().to_owned(),
+            |id| format!("project-{id}"),
+        )
+    }
+
+    pub(super) fn database_label(&self, rehearsal: bool) -> String {
+        let Some(id) = &self.id else {
+            return if rehearsal {
+                "breg_test"
+            } else {
+                self.product.name()
+            }
+            .to_owned();
+        };
+        // Fit PostgreSQL's identifier limit without truncating the run ID.
+        // The plan refuses any collision between derived labels.
+        let digest = registry_platform_config::sha256_uri(id.as_str().as_bytes());
+        let prefix = match (self.product, rehearsal) {
+            (Product::Breg, true) => 't',
+            (Product::Coordinator, _) => 'c',
+            _ => 'p',
+        };
+        format!("{prefix}{}", &digest[7..19])
+    }
 }
 
 /// A named test identity that signs in to the started products.
@@ -521,6 +579,18 @@ pub(super) struct TestPerson {
     #[serde(deserialize_with = "deserialize_grants")]
     #[cfg_attr(feature = "schema", schemars(with = "GrantsDocument"))]
     pub grants: BTreeMap<Product, Grant>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub project_grants: BTreeMap<LocalId, Grant>,
+}
+
+impl TestPerson {
+    pub(super) fn grant_for(&self, entry: &ProductPlan) -> Option<&Grant> {
+        match &entry.id {
+            Some(id) => self.project_grants.get(id),
+            None => self.grants.get(&entry.product),
+        }
+    }
 }
 
 /// The authority a test person holds in one product.
@@ -1069,6 +1139,8 @@ pub(super) struct AuthoredDigests {
     pub service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_native: Option<super::preview::NativeDigest>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub preview_projects: BTreeMap<LocalId, super::preview::NativeDigest>,
 }
 
 impl AuthoredDigests {
@@ -1078,6 +1150,20 @@ impl AuthoredDigests {
             self.preview_native
                 .context("Missing checked BReg source for preview.")?,
         )
+    }
+    pub(super) fn verify_preview_projects(
+        &self,
+        preview: &super::preview::BuildPlan,
+    ) -> Result<()> {
+        self.verify_preview_native(&preview.product.project)?;
+        for register in &preview.registers {
+            let expected = self
+                .preview_projects
+                .get(&register.id)
+                .context("Missing checked BReg project source for preview.")?;
+            super::preview::verify_native_source(&register.project, *expected)?;
+        }
+        Ok(())
     }
 }
 
@@ -1114,6 +1200,22 @@ fn read_plan(
         .map(super::preview::native_source_digest)
         .transpose()
         .context("Cannot fingerprint the native BReg source for preview.")?;
+    let mut preview_projects = BTreeMap::new();
+    if authored.value.preview.is_some() {
+        for entry in authored
+            .value
+            .products
+            .iter()
+            .filter(|entry| entry.product == Product::Breg)
+        {
+            if let Some(id) = &entry.id {
+                let source = root.join(&entry.project);
+                let digest = super::preview::native_source_digest(&source)
+                    .context("Cannot fingerprint a named BReg source for preview.")?;
+                preview_projects.insert(id.clone(), digest);
+            }
+        }
+    }
     let AuthoredPlan {
         value,
         document,
@@ -1137,6 +1239,7 @@ fn read_plan(
             dev,
             service,
             preview_native,
+            preview_projects,
         },
     ))
 }
@@ -1191,6 +1294,33 @@ fn decode_authored_plan(
         }
         failure.into()
     })?;
+    if document.span_of("/products").is_some() {
+        if let Some((index, _)) = projection.native["products"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .find(|(_, entry)| entry.get("id").is_some())
+        {
+            let field = format!("/products/{index}/id");
+            return Err(document.report_with([document.diagnostic_at_key(
+                Severity::Error, "rstack.service.dev-product", &field,
+                "A named development project must come from service.yaml.",
+                "Declare the project under products in service.yaml and its audience under audiences in dev.yaml.",
+            )]).into());
+        }
+    }
+    if document.span_of("/functionIdentities").is_some() {
+        return Err(document
+            .report_with([document.diagnostic_at_key(
+                Severity::Error,
+                "rstack.dev.invalid-role-assignment",
+                "/functionIdentities",
+                "Function service identities come from service.yaml.",
+                "Declare the function's service role and products under asService.",
+            )])
+            .into());
+    }
     let bytes = serde_json::to_vec(&projection.native)?;
     let mut decoded = Reader::new(&name)
         .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))
@@ -1362,8 +1492,8 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<Report> {
         return Err(refusal_report(&decoded, &refusal).into());
     }
     let inspection = super::products::inspect(root, &decoded.value, terminate);
-    if let Some(preview) = preview {
-        authored_digests.verify_preview_native(&preview.product.project)?;
+    if let Some(preview) = &preview {
+        authored_digests.verify_preview_projects(preview)?;
     }
     let inspection = match inspection {
         Ok(inspection) => inspection,
@@ -1377,7 +1507,13 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<Report> {
     };
     validate_application_authority(&decoded.value, &inspection)
         .map_err(|refusal| refusal_report(&decoded, &refusal))?;
-    Ok(decoded.document.report_with(Vec::new()))
+    let mut report = decoded.document.warnings();
+    if let Some(preview) = preview {
+        let mut service_report = Report::new(preview.warnings);
+        service_report.set_files_checked(1);
+        report.extend(service_report);
+    }
+    Ok(report)
 }
 
 pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<LoadedPlan> {
@@ -1385,6 +1521,11 @@ pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<L
     validate_plan(root, &decoded)?;
     let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
+    if let Some(preview) = &preview {
+        for warning in &preview.warnings {
+            eprint!("{}", warning.render_human());
+        }
+    }
     Ok(LoadedPlan {
         preview,
         plan: decoded.value,
@@ -1397,6 +1538,28 @@ pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<L
 #[cfg(test)]
 pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
     load_with_signals(root, &AtomicBool::new(false))
+}
+
+/// The service roles each authored person holds.
+fn person_roles(document: &Document) -> BTreeMap<String, BTreeSet<String>> {
+    let authored = document.to_json_value();
+    let Some(people) = authored.get("people").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    people
+        .iter()
+        .map(|(name, person)| {
+            let roles = person
+                .get("roles")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            (name.clone(), roles)
+        })
+        .collect()
 }
 
 fn preview_plan(
@@ -1415,7 +1578,7 @@ fn preview_plan(
         );
         return Err(refusal_report(decoded, &refusal).into());
     }
-    let build = preview.build_plan(root, &decoded.value);
+    let build = preview.build_plan(root, &decoded.value, &person_roles(&decoded.document));
     match build {
         Ok(build) => {
             anyhow::ensure!(
@@ -1457,6 +1620,14 @@ impl<Person> Plan<Person> {
         self.products.sort_by_key(|entry| entry.product);
     }
 
+    pub(super) fn has_named_projects(&self) -> bool {
+        self.products.iter().any(|entry| entry.id.is_some())
+    }
+
+    pub(super) fn entry(&self, key: &str) -> Option<&ProductPlan> {
+        self.products.iter().find(|entry| entry.key() == key)
+    }
+
     pub(super) fn product(&self, product: Product) -> &ProductPlan {
         self.products
             .iter()
@@ -1469,6 +1640,12 @@ impl<Person> Plan<Person> {
     }
 
     fn validate_structure(&self, root: &Path) -> SemanticResult<BTreeSet<Product>> {
+        require(
+            self.connections.is_empty() || self.preview.is_some(),
+            "/connections",
+            "Development TCP connections require a browser preview.",
+            "Declare preview in dev.yaml, or remove connections.",
+        )?;
         let path = &self.journey_file;
         require(
             !path.as_os_str().is_empty()
@@ -1650,16 +1827,56 @@ impl<Person> Plan<Person> {
                 "Set personAudience to an absolute URI such as `urn:example:people`, or remove it.",
             )?;
         }
+        if self.has_named_projects() {
+            let bindings = &self.bindings;
+            require(
+                self.application.is_none()
+                    && self.person_audience.is_none()
+                    && self.external_breg.is_none()
+                    && self.schema_test_people.is_empty()
+                    && bindings.breg_review_authority.is_none()
+                    && bindings.casework_context_provider.is_none()
+                    && bindings.coordinator_review_producer.is_none()
+                    && bindings.coordinator_breg_client.is_none(),
+                "/products",
+                "Named projects cannot use kind-based application, authority, fixture, or connection bindings.",
+                "Use independent project audiences and roles, or keep one project per kind for those bindings.",
+            )?;
+        }
         let mut products = BTreeSet::new();
         let mut audiences = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        let mut database_labels = BTreeSet::new();
         for (index, entry) in self.products.iter().enumerate() {
             let field = format!("/products/{index}");
+            let first = products.insert(entry.product);
+            let repeatable = matches!(
+                entry.product,
+                Product::Breg | Product::Coordinator | Product::Evidence
+            );
             require(
-                products.insert(entry.product),
+                keys.insert(entry.key())
+                    && (first
+                        || (repeatable
+                            && self
+                                .products
+                                .iter()
+                                .filter(|candidate| candidate.product == entry.product)
+                                .all(|candidate| candidate.id.is_some()))),
                 &format!("{field}/product"),
-                "The product is repeated.",
-                "Remove the duplicate product entry.",
+                "The product is repeated without distinct project references.",
+                "Declare repeated BReg, Coordinator or Evidence projects by ID in service.yaml.",
             )?;
+            if entry.product.needs_database() {
+                require(
+                    database_labels.insert(entry.database_label(false))
+                        && (entry.product != Product::Breg
+                            || database_labels.insert(entry.database_label(true))),
+                    &format!("{field}/product"),
+                    "Two projects have the same development database label.",
+                    "Rename one project in service.yaml.",
+                )?;
+            }
             let member = self.person_audience.as_deref() == Some(entry.audience.as_str());
             if member {
                 let (refusal, remedy) = match entry.product {
@@ -1746,7 +1963,7 @@ impl<Person> Plan<Person> {
 
 impl Plan {
     fn validate(&self, root: &Path) -> SemanticResult<()> {
-        let products = self.validate_structure(root)?;
+        self.validate_structure(root)?;
         let mut coordinator_profiles = BTreeMap::new();
         let mut coordinator_clients = BTreeMap::new();
         for (name, person) in &self.people {
@@ -1781,14 +1998,27 @@ impl Plan {
             )?;
             let roles_field = format!("{field}/roles");
             require(
-                !person.grants.is_empty(),
+                !(person.grants.is_empty() && person.project_grants.is_empty()),
                 &roles_field,
                 "The test person must have a role with an access profile for a started product.",
                 "Assign a role with an access profile for a started product that verifies tokens.",
             )?;
-            for (product, grant) in &person.grants {
+            let grants = person
+                .grants
+                .iter()
+                .map(|(kind, grant)| (kind.name(), false, grant))
+                .chain(
+                    person
+                        .project_grants
+                        .iter()
+                        .map(|(id, grant)| (id.as_str(), true, grant)),
+                );
+            for (key, named, grant) in grants {
+                let entry = self.entry(key);
                 require(
-                    products.contains(product),
+                    entry.is_some_and(|entry| {
+                        entry.product.verifies_tokens() && entry.id.is_some() == named
+                    }),
                     &roles_field,
                     "The grant names a product that is not started.",
                     "Start the product or change the person's role assignment.",
@@ -1809,10 +2039,10 @@ impl Plan {
                     "The grant must contain at most 32 scopes, each an OAuth scope-token.",
                     "Check the assigned roles and their profiles for excess scopes or scope tokens longer than 256 bytes or containing invalid characters.",
                 )?;
-                if *product == Product::Coordinator {
+                if entry.is_some_and(|entry| entry.product == Product::Coordinator) {
                     let scopes = grant.scopes.iter().collect::<BTreeSet<_>>();
                     let (profile, expected_scopes) = coordinator_profiles
-                        .entry(&person.client)
+                        .entry((key, &person.client))
                         .or_insert_with(|| (&grant.profile, scopes.clone()));
                     require(
                         *profile == &grant.profile,
@@ -1821,7 +2051,7 @@ impl Plan {
                         "Use one Coordinator profile per OAuth client.",
                     )?;
                     let client = coordinator_clients
-                        .entry(&grant.profile)
+                        .entry((key, &grant.profile))
                         .or_insert(&person.client);
                     require(
                         *client == &person.client,
@@ -1836,7 +2066,7 @@ impl Plan {
                         "Assign roles with the same Coordinator scopes to every person using this client.",
                     )?;
                 }
-                let claims_field = format!("{field}/claims/{}", product.name());
+                let claims_field = format!("{field}/claims/{key}");
                 for claim in grant.claims.keys() {
                     if self.application.is_some() && browser_host_claim(claim) {
                         return refuse(
@@ -1871,23 +2101,21 @@ impl Plan {
                 )?;
             }
         }
-        for product in products
-            .into_iter()
-            .filter(|product| product.verifies_tokens())
+        for entry in self
+            .products
+            .iter()
+            .filter(|entry| entry.product.verifies_tokens())
         {
             require(
                 self.people
                     .values()
-                    .any(|person| person.grants.contains_key(&product)),
+                    .any(|person| person.grant_for(entry).is_some()),
                 "/people",
                 format!(
                     "The plan must define at least one grant for {}.",
-                    product.name()
+                    entry.key()
                 ),
-                format!(
-                    "Add a {} grant to at least one test person.",
-                    product.name()
-                ),
+                format!("Add a {} grant to at least one test person.", entry.key()),
             )?;
         }
         if let Some(binding) = &self.external_scheduling {
@@ -1921,6 +2149,17 @@ impl Journey {
                 "The step ID must be a local or dotted derived identifier.",
                 "Set id to a lowercase local identifier or dotted sequence of local identifiers.",
             )?;
+            if plan
+                .products
+                .iter()
+                .any(|entry| entry.product == step.product && entry.id.is_some())
+            {
+                return refuse(
+                    &format!("{field}/product"),
+                    "A Stack journey step selects only a single project of its product kind.",
+                    "Use a singleton product in this step or call the named projects from a preview function.",
+                );
+            }
             require(
                 if step.product.verifies_tokens() {
                     step.person
@@ -2203,6 +2442,9 @@ impl JourneyFile {
                 "Set journeys to an empty list and run the journey using externally acquired tokens.",
             );
         }
+        if self.journeys.is_empty() && plan.has_named_projects() {
+            return Ok(());
+        }
         require(
             (1..=16).contains(&self.journeys.len()),
             "/journeys",
@@ -2447,6 +2689,129 @@ mod tests {
         assert_eq!(diagnostic.path, "/people/reader/grants");
         assert!(diagnostic.suggested_action.contains("roles"));
         assert!(diagnostic.suggested_action.contains("service.yaml"));
+    }
+
+    #[test]
+    fn preview_function_selections_are_removed_in_favour_of_service_yaml_callers() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("dev.yaml"),
+            format!(
+                "apiVersion: {API_VERSION}\nkind: {KIND}\npreview: {{page: /, functions: [renew], coordinatorFunctions: [remind]}}\n"
+            ),
+        )
+        .unwrap();
+        let error = decode_authored_plan(root.path(), &AtomicBool::new(false))
+            .err()
+            .unwrap();
+        let report = error.downcast_ref::<Report>().unwrap();
+        let removed = |path: &str| {
+            report
+                .diagnostics()
+                .iter()
+                .find(|item| item.code == "config.removed-key" && item.path == path)
+                .unwrap_or_else(|| panic!("no removed-key finding at {path}"))
+                .suggested_action
+                .clone()
+        };
+        // Both name the new place: a function's callers in service.yaml.
+        let functions = removed("/preview/functions");
+        assert!(
+            functions.contains("`functions.<id>.callers` in `service.yaml`"),
+            "{functions}"
+        );
+        let coordinator = removed("/preview/coordinatorFunctions");
+        assert!(
+            coordinator.contains("`functions.<id>.callers` in `service.yaml`")
+                && coordinator.contains("coordinator: {}")
+                && coordinator.contains("page"),
+            "{coordinator}"
+        );
+    }
+
+    #[test]
+    fn preview_plan_reports_unrestricted_page_callers_in_service_yaml() {
+        use registry_platform_config::service_compiler::{SERVICE_API_VERSION, SERVICE_FORMAT};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        for file in [
+            "registry.yaml",
+            "manifest.yaml",
+            "web/src/page.ts",
+            "functions/renew/index.ts",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        fs::create_dir(root.join("web/public")).unwrap();
+        let dev = format!(
+            "apiVersion: {API_VERSION}\nkind: {KIND}\npeople: {{operator: {{roles: [operator]}}}}\n"
+        );
+        let decoded = AuthoredPlan {
+            document: Reader::new("dev.yaml")
+                .read(dev.as_bytes(), &Expect::one(&FORMAT))
+                .unwrap(),
+            value: serde_json::from_value(json!({
+                "issuer": "run",
+                "products": [{"product": "breg", "project": ".", "audience": "registry"}],
+                "people": {"operator": {
+                    "subject": "operator", "client": "operator-client",
+                    "grants": {"breg": {"profile": "operator", "scopes": ["read"]}}
+                }},
+                "journeyFile": "dev-journeys.yaml",
+                "preview": {"actor": "operator", "page": "/", "breg": {"get": ["/v1/records"]}}
+            }))
+            .unwrap(),
+            sources: None,
+        };
+        let service_file = root.join("service.yaml");
+        for (function, warning_path) in [
+            ("{}", Some("/functions/renew")),
+            (
+                "{callers: {page: {}}}",
+                Some("/functions/renew/callers/page"),
+            ),
+            ("{callers: {page: {roles: [operator]}}}", None),
+        ] {
+            let service = format!(
+                "apiVersion: {SERVICE_API_VERSION}\nkind: {}\n\
+                 service: {{manifest: manifest.yaml, publicService: demo}}\n\
+                 products: {{breg: {{projects: {{demo: {{path: .}}}}}}}}\n\
+                 roles: {{operator: {{actorKind: human, accessProfiles: {{breg: [operator]}}}}}}\n\
+                 ui: {{project: web, output: dist}}\n\
+                 functions: {{renew: {function}}}\n",
+                SERVICE_FORMAT.kind,
+            );
+            fs::write(&service_file, &service).unwrap();
+            let digests = AuthoredDigests {
+                dev: registry_platform_config::sha256_uri(dev.as_bytes()),
+                service: Some(registry_platform_config::sha256_uri(service.as_bytes())),
+                preview_native: None,
+                preview_projects: Default::default(),
+            };
+            let build = preview_plan(&root, &decoded, &digests).unwrap().unwrap();
+            assert_eq!(
+                build.warnings.len(),
+                usize::from(warning_path.is_some()),
+                "{function}"
+            );
+            if let Some(path) = warning_path {
+                let warning = &build.warnings[0];
+                assert_eq!(warning.severity, Severity::Warning);
+                assert_eq!(warning.code, "rstack.service.function-any-signed-in-person");
+                assert_eq!(warning.path, path);
+                assert_eq!(
+                    warning.source.as_ref().unwrap().file,
+                    service_file.to_str().unwrap()
+                );
+            }
+            assert!(serde_json::to_value(&build)
+                .unwrap()
+                .get("warnings")
+                .is_none());
+        }
     }
 
     #[test]
@@ -3472,6 +3837,7 @@ journeys: []
         for principal in ["name", "registry_scopes"] {
             let (_, plan) = application_plan();
             let inspection = super::super::products::ProductInspection {
+                breg_projects: Default::default(),
                 breg_authority: Some(super::super::BregAuthority {
                     principal: principal.to_owned(),
                     purpose: false,
@@ -3498,6 +3864,7 @@ journeys: []
             });
             let plan: Plan = serde_json::from_value(value).unwrap();
             let inspection = super::super::products::ProductInspection {
+                breg_projects: Default::default(),
                 breg_authority: Some(super::super::BregAuthority {
                     principal: "registry_principal".to_owned(),
                     purpose: false,

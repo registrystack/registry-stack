@@ -260,6 +260,65 @@ describes. Pass this issuer's HTTPS origin as the Session issuer origin, and
 put the Session client secret in the credentials Secret under the key derived
 from its `requiredEnvironment` name.
 
+For a service with machine or Coordinator callable functions, set
+`publicOrigin` to the service's HTTPS origin. Each Session app uses that
+same origin. Set `coordinatorProject` on the client that each Coordinator
+project uses to call the machine door.
+
+The generator gives the default caller access to functions whose
+`callers.machine` has no roles. Use a client holding a listed role when the
+function declares `callers.machine.roles`.
+
+Run `rstack function call --caller /absolute/private/identity-out/secrets/caller/function-caller.yaml <functionId>`.
+The launcher uses a product CLI from the selected installation to generate
+function keys and make authenticated calls.
+Copy only `secrets/caller/` to the cron host and set the file provider root
+to its absolute directory there. The caller file uses an explicit provider
+and an issuer identifier copied from the product facts. Its key reference
+matches the filename generated for that client's active key.
+
+```yaml
+apiVersion: id.registrystack.org/formats/rstack/function-caller/v1alpha1
+kind: RStackFunctionCaller
+baseUrl: https://permits.example.org/
+tokenEndpoint: https://id.example.org/oauth2/token
+clientAssertionAudience: https://id.example.org
+clientId: permits-functions-caller
+audience: urn:registry:service:permits:functions
+signingKeyRef: secret:file/caller-key.jwk
+secretProviders:
+  file:
+    root: /run/secrets/registry-functions
+```
+
+Deliver the service-role keys under `secrets/session/` only to Session.
+Set Session's file provider root to its mounted key directory and take each
+`serviceIdentities[].signingKeyRef` from the matching client in
+`identity-receipt.json`. The issuer material is prepared from the public
+agent documents in `registry-schema/agents/`.
+
+### Regenerate and rotate function keys
+
+Keep the current private output bundle. On every regeneration, give the
+identity command a fresh `--output` and pass the current bundle with
+`--reuse-keys-from /absolute/private/identity-current`. The generator
+preserves the existing pairs and generates keys only for new function
+clients. A missing or mismatched key in a previous client entry blocks
+generation. Keep the previous bundle until the rollout succeeds.
+
+1. Generate a new bundle from the current one using
+   `--rotate-function-key <clientId>`. Apply its issuer material first.
+   The client's public JWKS includes both the old and new key.
+2. Copy the new active private file and switch to the new `signingKeyRef`.
+   For a Session identity, restart Session to load the reference. For a
+   cron caller, deploy the new caller directory and set its file provider
+   root on the cron host. Confirm the caller can fetch a token with the new
+   key before retiring the old one.
+3. Generate from the rotated bundle with
+   `--retire-function-key <clientId> <oldKid>` and a fresh `--output`.
+   Apply the resulting issuer material. The active key is preserved.
+   The generator refuses to retire it or remove the final public key.
+
 ## Issuer front gateway
 
 The generator also writes `front-gateway/envoy.yaml`, the issuer front
@@ -389,11 +448,10 @@ The generator's `registry-schema/` output needs one additional stateful setup
 that the 1.0.1 chart does not run. Stop serving, mount the generated agent
 documents alongside ThunderID's shipped bootstrap bundle, run the pinned
 upstream `setup.sh` Job once, then resume one replica. The prepare script
-stores the single generated agent document under the key `agent.yaml` in the
-`registry-identity-agents` Secret. The Job then needs no edit when the issuer or
-client changes. The script stops if the generator produced more than one agent
-document. Do not rerun the Job against retained state without reviewing
-upstream bootstrap semantics.
+stores the generated public agent documents under `agent.yaml`, `agent-2.yaml`
+and subsequent keys in the `registry-identity-agents` Secret. Regenerate the
+material when the issuer or client list changes. Review upstream bootstrap
+semantics before rerunning the Job against retained state.
 
 A deployment with zero machine clients has no agent document. The script
 then writes no agent Secrets and no schema Job. Skip the scale-down, the Job

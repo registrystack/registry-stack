@@ -159,10 +159,18 @@ class CandidateHostSmokeTest(TestCase):
                     found.update(f"{match.group(1)}/{name}" for name in match.group(3).split(","))
                 elif (ROOT / match.group(1)).exists():
                     found.add(match.group(1))
-        for path in ("products/casework/contracts/source-pair-routes.json",
-                     "products/breg/acceptance/reviewed-evidence-journey",
+        for path in ("products/breg/acceptance/reviewed-evidence-journey",
                      "clients/typescript/package-lock.json"):
             self.assertIn(path, found)
+        self.assertNotIn("products/casework/contracts/source-pair-routes.json", inputs.SOURCE_PATHS)
+        found.update(f"{inputs.RECIPE}/{path}" for path in (
+            "reviewed-source/compose.yaml",
+            "reviewed-source/prepare-inputs.mjs",
+            "reviewed-source/session.yaml",
+            "reviewed-source/casework-runtime.yaml",
+            "tests/review-door-proof.mjs",
+            "tests/door-probe.mjs",
+        ))
 
         def staged(path):
             return any(path == root or path.startswith(root + "/") for root in inputs.SOURCE_PATHS)
@@ -258,7 +266,11 @@ class CandidateHostSmokeTest(TestCase):
                     "runId": "34d7d1b3-edfb-4b3b-b57d-d9923ad14f6e",
                     "state": "finished",
                     "outcome": "issuer-checked",
-                    "output": {"issuer": "https://identity.reference.test:9443"},
+                    "output": {
+                        "issuer": "https://identity.reference.test:9443",
+                        "functionStatus": 200,
+                        "functionMessage": "Coordinator admitted by Session.",
+                    },
                     "uncertain": False,
                     "restoreReviewRequired": False,
                 },
@@ -294,12 +306,23 @@ class CandidateHostSmokeTest(TestCase):
                 (("coordinator_runtime", "state"), "running"),
                 (("coordinator_runtime", "outcome"), "different-outcome"),
                 (("coordinator_runtime", "output"), {"issuer": "https://different.example"}),
+                # The issuer-only output of a run whose function call was never checked.
+                (("coordinator_runtime", "output"), {"issuer": "https://identity.reference.test:9443"}),
+                (("coordinator_runtime", "output", "issuer"), "https://different.example"),
+                (("coordinator_runtime", "output", "functionStatus"), 403),
+                (("coordinator_runtime", "output", "functionStatus"), 400),
+                (("coordinator_runtime", "output", "functionStatus"), 200.0),
+                (("coordinator_runtime", "output", "functionStatus"), "200"),
+                (("coordinator_runtime", "output", "functionMessage"), "A different answer."),
+                (("coordinator_runtime", "output", "token"), "extra"),
                 (("coordinator_runtime", "uncertain"), 0),
                 (("coordinator_runtime", "restoreReviewRequired"), True),
             ):
-                with self.subTest(path=path):
+                with self.subTest(path=path, replacement=replacement):
                     changed = deepcopy(proof)
-                    parent = changed if len(path) == 1 else changed[path[0]]
+                    parent = changed
+                    for key in path[:-1]:
+                        parent = parent[key]
                     parent[path[-1]] = replacement
                     receipt.write_text(json.dumps(changed))
                     with self.assertRaises(inputs.CandidateError):
@@ -314,6 +337,13 @@ class CandidateHostSmokeTest(TestCase):
                     changed["coordinator_runtime"][runtime_key] = value
                     receipt.write_text(json.dumps(changed))
                     with self.assertRaisesRegex(inputs.CandidateError, "expected Coordinator workflow"):
+                        inputs.verify_coordinator_receipt(stage, receipt)
+            for key in ("issuer", "functionStatus", "functionMessage"):
+                with self.subTest(missing=key):
+                    changed = deepcopy(proof)
+                    del changed["coordinator_runtime"]["output"][key]
+                    receipt.write_text(json.dumps(changed))
+                    with self.assertRaises(inputs.CandidateError):
                         inputs.verify_coordinator_receipt(stage, receipt)
             for invalid in (
                 json.dumps({**proof, "coordinator": {**proof["coordinator"], "output": "extra"}}),
@@ -331,6 +361,32 @@ class CandidateHostSmokeTest(TestCase):
             with self.assertRaisesRegex(inputs.CandidateError, "sha256 mismatch"):
                 inputs.verify_coordinator_receipt(stage, receipt)
             check.assert_not_called()
+
+    def test_coordinator_receipt_expects_the_output_the_proof_requires(self):
+        # The verifier and the recipe's proof name one completion: the issuer, and the
+        # status and message the workflow records for coordinator-check's answer to the
+        # Coordinator. The message may be empty.
+        proof = (RECIPE / "coordinator/prove.mjs").read_text()
+        issuer = re.search(r"^const issuer = '([^']+)'$", proof, re.M)
+        output = re.search(
+            r"^const expectedOutput = \{ issuer, functionStatus: (\d+), functionMessage: '([^']*)' \}$", proof, re.M,
+        )
+        self.assertIsNotNone(issuer)
+        self.assertIsNotNone(output)
+        self.assertEqual(inputs.COORDINATOR_OUTPUT, {
+            "issuer": issuer.group(1),
+            "functionStatus": int(output.group(1)),
+            "functionMessage": output.group(2),
+        })
+
+    def test_candidate_runner_checks_the_staged_coordinator_workflow(self):
+        runner = RUNNER.read_text()
+        staged = runner.index('yaml="$dependencies/node_modules/yaml/dist/index.js"')
+        candidate = runner[staged:runner.index("\nelse\n", staged)]
+        check = ('REFERENCE_YAML_MODULE="$yaml" REFERENCE_YAML_REQUIRED=1 '
+                 'node --test "$recipe/tests/coordinator.test.mjs"')
+        self.assertEqual(runner.count("coordinator.test.mjs"), 1)
+        self.assertIn('if [[ "$profile" == coordinator ]]; then\n    ' + check + '\n  fi', candidate)
 
     def test_current_run_verification_rejects_external_context_before_gh(self):
         source = "2" * 40
@@ -464,9 +520,8 @@ class CandidateHostSmokeTest(TestCase):
                                 "REFERENCE_ARTIFACTS": work,
                                 "REFERENCE_SESSION_DIGEST": DIGEST,
                                 "REFERENCE_HOST": work,
-                                "REFERENCE_HOST_CLIENT": work,
-                                "BUSINESS_BUNDLE": work,
-                                "BUSINESS_BUNDLE_SHA256": "1" * 64,
+                                "REGISTRY_FUNCTIONS_BUNDLE": work,
+                                "REGISTRY_FUNCTIONS_BUNDLE_SHA256": "1" * 64,
                                 "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
                                 "CANDIDATE_SESSION_IMAGE": candidate_ref("registry-session"),
                                 "CANDIDATE_CASEWORK_IMAGE": candidate_ref("casework"),
@@ -531,8 +586,8 @@ class CandidateHostSmokeTest(TestCase):
                 env={
                     **os.environ,
                     "REFERENCE_CONFIG": work, "REFERENCE_ARTIFACTS": work, "REFERENCE_SESSION_DIGEST": DIGEST,
-                    "REFERENCE_HOST": "/nonexistent/unused", "REFERENCE_HOST_CLIENT": "/nonexistent/unused",
-                    "BUSINESS_BUNDLE": "/nonexistent/unused", "BUSINESS_BUNDLE_SHA256": "unused",
+                    "REFERENCE_HOST": "/nonexistent/unused",
+                    "REGISTRY_FUNCTIONS_BUNDLE": "/nonexistent/unused", "REGISTRY_FUNCTIONS_BUNDLE_SHA256": "unused",
                     "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
                     "CANDIDATE_SESSION_IMAGE": candidate_ref("registry-session"),
                     "CANDIDATE_CASEWORK_IMAGE": candidate_ref("casework"),
@@ -591,7 +646,8 @@ class CandidateHostSmokeTest(TestCase):
         self.assertIn("SECONDS < deadline", driver)
         self.assertIn("--max-time 2", driver)
         self.assertIn("timeout --kill-after=1s 4s", driver)
-        for endpoint in ("/session/me", "/apply/", "8100/ready", "8200/", "8300/functions/register-business", "8500/ready"):
+        for endpoint in ("/session/me", "/apply/", "8100/ready", "8200/", "/run/registry/functions/host.sock", "/api/functions/register-business",
+                         "8130/registry-call-pass", "8500/ready"):
             self.assertIn(endpoint, driver)
 
     def test_driver_uses_locked_playwright_and_explicit_dependency_opt_in(self):
@@ -632,10 +688,15 @@ class CandidateHostSmokeTest(TestCase):
                       steps[run]["run"])
         self.assertLess(steps[run]["run"].index('"${stage}/coordinatorctl" --version'),
                         steps[run]["run"].index("candidate-host-smoke.sh"))
-        fixture = 'node --test "${stage}/source/deploy/examples/business-registration/tests/coordinator.test.mjs"'
-        coordinator_only = steps[run]["run"].split('if [[ "${profile}" == coordinator ]]; then')[1].split('\nfi')[0]
-        self.assertIn(fixture, coordinator_only)
-        self.assertLess(steps[run]["run"].index(fixture), steps[run]["run"].index("candidate-host-smoke.sh"))
+        # The runner checks the staged workflow once it has staged the yaml package. The step
+        # runs no Coordinator suite of its own, which would skip that check, and nor does the
+        # local replay the operations guide gives.
+        self.assertNotIn("coordinator.test.mjs", steps[run]["run"])
+        operations = (ROOT / "release/OPERATIONS.md").read_text(encoding="utf-8")
+        replay = operations[operations.index("### Replay the candidate reference host locally"):]
+        replay = replay[:replay.index("\n### ", 1)]
+        self.assertNotIn("node --test", replay)
+        self.assertIn("runs `coordinator.test.mjs` against the staged `yaml` package", " ".join(replay.split()))
         self.assertLess(steps[run]["run"].index('sha256sum "${stage}/inputs.json"'),
                         steps[run]["run"].index('"${stage}/coordinatorctl" --version'))
         self.assertLess(steps[run]["run"].index(".assets.coordinatorctl.sha256"),
@@ -705,15 +766,19 @@ class CandidateHostSmokeTest(TestCase):
         browser = (RECIPE / "tests/browser.mjs").read_text()
         self.assertIn("'--no-deps', '--pull', 'never', 'casework-seed'", browser)
 
-    def test_candidate_uses_the_export_and_generated_holder_client(self):
+    def test_candidate_serves_the_export_from_the_staged_host(self):
         driver = RUNNER.read_text()
-        self.assertIn('export REFERENCE_HOST="$REFERENCE_HOST_CLIENT"', driver)
+        # The staged host includes the recipe's proxy bootstrap and locked dependencies.
+        # Every function it serves comes from the exported bundle.
+        self.assertIn('export REFERENCE_HOST="$scratch/host"', driver)
+        self.assertIn('cp "$recipe/"{package.json,package-lock.json,host.mjs,function-node.sh,egress-fetch.mjs} '
+                      '"$REFERENCE_HOST/"', driver)
         self.assertNotIn('"$rstack" dev start', driver)
+        self.assertNotIn("host-client", driver)
         install = driver.index('npm ci --prefix "$preview"')
         export = driver.index('"$rstack" dev export-preview')
         digest = driver.index('.bundleDigest', export)
-        generate = driver.index('build-host-client.mjs" "$preview" "$REFERENCE_HOST_CLIENT"')
-        check = driver.index('build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"')
-        serve = driver.index('"${up[@]}"', check)
-        self.assertEqual([install, export, digest, generate, check, serve],
-                         sorted((install, export, digest, generate, check, serve)))
+        checked = driver.index('node /app/host.mjs --digest /run/bundle', digest)
+        serve = driver.index('"${up[@]}"', checked)
+        self.assertEqual([install, export, digest, checked, serve],
+                         sorted((install, export, digest, checked, serve)))

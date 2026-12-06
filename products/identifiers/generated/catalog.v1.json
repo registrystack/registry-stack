@@ -4631,6 +4631,222 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/answer-too-large",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Function answer too large",
+      "description": "The function's answer exceeds its size limit.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.answer-too-large",
+        "httpStatuses": [
+          500
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/body-too-large",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Request body too large",
+      "description": "The request body exceeds the function's limit.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.body-too-large",
+        "httpStatuses": [
+          413
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/busy",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Function busy",
+      "description": "The session service or a product is temporarily unavailable.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.busy",
+        "httpStatuses": [
+          503
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/failed",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Function failed",
+      "description": "The function could not complete the call.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.failed",
+        "httpStatuses": [
+          500
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/not-started",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Function not started",
+      "description": "The function host could not start the call.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.not-started",
+        "httpStatuses": [
+          503
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/precondition-failed",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Product precondition failed",
+      "description": "The product refused the call because a precondition failed.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.precondition-failed",
+        "httpStatuses": [
+          412
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/product-refused",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Product refused",
+      "description": "The product refused the call.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.product-refused",
+        "httpStatuses": [
+          403,
+          404,
+          409,
+          422
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/rate-limited",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Function rate limited",
+      "description": "The person's service-authority call limit was reached.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.rate-limited",
+        "httpStatuses": [
+          429,
+          503
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/sign-in-expired",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Sign-in expired",
+      "description": "The person's session ended. Sign in again.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.sign-in-expired",
+        "httpStatuses": [
+          401
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/timeout",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Function timed out",
+      "description": "The call's deadline passed.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.timeout",
+        "httpStatuses": [
+          503,
+          504
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/function/upstream-failed",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Function failed",
+      "description": "The function host or a product call failed or timed out.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "function.upstream-failed",
+        "httpStatuses": [
+          502,
+          503,
+          504
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/registry-platform/identity/method-override-refused",
       "kind": "problem",
       "status": "active",
@@ -4659,12 +4875,88 @@
       "description": "The session service has no capacity for another sign-in or send. Retry after the seconds Retry-After gives.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
       },
       "problem": {
         "code": "session.busy",
         "httpStatuses": [
           503
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/call-ended",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Call ended",
+      "description": "The call pass is unknown, was given back, or is past its deadline. The call is over.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "session.call-ended",
+        "httpStatuses": [
+          403
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/coordinator-run-headers",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Invalid Coordinator run headers",
+      "description": "Coordinator must send one valid registry-run-id, registry-run-step, registry-run-attempt and registry-run-timeout header.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "session.coordinator-run-headers",
+        "httpStatuses": [
+          400
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/coordinator-timeout",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Function call timed out",
+      "description": "The function call has no time left to start.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "session.coordinator-timeout",
+        "httpStatuses": [
+          504
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/declaration-mismatch",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Declaration mismatch",
+      "description": "The function was built from another declaration of the service than the session service holds. Deploy the function and the session service's configuration from one build.",
+      "source": {
+        "path": "crates/registry-session/src/wire.rs",
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
+      },
+      "problem": {
+        "code": "session.declaration-mismatch",
+        "httpStatuses": [
+          409
         ]
       }
     },
@@ -4678,7 +4970,7 @@
       "description": "The session is absent, expired, or no longer valid. Sign in again.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
       },
       "problem": {
         "code": "session.expired",
@@ -4697,7 +4989,7 @@
       "description": "The session service cannot complete the request.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
       },
       "problem": {
         "code": "session.internal",
@@ -4716,7 +5008,7 @@
       "description": "The session route does not accept this HTTP method.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
       },
       "problem": {
         "code": "session.method-not-allowed",
@@ -4735,7 +5027,7 @@
       "description": "The requested session route does not exist.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
       },
       "problem": {
         "code": "session.not-found",
@@ -4754,7 +5046,7 @@
       "description": "The session service's request limit has been reached.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
       },
       "problem": {
         "code": "session.rate-limited",
@@ -4773,34 +5065,33 @@
       "description": "The request is not permitted by the session's route or origin rules.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
       },
       "problem": {
         "code": "session.refused",
         "httpStatuses": [
           403,
           400,
-          413,
-          415
+          401
         ]
       }
     },
     {
-      "uri": "https://id.registrystack.org/problems/registry-platform/session/request-timeout",
+      "uri": "https://id.registrystack.org/problems/registry-platform/session/restarted",
       "kind": "problem",
       "status": "active",
       "compatibilityLine": "v1alpha1",
       "owner": "platform",
-      "title": "Request timeout",
-      "description": "The request body did not arrive in time.",
+      "title": "Session service restarted",
+      "description": "The call pass is from before the session service restarted. Retry the call after the seconds Retry-After gives.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
       },
       "problem": {
-        "code": "session.request-timeout",
+        "code": "session.restarted",
         "httpStatuses": [
-          408
+          503
         ]
       }
     },
@@ -4814,7 +5105,7 @@
       "description": "The return path is not an allowed local page route.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
       },
       "problem": {
         "code": "session.return-refused",
@@ -4833,50 +5124,12 @@
       "description": "The session check cannot complete. Retry later.",
       "source": {
         "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
+        "sha256": "a4524ed0ec626fb9928817b54cb68ff894ee41977c7589879b90aa24fa331796"
       },
       "problem": {
         "code": "session.unavailable",
         "httpStatuses": [
           503
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-platform/session/upstream-timeout",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "platform",
-      "title": "Upstream timeout",
-      "description": "The product the session service sends the call to did not answer in time.",
-      "source": {
-        "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
-      },
-      "problem": {
-        "code": "session.upstream-timeout",
-        "httpStatuses": [
-          504
-        ]
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/problems/registry-platform/session/upstream-unavailable",
-      "kind": "problem",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "platform",
-      "title": "Upstream unavailable",
-      "description": "The session service could not get a usable answer from the product it sends the call to.",
-      "source": {
-        "path": "crates/registry-session/src/wire.rs",
-        "sha256": "b6352ea98891f94b99237521bb4ed02b5a222462102d348d5bf2c5caf70c4b35"
-      },
-      "problem": {
-        "code": "session.upstream-unavailable",
-        "httpStatuses": [
-          502
         ]
       }
     },
@@ -6330,11 +6583,11 @@
       "description": "Registry Casework runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-casework/src/schema.rs",
-        "sha256": "dd635d4630052a242f79677135a6d79978d74c6a233d14018f74e967abc70bb5"
+        "sha256": "2d50495ffb89999ba6374981a1986bab287708d923c702192cdecee1c38d4268"
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
-        "sha256": "28a6db32ceddd3bd9a6f71d7bbba99da2fed472a9946cd59c3572a1b8c4de04c",
+        "sha256": "95b06e38f6c2d7db82cc1aadab9679d6b452b5033249d7b361af1a0bc0948b18",
         "mediaType": "application/schema+json"
       }
     },
@@ -7059,6 +7312,42 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/schemas/platform/connections-check-report/connections-check-report.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "ConnectionsCheckReport",
+      "description": "Deployment function connections configuration and check report JSON Schemas.",
+      "source": {
+        "path": "crates/registry-platform-config/src/connections.rs",
+        "sha256": "ffe7eca2b902a306099abdabc3876c25a217a2bacb6c7246458313386bc82cad"
+      },
+      "artifact": {
+        "path": "products/platform/generated/connections/connections-check-report.schema.json",
+        "sha256": "6805a87703c709c87685e799ea7207899732ff456290e657dc7c31a4ff0d43bc",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/platform/connections/connections.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "ConnectionsConfig",
+      "description": "Deployment function connections configuration and check report JSON Schemas.",
+      "source": {
+        "path": "crates/registry-platform-config/src/connections.rs",
+        "sha256": "ffe7eca2b902a306099abdabc3876c25a217a2bacb6c7246458313386bc82cad"
+      },
+      "artifact": {
+        "path": "products/platform/generated/connections/connections.schema.json",
+        "sha256": "8690751bcd857e960e668a74e5d4999f8bf02fd91a7cca201c05d1befdecd633",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/schemas/platform/identity-deployment/identity-deployment.v1.schema.json",
       "kind": "schema",
       "status": "active",
@@ -7068,11 +7357,11 @@
       "description": "Registry Stack identity deployment JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "5d583b7e7284d1bf219effee0448c2db58fee08aae4aaf60f3d112de6b091f1a"
+        "sha256": "60c6ca8b61c1abaa5e0971d3b47ccda6a6dcd0e4bdf9bf579a6a1e95322ce6ff"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-deployment.schema.json",
-        "sha256": "8dbaddae58a089f74bbf7d699b3c63b9f3deb92eac31832961863de3f4496268",
+        "sha256": "7803d9cfd2a01b40d5187d13a1ff4e10c313f3af3e754df0192ef006ae5f07a5",
         "mediaType": "application/schema+json"
       }
     },
@@ -7086,11 +7375,29 @@
       "description": "Registry Stack product identity facts JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "5d583b7e7284d1bf219effee0448c2db58fee08aae4aaf60f3d112de6b091f1a"
+        "sha256": "60c6ca8b61c1abaa5e0971d3b47ccda6a6dcd0e4bdf9bf579a6a1e95322ce6ff"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-facts.schema.json",
         "sha256": "c347ed37907da3fbef25720354b8042c3ce8477437c4a38b81ce2aa718c0b96c",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/platform/identity-receipt/identity-receipt.v1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "platform",
+      "title": "Registry Stack identity receipt",
+      "description": "Registry Stack generated identity receipt JSON Schema.",
+      "source": {
+        "path": "crates/registry-thunderid-tooling/src/schema.rs",
+        "sha256": "60c6ca8b61c1abaa5e0971d3b47ccda6a6dcd0e4bdf9bf579a6a1e95322ce6ff"
+      },
+      "artifact": {
+        "path": "products/platform/schemas/identity-receipt.schema.json",
+        "sha256": "f47ad67a516fc12b7a53b524e9d1b14667861f981a5af0a8df957a186414306c",
         "mediaType": "application/schema+json"
       }
     },
@@ -7122,7 +7429,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "cf73e55a8b1497e0115021d747ccf2d2bfbed389fa108184d38590cb0fd6140a"
+        "sha256": "89418ff9ae93efd7f195124c12c9585943a56c2cfb064befd467f9eaf813b0bd"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
@@ -7140,11 +7447,11 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "a8e33ace7c4f6fd19a4c880c54cee4650e95bf5e2ddcfbf3372293a930c5f7a1"
+        "sha256": "f60044eb0d95de6de706a67b0fbaae9afe70ed3bf9e259f4e9a083265fb16fd5"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
-        "sha256": "7b2da5221a47f48160b028a2db2011a1036e61881dbc2f5774f3ca8eb512bd1b",
+        "sha256": "9adede0f4bf2fd92782578076472870bcb15fab170b51f89ee4f7dc7dc2d37a2",
         "mediaType": "application/schema+json"
       }
     },
@@ -7158,11 +7465,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "a8e33ace7c4f6fd19a4c880c54cee4650e95bf5e2ddcfbf3372293a930c5f7a1"
+        "sha256": "f60044eb0d95de6de706a67b0fbaae9afe70ed3bf9e259f4e9a083265fb16fd5"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "2d715fb7b80a5a55ddc063c99bde64d6dd8e1b16adba50ba13a5f87473279cb7",
+        "sha256": "7acc2e8594933b94bfe0ccb975d5e927f54c23b5fcdd72ea23d2f7934b2ee4c1",
         "mediaType": "application/schema+json"
       }
     },
@@ -7176,7 +7483,7 @@
       "description": "Registry Stack task connection JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "5d583b7e7284d1bf219effee0448c2db58fee08aae4aaf60f3d112de6b091f1a"
+        "sha256": "60c6ca8b61c1abaa5e0971d3b47ccda6a6dcd0e4bdf9bf579a6a1e95322ce6ff"
       },
       "artifact": {
         "path": "products/platform/schemas/task-connection.schema.json",
@@ -7270,7 +7577,25 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "9a7e2b98ae00a38f34d32dd6df245d3e8e64278aed3c4603ab02b4e01c073f39",
+        "sha256": "a1e0aec079e92d1f566c2d88aa0aad1146ad18eefeb118770497b887a04c3c92",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/rstack/function-caller/function-caller.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Registry Stack function caller",
+      "description": "Registry Stack generated function caller JSON Schema.",
+      "source": {
+        "path": "crates/registry-thunderid-tooling/src/schema.rs",
+        "sha256": "60c6ca8b61c1abaa5e0971d3b47ccda6a6dcd0e4bdf9bf579a6a1e95322ce6ff"
+      },
+      "artifact": {
+        "path": "products/platform/generated/function-caller.v1alpha1.schema.json",
+        "sha256": "808942cc30ccebb6c23d79f73092490b988dd63b8d818452558db83f632e07fd",
         "mediaType": "application/schema+json"
       }
     },
@@ -7306,7 +7631,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
-        "sha256": "113e37bc3da27cf106f96c8ba1d48ab00c238adf3d0eaec02c1aeb0454afb16b",
+        "sha256": "5a231fe1b863673d6eec406fdcd11380ed356b19abafdd193991665c8a016d84",
         "mediaType": "application/schema+json"
       }
     },

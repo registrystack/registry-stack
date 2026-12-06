@@ -8,8 +8,8 @@ use registry_casework_core::{
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
 use registry_platform_httputil::PeerPolicy;
 use registry_platform_oidc::{
-    caller_kind, refuse_identity_only, refuses_development_assertion, ActorKind, CallerKind,
-    CallerKindError, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
+    caller_kind, refuse_identity_only, refuses_development_assertion, ActorKind, Audience,
+    CallerKind, CallerKindError, ClaimNames, DeclaredKinds, IssuerEntry, IssuerSet, IssuerSetError,
     JwksFetcher, OidcError, TokenVerifier, TokenVerifierConfig, VerifiedCaller, VerifiedToken,
 };
 use serde_json::Value;
@@ -365,30 +365,26 @@ impl CaseworkAuthenticator {
             declare_caller_remedy(error.remedy(false));
             AuthenticationError::Refused(error.failed_check())
         })?;
-        for (verified, kind) in [(&primary.token, primary.kind), (&secondary, secondary_kind)] {
-            if !matches!(
-                verified.claims.aud,
-                Some(registry_platform_oidc::Audience::One(_))
-            ) {
+        for (verified, kind, audience_ok) in [
+            (
+                &primary.token,
+                primary.kind,
+                has_one_audience(primary.token.claims.aud.as_ref()),
+            ),
+            (
+                &secondary,
+                secondary_kind,
+                matches!(secondary.claims.aud, Some(Audience::One(_))),
+            ),
+        ] {
+            if !audience_ok {
                 return Err(AuthenticationError::Refused(FailedCheck::TokenAudience));
             }
-            if verified.claims.sub.as_deref().is_none_or(str::is_empty) {
-                return Err(AuthenticationError::Refused(FailedCheck::TokenClaims));
-            }
-            if !is_person(kind) {
-                declare_caller_remedy(Some(SOURCE_PAIR_KIND_REMEDY));
-                return Err(AuthenticationError::Refused(FailedCheck::ActorKind));
-            }
-            if verified.claims.extra.contains_key("act") {
-                return Err(AuthenticationError::Refused(FailedCheck::Delegation));
-            }
-            if verified
-                .claims
-                .extra
-                .keys()
-                .any(|key| key.starts_with("registry_grant_"))
-            {
-                return Err(AuthenticationError::Refused(FailedCheck::TaskGrantClaims));
+            if let Err(error) = check_human_source_token(verified, kind) {
+                if error.failed_check() == FailedCheck::ActorKind {
+                    declare_caller_remedy(Some(SOURCE_PAIR_KIND_REMEDY));
+                }
+                return Err(error);
             }
         }
         if primary.token.claims.iss != secondary.claims.iss
@@ -397,6 +393,17 @@ impl CaseworkAuthenticator {
             return Err(AuthenticationError::Refused(FailedCheck::TokenClaims));
         }
         Ok(())
+    }
+
+    pub(crate) async fn verify_human_source_primary(
+        &self,
+        token: &str,
+    ) -> Result<(), AuthenticationError> {
+        let (caller, _) = self.verify_caller(token).await?;
+        if !has_one_audience(caller.token.claims.aud.as_ref()) {
+            return Err(AuthenticationError::Refused(FailedCheck::TokenAudience));
+        }
+        check_human_source_token(&caller.token, caller.kind)
     }
 
     #[must_use]
@@ -416,11 +423,7 @@ impl CaseworkAuthenticator {
     ) -> Result<registry_platform_oidc::VerifiedToken, AuthenticationError> {
         let (caller, facts) = self.verify_caller(token).await?;
         let verified = caller.token;
-        if !matches!(
-            verified.claims.aud.as_ref(),
-            Some(registry_platform_oidc::Audience::One(_))
-        ) && !matches!(verified.claims.aud.as_ref(), Some(registry_platform_oidc::Audience::Many(values)) if values.len() == 1)
-        {
+        if !has_one_audience(verified.claims.aud.as_ref()) {
             return Err(AuthenticationError::Refused(FailedCheck::TokenAudience));
         }
         if verified.claims.extra.contains_key("act") {
@@ -686,6 +689,38 @@ pub enum RouteAuthError {
     Ambiguous(Vec<String>),
 }
 
+fn has_one_audience(audience: Option<&Audience>) -> bool {
+    match audience {
+        Some(Audience::One(_)) => true,
+        Some(Audience::Many(values)) => values.len() == 1,
+        None => false,
+    }
+}
+
+fn check_human_source_token(
+    token: &VerifiedToken,
+    kind: CallerKind,
+) -> Result<(), AuthenticationError> {
+    let claims = &token.claims;
+    if claims.sub.as_deref().is_none_or(str::is_empty) {
+        return Err(AuthenticationError::Refused(FailedCheck::TokenClaims));
+    }
+    if !is_person(kind) {
+        return Err(AuthenticationError::Refused(FailedCheck::ActorKind));
+    }
+    if claims.extra.contains_key("act") {
+        return Err(AuthenticationError::Refused(FailedCheck::Delegation));
+    }
+    if claims
+        .extra
+        .keys()
+        .any(|key| key.starts_with("registry_grant_"))
+    {
+        return Err(AuthenticationError::Refused(FailedCheck::TaskGrantClaims));
+    }
+    Ok(())
+}
+
 /// Why authentication refused a request. Each variant names the check that
 /// failed, which goes to the operator's counter and log and never to the
 /// caller.
@@ -905,6 +940,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn source_session_requires_a_direct_person_with_one_audience() {
+        let auth = authenticator(BTreeMap::new());
+        let person = json!({
+            "sub": "reviewer",
+            "azp": CLIENT,
+            "scope": "casework:review",
+            "registry_actor_kind": "human",
+        });
+        for audience in [json!(AUDIENCE), json!([AUDIENCE])] {
+            let mut claims = person.clone();
+            claims["aud"] = audience;
+            assert_eq!(
+                auth.verify_human_source_primary(&token(claims)).await,
+                Ok(())
+            );
+        }
+        for (claim, value, failed_check) in [
+            (
+                "aud",
+                json!([AUDIENCE, "urn:test:another-audience"]),
+                FailedCheck::TokenAudience,
+            ),
+            (
+                "registry_actor_kind",
+                json!("service"),
+                FailedCheck::ActorKind,
+            ),
+            (
+                "act",
+                json!({"sub": "another-person"}),
+                FailedCheck::Delegation,
+            ),
+            (
+                "registry_grant_id",
+                json!("grant"),
+                FailedCheck::TaskGrantClaims,
+            ),
+        ] {
+            let mut claims = person.clone();
+            claims[claim] = value;
+            let error = auth
+                .verify_human_source_primary(&token(claims))
+                .await
+                .unwrap_err();
+            assert_eq!(error.failed_check(), failed_check, "{claim}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_source_token_whose_kind_is_not_human_names_the_kind_declarations_to_the_operator() {
         let verifier = TokenVerifierConfig::access_token_profile(
             ISSUER,
@@ -1110,10 +1194,15 @@ mod tests {
         }
         let mut array_primary = primary_claims.clone();
         array_primary["aud"] = json!([AUDIENCE]);
-        assert!(auth
-            .verify_human_source_pair(&token(array_primary), &source, "registry")
+        auth.verify_human_source_pair(&token(array_primary.clone()), &source, "registry")
             .await
-            .is_err());
+            .expect("a one-element audience array on the Casework token is accepted");
+        array_primary["aud"] = json!([AUDIENCE, "urn:test:another-audience"]);
+        assert_eq!(
+            auth.verify_human_source_pair(&token(array_primary), &source, "registry")
+                .await,
+            Err(AuthenticationError::Refused(FailedCheck::TokenAudience))
+        );
         let mut other_primary = primary_claims.clone();
         other_primary["sub"] = json!("different-raw-sub");
         assert!(auth

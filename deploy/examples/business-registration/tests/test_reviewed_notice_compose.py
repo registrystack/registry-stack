@@ -14,8 +14,7 @@ FILES = ("compose.yaml", "compose.local.yaml", "casework/compose.yaml", "reviewe
 PRODUCTS = ("breg", "casework", "coordinator", "messaging")
 # Compose interpolates the base file before the overlay drops the function
 # host, so the runner names its business inputs with these placeholders.
-UNUSED_BUSINESS_INPUTS = {"BUSINESS_BUNDLE": "/nonexistent/unused", "BUSINESS_BUNDLE_SHA256": "unused",
-                          "REFERENCE_HOST_CLIENT": "/nonexistent/unused"}
+UNUSED_BUSINESS_INPUTS = {"REGISTRY_FUNCTIONS_BUNDLE": "/nonexistent/unused", "REGISTRY_FUNCTIONS_BUNDLE_SHA256": "unused"}
 
 
 @unittest.skipUnless(DOCKER, "Docker Compose is needed to render the reference")
@@ -62,12 +61,19 @@ class ReviewedNoticeOverlay(unittest.TestCase):
         services = self.render(COMPOSE_PROFILES="setup")
         members = {name for name, service in services.items() if service.get("network_mode") == "service:upstreams"}
         self.assertEqual(members, {*PRODUCTS, "mail-relay", "issuer-ready"})
-        for name in ("desk", "intake"):
-            self.assertEqual(services[name]["network_mode"], "service:function-relay", name)
+        self.assertEqual(services["desk"]["network_mode"], "service:function-relay")
         relay = services["function-relay"]
-        self.assertEqual(list(relay["networks"]), ["issuer"])
+        self.assertEqual(relay["network_mode"], "none")
+        self.assertNotIn("networks", relay)
         config = next(mount for mount in relay["volumes"] if mount["target"] == "/run/reference/function-relay.yaml")
         self.assertEqual(config["source"], "/reference/config/casework/function-relay.yaml")
+        # The intake backend fetches its tokens from the issuer, so it runs in
+        # the machine clients' namespace, apart from the desk.
+        self.assertEqual(services["intake"]["network_mode"], "service:backend-relay")
+        backend = services["backend-relay"]
+        self.assertEqual(list(backend["networks"]), ["issuer"])
+        config = next(mount for mount in backend["volumes"] if mount["target"] == "/run/reference/backend-relay.yaml")
+        self.assertEqual(config["source"], "/reference/config/casework/backend-relay.yaml")
 
     def test_admin_tools_and_the_intake_backend_run_only_in_setup(self):
         services = self.render(COMPOSE_PROFILES="setup")

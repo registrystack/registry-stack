@@ -13,6 +13,17 @@ DOCKER = shutil.which("docker")
 SESSION_DIGEST = "sha256:" + "a" * 64
 
 
+class HostImageContext(unittest.TestCase):
+    def test_host_image_context_includes_every_copy_input(self):
+        ignore = (EXAMPLE / ".dockerignore").read_text().splitlines()
+        dockerfile = (EXAMPLE / "Dockerfile").read_text().splitlines()
+        for line in dockerfile:
+            if line.startswith("COPY "):
+                for source in line.split()[1:-1]:
+                    with self.subTest(source=source):
+                        self.assertIn("!" + source, ignore)
+
+
 @unittest.skipUnless(DOCKER, "Docker Compose is needed to render the reference")
 class ComposeReference(unittest.TestCase):
     @classmethod
@@ -25,8 +36,8 @@ class ComposeReference(unittest.TestCase):
     @staticmethod
     def run_config(*overlays, session_digest=SESSION_DIGEST):
         env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
-                   BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64,
-                   REFERENCE_HOST_CLIENT="/reference/host-client")
+                   REGISTRY_FUNCTIONS_BUNDLE="/reference/bundle", REGISTRY_FUNCTIONS_BUNDLE_SHA256="0" * 64,
+                   REFERENCE_COORDINATOR_DIGEST="sha256:" + "b" * 64)
         env.pop("REFERENCE_SESSION_IMAGE", None)
         env.pop("REFERENCE_SESSION_DIGEST", None)
         if session_digest is not None:
@@ -98,11 +109,11 @@ class ComposeReference(unittest.TestCase):
                    if service.get("network_mode") == "service:upstreams"}
         self.assertEqual(members, {"breg", "issuer-ready"})
         relay = self.services["function-relay"]
-        self.assertEqual(relay["network_mode"], "none")
-        self.assertNotIn("networks", relay)
+        self.assertNotIn("network_mode", relay)
+        self.assertEqual(set(relay["networks"]), {"function-egress"})
         self.assertEqual(relay["command"], ["-c", "/run/reference/function-relay.yaml"])
         self.assertEqual({mount["target"] for mount in relay["volumes"]},
-                         {"/run/reference/function-relay.yaml", "/run/relay"})
+                         {"/run/reference/function-relay.yaml", "/run/relay", "/run/registry/doors/functions"})
 
     def test_checked_snapshot_and_bundle_are_read_only_in_consumers(self):
         gateway = self.services["gateway"]
@@ -116,11 +127,41 @@ class ComposeReference(unittest.TestCase):
         self.assertEqual(checked["source"], "/reference/config/gateway-checked")
         self.assertTrue(checked["read_only"])
         app = self.services["application"]
-        self.assertEqual([mount["target"] for mount in app["volumes"]], ["/run/bundle"])
-        self.assertTrue(app["volumes"][0]["read_only"])
-        self.assertEqual(app["environment"]["BUSINESS_BUNDLE_SHA256"], "0" * 64)
-        # The image takes the generated register-business client from its own build context.
-        self.assertEqual(app["build"]["additional_contexts"], {"host-client": "/reference/host-client"})
+        volumes = {mount["target"]: mount for mount in app["volumes"]}
+        self.assertEqual(set(volumes), {"/run/bundle", "/run/registry/functions"})
+        self.assertTrue(volumes["/run/bundle"]["read_only"])
+        self.assertFalse(volumes["/run/registry/functions"].get("read_only", False))
+        self.assertEqual(volumes["/run/registry/functions"]["source"], "/reference/config/functions")
+        self.assertEqual(app["environment"]["REGISTRY_FUNCTIONS_LISTEN"], "unix:/run/registry/functions/host.sock")
+        self.assertEqual(app["environment"]["REGISTRY_FUNCTIONS_BUNDLE_SHA256"], "0" * 64)
+        # The image holds the host and its locked dependencies. Every function comes from the bundle.
+        self.assertNotIn("additional_contexts", app["build"])
+
+    def test_the_coordinator_overlay_has_no_reference_host_key_and_uses_the_public_edge(self):
+        services = self.render("coordinator/compose.yaml")["services"]
+        app = services["application"]
+        self.assertNotIn("FUNCTION_HOST_KEY_FILE", app["environment"])
+        self.assertEqual({mount["target"] for mount in app["volumes"]}, {"/run/bundle", "/run/registry/functions"})
+        self.assertEqual(app["network_mode"], "service:function-relay")
+        self.assertEqual(services["coordinator"]["network_mode"], "service:upstreams")
+        self.assertEqual(services["session"]["network_mode"], "service:edge")
+        holders = {name for name, service in services.items()
+                   if any(mount["target"] == "/run/machine-edge" for mount in service.get("volumes", []))}
+        self.assertEqual(holders, {"edge", "upstreams"})
+
+    def test_the_machine_door_proof_runs_once_in_the_products_namespace(self):
+        probe = self.render("coordinator/compose.yaml")["services"]["machine-door-proof"]
+        self.assertEqual(probe["profiles"], ["setup"])
+        self.assertEqual(probe["network_mode"], "service:upstreams")
+        self.assertEqual(probe["entrypoint"], ["node", "/run/reference/machine-door-proof.mjs"])
+        self.assertTrue(probe["read_only"])
+        self.assertEqual(probe["cap_drop"], ["ALL"])
+        self.assertIn("no-new-privileges:true", probe["security_opt"])
+        self.assertEqual({mount["target"] for mount in probe["volumes"]},
+                         {"/run/reference/machine-door-proof.mjs", "/run/proof/coordinator.jwk",
+                          "/run/proof/default-caller.jwk", "/run/trust"})
+        self.assertTrue(all(mount.get("read_only") for mount in probe["volumes"]))
+        self.assertEqual(probe["environment"], {"NODE_EXTRA_CA_CERTS": "/run/trust/https-ca.pem"})
 
     def test_one_shots_keep_bootstrap_authority_out_of_serving_mounts(self):
         for name in ("breg-admin", "thunderid-setup"):

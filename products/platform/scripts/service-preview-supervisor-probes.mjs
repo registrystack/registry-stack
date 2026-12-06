@@ -96,7 +96,7 @@ process.exitCode = result.status ?? 1
 }
 
 export async function failedStart({
-  project, state, env, start, stop, docker, afterBreg,
+  project, state, env, start, stop, docker, afterBreg, buildFailure,
 }) {
   const entry = join(project, ...functionDirectory, 'index.ts')
   const source = await readFile(entry, 'utf8')
@@ -133,7 +133,7 @@ throw new Error('Synthetic preview initialization refusal.')
     await writeFile(join(dirname(entry), 'fail-startup.d.mts'), 'export {}\n')
     await writeFile(entry, "import './fail-startup.mjs'\n" + source)
   } else {
-    await writeFile(entry, source + '\nconst syntheticBuildRefusal: string = 1\n')
+    await buildFailure.edit(entry, source)
   }
 
   const message = await refusedStart(start, stop, env, afterBreg
@@ -149,7 +149,7 @@ throw new Error('Synthetic preview initialization refusal.')
   const detail = await readFile(join(logs, stage + '.log'), 'utf8')
   assert.ok((afterBreg
     ? /Cannot initialize preview function register-business/
-    : /TS2322|not assignable to type 'string'/).test(detail),
+    : buildFailure.diagnostic).test(detail),
   'The owner-only log did not contain the expected diagnostic.')
 
   if (afterBreg) {
@@ -169,6 +169,6 @@ throw new Error('Synthetic preview initialization refusal.')
   ])
   assert.equal(volumes.trim(), '', 'A failed start retained a new managed volume.')
   assert.equal(containers.trim(), '', 'A failed start retained a managed PostgreSQL container.')
-  return { name: afterBreg ? 'post-breg-startup-refusal' : 'preview-build-refusal', readyUrl: false,
+  return { name: afterBreg ? 'post-breg-startup-refusal' : buildFailure.name + '-refusal', readyUrl: false,
     listenersClosed: afterBreg ? 2 : 0, authorizationFile: false, newDatabaseState: false }
 }

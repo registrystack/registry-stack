@@ -747,7 +747,6 @@ class CiChangesTest(unittest.TestCase):
             "client-bindings",
             "typescript-clients",
             "release-linux-node-clients",
-            "deployment",
             "ci-binaries",
         }
         direct = {
@@ -762,12 +761,11 @@ class CiChangesTest(unittest.TestCase):
         # contracts-journeys lane: they replace the longest serial integration
         # jobs, so the pool trades extra directly-eligible slots for the
         # shorter critical path.
-        # The deployment and Evidence doctor jobs each use one runner. The
-        # shared binary builder starts in the first wave too, because the
-        # jobs that run its binaries, such as the two reference-host
-        # profiles, wait for it.
+        # Evidence doctor and the shared binary builder each use one runner.
+        # Deployment, the reference host and the chart cluster await the
+        # shared binaries before exercising them.
         self.assertLessEqual(slots, 22)
-        self.assertEqual(22, slots)
+        self.assertEqual(21, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -785,6 +783,7 @@ class CiChangesTest(unittest.TestCase):
                 "needs.changes.outputs.messaging_postgres == 'true'"
             ),
             "coordinator-postgres": "needs.changes.outputs.coordinator == 'true'",
+            "session-gateway": "needs.changes.outputs.session_gateway == 'true'",
             "documents-contracts": (
                 "needs.changes.outputs.documents_contracts == 'true'"
             ),
@@ -958,6 +957,7 @@ class CiChangesTest(unittest.TestCase):
             "adapter-live-postgres",
             "adapter-openbao",
             "coordinator-postgres",
+            "session-gateway",
             "release-tool",
             "release-tool-required",
             "release-source-proof",
@@ -1015,6 +1015,7 @@ class CiChangesTest(unittest.TestCase):
                 "adapter-live-postgres",
                 "adapter-openbao",
                 "coordinator-postgres",
+                "session-gateway",
                 "config-conformance",
             ),
             "release-tool-required": ("changes", "release-tool"),
@@ -1053,6 +1054,7 @@ class CiChangesTest(unittest.TestCase):
                 "adapter-live-postgres",
                 "adapter-openbao",
                 "coordinator-postgres",
+                "session-gateway",
                 "config-conformance",
                 "release-tool",
                 "release-source-proof",
@@ -1129,7 +1131,8 @@ class CiChangesTest(unittest.TestCase):
         self.assertEqual(
             final_needs,
             previous_final_needs.difference({"rust-result"}).union(
-                rust_needs, {"typescript-live", "reference-host-smoke", "chart-cluster"}
+                rust_needs,
+                {"typescript-live", "reference-host-smoke", "chart-cluster"},
             ),
         )
         # Platform line coverage publishes from main and the nightly sweep;
@@ -1527,6 +1530,7 @@ class CiChangesTest(unittest.TestCase):
             "breg-evidence-composition": "breg_evidence_composition",
             "acceptance-journeys": "acceptance_journeys",
             "adapter-openbao": "adapter_openbao",
+            "session-gateway": "session_gateway",
             "deployment": "deployment",
             "reference-host-smoke": "reference_host_smoke",
             "chart-cluster": "chart_cluster",
@@ -2223,6 +2227,61 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn("--test process_restart", script)
         self.assertIn("--test deployment_postgres", script)
         self.assertIn("cargo build --locked -p registry-messaging -p registry-messagingctl", script)
+
+    def test_registry_session_and_its_dependencies_select_the_gateway_filter_job(
+        self,
+    ) -> None:
+        # The job is light, so review runs it too: it is the only place the
+        # generated Lua and Envoy configuration actually execute.
+        for path in (
+            "crates/registry-session/src/gateway.rs",
+            "crates/registry-session/tests/binary.rs",
+            "crates/registry-platform-oidc/src/lib.rs",
+        ):
+            for pull_request in (False, True):
+                with self.subTest(path=path, pull_request=pull_request):
+                    outputs = classify(
+                        self.workspace, (path,), pull_request=pull_request
+                    )
+                    self.assertTrue(outputs["session_gateway"])
+        for path in ("crates/registry-messaging/src/lib.rs", "README.md"):
+            with self.subTest(path=path):
+                self.assertFalse(classify(self.workspace, (path,))["session_gateway"])
+        self.assertTrue(classify(self.workspace, (), run_all=True)["session_gateway"])
+
+    def test_session_gateway_job_runs_the_ignored_lua_and_envoy_tests(self) -> None:
+        steps = self.workflow_jobs["session-gateway"]["steps"]
+
+        def index_of(predicate: Callable[[dict[str, Any]], bool]) -> int:
+            return next(index for index, step in enumerate(steps) if predicate(step))
+
+        # The tests' lua() helper looks for lua5.4 first, and Ubuntu's lua5.4
+        # package installs exactly that name.
+        lua = index_of(lambda step: "apt-get install" in step.get("run", ""))
+        self.assertIn("lua5.4", steps[lua]["run"].split())
+        self.assertIn("lua5.4 -v", steps[lua]["run"])
+        helper = Path("crates/registry-session/src/gateway.rs").read_text()
+        self.assertIn('["lua5.4", "lua5.3", "lua5.2", "lua"]', helper)
+
+        # The Envoy tests run with --pull=never, so the job pulls the one
+        # image every test names, by digest, before it runs them.
+        binary = Path("crates/registry-session/tests/binary.rs").read_text()
+        self.assertIn('"--pull=never"', binary)
+        images = set(re.findall(r'let image = "([^"]+)";', binary))
+        self.assertEqual(1, len(images))
+        image = images.pop()
+        self.assertRegex(image, r"^envoyproxy/envoy:v[0-9.]+@sha256:[0-9a-f]{64}$")
+        pull = index_of(lambda step: step.get("run", "").startswith("docker pull "))
+        self.assertEqual(f"docker pull {image}", steps[pull]["run"])
+
+        run = index_of(lambda step: "cargo test" in step.get("run", ""))
+        self.assertEqual(
+            "cargo test --locked -p registry-session --all-features -- --include-ignored",
+            steps[run]["run"],
+        )
+        self.assertNotIn("if", steps[run])
+        self.assertLess(lua, run)
+        self.assertLess(pull, run)
 
     def test_shared_review_protocol_selects_casework_and_breg_consumers(self) -> None:
         outputs = classify(
@@ -3358,20 +3417,32 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertTrue(outputs["deployment"])
 
-    def test_reference_host_binding_inputs_run_the_deployment_tests(self) -> None:
+    def test_reference_host_function_inputs_run_the_reference_host_job(self) -> None:
+        # The deployment job reads no client source. The reference host job runs
+        # the service function tests against the built client.
         for path in (
-            "clients/typescript/holder-function.ts",
+            "clients/typescript/generate-service.ts",
             "clients/typescript/core.ts",
-            "clients/typescript/version.ts",
-            "clients/typescript/generated-client-version.ts",
+            "clients/typescript/holder-function.ts",
+            "clients/typescript/preview/build.mjs",
+            "clients/typescript/preview/host.mjs",
             "clients/typescript/package.json",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,), pull_request=True)
-                self.assertTrue(outputs["deployment"])
+                self.assertTrue(outputs["reference_host_smoke"])
+                self.assertFalse(outputs["deployment"])
                 self.assertFalse(outputs["rust"])
         outputs = classify(self.workspace, ("clients/typescript/browser.ts",), pull_request=True)
         self.assertFalse(outputs["deployment"])
+
+    def test_the_fixture_contract_the_service_function_tests_build_against_runs_the_reference_host_job(self) -> None:
+        # The reference host's service bundle compiles its functions against this
+        # list contract, so a fixture-only change still runs those tests.
+        outputs = classify(
+            self.workspace, ("clients/typescript/tests/fixtures/breg-list.openapi.json",), pull_request=True
+        )
+        self.assertTrue(outputs["reference_host_smoke"])
 
     def test_deployment_pins_node_before_running_the_reference_host_wrapper(self) -> None:
         steps = self.workflow_jobs["deployment"]["steps"]
@@ -4398,6 +4469,36 @@ on:
         self.assertIn("-p registry-session", build["run"])
         self.assertLess(steps.index(build), steps.index(parity))
 
+    def test_candidate_host_overlays_run_the_function_host_network_render(self) -> None:
+        # Both jobs run the function host network test over every composition,
+        # these release overlays included. The reference host smoke job
+        # requires Compose to do it.
+        for path in (
+            "release/scripts/candidate-host.compose.yaml",
+            "release/scripts/candidate-host-casework.compose.yaml",
+            "release/scripts/candidate-host-workflow.compose.yaml",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["deployment"])
+                self.assertTrue(outputs["reference_host_smoke"])
+                self.assertTrue(outputs["release_tool"])
+
+    def test_reference_host_egress_policy_gets_a_live_proxy_check(self) -> None:
+        for path in (
+            "deploy/examples/business-registration/egress.conf",
+            "deploy/examples/business-registration/function-node.sh",
+            "deploy/examples/business-registration/tcp-egress.compose.yaml",
+            "deploy/examples/business-registration/tests/test-egress.sh",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
+        steps = self.workflow_jobs["reference-host-smoke"]["steps"]
+        proof = next(step for step in steps if step["name"] == "Verify the function egress proxy")
+        self.assertEqual(proof["if"], "matrix.profile == 'breg'")
+        self.assertIn('npm --prefix "$recipe" ci', proof["run"])
+        self.assertIn('bash "$recipe/tests/test-egress.sh"', proof["run"])
+
     def test_reference_host_changes_require_both_browser_profiles(self) -> None:
         for path in (
             "deploy/examples/business-registration/casework/compose.yaml",
@@ -4419,8 +4520,12 @@ on:
                 self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
         self.assertFalse(classify(self.workspace, ("README.md",))["reference_host_smoke"])
         job = self.workflow_jobs["reference-host-smoke"]
+        steps = [step.get("run", "") for step in job["steps"]]
+        self.assertTrue(any("REFERENCE_COMPOSE_REQUIRED=1" in run and "test_function_host_network.py" in run
+                            for run in steps))
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
-        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework", "workflow", "source"])
+        self.assertEqual(job["strategy"]["matrix"]["profile"],
+                         ["breg", "casework", "coordinator", "workflow", "source"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
@@ -4443,7 +4548,10 @@ on:
             step for step in job["steps"]
             if step.get("name") == "Run the reference host and verify its browser receipt"
         )
-        self.assertEqual("matrix.profile == 'breg' || matrix.profile == 'casework'", browser["if"])
+        self.assertEqual(
+            "matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'",
+            browser["if"],
+        )
         run = browser["run"]
         logical_lines = run.replace("\\\n", "").splitlines()
         commands = [words for line in logical_lines if (words := shlex.split(line, comments=True))]
@@ -4456,11 +4564,17 @@ on:
                 "REFERENCE_YAML_MODULE=$client/node_modules/yaml/dist/index.js",
                 "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
                 "$recipe/tests/relays.test.mjs", "$recipe/tests/prepare-inputs.test.mjs",
-                "$recipe/tests/operator-steps.test.mjs",
+                "$recipe/tests/operator-steps.test.mjs", "$recipe/tests/coordinator.test.mjs",
+                "$recipe/tests/door-probe.test.mjs",
             ],
             [
-                "REFERENCE_ESBUILD_PACKAGE=$client/node_modules/esbuild",
-                "node", "--test", "$recipe/tests/build-host-client.test.mjs",
+                "REFERENCE_CLIENT_PACKAGE=$client",
+                "python3", "-B", "-m", "unittest", "discover", "-s", "$recipe/tests", "-p", "test_host_node.py",
+            ],
+            [
+                "REFERENCE_COMPOSE_REQUIRED=1",
+                "python3", "-B", "-m", "unittest", "discover", "-s", "$recipe/tests",
+                "-p", "test_function_host_network.py",
             ],
             [
                 "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
@@ -4507,7 +4621,6 @@ on:
             [
                 "REFERENCE_YAML_MODULE=$yaml_module", "node", "--test",
                 "$recipe/tests/reviewed-source-inputs.test.mjs", "$recipe/tests/token-scan.test.mjs",
-                "$recipe/tests/source-pairs.test.mjs",
             ],
             [
                 "bash", "$recipe/tests/run-reviewed-source.sh", "$RUNNER_TEMP/ci-binaries", "$yaml_module",
@@ -4546,6 +4659,14 @@ on:
         self.assertIn("deploy/helm/registry-stack/tests/cluster/run-one-host.sh", run)
         self.assertIn('"$RUNNER_TEMP/ci-binaries"', run)
 
+    def test_deployment_uses_the_real_session_for_the_door_contracts(self) -> None:
+        self.assertIn("deployment", CI_BINARY_CONSUMERS)
+        job = self.workflow_jobs["deployment"]
+        self.assertEqual(job["needs"], ["changes", "ci-binaries"])
+        run = next(step["run"] for step in job["steps"] if step.get("name") == "Test deployment contracts")
+        self.assertIn('export REGISTRY_SESSION_BIN="$RUNNER_TEMP/ci-binaries/registry-session"', run)
+        self.assertIn('[[ -x "$REGISTRY_SESSION_BIN" ]]', run)
+
     def test_the_shared_preview_bundle_fixture_runs_the_export_pin(self) -> None:
         # registry-rstack-dev pins the digest of this fixture, which the
         # reference host pins too.
@@ -4574,7 +4695,6 @@ on:
             "deploy/examples/business-registration/host.mjs",
             "deploy/examples/business-registration/package.json",
             "deploy/examples/business-registration/package-lock.json",
-            "deploy/examples/business-registration/tests/build-host-client.mjs",
             # permit-review starts Casework and the Coordinator.
             "crates/registry-casework/src/lib.rs",
             "crates/registry-caseworkctl/src/main.rs",

@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { constants } from 'node:fs'
-import { cp, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
+import { createServer } from 'node:http'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
 import { editAfterBuild, editBeforeCapture, failedStart } from './service-preview-supervisor-probes.mjs'
+
+import { currentSourceReview, stageCurrentSourcePreview } from './service-preview-current-source.mjs'
 
 const execute = promisify(execFile)
 const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
@@ -44,6 +48,15 @@ async function treeDigest(root) {
   }
   await visit('')
   return digest.digest('hex')
+}
+
+// Edit an installed copy of an example. An edit that no longer matches fails
+// rather than leaving the example unchanged.
+async function replaceIn(file, from, to) {
+  const source = await readFile(file, 'utf8')
+  const edited = source.replace(from, to)
+  assert.notEqual(edited, source, `The edit to ${basename(file)} no longer matches.`)
+  await writeFile(file, edited)
 }
 
 function loopback(value) {
@@ -92,8 +105,59 @@ async function registryGet(url) {
   return response.json()
 }
 
+async function reviewRenewalAsNew(page, url) {
+  for (const eligible of [true, false]) {
+    const refreshed = eligible ? '2027-07-31' : '2029-06-30'
+    const calls = []
+    let refreshedRead = false
+    const sentAgain = Promise.withResolvers()
+    await page.route(/\/registry\/licences\/v1\/records\/licences\/[^/?]+(?:\?|$)/u, async route => {
+      if (!refreshedRead) return route.continue()
+      const response = await route.fetch({ timeout: 8_000 })
+      const data = await response.json()
+      data.data.domainData.expiresOn = refreshed
+      await route.fulfill({ response, json: data })
+    })
+    await page.route('**/api/functions/renew', async route => {
+      const request = route.request()
+      calls.push({ body: request.postDataJSON(), key: (await request.allHeaders())['idempotency-key'] })
+      if (calls.length === 1) await route.abort('failed')
+      else {
+        sentAgain.resolve('sent')
+        await route.fulfill({ status: 204 })
+      }
+    })
+    await page.goto(url.href)
+    await page.locator('#current-expiry[datetime="2027-06-30"]').waitFor()
+    await page.getByRole('button', { name: 'Renew licence' }).click()
+    await page.getByRole('alert').getByText('The earlier attempt may have gone through.').waitFor()
+    refreshedRead = true
+    await page.getByRole('button', { name: 'Send as a new request' }).click()
+    const reviewed = page.locator('#current-expiry[datetime="' + refreshed + '"]').waitFor()
+    assert.equal(await Promise.race([reviewed.then(() => 'reviewed'), sentAgain.promise]), 'reviewed',
+      'The page submitted a new renewal before showing the refreshed details.')
+    assert.equal(calls.length, 1)
+    const submit = page.getByRole('button', { name: 'Renew licence' })
+    if (eligible) {
+      await page.locator('#requested-expiry[datetime="2028-07-31"]').waitFor()
+      await submit.click()
+      assert.equal(await sentAgain.promise, 'sent')
+      assert.equal(calls.length, 2)
+      assert.equal(calls[1].body.reviewedExpiresOn, refreshed)
+      assert.notEqual(calls[1].key, calls[0].key)
+      await page.getByRole('status').getByText('Your licence was renewed.').waitFor()
+    } else {
+      await page.getByRole('alert').getByText('This licence is unavailable for the demo renewal.').waitFor()
+      assert.equal(await submit.isDisabled(), true)
+      assert.equal(calls.length, 1)
+    }
+    await page.unrouteAll({ behavior: 'wait' })
+  }
+}
+
 async function renewal(page, url) {
   assert.equal(url.pathname, '/check.html')
+  await reviewRenewalAsNew(page, url)
   const listUrl = registryUrl(url, 'licences', 'licences', 'licence-holder')
   async function licence() {
     const { items } = await registryGet(listUrl)
@@ -106,12 +170,42 @@ async function renewal(page, url) {
   assert.equal(before.domainData.licenceNumber, 'MED-2026-001')
   assert.equal(before.domainData.expiresOn, '2027-06-30')
 
+  const stalePath = '**/api/functions/renew'
+  const staleAnswer = Promise.withResolvers()
+  await page.route(stalePath, async route => {
+    const submitted = route.request().postDataJSON()
+    submitted.preconditions.licenceId.ifMatch = '"stale-revision"'
+    try {
+      const response = await route.fetch({ postData: submitted, timeout: 8_000 })
+      staleAnswer.resolve([response.status(), response.headers()['registry-function-outcome'], await response.json()])
+      await route.fulfill({ response })
+    } catch (error) {
+      staleAnswer.reject(error)
+      await route.abort('failed')
+    }
+  })
+  await page.goto(url.href)
+  await page.getByRole('button', { name: 'Renew licence' }).click()
+  const [refusalStatus, refusalMarker, refusalProblem] = await staleAnswer.promise
+  assert.deepEqual([refusalStatus, refusalMarker, refusalProblem.outcomeUnknown], [412, undefined, false])
+  assert.equal(refusalProblem.code, 'function.product-refused')
+  await page.getByRole('alert').getByText('Check the latest details before you try again.').waitFor()
+  await page.locator('#current-expiry[datetime="2027-06-30"]').waitFor()
+  assert.deepEqual(await licence(), before)
+  await page.unroute(stalePath)
+
   const calls = []
   const routeErrors = []
   await page.route('**/api/functions/renew', async route => {
     try {
       const request = route.request()
       const headers = await request.allHeaders()
+      if (calls.length === 1) {
+        calls.push({ body: request.postDataJSON(), key: headers['idempotency-key'],
+          authorization: Boolean(headers.authorization), method: request.method(), status: 422 })
+        await route.fulfill({ status: 422, json: { title: 'Renewal refused' }, contentType: 'application/problem+json' })
+        return
+      }
       const response = await route.fetch({ timeout: 8_000 })
       calls.push({
         body: request.postDataJSON(),
@@ -137,7 +231,8 @@ async function renewal(page, url) {
   await page.getByText('MED-2026-001', { exact: true }).waitFor()
   await page.locator('time[datetime="2027-06-30"]').waitFor()
   await page.getByRole('button', { name: 'Renew licence' }).click()
-  await page.getByRole('alert').getByText('We could not tell whether your licence was renewed.').waitFor()
+  await page.getByRole('alert').getByText('The earlier attempt may have gone through.').waitFor()
+  await page.getByRole('button', { name: 'Send as a new request' }).waitFor()
 
   assert.deepEqual(routeErrors, [])
   const committed = await licence()
@@ -146,7 +241,13 @@ async function renewal(page, url) {
   assert.equal(committed.domainData.expiresOn, '2028-06-30')
   assert.equal(committed.domainData.renewableUntil, '2031-06-30')
 
-  await page.getByRole('button', { name: 'Renew licence' }).click()
+  await page.getByRole('button', { name: 'Retry unchanged' }).click()
+  await Promise.race([
+    page.getByRole('alert').getByText('The earlier attempt may have gone through.').waitFor(),
+    page.waitForURL('**/confirmation.html'),
+  ])
+  assert.equal(new URL(page.url()).pathname, '/check.html', 'The refusal replaced the unresolved renewal.')
+  await page.getByRole('button', { name: 'Retry unchanged' }).click()
   await page.waitForURL('**/confirmation.html')
   await page.getByRole('heading', { name: 'Licence renewed' }).waitFor()
   await page.locator('time[datetime="2028-06-30"]').waitFor()
@@ -155,17 +256,19 @@ async function renewal(page, url) {
   const after = await licence()
   assert.deepEqual(after, committed, 'Retry must recover the committed Record.')
   assert.deepEqual(routeErrors, [])
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 3)
   assert.ok(calls[0].key)
-  assert.deepEqual(calls[1].body, calls[0].body)
-  assert.equal(calls[1].key, calls[0].key)
+  assert.equal(calls[1].status, 422)
   assert.equal(calls[0].body.licenceId, before.recordId)
   assert.equal(calls[0].body.reviewedExpiresOn, '2027-06-30')
   for (const call of calls) {
+    assert.deepEqual(call.body, calls[0].body)
+    assert.equal(call.key, calls[0].key)
     assert.equal(call.authorization, false)
     assert.equal(call.method, 'POST')
-    assert.ok(call.status >= 200 && call.status < 300)
   }
+  assert.ok(calls[0].status >= 200 && calls[0].status < 300)
+  assert.ok(calls[2].status >= 200 && calls[2].status < 300)
   return { revisions: [before, committed, after].map(record => Number(record.revisionId)) }
 }
 
@@ -180,12 +283,56 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
     return items.filter(record => record.domainData.registrationNumber === registrationNumber)
   }
   assert.equal((await matching()).length, 0)
+  const duplicate = await actorCall(url, '/api/functions/register-business', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': randomUUID(), 'content-type': 'application/json' },
+    body: JSON.stringify({ legalName, registrationNumber: 'BR-STARTUP-2026-001' }),
+  })
+  assert.ok([409, 422].includes(duplicate.status), 'BReg must refuse the duplicate registration.')
+  assert.equal(duplicate.outcomeMarker, null)
+  assert.deepEqual([duplicate.body?.code, duplicate.body?.outcomeUnknown], ['function.product-refused', false])
+  const calls = []
+  await page.route('**/api/functions/register-business', async route => {
+    const request = route.request()
+    calls.push({ key: (await request.allHeaders())['idempotency-key'], body: request.postDataJSON() })
+    if (calls.length === 2 || calls.length === 3) {
+      await route.fulfill({ status: 503, headers: {
+        'content-type': 'application/problem+json', 'registry-session-answer': '1', 'retry-after': '1',
+      }, body: JSON.stringify({ type: 'https://id.registrystack.org/problems/registry-platform/session/busy',
+        status: 503, code: 'session.busy', title: 'Busy' }) })
+      return
+    }
+    const response = await route.fetch({ timeout: 8_000 })
+    if (calls.length === 1) {
+      await response.body()
+      await route.abort('failed')
+    } else {
+      await route.fulfill({ response })
+    }
+  })
   await page.goto(url.href)
   await page.getByRole('heading', { name: 'Register a business' }).waitFor()
   await page.getByLabel('Business name').fill(legalName)
   await page.getByLabel('Registration number').fill(registrationNumber)
-  await page.getByRole('button', { name: 'Register business' }).click()
+  const register = page.getByRole('button', { name: 'Register business' })
+  await register.click()
+  const uncertain = page.getByRole('alert').getByText('The earlier attempt may have gone through.')
+  await uncertain.waitFor()
+  await page.getByRole('button', { name: 'Send as a new request' }).waitFor()
+  assert.equal(calls.length, 1)
+  await page.getByLabel('Business name').fill('Edited Business Name')
+  await register.click()
+  await uncertain.waitFor()
+  assert.equal(calls.length, 1, 'The edited body must not be sent under the original key.')
+  const retryUnchanged = page.getByRole('button', { name: 'Retry unchanged' })
+  await retryUnchanged.click()
+  await uncertain.waitFor()
+  assert.equal(calls.length, 3)
+  await retryUnchanged.click()
   await page.getByRole('heading', { name: 'Business registered' }).waitFor()
+  assert.equal(calls.length, 4)
+  assert.ok(calls[0].key)
+  assert.deepEqual(calls, Array(4).fill(calls[0]))
   await page.getByText(expectedName, { exact: true }).waitFor()
   await page.getByText(registrationNumber, { exact: true }).waitFor()
   const recordId = (await page.locator('#record-id').textContent())?.trim()
@@ -238,7 +385,8 @@ async function actorCall(origin, path, init = {}) {
     signal: AbortSignal.timeout(8_000),
     redirect: 'error',
   })
-  return { status: response.status, body: await response.json().catch(() => null) }
+  return { status: response.status, body: await response.json().catch(() => null),
+    outcomeMarker: response.headers.get('registry-function-outcome') }
 }
 
 async function permitRetry(page, applicantUrl) {
@@ -353,7 +501,20 @@ async function permitReview(browser, url, report, coordinatorOnly) {
       method: 'POST', headers: { 'X-Registry-Preview-Caller-Kind': 'coordinator' },
     })
     assert.equal(refused.status, 404, 'The applicant cannot call a Coordinator-only function.')
-    assert.deepEqual(refused.body, { message: 'Unknown preview route' })
+    assert.equal(refused.body?.code, 'session.not-found')
+    // The page function service.yaml opens to officers names the officer from
+    // the run's own records, and refuses the actors without that role.
+    const officerCall = await actorCall(officerUrl, '/api/functions/whoami', { method: 'POST' })
+    assert.equal(officerCall.status, 200)
+    assert.deepEqual(officerCall.body, {
+      caller: {
+        kind: 'person', via: 'page', person: { subject: 'officer', issuer: report.issuer, signInKind: 'officer', claims: {} },
+      },
+    })
+    for (const origin of [applicantUrl, neighbourUrl]) {
+      const other = await actorCall(origin, '/api/functions/whoami', { method: 'POST' })
+      assert.equal(other.status, 403, 'Only an officer may call the officer page function.')
+    }
   }
   for (const path of ['/', '/app.js', '/service.css']) {
     const bodies = await Promise.all([applicantUrl, neighbourUrl, officerUrl].map(async origin => {
@@ -592,6 +753,7 @@ async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch })
   const manifest = JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8'))
   const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
   assert.deepEqual(manifest.functions, [])
+  assert.equal(manifest.serviceId, 'register-business')
   assert.equal(manifest.declarationDigest, sha256(await readFile(join(project, 'service.yaml'))))
   assert.equal(manifest.declarationDigest, report.declarationDigest)
   const staticOutput = 'project/web/dist'
@@ -611,12 +773,86 @@ async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch })
   return { exported: true, bundleDigest: report.bundleDigest }
 }
 
+// Drive the exported handlers against a loopback product door so the generated
+// clients see upstream failures that the live BReg journeys cannot produce.
+async function checkProductFailures(businessOutput, medicalOutput) {
+  let sendReply
+  const peer = createServer((request, response) => {
+    request.resume()
+    request.once('end', () => {
+      if (request.url === '/registry-call-pass') response.writeHead(204).end()
+      else sendReply(response, request)
+    })
+  })
+  peer.listen(0, '127.0.0.1')
+  await once(peer, 'listening')
+  const productsUrl = '127.0.0.1:' + peer.address().port
+  const recordId = randomUUID()
+  const failures = [
+    ['unauthorized', response => response.writeHead(401).end(), 502, 'function.upstream-failed', null, true],
+    ['validated unauthorized', (response, request) => {
+      const traceparent = request.headers.traceparent
+      assert.match(traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/u)
+      response.writeHead(401, {
+        'content-type': 'application/problem+json', 'www-authenticate': 'Bearer', traceparent,
+      }).end(JSON.stringify({
+        type: 'https://id.registrystack.org/problems/registry-breg/authentication/refused',
+        title: 'Unauthorized', status: 401, detail: 'The bearer token or delivery signature was not accepted.',
+        code: 'authentication.refused', traceId: traceparent.split('-')[1],
+      }))
+    }, 502, 'function.upstream-failed', null, false],
+    ['busy', response => response.writeHead(429, { 'retry-after': '7' }).end(), 503, 'function.busy', '7', true],
+    ['unvalidated', response => response.writeHead(422, { 'content-type': 'application/problem+json' }).end('{"status":422}'), 502, null, null],
+    ['incomplete', response => {
+      response.writeHead(422, { 'content-type': 'application/problem+json', 'content-length': '1024' })
+      response.write('{"status":')
+      setImmediate(() => response.destroy())
+    }, 502, null, null],
+  ]
+  const outcomes = []
+  const expected = []
+  try {
+    for (const [output, name, body] of [
+      [businessOutput, 'register-business', { legalName: 'Example Company', registrationNumber: 'BR-TEST-001' }],
+      [medicalOutput, 'renew', { licenceId: recordId, reviewedExpiresOn: '2027-06-30',
+        preconditions: { licenceId: { ifMatch: '"example-revision"' } } }],
+    ]) {
+      const manifest = JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8'))
+      const { default: handler } = await import(pathToFileURL(join(output, 'functions', name + '.mjs')).href)
+      const caller = { kind: 'person', via: 'page', person: {
+        subject: 'example', issuer: 'https://issuer.example', signInKind: 'holder', claims: {},
+      } }
+      for (const [label, write, status, code, retryAfter, outcomeUnknown] of failures) {
+        sendReply = write
+        const answer = await handler.handle(new Request('http://127.0.0.1/api/functions/' + name, {
+          method: 'POST', body: JSON.stringify(body), headers: {
+            'registry-call-id': randomUUID().replaceAll('-', ''), 'registry-call-timeout': '3000',
+            'registry-call-pass': 'rsp1_abcdefgh_' + 'A'.repeat(43),
+            'registry-call-caller': Buffer.from(JSON.stringify(caller)).toString('base64url'),
+            'idempotency-key': randomUUID(), 'content-type': 'application/json',
+          },
+        }), { productsUrl, secrets: {}, connections: {}, bundleDigest: 'b'.repeat(64),
+          declarationDigest: manifest.declarationDigest, serviceId: manifest.serviceId,
+          limits: { timeoutSeconds: 3, bodyBytes: 65536 }, log() {} })
+        const problem = await answer.json()
+        outcomes.push([name, label, answer.status, problem.code ?? null, answer.headers.get('retry-after'),
+          answer.headers.get('registry-function-outcome'), problem.outcomeUnknown])
+        expected.push([name, label, status, code, retryAfter, outcomeUnknown === false ? null : 'unknown', outcomeUnknown])
+      }
+    }
+    assert.deepEqual(outcomes, expected)
+  } finally {
+    await new Promise(resolve => peer.close(resolve))
+  }
+}
+
 // Export the business-registration preview twice, from two copies of the
 // project at different paths and from state directories at different depths,
 // and require identical bytes, one digest, no host path in any exported file,
 // a refused existing output, and a reference host that serves the bundle as
-// exported under the digest rstack printed.
-export async function exportPreview({ rstack, devArgs, env, project, copy, scratch, bregctl }) {
+// exported under the digest rstack printed. The same host also serves the
+// medical-renewal export, whose page is /check.html rather than index.html.
+export async function exportPreview({ rstack, devArgs, env, project, copy, medical, scratch }) {
   const before = await treeDigest(project)
   const exports = []
   for (const [name, source, state] of [
@@ -635,6 +871,13 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, scrat
   }
   const manifest = await readFile(join(first.output, 'manifest.json'), 'utf8')
   assert.equal(JSON.parse(manifest).declarationDigest, first.report.declarationDigest)
+  // Each function is an item: its module, secrets and limits. The bundle
+  // names the service.
+  assert.equal(JSON.parse(manifest).serviceId, 'register-business')
+  assert.deepEqual(JSON.parse(manifest).functions, [{
+    id: 'register-business', entry: 'functions/register-business.mjs', secrets: [],
+    timeoutSeconds: 10, bodyBytes: 1048576, concurrency: { perCaller: 8, total: 32 },
+  }])
   const hostPaths = [scratch, basename(scratch), homedir(), project, copy]
   for (const { output, report } of exports) {
     for (const file of report.files) {
@@ -659,27 +902,59 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, scrat
     await cp(join(referenceHost, name), join(host, name))
   }
   await command('npm', ['ci', '--prefix', host, '--ignore-scripts', '--no-audit', '--no-fund'])
-  const generated = join(scratch, 'reference-host-client')
-  await command(process.execPath, [join(referenceHost, 'tests', 'build-host-client.mjs'), project, generated],
-    { ...env, RSTACK_BREGCTL_BIN: bregctl })
-  await cp(join(generated, 'host-client.mjs'), join(host, 'host-client.mjs'))
 
   const { bundleDigest, startHost } = await import(pathToFileURL(join(host, 'host.mjs')).href)
   assert.equal(await bundleDigest(first.output), first.report.bundleDigest)
-  const served = await startHost(first.output, first.report.bundleDigest,
-    { functionsPort: 0, pagesPort: 0, report: () => {} })
+  // These checks serve static bytes and refuse anonymous calls. No request
+  // reaches the product door.
+  const referenceOptions = {
+    functionsPort: 0, pagesPort: 0, publicOrigin: 'https://preview.example', productsUrl: '127.0.0.1:1',
+    report: () => {},
+  }
+  const served = await startHost(first.output, first.report.bundleDigest, referenceOptions)
   try {
     const page = await fetch(served.pagesOrigin, { signal: AbortSignal.timeout(2_000) })
     assert.equal(page.status, 200)
     const staticOutput = JSON.parse(manifest).staticOutput
     assert.ok(Buffer.from(await page.arrayBuffer()).equals(await readFile(join(first.output, staticOutput, 'index.html'))))
-    const anonymous = await fetch(new URL('/functions/register-business', served.functionsOrigin), {
+    const anonymous = await fetch(new URL('/api/functions/register-business', served.functionsOrigin), {
       method: 'POST',
       signal: AbortSignal.timeout(2_000),
     })
-    assert.equal(anonymous.status, 401, 'The exported function must require a caller in the reference host.')
+    // The private reference listener relies on Session to supply call
+    // headers. The binding refuses a direct request before invoking the handler.
+    const problem = await anonymous.json()
+    assert.deepEqual([anonymous.status, problem.code, problem.outcomeUnknown], [500, 'function.failed', false])
   } finally {
     await served.close()
+  }
+
+  const medicalOutput = join(scratch, 'export-medical-renewal')
+  const medicalReport = await exportBundle({
+    rstack, devArgs, env, project: medical, output: medicalOutput, state: join(scratch, 'export-medical-state'),
+  })
+  const medicalManifest = JSON.parse(await readFile(join(medicalOutput, 'manifest.json'), 'utf8'))
+  assert.equal(medicalManifest.preview.page, '/check.html')
+  await checkProductFailures(first.output, medicalOutput)
+  const medicalHost = await startHost(medicalOutput, medicalReport.bundleDigest, referenceOptions)
+  try {
+    const page = await fetch(medicalHost.pagesOrigin, { signal: AbortSignal.timeout(2_000) })
+    assert.equal(page.status, 200)
+    const pageBytes = await readFile(join(medicalOutput, medicalManifest.staticOutput, 'check.html'))
+    assert.ok(Buffer.from(await page.arrayBuffer()).equals(pageBytes), 'The host must serve the preview page at /.')
+    for (const path of ['/confirmation.html', '/assets/govbb.css']) {
+      const asset = await fetch(medicalHost.pagesOrigin + path, { signal: AbortSignal.timeout(2_000) })
+      assert.equal(asset.status, 200, path)
+      await asset.body?.cancel()
+    }
+    const anonymous = await fetch(new URL('/api/functions/renew', medicalHost.functionsOrigin), {
+      method: 'POST',
+      signal: AbortSignal.timeout(2_000),
+    })
+    const problem = await anonymous.json()
+    assert.deepEqual([anonymous.status, problem.code, problem.outcomeUnknown], [500, 'function.failed', false])
+  } finally {
+    await medicalHost.close()
   }
   return { name: 'business-registration', exported: true, bundleDigest: first.report.bundleDigest }
 }
@@ -734,7 +1009,7 @@ async function main() {
     let privateOrigin
     let result
     try {
-      await onReady?.()
+      await onReady?.(report)
       assert.equal(report.status, 'ready')
       assert.equal(report.database.mode, 'managed')
       const status = await dev('status', report.run_id)
@@ -783,16 +1058,24 @@ async function main() {
 
   try {
     await mkdir(state, { mode: 0o700 })
+    let currentSource
+    if (!managed) {
+      const review = await installProject('business-registration', 'current-source-review')
+      await stageCurrentSourcePreview(review)
+      const { result } = await runProject(review, 'review-context', null, undefined, currentSourceReview)
+      const { privateListener, ...proof } = result
+      await assert.rejects(fetch(privateListener, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
+      currentSource = { name: 'current-source-review', ...proof }
+    }
     let pageOnlyResult
     if (!managed) {
       const pageOnly = await installProject('business-registration', 'function-free-business-registration')
       const service = join(pageOnly, 'service.yaml')
       const plan = join(pageOnly, 'dev.yaml')
       await rm(join(pageOnly, 'functions'), { recursive: true })
-      await writeFile(service, (await readFile(service, 'utf8')).replace('functions: [register-business]\n', ''))
-      await writeFile(plan, (await readFile(plan, 'utf8')).replace(
-        '  functions: [register-business]', '    post: [/v1/actions/register-business]\n  functions: []',
-      ))
+      await replaceIn(service, /^functions:\n(?: {2}.*\n)+/mu, '')
+      await replaceIn(plan, '      - "/v1/records/businesses/{recordId}"\n',
+        '      - "/v1/records/businesses/{recordId}"\n    post: [/v1/actions/register-business]\n')
       await writeFile(join(pageOnly, 'web', 'src', 'page.ts'), 'document.title = "Function-free registration"\n')
       const exported = await exportPageOnlyPreview({ rstack, devArgs, env, project: pageOnly, scratch })
       const { result } = await runProject(pageOnly, null, null, undefined, functionFreeBusiness)
@@ -801,10 +1084,9 @@ async function main() {
     const medicalProject = await installProject('medical-renewal')
     const businessProject = await installProject('business-registration')
     const businessCopy = await installProject('business-registration', join('copies', 'elsewhere', 'business-registration'))
-    const bregctl = managed
-      ? join(roots[0], 'current', 'components', 'breg', 'bregctl', 'bregctl')
-      : env.RSTACK_BREGCTL_BIN ?? 'bregctl'
-    const exported = await exportPreview({ rstack, devArgs, env, project: businessProject, copy: businessCopy, scratch, bregctl })
+    const exported = await exportPreview({
+      rstack, devArgs, env, project: businessProject, copy: businessCopy, medical: medicalProject, scratch,
+    })
     const medical = await runProject(medicalProject, 'renew', renewal)
     const registered = await runProject(businessProject, 'register-business', business)
     assert.notEqual(medical.volume, registered.volume)
@@ -818,20 +1100,37 @@ async function main() {
       // Exercise the new authoring and binding only with the source build.
       // Managed candidate runs use the examples and capabilities they shipped.
       if (!managed) {
-        const plan = join(permitProject, 'dev.yaml')
-        await writeFile(plan, (await readFile(plan, 'utf8')).replace(
-          '  functions: [assess-permit, digest-application]',
-          '  functions: []\n  coordinatorFunctions: [assess-permit, digest-application]',
-        ))
         const digest = join(permitProject, 'functions', 'digest-application', 'index.ts')
-        await writeFile(digest, (await readFile(digest, 'utf8')).replace(
-          'async (request) => handleDigest(request)',
-          'async (request, _client, caller) => caller === "coordinator" && !request.headers.has("authorization")'
-            + ' ? handleDigest(request) : new Response(null, { status: 403 })',
-        ))
+        await replaceIn(digest, 'async (request) => handleDigest(request)',
+          'async (request, ctx) => ctx.caller.kind === "service" && ctx.caller.via === "coordinator"'
+            + ' && !request.headers.has("authorization") ? handleDigest(request) : new Response(null, { status: 403 })')
+        // A page function beside the two Coordinator functions, open to officers.
+        await replaceIn(join(permitProject, 'service.yaml'), '\nroles:\n',
+          '\n  whoami:\n    callers:\n      page:\n        roles: [officer]\nroles:\n')
+        await mkdir(join(permitProject, 'functions', 'whoami'))
+        await writeFile(join(permitProject, 'functions', 'whoami', 'index.ts'), [
+          "import { defineFunction } from '../../generated/server.js'",
+          '',
+          "export default defineFunction('whoami', async (_request, ctx) => Response.json({ caller: ctx.caller }))",
+          '',
+        ].join('\n'))
       }
-      permit = await runProject(permitProject, 'assess-permit', null, undefined,
+      let coordinatorKey
+      permit = await runProject(permitProject, 'assess-permit', null, !managed ? async report => {
+        const runRoot = dirname(report.logs)
+        const runtimeName = (await readdir(runRoot)).find(name =>
+          ['coordinator-runtime.yaml', 'project-permit-flow-runtime.yaml'].includes(name))
+        assert.ok(runtimeName, 'The permit Coordinator has no generated runtime configuration.')
+        const runtime = await readFile(join(runRoot, runtimeName), 'utf8')
+        const signingKey = runtime.match(/signingKeyRef: ['"]?secret:file\/([a-z0-9-]+-function-client-key)['"]?/u)
+        assert.ok(signingKey, 'The preview Coordinator has no run-scoped function signing key.')
+        coordinatorKey = join(runRoot, signingKey[1])
+        const key = await lstat(coordinatorKey)
+        assert.ok(key.isFile())
+        assert.equal(key.mode & 0o777, 0o600)
+      } : undefined,
         (browser, url, _journey, report) => permitReview(browser, url, report, !managed))
+      if (coordinatorKey) await assert.rejects(lstat(coordinatorKey), { code: 'ENOENT' })
       assert.equal(new Set([medical.volume, registered.volume, permit.volume]).size, 3)
     }
 
@@ -845,24 +1144,57 @@ async function main() {
     ]
 
     if (pageOnlyResult) results.push(pageOnlyResult)
+    if (currentSource) results.push(currentSource)
 
     if (!managed) {
       const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
-      const source = await readFile(entry, 'utf8')
       // Keep the normal function binding and use distinctive data to prove the edit was built.
-      const edited = source.replace(
+      await replaceIn(entry,
         "businesses.invoke('register-business', input,",
         "businesses.invoke('register-business', { ...input, legalName: 'Rebuilt Service Cooperative' },",
       )
-      assert.notEqual(source, edited)
-      await writeFile(entry, edited)
+      const declaration = "export default defineFunction('register-business', async (request, ctx) => {"
+      const exception = 'Synthetic preview handler diagnostic.'
+      await replaceIn(entry, declaration, [
+        declaration,
+        "  if (new URL(request.url).pathname.endsWith('/fixture-handler-throw')) {",
+        `    throw new Error(${JSON.stringify(exception)})`,
+        '  }',
+      ].join('\n'))
       const restoreNativeSource = await editAfterBuild(businessProject)
       const editedRun = await runProject(businessProject, 'register-business',
-        (page, url) => business(page, url, 'Rebuilt Service Cooperative'), restoreNativeSource)
+        (page, url) => business(page, url, 'Rebuilt Service Cooperative'), restoreNativeSource,
+        async (browser, url, journey, report) => {
+          const result = await exercise(browser, url, journey)
+          const thrown = await actorCall(url, '/api/functions/register-business/fixture-handler-throw')
+          assert.equal(thrown.status, 500)
+          assert.equal(thrown.body?.code, 'function.failed')
+          assert.ok(thrown.body?.detail === exception, 'The preview did not return the handler diagnostic.')
+          assert.ok(thrown.body?.stack?.includes(exception), 'The preview did not return the handler stack.')
+          const log = await readFile(join(report.logs, 'application-runtime.log'), 'utf8')
+          assert.ok(log.includes('The function failed: ' + exception), 'The preview did not log the handler diagnostic.')
+          return { ...result, handlerThrow: true }
+        })
       results.push({ name: 'business-registration', rebuiltSource: true, capturedNativeSource: true,
         ...editedRun.result, directAnonymousStatus: 401, wrongOriginStatus: 403 })
 
-      for (const phase of ['preview-build', 'post-breg', 'changed-native']) {
+      const buildFailures = {
+        'preview-build': {
+          name: 'preview-build',
+          edit: (entry, source) => writeFile(entry, source + '\nconst syntheticBuildRefusal: string = 1\n'),
+          diagnostic: /Preview TypeScript check failed\.\r?\nfunctions\/register-business\/index\.ts:\d+:\d+ TS2322/u,
+        },
+        'preview-bundle': {
+          name: 'preview-bundle',
+          async edit(entry, source) {
+            // A declaration satisfies TypeScript, but esbuild must find the runtime import.
+            await writeFile(join(dirname(entry), 'fixture-types-only.d.ts'), 'export declare function buildProbe(): void\n')
+            await writeFile(entry, "import { buildProbe } from './fixture-types-only.js'\nbuildProbe()\n" + source)
+          },
+          diagnostic: /Preview bundle failed\. Check the page and function imports\./u,
+        },
+      }
+      for (const phase of ['preview-build', 'preview-bundle', 'post-breg', 'changed-native']) {
         const project = await installProject('business-registration', phase)
         const failureState = join(scratch, phase + '-state')
         await mkdir(failureState, { mode: 0o700 })
@@ -871,6 +1203,7 @@ async function main() {
         const probe = phase === 'changed-native' ? editBeforeCapture : failedStart
         results.push(await probe({
           project, state: failureState, env: failureEnv, afterBreg: phase === 'post-breg',
+          buildFailure: buildFailures[phase],
           start: [rstack, ...devArgs('start', project, '--ttl', '5m')],
           stop: run => command(rstack, devArgs('stop', run, '--clean'), failureEnv),
           docker: (...args) => command('docker', args, failureEnv),

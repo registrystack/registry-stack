@@ -1,5 +1,5 @@
 // Generated for Stack version 0.53.0, client version 0.53.0.
-// Source SHA-256 261afa82032dc5b292aca1451fa75ffeb4125b8db429e22dc7a9c39721ccdc15
+// Source SHA-256 29e18849b318cfc49f09f95da4370aa752ddd4246bf4113082e246103e80d3dc
 // Unconstrained JSON /components/schemas/ReviewHistoryEntry/properties/detail
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/displaySchema
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/resultSchema
@@ -1315,7 +1315,7 @@ for (const [id, definition] of Object.entries(definitions)) {
   for (const [status, variants] of Object.entries(definition.responses)) {
     responses[Number(status)] = variants.map(variant => ({ ...variant, validate: variant.rule === undefined ? undefined : validator(rules, rules[variant.rule]) }))
   }
-  routes[id] = { ...definition, product: "casework", responses, problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])])) }
+  routes[id] = { ...definition, operationId: id, product: "casework", responses, problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])])) }
 }
 
 export class Client {

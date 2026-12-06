@@ -9,10 +9,181 @@
       ],
       "type": "string"
     },
+    "CallersDeclaration": {
+      "additionalProperties": false,
+      "description": "Who may invoke a function. Declare at least one caller.",
+      "minProperties": 1,
+      "properties": {
+        "coordinator": {
+          "$ref": "#/$defs/CoordinatorCallersDeclaration",
+          "description": "Every Coordinator project of this service. Write `{}`."
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineCallersDeclaration",
+          "description": "Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call. Use callers.coordinator for Coordinator."
+        },
+        "page": {
+          "$ref": "#/$defs/PageCallersDeclaration",
+          "description": "A signed-in person on a page of this service."
+        }
+      },
+      "type": "object"
+    },
+    "ConcurrencyDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "perCaller": {
+          "default": 8,
+          "description": "Calls one caller may have running at once, from 1 to 64, and not above `total`. Omit for 8.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "total": {
+          "default": 32,
+          "description": "Calls the function may have running at once, from 1 to 256. Omit for 32.",
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ConnectionDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ConnectionKind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ConnectionKind": {
+      "description": "The private connection protocols a service can declare.",
+      "enum": [
+        "postgres",
+        "tcp"
+      ],
+      "type": "string"
+    },
+    "CoordinatorCallersDeclaration": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "FunctionDeclaration": {
+      "additionalProperties": false,
+      "description": "One service function: who may call it, the products it reaches, and what it holds.",
+      "properties": {
+        "asCaller": {
+          "description": "Service product IDs from this file that the function reaches as the person who called it. Declaring a product never widens what that person may do. Omit when the function reaches no product as the person.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "asService": {
+          "$ref": "#/$defs/ServiceIdentityDeclaration",
+          "description": "The function's own service identity and the products it reaches under it. Omit when the function acts only as the person who called it."
+        },
+        "callers": {
+          "$ref": "#/$defs/CallersDeclaration",
+          "default": {
+            "page": {}
+          },
+          "description": "Who may invoke the function. Omitted, any signed-in person may call it from a page of this service. A function with `asService` must name its callers."
+        },
+        "connections": {
+          "description": "Names from the service's connections map that the function receives.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "limits": {
+          "$ref": "#/$defs/LimitsDeclaration",
+          "description": "Bounds on the function's calls. Omit for a 10-second timeout, a 1048576-byte request body, and 8 calls at once per caller and 32 in all."
+        },
+        "outbound": {
+          "description": "Host names the function calls outside the service, such as `api.example.org`, without scheme, port or path. Documentation only in this release: nothing enforces it. Omit when the function calls no outside host.",
+          "items": {
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "secrets": {
+          "description": "Names of the secrets this function receives, each 1 to 63 lower-case letters, digits and hyphens, starting with a letter. The connection- prefix is reserved for connection credentials. The deployment supplies their values, and the function receives no other secret. Omit when it needs none.",
+          "items": {
+            "not": {
+              "pattern": "^connection-"
+            },
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
+    },
+    "LimitsDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "bodyBytes": {
+          "default": 1048576,
+          "description": "The largest request body one call may send, in bytes, from 1 to 8388608. Omit for 1048576.",
+          "format": "uint32",
+          "maximum": 8388608,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "concurrency": {
+          "$ref": "#/$defs/ConcurrencyDeclaration",
+          "description": "How many calls may run at once. Omit for 8 per caller and 32 in all."
+        },
+        "timeoutSeconds": {
+          "default": 10,
+          "description": "Seconds one call may run, from 1 to 900. A function with a page caller may run at most 60. Omit for 10.",
+          "format": "uint32",
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
+    },
+    "MachineCallersDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "roles": {
+          "description": "Service roles allowed to call the function. When this list is present, only clients holding one of these roles may call. Omit roles to admit only the service's generated caller client.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "type": "object"
     },
     "ManifestReference": {
       "additionalProperties": false,
@@ -50,6 +221,21 @@
       "required": [
         "projects"
       ],
+      "type": "object"
+    },
+    "PageCallersDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "roles": {
+          "description": "Human roles from this file whose people may call the function. Omit to admit any signed-in person of this service.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
       "type": "object"
     },
     "ProductReferences": {
@@ -99,6 +285,29 @@
       },
       "required": [
         "path"
+      ],
+      "type": "object"
+    },
+    "ServiceIdentityDeclaration": {
+      "additionalProperties": false,
+      "properties": {
+        "products": {
+          "description": "Service product IDs from this file that the function reaches as the service. The role needs an access profile for each product's kind.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId",
+          "description": "A service role from this file. Each product admits the function under that role's access profile for the product's kind, which bounds what the function can do as the service."
+        }
+      },
+      "required": [
+        "role",
+        "products"
       ],
       "type": "object"
     },
@@ -164,14 +373,26 @@
       "description": "The format and version this file is written in.",
       "type": "string"
     },
+    "connections": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ConnectionDeclaration"
+      },
+      "description": "Private connections by name. The deployment supplies locations and credentials.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId",
+        "pattern": "^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$"
+      },
+      "type": "object"
+    },
     "functions": {
-      "default": [],
-      "description": "Function IDs. A function named `renew` points to `functions/renew/index.ts`.",
-      "items": {
+      "additionalProperties": {
+        "$ref": "#/$defs/FunctionDeclaration"
+      },
+      "description": "Functions keyed by function ID, each with what it reaches and who may call it. A function named `renew` points to `functions/renew/index.ts`.",
+      "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
-      "type": "array",
-      "uniqueItems": true
+      "type": "object"
     },
     "kind": {
       "const": "RStackService",

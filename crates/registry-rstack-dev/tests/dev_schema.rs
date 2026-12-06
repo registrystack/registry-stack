@@ -36,6 +36,30 @@ const IDENTIFIERS: [&str; 3] = [
 ];
 
 #[test]
+fn dev_schema_checks_tcp_connection_names_and_addresses() {
+    let documents = documents().unwrap();
+    let schema = compile(&documents["dev.v1alpha1.schema.json"]);
+    let mut project = example("products/platform/examples/licensing/dev.yaml");
+    project["connections"] = json!({"mainframe": {"host": "::1", "port": 3270}});
+    assert!(schema.is_valid(&project));
+    project["connections"] = json!({
+        "a": {"host": "localhost", "port": 3270},
+        (format!("a{}2", "-".repeat(28))): {"host": "localhost", "port": 3270}
+    });
+    assert!(schema.is_valid(&project));
+    for invalid in [
+        json!({"mainframe": {"host": "localhost", "port": 0}}),
+        json!({"mainframe": {"host": "localhost", "port": 65536}}),
+        json!({"mainframe": {"host": "localhost", "port": 3270, "database": "ledger"}}),
+        json!({"main_frame": {"host": "localhost", "port": 3270}}),
+        json!({"mainframe-": {"host": "localhost", "port": 3270}}),
+    ] {
+        project["connections"] = invalid;
+        assert!(!schema.is_valid(&project), "{project}");
+    }
+}
+
+#[test]
 fn service_schema_accepts_role_free_public_projects_and_checks_role_members() {
     let documents = documents().expect("the development schemas generate");
     let schema = compile(&documents["service.v1alpha1.schema.json"]);
@@ -446,4 +470,40 @@ fn the_service_schema_accepts_role_only_identity_services() {
     assert!(service.is_valid(&identity), "{identity}");
     identity["roles"] = json!({});
     assert!(!service.is_valid(&identity), "{identity}");
+}
+
+#[test]
+fn the_service_schema_refuses_the_secret_names_and_hosts_the_compiler_refuses() {
+    let documents = documents().unwrap();
+    let service = compile(&documents["service.v1alpha1.schema.json"]);
+    let mut declaration =
+        example("products/platform/examples/service-previews/business-registration/service.yaml");
+    let function = |declaration: &mut Value, member: &str, value: Value| {
+        declaration["functions"]["register-business"][member] = value;
+    };
+    for (member, accepted) in [
+        ("secrets", json!(["sms-api-key", "k9", "s".repeat(63)])),
+        (
+            "outbound",
+            json!(["api.example.org", "sms-gateway", "10-up.example"]),
+        ),
+    ] {
+        function(&mut declaration, member, accepted.clone());
+        assert!(service.is_valid(&declaration), "{accepted}");
+    }
+    for (member, refused) in [
+        ("secrets", json!("SMS_KEY")),
+        ("secrets", json!("sms_key")),
+        ("secrets", json!("9lives")),
+        ("secrets", json!(format!("s{}", "a".repeat(63)))),
+        ("outbound", json!("https://api.example.org")),
+        ("outbound", json!("api.example.org:443")),
+        ("outbound", json!("api.example.org/v1")),
+        ("outbound", json!("API.example.org")),
+        ("outbound", json!("-bad.example.org")),
+        ("outbound", json!("a..b")),
+    ] {
+        function(&mut declaration, member, json!([refused]));
+        assert!(!service.is_valid(&declaration), "{member} {refused}");
+    }
 }

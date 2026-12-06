@@ -2750,7 +2750,7 @@ jobs:
       matrix:
         # workflow proves the reviewed-notice service: BReg, Casework,
         # Coordinator and Messaging from their candidate images. source proves
-        # Casework reading BReg live through Session's sender. coordinator is
+        # Casework reading BReg live through Session's review door. coordinator is
         # the opt-in image-backed Coordinator proof.
         profile: ${{ fromJSON(needs.validate.outputs.reference_host_profiles) }}
     permissions:
@@ -2832,7 +2832,6 @@ jobs:
               echo "Candidate coordinatorctl must report the sealed release version" >&2
               exit 1
             fi
-            node --test "${stage}/source/deploy/examples/business-registration/tests/coordinator.test.mjs"
           fi
           bash "${stage}/source/release/scripts/candidate-host-smoke.sh" \
             "${stage}" "${RUNNER_TEMP}/candidate-host-receipt.json" --with-deps

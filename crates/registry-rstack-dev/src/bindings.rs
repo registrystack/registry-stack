@@ -594,8 +594,8 @@ impl Drop for SpawnedServer {
     }
 }
 
-struct TokenServer {
-    endpoint: String,
+pub(super) struct TokenServer {
+    pub(super) endpoint: String,
     _server: SpawnedServer,
 }
 
@@ -730,6 +730,28 @@ impl RuntimeBindings {
             config,
         );
     }
+}
+
+/// Human reads go through the run's review listener. The direct BReg
+/// endpoint and its service credential remain in use for status reads.
+pub(super) fn render_preview_review(plan: &Plan, origin: &str, profile: &str, config: &mut Value) {
+    let binding = plan
+        .bindings
+        .casework_context_provider
+        .as_ref()
+        .expect("preview review door requires a context provider");
+    let provider = config["contextProviders"][binding.deployment_ref()]
+        .as_object_mut()
+        .expect("rendered Casework context provider");
+    provider.remove("humanSourceAuthentication");
+    provider.insert(
+        "humanSourceReads".into(),
+        json!({
+            "mode": "session",
+            "readUrl": format!("{origin}/source/"),
+            "accessProfile": profile,
+        }),
+    );
 }
 
 /// Writes the binding the plan configures for `product` into its runtime
@@ -1053,6 +1075,114 @@ fn start_token_server(
         endpoint,
         _server: server,
     })
+}
+
+pub(super) struct PreviewCoordinatorClient {
+    pub(super) client_id: String,
+    pub(super) public_key: PublicJwk,
+    pub(super) scopes: BTreeSet<String>,
+}
+
+struct PreviewTokenState {
+    issuer: Weak<Issuer>,
+    issuer_id: String,
+    audience: String,
+    clients: Vec<PreviewCoordinatorClient>,
+}
+
+pub(super) fn start_preview_coordinator_issuer(
+    issuer: &Arc<Issuer>,
+    issuer_id: &str,
+    audience: String,
+    clients: Vec<PreviewCoordinatorClient>,
+) -> Result<TokenServer> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let endpoint = format!("http://{}/oauth2/token", listener.local_addr()?);
+    let state = Arc::new(PreviewTokenState {
+        issuer: Arc::downgrade(issuer),
+        issuer_id: issuer_id.to_owned(),
+        audience,
+        clients,
+    });
+    let app = Router::new()
+        .route("/oauth2/token", post(preview_coordinator_token))
+        .layer(DefaultBodyLimit::max(FORM_LIMIT))
+        .with_state(state);
+    let server = SpawnedServer::start("rstack-dev-preview-issuer", listener, app)?;
+    Ok(TokenServer {
+        endpoint,
+        _server: server,
+    })
+}
+
+async fn preview_coordinator_token(
+    State(state): State<Arc<PreviewTokenState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let unavailable = || oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    if !valid_form_request(&headers, &body) {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let Some(form) = parse_form(&body) else {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    if !has_exact_form_keys(&form, CLIENT_CREDENTIALS_FORM_KEYS)
+        || form["grant_type"] != "client_credentials"
+    {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let Ok(now) = clock() else {
+        return unavailable();
+    };
+    if form["client_assertion_type"] != ASSERTION_TYPE {
+        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
+    }
+    let Some(client) =
+        verify_client_assertion(&form["client_assertion"], &state.issuer_id, now, |kid| {
+            state
+                .clients
+                .iter()
+                .find(|client| {
+                    client.client_id == form["client_id"]
+                        && client.public_key.kid.as_deref() == Some(kid)
+                })
+                .map(|client| (client, client.client_id.as_str(), &client.public_key))
+        })
+    else {
+        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
+    };
+    if form["resource"] != state.audience {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_target");
+    }
+    let Some(scopes) = parse_requested_scopes(&form["scope"], &client.scopes) else {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_scope");
+    };
+    let Some(issuer) = state.issuer.upgrade() else {
+        return unavailable();
+    };
+    let Ok(access_token) = issuer
+        .sign_functions_access(
+            &state.issuer_id,
+            &state.audience,
+            &client.client_id,
+            &scopes.into_iter().collect(),
+            now + 300,
+        )
+        .await
+    else {
+        return unavailable();
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::PRAGMA, "no-cache"),
+        ],
+        Json(json!({"access_token": &*access_token, "token_type": "Bearer", "expires_in": 300})),
+    )
+        .into_response()
 }
 
 async fn token(State(state): State<Arc<TokenState>>, headers: HeaderMap, body: Bytes) -> Response {
@@ -1774,21 +1904,26 @@ mod tests {
             external_scheduling: None,
             products: vec![
                 ProductPlan {
+                    id: None,
                     product: Product::Breg,
                     project: PathBuf::from("registry"),
                     audience: "urn:dev:breg".to_owned(),
                 },
                 ProductPlan {
+                    id: None,
                     product: Product::Casework,
                     project: PathBuf::from("casework"),
                     audience: "urn:dev:casework".to_owned(),
                 },
             ],
             person_audience: None,
+            function_identities: BTreeMap::new(),
+            connections: BTreeMap::new(),
             people: BTreeMap::from([
                 (
                     "producer".to_owned(),
                     TestPerson {
+                        project_grants: Default::default(),
                         subject: "review-producer".to_owned(),
                         display_name: None,
                         client: "review-producer-client".to_owned(),
@@ -1801,6 +1936,7 @@ mod tests {
                 (
                     "context-reader".to_owned(),
                     TestPerson {
+                        project_grants: Default::default(),
                         subject: "context-reader".to_owned(),
                         display_name: None,
                         client: "context-reader-client".to_owned(),
@@ -1849,6 +1985,7 @@ mod tests {
             scenario_digest: String::new(),
             ttl_seconds: 300,
             schema_people: Vec::new(),
+            breg_projects: Default::default(),
             breg_authority: Some(BregAuthority {
                 principal: "sub".to_owned(),
                 purpose: false,
@@ -2094,6 +2231,73 @@ mod tests {
     /// requirement. It accepts the `client-authentication+jwt` type and, as
     /// that section recommends, does not refuse an assertion typed `JWT`; any
     /// other type is refused.
+    #[test]
+    fn preview_coordinator_issuer_accepts_only_its_own_client_and_function_scopes() {
+        let root = tempfile::tempdir().unwrap();
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+        let audience = "urn:registry:service:permits:functions";
+        let issuer_id = "https://preview.example";
+        let client_id = "coordinator-permit-flow";
+        let server = start_preview_coordinator_issuer(
+            &issuer,
+            issuer_id,
+            audience.to_owned(),
+            vec![PreviewCoordinatorClient {
+                client_id: client_id.to_owned(),
+                public_key: key.public(),
+                scopes: BTreeSet::from(["function:digest".to_owned()]),
+            }],
+        )
+        .unwrap();
+        let provider = |resource: &str, scope: &str| {
+            PrivateKeyJwt::new(
+                PrivateKeyJwtConfig::new(
+                    url::Url::parse(&server.endpoint).unwrap(),
+                    client_id,
+                    key.clone(),
+                )
+                .with_audience(issuer_id)
+                .with_resource(resource.to_owned())
+                .with_scopes([scope.to_owned()]),
+            )
+            .unwrap()
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let token = provider(audience, "function:digest")
+                .bearer_token()
+                .await
+                .unwrap();
+            let authorization = token.authorization_header_value();
+            let access = authorization
+                .to_str()
+                .unwrap()
+                .strip_prefix("Bearer ")
+                .unwrap();
+            let jws = parse_compact_jws(access, &JwsLimits::default()).unwrap();
+            let data = jws
+                .verify(issuer.public_key(), &[SigningAlgorithm::Es256])
+                .unwrap();
+            let claims = parse_json_strict(data).unwrap();
+            assert_eq!(claims["registry_actor_kind"], "service");
+            assert_eq!(claims["client_id"], client_id);
+            assert_eq!(claims["aud"], audience);
+            assert_eq!(claims["scope"], "function:digest");
+            assert!(provider(audience, "function:other")
+                .bearer_token()
+                .await
+                .is_err());
+            assert!(provider("urn:example:other", "function:digest")
+                .bearer_token()
+                .await
+                .is_err());
+        });
+    }
+
     #[test]
     fn endpoint_takes_the_issuer_as_the_only_audience_and_accepts_both_assertion_types() {
         let root = tempfile::tempdir().unwrap();
@@ -2361,6 +2565,26 @@ mod tests {
     }
 
     #[test]
+    fn preview_casework_uses_the_private_review_door_for_human_reads() {
+        let plan = plan();
+        let mut output = json!({});
+        render_for_check(&plan, Product::Casework, &mut output);
+        render_preview_review(&plan, "http://127.0.0.1:8091", "reviewer", &mut output);
+        let provider = &output["contextProviders"]["registry"];
+        assert_eq!(
+            provider["humanSourceReads"],
+            json!({
+                "mode": "session",
+                "readUrl": "http://127.0.0.1:8091/source/",
+                "accessProfile": "reviewer",
+            }),
+        );
+        assert!(provider.get("humanSourceAuthentication").is_none());
+        assert_eq!(provider["statusProfile"], "casework-review-status");
+        assert_ne!(provider["baseUrl"], provider["humanSourceReads"]["readUrl"]);
+    }
+
+    #[test]
     fn configure_writes_native_product_bindings() {
         let root = tempfile::tempdir().unwrap();
         let input = Arc::new(input(plan()));
@@ -2407,6 +2631,7 @@ mod tests {
         dev_plan.people.insert(
             "citizen".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "citizen-subject-42".to_owned(),
                 display_name: None,
                 client: "citizen-portal".to_owned(),
@@ -2742,6 +2967,7 @@ mod tests {
         dev_plan.people.insert(
             "duplicate-producer".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "other-producer".to_owned(),
                 display_name: None,
                 client: "review-producer-client".to_owned(),
@@ -2783,6 +3009,7 @@ mod tests {
         dev_plan.people.insert(
             "staff".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "staff-subject".to_owned(),
                 display_name: None,
                 client: "staff-portal".to_owned(),
@@ -2803,6 +3030,7 @@ mod tests {
         dev_plan.people.insert(
             "minimal-staff".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "minimal-staff-subject".to_owned(),
                 display_name: None,
                 client: "minimal-staff-portal".to_owned(),
@@ -3314,11 +3542,13 @@ mod tests {
         let mut value = plan();
         value.products = vec![
             ProductPlan {
+                id: None,
                 product: Product::Casework,
                 project: PathBuf::from("casework"),
                 audience: "urn:dev:casework".to_owned(),
             },
             ProductPlan {
+                id: None,
                 product: Product::Coordinator,
                 project: PathBuf::from("coordinator"),
                 audience: "urn:dev:coordinator".to_owned(),
@@ -3327,6 +3557,7 @@ mod tests {
         value.people = BTreeMap::from([(
             "coordinator-producer".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "coordinator-producer".to_owned(),
                 display_name: None,
                 client: "coordinator-review-client".to_owned(),
@@ -3542,6 +3773,7 @@ mod tests {
     fn one_casework_producer_is_bound_by_at_most_one_binding() {
         let mut value = coordinator_plan();
         value.products.push(ProductPlan {
+            id: None,
             product: Product::Breg,
             project: PathBuf::from("registry"),
             audience: "urn:dev:breg".to_owned(),
@@ -3633,11 +3865,13 @@ mod tests {
         let mut value = plan();
         value.products = vec![
             ProductPlan {
+                id: None,
                 product: Product::Breg,
                 project: PathBuf::from("registry"),
                 audience: "urn:dev:breg".to_owned(),
             },
             ProductPlan {
+                id: None,
                 product: Product::Coordinator,
                 project: PathBuf::from("coordinator"),
                 audience: "urn:dev:coordinator".to_owned(),
@@ -3646,6 +3880,7 @@ mod tests {
         value.people = BTreeMap::from([(
             "coordinator-service".to_owned(),
             TestPerson {
+                project_grants: Default::default(),
                 subject: "coordinator-service".to_owned(),
                 display_name: None,
                 client: "coordinator-breg-client".to_owned(),
@@ -3834,6 +4069,7 @@ mod tests {
         // Shared with the Casework context provider.
         let mut shared = coordinator_breg_plan();
         shared.products.push(ProductPlan {
+            id: None,
             product: Product::Casework,
             project: PathBuf::from("casework"),
             audience: "urn:dev:casework".to_owned(),
@@ -3855,7 +4091,7 @@ mod tests {
         let mut previewed = coordinator_breg_plan();
         previewed.preview = Some(
             serde_json::from_value(json!({
-                "actor": "coordinator-service", "page": "/", "breg": {}, "functions": ["renew"]
+                "actor": "coordinator-service", "page": "/", "breg": {}
             }))
             .unwrap(),
         );

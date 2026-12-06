@@ -510,6 +510,14 @@
       "description": "Configurable Registry Stack MCP gateway runtime configuration JSON Schema."
     },
     {
+      "glob": "products/platform/generated/connections/*.schema.json",
+      "sourcePath": "crates/registry-platform-config/src/connections.rs",
+      "owner": "platform",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "description": "Deployment function connections configuration and check report JSON Schemas."
+    },
+    {
       "glob": "products/platform/generated/dev/*.schema.json",
       "sourcePath": "crates/registry-rstack-dev/src/schema.rs",
       "owner": "platform",
@@ -860,6 +868,22 @@
       "status": "active",
       "compatibilityLine": "v1alpha1",
       "description": "Registry Stack task connection JSON Schema."
+    },
+    {
+      "glob": "products/platform/generated/function-caller.v1alpha1.schema.json",
+      "sourcePath": "crates/registry-thunderid-tooling/src/schema.rs",
+      "owner": "platform",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "description": "Registry Stack generated function caller JSON Schema."
+    },
+    {
+      "glob": "products/platform/schemas/identity-receipt.schema.json",
+      "sourcePath": "crates/registry-thunderid-tooling/src/schema.rs",
+      "owner": "platform",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "description": "Registry Stack generated identity receipt JSON Schema."
     },
     {
       "glob": "products/platform/schemas/identity-facts.schema.json",

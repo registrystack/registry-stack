@@ -601,6 +601,55 @@ class KeycloakRecipe(unittest.TestCase):
 
 
 class DocumentsReceiver(unittest.TestCase):
+    def test_failed_receiver_start_reports_only_a_bounded_redacted_stderr_tail(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        hook = re.search(r"^documents_hook\(\) \{\n.*?^\}\n", script, re.M | re.S)
+        self.assertIsNotNone(hook)
+        driver = r"""
+source "$1/lib.sh"
+journey_init own-provider -- --product documents --out "$2/run"
+journey_cell_begin documents
+WORK=$JOURNEY_OUT/work/documents SECRETS=$JOURNEY_OUT/secrets PROJECTS_DIR=$2
+mkdir -p "$WORK"
+PORT=8116 DOCUMENTS_RECEIVER_PORT=8117 DOCUMENTS_SUBJECT=fixture-custodian
+journey_secret_new documents-content-verifier-authorization 32
+journey_secret_new documents-owning-system-events-hmac 32
+documents_hook
+"""
+        failing_receiver = """
+import sys
+from pathlib import Path
+
+print("receiver stdout")
+print("early receiver stderr", file=sys.stderr)
+print("x" * 8192, file=sys.stderr)
+for input_file in sys.argv[3:5]:
+    print(Path(input_file).read_text(), file=sys.stderr)
+print("OSError: cannot bind the receiver", file=sys.stderr)
+sys.exit(1)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "documents-receiver.py").write_text(failing_receiver, encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", hook.group(0) + driver,
+                 "documents-hook-start", str(TABLES), directory],
+                env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES)},
+                capture_output=True, text=True, timeout=15,
+            )
+        self.assertEqual(result.returncode, 3)
+        self.assertNotIn("receiver stdout", result.stdout + result.stderr)
+        self.assertFalse(re.search(r"[0-9a-f]{64}", result.stderr), "receiver stderr exposed a synthetic credential")
+        self.assertNotIn("cleanup failure", result.stderr)
+        heading = "Documents verifier and hook receiver stderr tail (exit 1):\n"
+        self.assertIn(heading, result.stderr)
+        diagnostic = result.stderr.split(heading, 1)[1].split("journey: harness failure:", 1)[0]
+        self.assertLessEqual(len(diagnostic.encode()), 4097)
+        self.assertNotIn("early receiver stderr", diagnostic)
+        self.assertIn("[redacted:documents-content-verifier-authorization]", diagnostic)
+        self.assertIn("[redacted:documents-owning-system-events-hmac]", diagnostic)
+        self.assertIn("OSError: cannot bind the receiver", diagnostic)
+        self.assertIn("harness failure: the Documents verifier and hook receiver exited", result.stderr)
+
     def test_signature_binds_the_event_id_timestamp_and_exact_request_bytes(self):
         spec = importlib.util.spec_from_file_location(
             "documents_receiver", TABLES / "projects" / "documents-receiver.py",

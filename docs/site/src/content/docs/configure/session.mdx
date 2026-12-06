@@ -14,11 +14,11 @@ standards_referenced: []
 If you operate pages behind an Envoy gateway, use `registry-session` to hold signed-in people's tokens on the server.
 The gateway attaches the person's own token when a page calls a product.
 The service checks each call.
-For the Casework staff calls that need a second token for the source a review reads, it sends the call to Casework itself.
+For Casework reviews that read live Base Registry Engine (BReg) context, configure a private review door.
 
 {/* Evidence: crates/registry-session/src/lib.rs command;
     crates/registry-session/src/check.rs Checker, Decision;
-    crates/registry-session/src/sender.rs Sender, sender_call. */}
+    crates/registry-session/src/check/review_door.rs review_router. */}
 
 ## Before you start
 
@@ -46,7 +46,7 @@ Run one replica.
 Sessions live only in memory, so a restart requires people to sign in again.
 Put TLS in front of the public listener.
 Make the check listener reachable only by the gateway: its answers can carry bearer tokens.
-If you configure a [Casework source pair](#send-casework-staff-calls-with-a-source-pair), its sender listener has the same rule.
+If you enable [Casework source reads](#configure-casework-source-reads), keep the review check listener private to the gateway too.
 
 {/* Evidence: crates/registry-session/src/store.rs Store;
     crates/registry-session/src/check.rs Decision;
@@ -324,7 +324,7 @@ Envoy and Session check live requests, and the product authorizes the operation.
 ### Integrate with an existing gateway
 
 Generate into a directory you reserve for these files.
-The command writes or replaces the four fragments there, and a fifth with a Casework source pair:
+The command writes or replaces the generated fragments in that directory.
 
 ```bash
 registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
@@ -340,12 +340,7 @@ Splice the fragments into your static Envoy configuration:
 3. Add `clusters.yaml` to the host's cluster list.
 4. Put the mappers from `local-reply.yaml` first in the connection manager's `local_reply_config.mappers`.
    Keep their generated order: failed check first, unreachable `/session/` route second.
-   With a source pair, six sender mappers follow.
-   They cover a full sender cluster, a sender not reached and a call that failed after dispatch.
-   Then come two for a call that timed out, and one for an upstream protocol error.
-5. With a Casework source pair, add the layer in `runtime-layer.yaml` to the bootstrap's `layered_runtime.layers`, after any layers you already have.
-   No later layer may set `re2.max_program_size.error_level` lower.
-6. On every connection manager whose routes reach the session service, set `normalize_path: false`, `merge_slashes: false` and `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`).
+5. On every connection manager whose routes reach the session service, set `normalize_path: false`, `merge_slashes: false` and `path_with_escaped_slashes_action: KEEP_UNCHANGED` (or `REJECT_REQUEST`).
    Write all three out, and set no `path_normalization_options`.
    The generated routes match the path as the browser sent it, so a path the gateway rewrote could reach the wrong route.
 
@@ -353,7 +348,7 @@ Remove `registry-session-answer` from responses on every host route outside the 
 Set `strip_trailing_host_dot: true`.
 For this example's authority without a port, also set `strip_matching_host_port: true`.
 
-{/* Evidence: crates/registry-session/src/gateway.rs generate, http_filters, routes, clusters, local_reply, runtime_layer;
+{/* Evidence: crates/registry-session/src/gateway.rs generate, http_filters, routes, clusters, local_reply;
     crates/registry-session/src/gateway/verify.rs verify_assembled, verify_manager, verify_routes;
     crates/registry-session/README.md. */}
 
@@ -388,101 +383,54 @@ The assembled verifier supports inline static listeners, routes and filters.
 It refuses dynamic route delivery, hidden filter configuration and redirects.
 An HTTP-to-HTTPS redirect must run outside this Envoy.
 
-With a source pair, the verifier is closed around the sender routes.
-It accepts only listed members there, and refuses any other, even a harmless one.
-The virtual host that holds the generated routes may set only its name, its single domain, its routes and literal security response headers.
-Its routes are the generated ones followed by your own.
-The security headers must leave the sender's own in place.
-The route configuration around it may set only its name, its virtual hosts and those security headers.
-The connection manager and its router may set only what the generator writes, plus settings that cannot change the sender's paths, headers or routing.
-The local reply configuration may hold only the generated mappers, with no host mapper and no `body_format`.
-No typed configuration anywhere in the gateway file may run code: a Lua, Wasm, Go or dynamic-module extension, wrapped or not.
-That covers every category: HTTP, network and listener filters, access logs, bootstrap extensions, stat sinks and cluster specifiers.
-The generated filters as generated are exempt, and so is a per-route entry that only switches its filter off (`disabled: true`).
-No HTTP tap filter or tap transport socket may appear either, wrapped or not, because a tap writes whole requests and answers out.
-`ext_authz` and `ext_proc` host filters stay allowed under the cluster checks.
-A CEL access-log filter stays allowed, because it only decides whether a line is written.
-CEL formats do not, as the list below says.
-Move a refused virtual host member to a separate virtual host.
-Sibling virtual hosts share the route configuration, so a refused route configuration member needs a separate connection manager, on its own listener.
-So does a refused connection manager or router member, a host local reply mapper or a `body_format`.
-Put host code in a separate Envoy process.
-Or ask for the member to be added to the list.
+With a functions or review door, the verifier requires its generated listener exactly as written.
+It refuses code-running extensions and tap anywhere in the assembled file.
+Keep host scripts in a separate Envoy process.
 
-| Place | Members allowed |
-| --- | --- |
-| Connection manager | What the generator writes (`@type`, `stat_prefix`, `normalize_path`, `merge_slashes`, `path_with_escaped_slashes_action`, `strip_trailing_host_dot`, `strip_matching_host_port`, `route_config`, `local_reply_config`, `http_filters`). Also `strip_any_host_port`, `upgrade_configs`, `access_log`, `stream_idle_timeout`, `request_timeout` and `common_http_protocol_options`, each held by its own check. Also `codec_type`, `use_remote_address`, `xff_num_trusted_hops`, `request_headers_timeout`, `max_request_headers_kb`, `drain_timeout` and `delayed_close_timeout`. |
-| Router filter | `@type`, `dynamic_stats`, `start_child_span`, `suppress_envoy_headers`, `upstream_log`, `upstream_log_options` |
-| Route configuration | `name`, `virtual_hosts`, `response_headers_to_add` |
-| Virtual host of the sender routes | `name`, `domains`, `routes`, `response_headers_to_add` |
-| Local reply configuration | `mappers`, holding only the generated ones |
+{/* Evidence: crates/registry-session/src/gateway/verify.rs private_door_rules, refused_extensions,
+    with_a_review_door_no_extension_anywhere_in_the_file_runs_code,
+    with_a_review_door_no_tap_anywhere_in_the_file. */}
 
-{/* Evidence: crates/registry-session/src/gateway/verify.rs SENDER_MANAGER_KEYS, SENDER_ROUTER_KEYS,
-    SENDER_ROUTE_CONFIGURATION_KEYS, SENDER_VIRTUAL_HOST_KEYS, closed_members,
-    a_manager_that_holds_the_sender_routes_takes_only_listed_keys,
-    the_router_of_the_sender_routes_takes_only_listed_keys,
-    around_the_sender_routes_the_route_configuration_takes_only_listed_keys,
-    the_virtual_host_of_the_sender_routes_takes_only_listed_keys,
-    CODE_PACKAGES, TAP_PACKAGES, UNREAD_COMMANDS, NAMED_FORMATTERS, runs_code, refused_extensions,
-    a_cel_format_is_read_as_one_that_copies_a_credential,
-    with_a_source_pair_no_extension_anywhere_in_the_file_runs_code,
-    around_the_sender_routes_the_local_reply_holds_only_the_generated_mappers. */}
+The verifier also refuses the following configurations.
 
-The specific checks below still apply. The verifier also refuses each of these:
-
-- missing path settings from step 6
-- with a source pair, a missing or lowered runtime layer from step 5
+- missing path settings from step 5
 - a response header added at the route configuration or virtual host level that copies `authorization`, `registry-source-authorization`, `cookie` or `set-cookie`, or holds a `raw_value`
 - a later local reply mapper or a local reply body format that does the same
-- with a source pair, a response header those levels add to the sender's answers, unless it is a literal `strict-transport-security`, `x-content-type-options`, `x-frame-options`, `referrer-policy` or `content-security-policy` header
-- with a source pair, a `content-security-policy` or `x-content-type-options` header added there with an overwrite action, with `append: false`, or with both `append` and `append_action`
-- with a source pair, an appended `x-content-type-options` whose value is not `nosniff`
 - a request header added at the route configuration or virtual host level that copies a credential header or holds a `raw_value`
-- with a source pair, a response header those levels remove from the sender's answers
-- any other connection manager that names the check or sender cluster, picks its cluster at request time, or has a virtual host `matcher`
-- any other cluster with an endpoint that could be the check or sender listener (see [the security page](../../security/session/#operator-obligations))
-- a host filter in the public connection manager, or its per-route configuration at any level, that names the check or sender cluster
+- any other connection manager that names a private Session cluster, picks its cluster at request time, or has a virtual host `matcher`
+- any other cluster with an endpoint that could be a private Session listener (see [the security page](../../security/session/#operator-obligations))
+- a host filter in the public connection manager, or its per-route configuration at any level, that names a private Session cluster
 - a host filter's per-route configuration, at any level, that names the answer marker or `registry-source-authorization`, or copies a credential
 - a host filter's per-route configuration that names `authorization` or `registry-source-profile` above the generated routes, or on a filter a generated route keeps
 - `upstream_http_filters` on any router
-- with a source pair, a Lua, Wasm, Go or dynamic-module extension anywhere in the file, in any category, wrapped or not
-- with a source pair, an HTTP tap filter or a tap transport socket anywhere in the file, wrapped or not
+- with a functions or review door, a Lua, Wasm, Go or dynamic-module extension anywhere in the file, in any category, wrapped or not
+- with a functions or review door, an HTTP tap filter or a tap transport socket anywhere in the file, wrapped or not
 - a `%CEL(...)%`, `%TYPED_CEL(...)%` or `%COALESCE(...)%` command, in any letter case, in a format the verifier inspects.
   These read a header without naming it where the check can see.
 - a `%SECRET(...)%` or `%FILE_CONTENT(...)%` command in such a format, which writes out a secret or a file
 - a `formatters` entry in such a format other than the metadata or query-less request header formatter, which name what they read
-- with a source pair, a local reply mapper after the generated ones, or a local reply `body_format`
-- a `listener.bind`, `checkListener` or `senderListener` still written as an environment expression.
+- a Session listener address still written as an environment expression.
   The check compares cluster endpoints with those addresses.
   `--standalone-out` and checked route export refuse one too, and fragment generation accepts one.
-- with a source pair, a request header added or removed above the routes that the sender reads, such as `if-match`, `idempotency-key`, `content-type` or `traceparent`
-- with a source pair, a connection manager `stream_idle_timeout`, `request_timeout` or `max_stream_duration` shorter than the sender routes' timeout, or written in a form the verifier cannot read
 
 The verifier inspects `access_log` and `upstream_log` formats anywhere in the file.
 In a connection manager that serves the public authority, it also inspects local reply mappers and the body format, and host HTTP filter configurations.
 It also inspects per-route filter configurations, and request and response headers added above the generated routes.
 It inspects no other format in a listener or manager that does not serve the public authority.
 
-A standalone file written by an earlier `registry-session` lacks the step 6 settings: regenerate it.
+A standalone file written by an earlier `registry-session` lacks the step 5 settings: regenerate it.
 
 {/* Evidence: crates/registry-session/src/gateway.rs run_envoy;
     crates/registry-session/src/gateway/verify.rs verify_assembled, unseen_members, redirects_in,
-    verify_path_processing, regex_program_size, SENDER_ANSWER_HEADERS, CREDENTIAL_HEADERS,
+    verify_path_processing, CREDENTIAL_HEADERS,
     a_manager_that_routes_to_session_keeps_the_path_as_sent,
-    a_paired_assembly_needs_the_regex_program_size_of_its_runtime_layer,
     a_response_header_above_the_routes_that_copies_a_credential_is_refused,
     a_later_local_reply_mapper_that_copies_a_credential_is_refused,
-    above_the_sender_routes_only_listed_literal_answer_headers_are_added,
-    an_internal_manager_may_not_reach_the_check_or_sender_listener,
-    PrivateListener, SENDER_SEALED_HEADERS,
-    a_host_cluster_that_could_be_the_check_or_sender_listener_is_refused,
-    host_security_headers_leave_the_senders_own_policy_in_place,
+    an_internal_manager_may_not_reach_a_private_listener,
+    a_host_cluster_that_could_be_a_private_listener_is_refused,
     a_request_header_above_the_routes_that_copies_a_credential_is_refused,
     a_virtual_host_matcher_in_an_internal_manager_is_refused,
-    SENDER_REQUEST_HEADERS, sender_call_timeouts,
-    a_host_filter_in_the_public_manager_may_not_reach_the_check_or_sender_listener,
-    inherited_changes_to_a_header_the_sender_reads_are_refused,
-    a_manager_timeout_that_could_end_a_sender_call_first_is_refused,
+    a_host_filter_in_the_public_manager_may_not_reach_a_private_listener,
     upstream_http_filters_are_refused,
     a_deferred_listener_address_is_refused_rather_than_judged_by_its_stand_in,
     a_host_filters_per_route_configuration_is_held_to_the_filters_own_rules;
@@ -589,211 +537,59 @@ sign-in kinds allowed to reach it. Ordinary calls receive the Casework bearer.
 
 {/* Evidence: crates/registry-session/src/check.rs decide_route, module_call. */}
 
-## Send Casework staff calls with a source pair
+## Configure Casework source reads
 
-A Casework project whose review policy reads its source live needs a second token on each reviewer call.
-That token has the source's audience and travels with the source profile the reviewer reads through.
-With a `sourcePair` on the Casework module, the service sends those calls to Casework itself and attaches both tokens and the profile.
-A reviewer page behind the service calls Casework as usual and handles no second token.
-The service sends only the 25 Casework calls that take the pair, from a list Casework publishes with its OpenAPI document.
-A page cannot widen the list or choose the profile.
+Use a Casework module with `sourceReads` when staff review live BReg context.
+Give the module a dedicated Casework audience and list the sign-in kinds it admits.
+Set the source audience to the audience of the BReg module.
+Map every admitted sign-in kind to a BReg access profile.
 
-{/* Evidence: crates/registry-session/src/sender.rs Sender, sender_call;
-    crates/registry-session/src/sender/shapes.rs SHAPES, the_built_in_table_equals_the_casework_shape_file;
-    products/casework/contracts/source-pair-routes.json;
-    crates/registry-session/src/sender/tests.rs every_shape_is_sent_with_the_pair_to_its_canonical_path. */}
-
-Configure a source pair only for a Casework project with exactly one current-source provider.
-Casework refuses a list call that carries the pair when the project has no current-source provider or more than one.
-A project that reviews submitted context only keeps an ordinary Casework module.
-
-{/* Evidence: crates/registry-casework/src/review.rs collection_human_source_provider. */}
-
-Add the block and a third listener to the runtime file.
-This excerpt extends the example above for a `reviewer` sign-in kind:
+For example, add these members to your runtime file. The example assumes a BReg module whose upstream cluster is `registry`.
 
 ```yaml
-senderListener: 127.0.0.1:8122
+reviewCheckListener: 127.0.0.1:8125
 gateway:
   service:
-    host: session.example.org
-    publicPort: 8120
-    checkPort: 8121
-    senderPort: 8122
+    reviewCheckPort: 8125
+  internalDoors:
+    review: unix:/run/registry/review.sock
 modules:
   - id: casework
     product: casework
-    prefix: /casework/
+    prefix: /api/casework/
     audience: https://casework.example.org/api
-    signIns: [reviewer]
+    signIns: [staff]
     upstream:
       cluster: casework
       prefixRewrite: /
-    sourcePair:
+    sourceReads:
       sourceAudience: person
       sourceProfiles:
-        reviewer: proposal-reviewer
-      peer: https://casework-edge.example.org:8543/
-      caBundleRef: secret:file/casework-edge-ca.pem
+        staff: reviewer
+      upstream: registry
 ```
 
-{/* Evidence: crates/registry-session/src/config/source_pair.rs SourcePairConfig, PeerTransport,
-    a_source_pair_on_the_casework_module_loads_with_its_defaults;
-    crates/registry-session/src/config.rs RuntimeConfig, ModuleConfig, GatewayServiceConfig. */}
+1. Put the review check on loopback in the network namespace shared by Session and Envoy.
+2. Give only Casework access to the private review listener. Use a Unix socket or a private bind with network rules that restrict its callers.
+3. Add the generated `review-listener.yaml` whole. Verify the assembled gateway.
+4. Set the BReg provider's `humanSourceReads.mode` to `session` in the Casework runtime. Set its `readUrl` to the review door's `/source/` route and its `accessProfile` to the mapped profile.
 
-- `signIns: [reviewer]` needs its own `reviewer` entry under the top-level `signIns`, with a `clientId`, `clientSecretRef` and `scopes`, as `citizen` has in the example above.
-- `sourceAudience` is the audience of the second token: `person` for `personAudience`, or an absolute URI.
-  It must differ from the Casework audience.
-  Every kind the module admits fetches that token at sign-in, even if no BReg route admits the kind.
-  Declare that audience for the kind's sign-in application in your identity configuration.
-- `sourceProfiles` names the source profile for each sign-in kind.
-  The module must list `signIns`, and the profiles must name exactly those kinds.
-- `peer` is Casework's origin as the service reaches it, with an optional base path ending in `/`.
-  The module's ordinary route must reach the same Casework path.
-  Its `upstream.prefixRewrite`, or the module prefix when there is none, must equal the peer's base path.
-  Otherwise the check reports `source-pair-rewrite-differs`.
-  An offline check defers this comparison while the rewrite, prefix, peer or module audience is still an expression, and makes it once the value resolves.
-- `caBundleRef` names the PEM roots that verify an `https` peer.
-  It is required for `https` and refused for `http`.
-  The service never uses the system roots for this peer.
-- `senderListener` is the sender's own address, different from `listener.bind` and `checkListener`, with the check listener's exposure rules.
-  `gateway.service.senderPort` is the port the gateway reaches it on.
+The browser's call goes to Casework with its ordinary bearer.
+Casework presents that bearer on each live source read.
+Session finds the signed-in person and checks the path and profile.
+Envoy removes the `/source/` prefix and attaches the person's BReg bearer only on the route to the fixed BReg cluster.
 
-{/* Evidence: crates/registry-session/src/config/source_pair.rs
-    the_source_audience_enters_every_admitted_kind_without_a_breg_route,
-    every_admitted_kind_has_exactly_one_source_profile,
-    the_source_audience_is_declared_distinct_and_not_another_products,
-    the_peer_is_one_origin_with_an_optional_base_path,
-    rewrite_findings, the_paired_modules_ordinary_rewrite_keeps_the_senders_mapping,
-    an_https_peer_needs_its_own_roots,
-    the_sender_listener_comes_with_a_source_pair_and_stands_alone,
-    the_gateway_reaches_the_sender_on_its_own_port;
-    crates/registry-session/src/offline.rs the_receipt_holds_the_source_audience_of_a_source_pair_kind. */}
+When upgrading, remove `sourcePair`, `senderListener` and `gateway.service.senderPort`.
+Remove `session.caseworkSender` from Helm values.
+Session and the chart reject these keys and direct you to `sourceReads`.
 
-The service reads the CA bundle once, at start.
-Replacing the CA needs a restart, and a restart signs everyone out.
-Give the Casework edge a long-lived CA and rotate its leaf certificate.
-
-{/* Evidence: crates/registry-session/src/runtime.rs source_pair_sender;
-    crates/registry-session/src/sender/tests.rs a_peer_whose_certificate_chains_to_another_ca_is_refused. */}
-
-When Casework runs on the same host as the service, you can use plain HTTP to a numeric loopback address instead:
-
-```yaml
-    sourcePair:
-      sourceAudience: person
-      sourceProfiles:
-        reviewer: proposal-reviewer
-      peer: http://127.0.0.1:8500/
-      peerTransport: controlled-loopback
-```
-
-`peerTransport: controlled-loopback` means that every process that can bind or read that loopback hop is trusted with reviewers' tokens.
-Write it only where that is true.
-It is an explicit production setting: production refuses plain HTTP without it, the service prints it at startup, and `check` lists it under `explicitProductionSettings`.
-It raises no warning, so `check --deny-warnings` still passes.
-The address must be written as an IP address, such as `127.0.0.1` or `[::1]`, never as `localhost`.
-
-{/* Evidence: crates/registry-session/src/config/source_pair.rs CONTROLLED_LOOPBACK,
-    plain_http_needs_the_stated_loopback_transport_and_a_numeric_address,
-    controlled_loopback_is_an_explicit_production_setting_with_no_warning. */}
-
-`deadlineSeconds` bounds each send, from the moment the request arrives to the end of Casework's answer.
-It defaults to 9 seconds, below the TypeScript page client's default timeout of 10 seconds.
-So the page does not give up on a write the service is still sending.
-If you raise `deadlineSeconds`, raise the page client's `timeoutMs` above it.
-The generated gateway route waits one second longer than the deadline.
-`maximumRequestBytes` (default 256 KiB, at most 1 MiB) bounds the request body.
-`maximumConcurrentSends` (default 32) and `maximumConcurrentSendsPerSession` (default 8) bound sends in flight.
-A send over either cap answers 503 `session.busy` with `Retry-After: 1` at once, before any body is read.
-
-{/* Evidence: crates/registry-session/src/config/source_pair.rs DEFAULT_DEADLINE_SECONDS,
-    DEFAULT_REQUEST_BYTES, the_caps_are_bounded_and_the_session_cap_stays_under_the_global_one;
-    crates/registry-session/src/sender/tests.rs over_the_global_cap_is_busy_at_once_with_no_body_read,
-    over_the_per_session_cap_is_busy_at_once_with_no_body_read;
-    clients/typescript/core.ts timeoutMs. */}
-
-Every sent call, read or write, needs `Registry-Client: page` and `Sec-Fetch-Site` absent or `same-origin`.
-A write also needs an `Origin` equal to `publicOrigin`.
-The TypeScript page client sends these.
-A page sends no token and no source profile of its own.
-The sender refuses a browser `Authorization` or `Registry-Source-Profile` with 403 `session.refused`.
-The generated gateway removes a browser `Registry-Source-Authorization` on every route, so the sender never sees one.
-The call goes on with the session's own pair.
-The preview gateway refuses that header instead.
-Task and request identifiers must be lower-case hyphenated UUIDs, the form the generated clients send.
-Casework also reads other spellings as the same call: upper-case hex, 32 hex digits, braces, `urn:uuid:` or a percent-encoded segment.
-The check refuses those with a marked 403 `session.refused`.
-So is a `HEAD` on one of the calls' `GET` paths.
-A path that names none of the 25 calls keeps the ordinary Casework route.
-A query name the call does not define does not change the route: the sender refuses it with a marked 400 `session.refused`.
-
-{/* Evidence: crates/registry-session/src/sender/browser.rs page_rules, no_credentials;
-    crates/registry-session/src/sender/tests.rs browser_credentials_are_refused_before_the_session_is_read;
-    crates/registry-session/src/gateway.rs http_filters, service_route_rules;
-    clients/typescript/preview/gateway.mjs sourceHeaders;
-    crates/registry-session/src/check.rs every_spelling_of_a_sender_operation_is_refused_only_on_a_module_with_a_source_pair,
-    a_head_on_a_sender_read_is_refused_only_on_a_module_with_a_source_pair;
-    crates/registry-session/src/sender/shapes.rs identifier_segment,
-    identifiers_are_lower_case_hyphenated_uuids_only. */}
-
-Regenerate the gateway fragments after adding the block.
-The routes fragment gains one route per call before the Casework route, and the local reply fragment gains six mappers.
-The sender's own answers and the six generated sender mappers carry the sender's `nosniff` and content security policy.
-Each sender route has a timeout and an `idle_timeout` of `deadlineSeconds` plus one second.
-So Envoy does not end a call before the sender answers at its deadline.
-A call that finds the gateway's sender cluster full gets the sender's own 503 `session.busy` with `Retry-After: 1`.
-The cluster's limit equals `maximumConcurrentSends`.
-A call that cannot reach the sender gets a marked 503 `session.unavailable`.
-A call that fails after the gateway sent it on, by a reset or a lost connection, gets a marked 502 `session.upstream-unavailable`.
-The call may have reached Casework then, so a write may have taken effect, and the TypeScript client reports a write's outcome as unknown.
-A sender call that Envoy ends for time gets a marked 504 `session.upstream-timeout`, with the same caution about writes.
-That covers a route timeout (504, `UT`) and a stream Envoy ends for time (`SI`, `DT` or `UMSDR`, answered 408 or 504).
-A 408 from the manager's `request_timeout` carries none of those flags and stays unmarked: nothing was sent then.
-An upstream protocol error on a sender call (502, `UPE`) gets a marked 502 `session.upstream-unavailable`, as a failure after dispatch does.
-The generated routes and mappers add no marker and no sealing headers to other answers on a sender route.
-A literal security header your host adds on the route configuration or virtual host may still apply to them, once Envoy has matched the route.
-These include the cross-site defence's 403 `Invalid origin`.
-They include Envoy's 408 from `request_timeout` or `request_headers_timeout`, sent before dispatch.
-They also include a codec refusal such as 400 or 431, and an overload manager's 503.
-So is a 500 if the generated source-authorization filter fails.
-None of them carries data from Casework.
-A fifth fragment, `runtime-layer.yaml`, raises Envoy's limit on the compiled size of a path pattern, because the sender routes' patterns exceed the default.
-Add it to the bootstrap's `layered_runtime.layers` after your own layers, and set that key lower in no later layer.
-Without it, Envoy refuses to load the configuration.
-The standalone generator embeds it.
-
-{/* Evidence: crates/registry-session/src/gateway.rs runtime_layer, sender_routes, local_reply,
-    a_full_sender_cluster_answers_busy_as_the_sender_does,
-    one_sender_route_per_shape_sits_just_before_the_casework_route,
-    the_sender_patterns_come_with_a_runtime_layer_that_admits_them;
-    crates/registry-session/tests/binary.rs envoy_validates_the_generated_standalone_configuration_with_a_source_pair. */}
-
-The sender adds three problems a page can recognise, each with the answer marker.
-It answers 408 `session.request-timeout` when the browser's body does not arrive in time, or when the deadline passes before the call is sent.
-Nothing reaches Casework then.
-It answers 502 `session.upstream-unavailable` when Casework cannot be reached or answers something the sender does not pass on.
-The sender does not parse JSON, in a request body or an answer.
-It checks the declared content type and the size, not that the body decodes.
-So a Casework answer declared JSON that does not decode reaches the page as sent, with Casework's status.
-It answers 504 `session.upstream-timeout` when Casework does not answer in time.
-It also answers `session.refused` with 400 for a malformed request, 413 for a body over `maximumRequestBytes` and 415 for a body not declared `application/json`.
-Casework's own answers reach the page unmarked.
-
-{/* Evidence: crates/registry-session/src/wire.rs ProblemKind, http_statuses;
-    crates/registry-session/src/sender.rs Failure;
-    crates/registry-session/src/sender/tests.rs a_casework_problem_and_an_empty_answer_pass_unmarked,
-    a_peer_answer_outside_the_rules_is_refused_as_upstream_unavailable. */}
-
-Each send writes one `session sender` log line with the outcome, module, Casework operation, status class and duration, and no path, query, header value, body or token.
-An answer refused because it contained a token, as written or spelled with JSON string escapes, also logs `sender.token-echo`.
-The [security model](../../security/session/#casework-staff-calls) lists the operator obligations and residuals of the source pair.
-
-{/* Evidence: crates/registry-session/src/sender.rs handle;
-    crates/registry-session/src/sender/peer.rs Peer;
-    crates/registry-session/src/sender/tests.rs no_log_line_carries_a_token_a_header_value_a_query_value_a_path_or_a_body,
-    an_answer_that_echoes_a_token_is_refused,
-    an_answer_that_echoes_a_token_in_json_escapes_is_refused. */}
+{/* Evidence: crates/registry-session/src/config.rs retired_sender_keys_point_to_source_reads;
+    crates/registry-session/src/config/source_reads.rs SourceReadsConfig;
+    crates/registry-session/src/check/review_door.rs decide_review;
+    crates/registry-session/src/gateway.rs review_listener;
+    crates/registry-session/tests/binary.rs pinned_envoy_routes_review_reads_through_real_session;
+    deploy/examples/business-registration/reviewed-source/{session.yaml,casework-runtime.yaml};
+    deploy/helm/registry-stack/tests/test_chart_contract.py test_chart_refuses_the_sender_slot. */}
 
 ## Configure access logs
 

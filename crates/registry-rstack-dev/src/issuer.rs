@@ -81,6 +81,49 @@ impl Issuer {
         self.public_jwks.clone()
     }
 
+    pub(super) fn functions_token(
+        &self,
+        issuer: &str,
+        audience: &str,
+        client: &str,
+        scopes: &std::collections::BTreeSet<String>,
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        self.runtime.block_on(self.sign_functions_access(
+            issuer,
+            audience,
+            client,
+            scopes,
+            run_expires,
+        ))
+    }
+
+    pub(super) async fn sign_functions_access(
+        &self,
+        issuer: &str,
+        audience: &str,
+        client: &str,
+        scopes: &std::collections::BTreeSet<String>,
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        let now = clock()?;
+        let exp = run_expires.min(now.saturating_add(300));
+        ensure!(exp > now, "the development run has expired");
+        let claims = json!({
+            "iss": issuer, "aud": audience, "sub": client, "client_id": client,
+            "scope": scopes.iter().map(String::as_str).collect::<Vec<_>>().join(" "),
+            "registry_actor_kind": "service", "registry_posture": registry_platform_config::DEVELOPMENT,
+            "iat": now, "exp": exp, "jti": uuid::Uuid::new_v4(),
+        });
+        let token = sign_compact_jws(
+            serde_json::Map::from_iter([("typ".into(), json!("at+jwt"))]),
+            &serde_json::to_vec(&claims)?,
+            &self.signer,
+        )
+        .await?;
+        Ok(Zeroizing::new(token))
+    }
+
     pub(super) fn token(
         &self,
         input: &RunInput,
@@ -90,6 +133,28 @@ impl Issuer {
     ) -> Result<Zeroizing<String>> {
         self.runtime
             .block_on(self.sign(input, person, product, expires))
+    }
+
+    pub(super) fn token_for_project(
+        &self,
+        input: &RunInput,
+        person: &TestPerson,
+        entry: &super::plan::ProductPlan,
+        expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        let grant = person
+            .grant_for(entry)
+            .context("the test person has no grant for this project")?;
+        self.runtime.block_on(self.sign_access(
+            input,
+            person,
+            entry,
+            &person.client,
+            &grant.scopes,
+            expires,
+            TOKEN_LIFETIME_SECONDS,
+            None,
+        ))
     }
 
     pub(super) fn startup_token(
@@ -103,7 +168,7 @@ impl Issuer {
         self.runtime.block_on(self.sign_access(
             input,
             person,
-            product,
+            input.plan.product(product),
             &person.client,
             &person.grants[&product].scopes,
             u64::MAX,
@@ -122,7 +187,7 @@ impl Issuer {
         self.sign_access(
             input,
             person,
-            product,
+            input.plan.product(product),
             &person.client,
             &person.grants[&product].scopes,
             expires,
@@ -144,7 +209,7 @@ impl Issuer {
         self.sign_access(
             input,
             person,
-            product,
+            input.plan.product(product),
             &person.client,
             requested_scopes,
             expires,
@@ -285,7 +350,7 @@ impl Issuer {
         self.sign_access(
             input,
             person,
-            product,
+            input.plan.product(product),
             client_id,
             scopes,
             run_expires,
@@ -300,7 +365,7 @@ impl Issuer {
         &self,
         input: &RunInput,
         person: &TestPerson,
-        product: Product,
+        entry: &super::plan::ProductPlan,
         client_id: &str,
         requested_scopes: &[String],
         run_expires: u64,
@@ -311,7 +376,10 @@ impl Issuer {
         let expires = run_expires.min(now.saturating_add(lifetime));
         ensure!(expires > now, "the development run has expired");
         let plan = &input.plan;
-        let grant = &person.grants[&product];
+        let product = entry.product;
+        let grant = person
+            .grant_for(entry)
+            .context("the test person has no grant for this project")?;
         let mut claims = grant.claims.clone();
         if browser_alias.is_some() {
             let principal = match product {
@@ -342,9 +410,9 @@ impl Issuer {
             .map(String::as_str)
             .collect::<std::collections::BTreeSet<_>>();
         let scope_value = scopes.into_iter().collect::<Vec<_>>().join(" ");
-        let audience = json!(plan.product(product).audience);
+        let audience = json!(entry.audience);
         if product == Product::Breg {
-            let authority = input.breg_authority.as_ref().expect("BReg authority");
+            let authority = input.breg_authority_for(entry).expect("BReg authority");
             claims.insert(authority.principal.clone(), json!(person.subject));
         }
         if product == Product::Casework {
@@ -600,6 +668,7 @@ mod tests {
         for principal in ["name", "registry_scopes"] {
             let mut input = browser_input();
             input.plan.products.push(plan::ProductPlan {
+                id: None,
                 product: Product::Casework,
                 project: ".".into(),
                 audience: "casework-service".to_owned(),
@@ -731,6 +800,7 @@ mod tests {
         let mut input = browser_input();
         input.issuer_only = false;
         input.plan.products.push(plan::ProductPlan {
+            id: None,
             product: Product::Casework,
             project: ".".into(),
             audience: "casework-service".to_owned(),
@@ -759,6 +829,7 @@ mod tests {
         let mut input = browser_input();
         input.issuer_only = true;
         input.plan.products.push(plan::ProductPlan {
+            id: None,
             product: Product::Casework,
             project: ".".into(),
             audience: "casework-service".to_owned(),
@@ -805,6 +876,7 @@ mod tests {
         let issuer = Issuer::create(scratch.path()).unwrap();
         let mut input = browser_input();
         input.plan.products.push(plan::ProductPlan {
+            id: None,
             product: Product::Casework,
             project: ".".into(),
             audience: "urn:dev:casework".to_owned(),
@@ -832,5 +904,43 @@ mod tests {
         assert_eq!(payload(&casework_token)["aud"], json!("urn:dev:casework"));
         assert_eq!(payload(&breg_token)["scope"], json!("registry.read"));
         assert_eq!(payload(&casework_token)["scope"], json!("casework:staff"));
+    }
+}
+
+#[cfg(test)]
+mod function_identity_tests {
+    use super::*;
+    use registry_platform_crypto::jws::{parse_compact_jws, JwsLimits};
+    use registry_platform_crypto::SigningAlgorithm;
+
+    #[test]
+    fn functions_tokens_use_the_run_signer_and_one_functions_audience() {
+        let root = tempfile::tempdir().unwrap();
+        let signer = Issuer::create(root.path()).unwrap();
+        let now = clock().unwrap();
+        let token = signer
+            .functions_token(
+                "https://issuer.example",
+                "urn:registry:service:permits:functions",
+                "permits-functions-caller",
+                &std::collections::BTreeSet::from(["function:notify".to_owned()]),
+                now + 3600,
+            )
+            .unwrap();
+        let jws = parse_compact_jws(&token, &JwsLimits::default()).unwrap();
+        assert_eq!(jws.header()["typ"], "at+jwt");
+        let data = jws
+            .verify(signer.public_key(), &[SigningAlgorithm::Es256])
+            .unwrap();
+        let claims: Value = serde_json::from_slice(data).unwrap();
+        assert_eq!(claims["aud"], "urn:registry:service:permits:functions");
+        assert_eq!(claims["iss"], "https://issuer.example");
+        assert_eq!(claims["client_id"], "permits-functions-caller");
+        assert_eq!(claims["registry_actor_kind"], "service");
+        assert_eq!(claims["scope"], "function:notify");
+        assert_eq!(
+            claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(),
+            300
+        );
     }
 }

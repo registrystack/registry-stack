@@ -195,8 +195,12 @@ class EngineTests(unittest.TestCase):
     def test_only_adapterctl_has_a_direct_identity_tooling_edge(self):
         graph = metadata(ctl=[*INTENDED["ctl"], "thunderid-tooling"])
         self.assertEqual(MODULE.violations(graph), [])
-        self.assertIn(NAMES["thunderid-tooling"],
-                      failures(core=[*INTENDED["core"], "thunderid-tooling"]))
+        for owner in ("core", "shared-engine", "engine", "job", "connectors"):
+            with self.subTest(owner=owner):
+                self.assertIn(
+                    NAMES["thunderid-tooling"],
+                    failures(**{owner: [*INTENDED[owner], "thunderid-tooling"]}),
+                )
 
     def test_identity_tooling_and_cli_report_dependencies_are_still_checked(self):
         graph = metadata(
@@ -231,7 +235,11 @@ class EngineTests(unittest.TestCase):
                 )
 
     def test_only_authoring_may_reach_the_development_run_helper(self):
-        self.assertEqual(MODULE.violations(metadata(ctl=[*INTENDED["ctl"], "rstack-dev"])), [])
+        graph = metadata(
+            ctl=[*INTENDED["ctl"], "rstack-dev"],
+            rstack_dev=["thunderid-tooling"],
+        )
+        self.assertEqual(MODULE.violations(graph), [])
         for owner in ("core", "shared-engine", "engine", "job"):
             with self.subTest(owner=owner):
                 self.assertIn(

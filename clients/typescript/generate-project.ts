@@ -9,7 +9,7 @@ import { validRegisterRoutePrefix } from './core.ts'
 import { generate } from './generate.ts'
 import {
   checkRegisterMember, generatePreviewFunctionBinding, generatePreviewRoutes, generateService, hasProposalOperations,
-  type RegisterDescription, type ServiceSettings,
+  type PreviewFunction, type RegisterDescription, type ServiceSettings,
 } from './generate-service.ts'
 import { compatibleClientVersions } from './version.ts'
 import { checkInstalledClient, packageFile, packageVersion } from './generator-package.ts'
@@ -17,7 +17,7 @@ import { MAXIMUM_MANIFEST_BYTES, parseYamlManifestHeader, type YamlManifestHeade
 
 const packageRoot = dirname(realpathSync(fileURLToPath(packageFile)))
 const usage = 'Usage: registry-generate --register member=/path/to/project [--register member=/other/project] '
-  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] [--preview [--preview-function id] ...] --output service.ts'
+  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] [--preview [--preview-function id[=product:kind,...]] [--preview-machine-function id] [--preview-service-function id=product:kind,...] ...] --output service.ts'
 
 function assignment(value: string): [string, string] {
   const equal = value.indexOf('=')
@@ -176,6 +176,10 @@ function generateProject(): void {
     'route-prefix': { type: 'string', multiple: true },
     preview: { type: 'boolean' },
     'preview-function': { type: 'string', multiple: true },
+    'preview-machine-function': { type: 'string', multiple: true },
+    'preview-service-function': { type: 'string', multiple: true },
+    'preview-function-secret': { type: 'string', multiple: true },
+    'preview-function-connections': { type: 'string', multiple: true },
     output: { type: 'string' },
     help: { type: 'boolean' },
   } })
@@ -212,19 +216,79 @@ function generateProject(): void {
   }
   const products = values.products ? values.products.split(',') : []
   const output = resolve(values.output)
-  const previewFunctions = values['preview-function'] ?? []
-  if (!values.preview && previewFunctions.length > 0) throw new Error('--preview-function requires --preview.')
-  const [previewMember, previewRegister] = [...requested][0]!
-  const previewProduct = values.preview && /^\/registry\/([a-z][a-z0-9_-]{0,63})$/u.exec(previewRegister.routePrefix ?? '')?.[1]
-  if (values.preview && (!previewProduct || requested.size !== 1 || previewRegister.source.kind !== 'breg'
-    || products.length > 0 || basename(output) !== 'service.ts')) {
-    throw new Error('Preview generation requires one BReg register, its /registry/<id> prefix and a service.ts output.')
+  const pageFunctions = values['preview-function'] ?? []
+  const machineOnlyFunctions = values['preview-machine-function'] ?? []
+  const serviceFunctions = values['preview-service-function'] ?? []
+  const functionSecrets = values['preview-function-secret'] ?? []
+  const functionConnections = values['preview-function-connections'] ?? []
+  if (!values.preview && pageFunctions.length + machineOnlyFunctions.length + serviceFunctions.length
+    + functionSecrets.length + functionConnections.length > 0) {
+    throw new Error('Preview function options require --preview.')
   }
-  const functionIds = new Set<string>()
-  for (const id of previewFunctions) {
-    if (!/^[a-z][a-z0-9_-]{0,63}$/u.test(id)) throw new Error('Invalid preview function ID.')
-    if (functionIds.has(id)) throw new Error('Duplicate preview function ID: ' + id)
-    functionIds.add(id)
+  const [previewMember, previewRegister] = [...requested][0]!
+  const routedRegisters = Object.fromEntries([...requested].flatMap(([member, register]) => {
+    const reference = /^\/registry\/([a-z][a-z0-9_-]{0,63})$/u.exec(register.routePrefix ?? '')?.[1]
+    return reference === undefined ? [] : [[reference, { member, kind: register.source.kind }]]
+  }))
+  const previewProduct = values.preview && previewRegister.source.kind === 'breg' && Object.keys(routedRegisters).length === requested.size
+  if (values.preview && (!previewProduct || basename(output) !== 'service.ts')) {
+    throw new Error('Preview generation requires a primary BReg register, a distinct /registry/<id> prefix per register and a service.ts output.')
+  }
+  const parseProducts = (id: string, declared: string | undefined) => {
+    const products: Record<string, string> = Object.create(null)
+    for (const pair of declared === undefined || declared === '' ? [] : declared.split(',')) {
+      const [reference = '', kind = '', ...rest] = pair.split(':')
+      if (!/^[a-z][a-z0-9_-]{0,63}$/u.test(reference) || !kind || rest.length > 0 || Object.hasOwn(products, reference)) {
+        throw new Error('Invalid products for preview function ' + id + '. Write id=product:kind,...')
+      }
+      products[reference] = kind
+    }
+    return products
+  }
+  const previewFunctions: Record<string, PreviewFunction> = Object.create(null)
+  for (const [value, page] of [...pageFunctions.map(value => [value, true] as const),
+    ...machineOnlyFunctions.map(value => [value, false] as const)]) {
+    const [id = '', declared] = value.split(/=(.*)/su)
+    if (!/^[a-z][a-z0-9_-]{0,63}$/u.test(id) || (!page && declared !== undefined)) throw new Error('Invalid preview function ID.')
+    if (Object.hasOwn(previewFunctions, id)) throw new Error('Duplicate preview function ID: ' + id)
+    previewFunctions[id] = { page, products: parseProducts(id, declared) }
+  }
+  for (const value of serviceFunctions) {
+    const [id = '', declared] = value.split(/=(.*)/su)
+    const entry = previewFunctions[id]
+    if (!entry || entry.serviceProducts !== undefined || !declared) {
+      throw new Error('A service product list must name one preview function and at least one product.')
+    }
+    entry.serviceProducts = parseProducts(id, declared)
+  }
+  for (const value of functionSecrets) {
+    const [id, names] = assignment(value)
+    const entry = previewFunctions[id]
+    const secrets = names.split(',')
+    if (secrets.some(secret => secret.startsWith('connection-'))) {
+      throw new Error('The connection- prefix is reserved for connection credentials.')
+    }
+    if (!entry || entry.secrets !== undefined || new Set(secrets).size !== secrets.length
+      || secrets.some(secret => !/^[a-z][a-z0-9-]{0,62}$/u.test(secret))) {
+      throw new Error('Expected unique secret names for a declared preview function. Write id=secret,...')
+    }
+    entry.secrets = secrets
+  }
+  for (const value of functionConnections) {
+    const [id, declared] = assignment(value)
+    const entry = previewFunctions[id]
+    const invalid = () => new Error('Expected connection descriptors for a declared preview function. Write id=[{"name":"ledger","kind":"postgres"}].')
+    if (!entry || entry.connections !== undefined) throw invalid()
+    let connections: unknown
+    try {
+      connections = JSON.parse(declared)
+    } catch {
+      throw invalid()
+    }
+    if (!Array.isArray(connections) || connections.some(connection => !connection
+      || typeof connection.name !== 'string' || !['postgres', 'tcp'].includes(connection.kind)
+      || Object.keys(connection).length !== 2)) throw invalid()
+    entry.connections = connections
   }
   const previewServer = join(dirname(output), 'server.ts')
   const previewRoutes = join(dirname(output), 'routes.ts')
@@ -287,18 +351,18 @@ function generateProject(): void {
         : { register, authorProfiles: previewProduct && !hasProposalOperations(code) ? [] : authors }
       settings[member] = { source, import: './' + basename(module, '.ts') + '.js', routePrefix }
     }
-    const service = generateService({ registers, products }, {
+    const service = generateService({ registers: previewProduct ? { [previewMember]: registers[previewMember]! } : registers, products: previewProduct ? [] : products }, {
       registers: settings,
       entry: previewProduct ? 'preview-page' : undefined,
     })
     if (previewProduct) {
-      const member = settings[previewMember]!
       const server = generateService({ registers, products }, {
-        registers: { [previewMember]: { ...member, routePrefix: undefined } },
+        registers: Object.fromEntries(Object.entries(settings).map(([name, setting]) => [name, { ...setting, routePrefix: undefined }])),
         entry: 'preview-server',
       })
-      generated.set(previewServer, server + '\n' + generatePreviewFunctionBinding(previewProduct, previewMember))
-      generated.set(previewRoutes, generatePreviewRoutes(previewFunctions))
+      generated.set(previewServer, server + '\n'
+        + generatePreviewFunctionBinding({ registers: routedRegisters, products, functions: previewFunctions }))
+      generated.set(previewRoutes, generatePreviewRoutes(Object.keys(previewFunctions).filter(id => previewFunctions[id]!.page)))
     }
     const parent = dirname(output)
     mkdirSync(parent, { recursive: true })

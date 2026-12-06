@@ -139,19 +139,22 @@ export function referenceHost({ config, appPort, issuerPort, composeArgs }) {
     return result.stdout
   }
 
-  // Run one Node script in the products' namespace, in the image and as the
-  // user the desk runs with, read-only and with no capabilities. Standard
-  // input, when given, reaches the script without entering its arguments.
-  function inProducts(script, input) {
-    const products = compose('ps', '-q', 'upstreams').trim()
-    assert.match(products, /^[0-9a-f]{12,64}$/, 'The products namespace is not running.')
+  // The desk's image and user, in one existing namespace, with no capabilities.
+  function runProbe(service, options, args, input = '') {
+    const position = compose('ps', '-q', service).trim()
+    assert.match(position, /^[0-9a-f]{12,64}$/, 'The probe namespace is not running.')
     const desk = JSON.parse(compose('config', '--format', 'json')).services.desk
-    const result = spawnSync('docker', ['run', '--rm', '-i', '--pull', 'never', '--network', `container:${products}`,
+    const result = spawnSync('docker', ['run', '--rm', '--pull', 'never', '--network', `container:${position}`,
       '--user', desk.user, '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-      desk.image, 'node', '--input-type=module', '-e', script], { encoding: 'utf8', maxBuffer: 1 << 20, input: input ?? '' })
-    if (result.status !== 0) throw new Error('The products namespace probe failed.\n' + result.stderr.slice(-2000))
+      ...options, desk.image, 'node', ...args], { encoding: 'utf8', maxBuffer: 1 << 20, input })
+    if (result.status !== 0) throw new Error('The namespace probe failed.\n' + result.stderr.slice(-2000))
     return result.stdout
   }
 
-  return { exchange, Browser, issuerSignIn, compose, inProducts }
+  // Send any input without putting it into the container arguments.
+  function inProducts(script, input) {
+    return runProbe('upstreams', ['-i'], ['--input-type=module', '-e', script], input)
+  }
+
+  return { exchange, Browser, issuerSignIn, compose, inProducts, runProbe }
 }

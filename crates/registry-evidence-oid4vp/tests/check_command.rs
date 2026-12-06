@@ -90,6 +90,36 @@ fn the_committed_example_passes_in_both_formats() {
 }
 
 #[test]
+fn legacy_audit_basename_refusals_are_positioned_and_value_free() {
+    for (basename, reason) in [
+        ("legacy audit canary.jsonl", "ASCII letters"),
+        ("legacy-audit-canary.seq", "sequence companion"),
+    ] {
+        let text = example().replace(
+            "/var/lib/registry-evidence-oid4vp/audit.jsonl",
+            &format!("'/var/lib/{basename}'"),
+        );
+        let (_root, path) = write(&text);
+        let output = check(&path, &["--format", "json"]);
+        assert_eq!(output.status.code(), Some(1));
+        let report = json(&output);
+        let finding = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|finding| finding["code"] == "evidence.oid4vp.invalid-audit")
+            .expect("audit refusal");
+        assert_eq!(finding["path"], "/audit/path");
+        assert!(finding["message"].as_str().unwrap().contains(reason));
+        assert!(finding["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains("Choose"));
+        assert!(!String::from_utf8(output.stdout).unwrap().contains("canary"));
+    }
+}
+
+#[test]
 fn a_refused_file_exits_one_with_positioned_diagnostics_that_repeat_no_value() {
     let text = example()
         .replace(

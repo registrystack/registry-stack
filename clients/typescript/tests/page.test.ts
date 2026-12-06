@@ -225,6 +225,27 @@ test('a small per-call cap does not hide a real session expiry', async () => {
     { body: Uint8Array.of(1), maxResponseBytes: 4096 }), { reason: 'sign-in-expired' })
 })
 
+test('a small per-call cap preserves marked preview dispatch failures', async () => {
+  const traceId = 'a'.repeat(32)
+  for (const [status, suffix] of [[502, 'upstream-failed'], [504, 'timeout']] as const) {
+    for (const outcomeUnknown of [false, true]) {
+      const code = 'function.' + suffix
+      const answer = (marked: boolean) => new Response(JSON.stringify({
+        type: 'https://id.registrystack.org/problems/registry-platform/function/' + suffix,
+        title: 'Function did not receive a response', status, code, traceId, outcomeUnknown,
+      }), { status, headers: {
+        'content-type': 'application/problem+json', 'registry-call-id': traceId,
+        ...(marked ? { 'registry-session-answer': '1' } : {}),
+      } })
+      const transport = (marked: boolean) => new Transport({ baseUrl, fetch: async () => answer(marked) })
+      await assert.rejects(transport(true).call(write, { body: {}, maxResponseBytes: 64 }),
+        { reason: 'status', status, code, outcomeUnknown })
+      await assert.rejects(transport(false).call(write, { body: {}, maxResponseBytes: 64 }),
+        { reason: 'too-large', status, outcomeUnknown: true })
+    }
+  }
+})
+
 test('page mode refuses an absolute base on another origin before anything is sent', async () => {
   let requests = 0
   const fetch: typeof globalThis.fetch = async () => { requests++; return Response.json({}) }

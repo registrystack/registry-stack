@@ -247,7 +247,7 @@ CI_BINARIES = (
     "rstack", "registry-session", "breg", "bregctl", "casework", "caseworkctl",
     "coordinator", "coordinatorctl", "messaging", "messagingctl",
 )
-CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke", "chart_cluster")
+CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke", "chart_cluster", "deployment")
 # The shared dependency gate owns the list of development runner hosts; it
 # is read as data, and test_ci_changes.py holds it equal to the gate's own.
 _dev_runner_gate = literal_assignments(
@@ -466,7 +466,6 @@ SERVICE_PREVIEW_INPUTS = (
     "deploy/examples/business-registration/host.mjs",
     "deploy/examples/business-registration/package.json",
     "deploy/examples/business-registration/package-lock.json",
-    "deploy/examples/business-registration/tests/build-host-client.mjs",
 )
 
 # registry-rstack-dev pins the digest of this shared bundle fixture, and the
@@ -2017,12 +2016,8 @@ def classify(
             "deploy/**",
             # The operator tests read the successor warnings bregctl prints.
             "crates/registry-bregctl/src/apply_lifecycle.rs",
-            # The reference host wrapper loads the holder binding from source.
-            "clients/typescript/holder-function.ts",
-            "clients/typescript/core.ts",
-            "clients/typescript/version.ts",
-            "clients/typescript/generated-client-version.ts",
-            "clients/typescript/package.json",  # Sets the module type for those imports.
+            # The function host network test renders these release overlays.
+            "release/scripts/candidate-host*.compose.yaml",
         ) for path in paths),
         "reference_host_smoke": complete
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
@@ -2038,9 +2033,13 @@ def classify(
             "products/breg/acceptance/reviewed-evidence-journey/**",
             "clients/typescript/*.ts",
             "clients/typescript/tsconfig*.json",
+            # The service function tests compile their bundle against this contract.
+            "clients/typescript/tests/fixtures/breg-list.openapi.json",
             "products/casework/examples/standalone-decision/**",
             "products/platform/scripts/prepare-service-preview-locks.mjs",
             ".github/workflows/ci.yml",
+            # The function host network test renders these release overlays.
+            "release/scripts/candidate-host*.compose.yaml",
             *SERVICE_PREVIEW_INPUTS,
         ) for path in paths),
         # The chart cluster run serves the reference host's preview from the
@@ -2114,6 +2113,9 @@ def classify(
         "adapter_contracts": adapter_contracts,
         "adapter_openbao": adapter_openbao,
         "coordinator": "registry-coordinator" in affected,
+        # The session crate's ignored tests run the generated Lua and Envoy
+        # configuration. They are light, so every tier runs them.
+        "session_gateway": "registry-session" in affected,
         "release_tool": release_tool,
         "release_source_proof": release_source_proof,
         "docs": docs,

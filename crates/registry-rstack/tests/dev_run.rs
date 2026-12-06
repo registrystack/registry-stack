@@ -5193,21 +5193,53 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
         "throw Error('check executed the function')",
     )
     .unwrap();
-    fs::write(
-        project.join("service.yaml"),
-        format!("{DIRECT_SERVICE}ui: {{project: web, output: dist}}\nfunctions: [renew]\n"),
-    )
-    .unwrap();
-    let preview = "preview:\n  actor: operator\n  page: /\n  breg: {get: [/v1/records/demo]}\n  functions: [renew]\n";
+    // A service with functions names its public service.
+    fs::write(project.join("manifest.yaml"), "").unwrap();
+    let service = project.join("service.yaml");
+    let function = "{renew: {asCaller: [demo]}}";
+    let restricted = "{renew: {asCaller: [demo], callers: {page: {roles: [operator]}}}}";
+    // The actor holds operator. A page caller role must be human.
+    let human_service = DIRECT_SERVICE.replace("actorKind: service", "actorKind: human");
+    let unguarded = format!(
+        "{human_service}service: {{manifest: manifest.yaml, publicService: demo}}\nui: {{project: web, output: dist}}\nfunctions: {function}\n"
+    );
+    fs::write(&service, &unguarded).unwrap();
+    let preview = "preview:\n  actor: operator\n  page: /\n  breg: {get: [/v1/records/demo]}\n";
     fs::write(project.join("dev.yaml"), format!("{dev}{preview}")).unwrap();
+    let checked = rstack_dev(&state, false)
+        .args(["check", utf8(project)])
+        .output()
+        .unwrap();
+    assert!(checked.status.success(), "{checked:?}");
+    let output = String::from_utf8(checked.stdout).unwrap();
+    assert!(
+        output.contains("warning[rstack.service.function-any-signed-in-person]"),
+        "{output}"
+    );
+    let refused = check(project, &state, true);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(
+        diagnostic["code"],
+        "rstack.service.function-any-signed-in-person"
+    );
+    assert_eq!(diagnostic["severity"], "warning");
+    assert_eq!(diagnostic["path"], "/functions/renew");
+    let source = diagnostic["source"]["file"].as_str().unwrap();
+    assert_eq!(
+        std::path::Path::new(source),
+        service.canonicalize().unwrap()
+    );
+
+    let original = unguarded.replace(function, restricted);
+    fs::write(&service, &original).unwrap();
     let checked = check(project, &state, true);
     assert!(checked.status.success(), "{checked:?}");
     assert!(checked.stderr.is_empty(), "{checked:?}");
     assert!(!state.exists());
     assert!(!project.join("web/dist").exists());
 
-    let service = project.join("service.yaml");
-    let original = fs::read_to_string(&service).unwrap();
     fs::write(project.join("session.yaml"), "").unwrap();
     fs::write(&service, format!("{original}session: session.yaml\n")).unwrap();
     let refused = check(project, &state, true);
@@ -5228,10 +5260,17 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     );
     assert!(!state.exists());
 
-    // A preview takes its products from service.yaml, not from dev.yaml.
+    // Put the inventory in dev.yaml while keeping the service's function valid.
     let products = "products:\n  breg:\n    projects:\n      demo: {path: .}\n";
     assert!(original.contains(products), "{original}");
-    fs::write(&service, original.replace(products, "")).unwrap();
+    fs::write(
+        &service,
+        original.replace(products, "").replace(
+            restricted,
+            "{renew: {callers: {page: {roles: [operator]}}}}",
+        ),
+    )
+    .unwrap();
     fs::write(
         project.join("dev.yaml"),
         format!(
@@ -5246,7 +5285,10 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     let refused = check(project, &state, true);
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
-    let diagnostic = &report["diagnostics"][0];
+    let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else {
+        panic!("Expected only the preview product inventory refusal: {report}");
+    };
+    assert_eq!(diagnostic["code"], "rstack.dev.invalid-plan", "{report}");
     assert_eq!(diagnostic["path"], "/products", "{report}");
     assert_eq!(
         diagnostic["source"]["file"],
@@ -5259,10 +5301,19 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     );
     assert!(!state.exists());
     fs::write(project.join("dev.yaml"), format!("{dev}{preview}")).unwrap();
-    fs::write(&service, original).unwrap();
+    fs::write(&service, &unguarded).unwrap();
 
     let started = dev_json(&state, &["start", utf8(project)]);
     assert!(!started.status.success(), "{started:?}");
+    let warnings = String::from_utf8(started.stderr).unwrap();
+    assert!(
+        warnings.lines().any(|line| {
+            line.starts_with("warning[rstack.service.function-any-signed-in-person]")
+                && line.contains("service.yaml:")
+                && line.ends_with(" /functions/renew")
+        }),
+        "{warnings}"
+    );
     let failed: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
     assert!(
         failed["error"]["message"]
@@ -5273,6 +5324,7 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     );
     assert!(!state.exists());
 
+    fs::write(&service, &original).unwrap();
     for (from, to, pointer) in [
         ("actor: operator", "actor: missing", "/preview/actor"),
         ("page: /", "page: /api/preview.html", "/preview/page"),
@@ -5282,8 +5334,8 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
             "/preview/breg/get",
         ),
         (
-            "functions: [renew]",
-            "functions: [missing]",
+            "breg: {get: [/v1/records/demo]}\n",
+            "breg: {get: [/v1/records/demo]}\n  functions: [renew]\n",
             "/preview/functions",
         ),
     ] {
@@ -5298,4 +5350,76 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
         assert_eq!(report["diagnostics"][0]["path"], pointer, "{report}");
         assert!(!state.exists());
     }
+
+    // service.yaml declares who may call each function and its secrets. A
+    // function the preview cannot serve is refused there, and a declared
+    // secret without a development value in dev.yaml.
+    fs::write(project.join("dev.yaml"), format!("{dev}{preview}")).unwrap();
+    for (declaration, file, pointer, message) in [
+        (
+            "{renew: {callers: {webhook: {scheme: standard-webhooks}}}}",
+            "service.yaml",
+            "/functions/renew/callers/webhook",
+            "callers.webhook is not available in this release.",
+        ),
+        (
+            "{renew: {secrets: [smskey]}}",
+            "dev.yaml",
+            "/preview",
+            "Function renew declares secret smskey, which has no development value.",
+        ),
+    ] {
+        fs::write(&service, original.replace(restricted, declaration)).unwrap();
+        let checked = check(project, &state, true);
+        assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+        let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["path"], pointer, "{report}");
+        assert_eq!(diagnostic["message"], message, "{report}");
+        assert_eq!(
+            diagnostic["source"]["file"],
+            utf8(&project.join(file)),
+            "{report}"
+        );
+        assert!(!state.exists());
+    }
+
+    let connected = original.replace(
+        restricted,
+        "{renew: {asCaller: [demo], callers: {page: {roles: [operator]}}, connections: [ledger, mainframe]}}",
+    );
+    fs::write(
+        &service,
+        format!(
+            "{connected}connections:\n  ledger: {{kind: postgres}}\n  mainframe: {{kind: tcp}}\n"
+        ),
+    )
+    .unwrap();
+    let refused = check(project, &state, true);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| {
+                item["path"] == "/connections/mainframe"
+                    && item["source"]["file"] == utf8(&project.join("dev.yaml"))
+                    && item["message"] == "TCP connection mainframe has no development mapping."
+                    && item["suggestedAction"]
+                        .as_str()
+                        .unwrap()
+                        .contains("connections.mainframe")
+            }),
+        "{report}"
+    );
+    fs::write(
+        project.join("dev.yaml"),
+        format!("{dev}{preview}connections:\n  mainframe: {{host: localhost, port: 3270}}\n",),
+    )
+    .unwrap();
+    let checked = check(project, &state, true);
+    assert!(checked.status.success(), "{checked:?}");
+    assert!(!state.exists());
 }

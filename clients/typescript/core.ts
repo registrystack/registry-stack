@@ -9,6 +9,51 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:
  */
 export const registryClientHeader = { name: 'Registry-Client', value: 'page' } as const
 
+/**
+ * The headers the session service's check sets on a call it admits to a service function: the
+ * call pass, the call ID (32 lower-case hex, also the call's trace ID), the time left in
+ * milliseconds, and the caller. The caller header is base64url, without padding, of the JSON of
+ * the caller: `{"kind": "person", "via": "page", "person": {"subject", "issuer", "signInKind",
+ * "claims"}}` for a person's page call, or `{"kind": "service", "via", "role"}` for a service.
+ * The check names the caller from what it verified, never from a credential the function sees.
+ * A pass is `rsp1_`, an 8-character boot ID, `_` and 43 base64url characters, and the function host
+ * gives it back with `DELETE /registry-call-pass`. The pass is the only credential a function holds.
+ * Its generated clients send it as their bearer credential to the gateway's internal listener, which
+ * swaps it for the caller's own credential for each product the function declares. Only a check
+ * sets a header whose name starts with `registry-call-`: the gateway removes every such header from
+ * every request and answer it relays. The function's binding reads these headers and removes them
+ * from the request its handler gets. The names live here. The local preview keeps a copy its tests
+ * hold equal to this one.
+ */
+export const functionCallHeaders = Object.freeze({
+  pass: 'registry-call-pass',
+  id: 'registry-call-id',
+  timeout: 'registry-call-timeout',
+  caller: 'registry-call-caller',
+} as const)
+
+/** The binding's write outcome on an error response returned by a handler. */
+export const functionOutcomeHeader = 'registry-function-outcome'
+
+/** @internal Recognizes the binding's marker, including combined header values. */
+export function hasUnknownFunctionOutcome(value: string | null | undefined): boolean {
+  return value?.split(',').some(item => item.trim().toLowerCase() === 'unknown') ?? false
+}
+
+/**
+ * The headers a function's binding sends to the gateway's internal listener beside the pass: the
+ * authority a product call acts with (`caller` or `service`), the digest of the declaration and of
+ * the bundle the function was built from, and, on the release call, the status the function
+ * answered. A caller sends these to a check, so their names cannot start with `registry-call-`. The
+ * local preview keeps a copy its tests hold equal to this one.
+ */
+export const functionDoorHeaders = Object.freeze({
+  authority: 'registry-function-authority',
+  declarationDigest: 'registry-declaration-digest',
+  bundleDigest: 'registry-bundle-digest',
+  status: 'registry-function-status',
+} as const)
+
 export interface ClientOptions {
   baseUrl: string | URL
   profile?: string
@@ -22,7 +67,14 @@ export interface ClientOptions {
   refuseDevelopmentPeer?: boolean
   timeoutMs?: number
   maxResponseBytes?: number
-  fetch?: typeof fetch
+  /** Custom transport, also given the operation's mutation classification. */
+  fetch?: (input: RequestInfo | URL, init?: RequestInit, operation?: Readonly<Pick<Operation, 'mutating'>>) => Promise<Response>
+  /** Supplies a key for each keyed write in a function call. */
+  writeIdempotencyKey?: (operationId: string, supplied?: string) => string
+  /** Observes a failed exchange before the client returns its error. */
+  onFailure?: (error: RegistryError) => void
+  /** @internal Tracks a binding's mutation through credential acquisition and response decoding. */
+  observeMutation?: (signal: AbortSignal) => (outcome: 'unknown' | 'written' | 'not-written') => void
 }
 
 export interface CallOptions {
@@ -55,6 +107,7 @@ export interface ResponseVariant {
 export interface Operation {
   method: string
   path: string
+  operationId?: string
   product?: string
   accessProfileParameter?: boolean
   accessProfileRequired?: boolean
@@ -105,6 +158,7 @@ interface ErrorInfo {
   idempotencyKey?: string
   outcomeUnknown: boolean
   retryAfterSeconds?: number
+  callId?: string
 }
 
 // For developers, in `message` and `product`. The sentence a person reads names no module.
@@ -129,6 +183,8 @@ export class RegistryError extends Error implements ErrorInfo {
   readonly code?: string
   readonly detail?: string
   readonly traceId?: string
+  /** A failed function call's ID, from its `Registry-Call-Id` answer header, for a page to show as a reference. */
+  readonly callId?: string
 
   constructor(info: ErrorInfo) {
     super(info.reason === 'configuration' ? configurationMessage(info.product) : 'Registry request ' + info.kind)
@@ -144,6 +200,7 @@ export class RegistryError extends Error implements ErrorInfo {
     this.idempotencyKey = info.idempotencyKey
     this.outcomeUnknown = info.outcomeUnknown
     this.retryAfterSeconds = info.retryAfterSeconds
+    this.callId = info.callId
     const { code, detail, traceId } = info.problem ?? {}
     this.code = typeof code === 'string' ? code : undefined
     this.detail = typeof detail === 'string' ? detail : undefined
@@ -556,42 +613,55 @@ function parseProblem(raw: Uint8Array, media: string): Record<string, unknown> |
 const sessionAnswerHeader = 'registry-session-answer'
 const sessionProblemBase = 'https://id.registrystack.org/problems/registry-platform/session/'
 
-/**
- * The session service's own answer: the status, the marker header, and a problem whose code,
- * status and type all name the same session answer. A product answer with the code alone is not.
- */
-/** The session service's own problem for `answer` at `status`: marked, typed and coded as its own. */
-function sessionProblem(raw: Uint8Array, media: string, headers: Headers, answer: string, status: number): Record<string, unknown> | undefined {
+// A product's ordinary reply never carries the gateway's answer marker.
+function markedProblem(raw: Uint8Array, media: string, headers: Headers, code: string, type: string,
+    status: number): Record<string, unknown> | undefined {
   if (media !== 'application/problem+json' || headers.get(sessionAnswerHeader) !== '1') return undefined
   try {
     const value = JSON.parse(decoder.decode(raw)) as unknown
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
     const problem = value as Record<string, unknown>
-    return problem.code === 'session.' + answer && problem.status === status
-      && problem.type === sessionProblemBase + answer ? problem : undefined
+    return problem.code === code && problem.status === status && problem.type === type ? problem : undefined
   } catch {
     return undefined
   }
 }
 
-function isSessionProblem(raw: Uint8Array, media: string, headers: Headers, answer: 'expired' | 'unavailable'): boolean {
-  return sessionProblem(raw, media, headers, answer, answer === 'expired' ? 401 : 503) !== undefined
+function sessionProblem(raw: Uint8Array, media: string, headers: Headers, answer: string, status: number) {
+  return markedProblem(raw, media, headers, 'session.' + answer, sessionProblemBase + answer, status)
 }
 
-/**
- * The answers the session part gives when it sends a call itself and cannot complete it. A page reads
- * them as a busy or unavailable service. `session.busy` and `session.request-timeout` mean nothing was
- * sent on; after the other two a write may have landed.
- */
-const senderAnswers: Readonly<Record<number, { answer: string; notForwarded: boolean }>> = {
-  503: { answer: 'busy', notForwarded: true },
-  408: { answer: 'request-timeout', notForwarded: true },
-  502: { answer: 'upstream-unavailable', notForwarded: false },
-  504: { answer: 'upstream-timeout', notForwarded: false },
-}
-const senderAnswerStatuses = Object.keys(senderAnswers).map(Number)
+interface SessionFailure { kind: ErrorKind; reason: ErrorReason; notForwarded: boolean; problem?: Record<string, unknown> }
+
 // A read answered busy is tried once more, after Retry-After but never later than this.
 const longestBusyWaitMs = 2_000
+
+/**
+ * How a page reads the session service's own answer to one of its calls: an expired sign-in, a
+ * session check that cannot complete, or a function admission refused for time or capacity.
+ * Undefined for any other answer, which is the product's or the function's own.
+ */
+function sessionFailure(raw: Uint8Array, media: string, headers: Headers, status: number): SessionFailure | undefined {
+  if (status === 401 && sessionProblem(raw, media, headers, 'expired', status)) {
+    return { kind: 'refused', reason: 'sign-in-expired', notForwarded: true }
+  }
+  const timedOut = status === 504 ? sessionProblem(raw, media, headers, 'coordinator-timeout', status) : undefined
+  if (timedOut) return { kind: 'unreachable', reason: 'timeout', notForwarded: true, problem: timedOut }
+  const unavailable = status === 503 ? sessionProblem(raw, media, headers, 'unavailable', status) : undefined
+  if (unavailable) return { kind: 'unreachable', reason: 'status', notForwarded: true, problem: unavailable }
+  const busy = status === 503 ? sessionProblem(raw, media, headers, 'busy', status) : undefined
+  return busy ? { kind: 'unreachable', reason: 'busy', notForwarded: true, problem: busy } : undefined
+}
+
+// The local preview uses the gateway marker on its Casework relay failures.
+function previewPairFailure(raw: Uint8Array, media: string, headers: Headers, status: number): SessionFailure | undefined {
+  if (status !== 502 && status !== 504) return undefined
+  const suffix = status === 502 ? 'upstream-failed' : 'timeout'
+  const problem = markedProblem(raw, media, headers, 'function.' + suffix, functionProblemBase + suffix, status)
+  const callId = answerCallId(headers)
+  if (callId === undefined || problem?.traceId !== callId || typeof problem.outcomeUnknown !== 'boolean') return undefined
+  return { kind: 'unreachable', reason: 'status', notForwarded: !problem.outcomeUnknown, problem }
+}
 
 function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -601,6 +671,29 @@ function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
     const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve() }, ms)
     signal?.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+/**
+ * Runs `attempt`, and runs it once more when the session service answered it busy with a
+ * Retry-After that `retry` accepts. The wait and the second attempt fit in the time left before
+ * `deadline`, a `performance.now()` time, or the call is not tried again. The second attempt gets
+ * that time left as its budget.
+ */
+async function onceMoreWhenBusy<T>(attempt: (budget?: number) => Promise<T>, deadline: number,
+    signal: AbortSignal | undefined, retry: (error: RegistryError) => boolean): Promise<T> {
+  try {
+    return await attempt()
+  } catch (error) {
+    if (!(error instanceof RegistryError) || error.reason !== 'busy' || error.retryAfterSeconds === undefined
+        || !retry(error)) throw error
+    const delay = Math.min(error.retryAfterSeconds * 1000, longestBusyWaitMs)
+    if (deadline - performance.now() - delay < 1) throw error
+    await pause(delay, signal)
+    // The pause can end later than asked, so what is left is measured again.
+    const left = Math.floor(deadline - performance.now())
+    if (left < 1) throw error
+    return attempt(left)
+  }
 }
 
 /** Check the prefix accepted by the register transport and generator. */
@@ -639,21 +732,15 @@ export class Transport {
   async call<T>(operation: Operation, values?: RequestValues): Promise<Answer<T>> {
     // One monotonic deadline for the whole call, the busy wait and second attempt included.
     const deadline = performance.now() + this.#timeout
+    // A read the session part answered busy, with a Retry-After, is tried once more. A write is not:
+    // its caller retries under the same idempotency key. The wait and the second attempt fit in the
+    // time the call has left, or the read is not tried again.
     try {
-      return await this.#call<T>(this.#base, this.profile, operation, values)
+      return await onceMoreWhenBusy(budget => this.#call<T>(this.#base, this.profile, operation, values, budget),
+        deadline, values?.signal, () => operation.mutating !== true)
     } catch (error) {
-      // A read the session part answered busy, with a Retry-After, is tried once more. A write is not:
-      // its caller retries under the same idempotency key. The wait and the second attempt fit in the
-      // time the call has left, or the read is not tried again.
-      if (!(error instanceof RegistryError) || error.reason !== 'busy' || operation.mutating === true
-          || error.retryAfterSeconds === undefined) throw error
-      const delay = Math.min(error.retryAfterSeconds * 1000, longestBusyWaitMs)
-      if (deadline - performance.now() - delay < 1) throw error
-      await pause(delay, values?.signal)
-      // The pause can end later than asked, so what is left is measured again.
-      const left = Math.floor(deadline - performance.now())
-      if (left < 1) throw error
-      return this.#call<T>(this.#base, this.profile, operation, values, left)
+      if (error instanceof RegistryError) this.#options.onFailure?.(error)
+      throw error
     }
   }
 
@@ -685,11 +772,13 @@ export class Transport {
     let stage: ErrorReason = 'input'
     let callerSignal: AbortSignal | undefined
     let ownError: RegistryError | undefined
+    let finishMutation: ReturnType<NonNullable<ClientOptions['observeMutation']>> | undefined
+    let succeeded = false
     const pageMode = this.#options.token === undefined && !operation.signed && !operation.anonymous
     const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false) => {
       const status = response?.status
       const outcomeUnknown = !notForwarded && operation.mutating === true && dispatched && (
-        status === undefined || status === 0 || status >= 500 || status >= 200 && status < 300 ||
+        status === undefined || status === 0 || status >= 500 || status >= 200 && status < 400 ||
         (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)
       )
       ownError = new RegistryError({
@@ -698,7 +787,8 @@ export class Transport {
         product: pageMode && status === 401 && (reason === 'configuration' || reason === 'too-large')
           ? operation.product ?? 'registry' : undefined,
         idempotencyKey: token && idempotencyKey?.includes(token) ? undefined : idempotencyKey,
-        retryAfterSeconds: operation.messaging && status === 429 && problem || reason === 'busy'
+        retryAfterSeconds: (this.#options.onFailure && (status === 429 || status === 503))
+          || (operation.messaging && status === 429 && problem) || reason === 'busy'
           ? retryAfter(response?.headers.get('retry-after') ?? null) : undefined,
         outcomeUnknown,
       })
@@ -728,7 +818,9 @@ export class Transport {
         if (operation.requiresExistingKey && !idempotencyKey) {
           throw new InputError('Receipt lookup requires its original idempotency key')
         }
-        idempotencyKey ??= crypto.randomUUID()
+        if (!operation.mutating || !this.#options.writeIdempotencyKey) {
+          idempotencyKey ??= crypto.randomUUID()
+        }
       }
       const url = endpoint(base, operation, values, profile)
       // The session part forwards a page's calls, so a page client stays on the page's own origin.
@@ -738,9 +830,9 @@ export class Transport {
       }
       const headers = new Headers()
       for (const [key, value] of Object.entries(values.headers ?? {})) {
-        // A page holds no token. Its session part adds the source credential and source profile.
+        // Source credentials and profiles are set by the server handling the review.
         if (this.#options.token === undefined && pageSourceHeaders.includes(key.toLowerCase())) {
-          throw new InputError('A page client cannot send ' + key + ', because the session part adds it')
+          throw new InputError('A page client cannot send ' + key + '. Casework source access is configured on the server.')
         }
         if (['authorization', 'cookie', 'idempotency-key'].includes(key.toLowerCase())) continue
         if (value !== undefined) headers.set(key, String(value))
@@ -771,10 +863,23 @@ export class Transport {
         else if (values.body instanceof Blob) body = values.body
         else throw new InputError('Binary request body must be a Uint8Array, Blob or string')
       }
+      signal.throwIfAborted()
+      const chooseKey = this.#options.writeIdempotencyKey
+      if (operation.keyed && operation.mutating && chooseKey) {
+        if (operation.operationId === undefined) throw new InputError('A keyed function write needs an operation ID')
+        try {
+          idempotencyKey = chooseKey(operation.operationId, idempotencyKey)
+          headers.set('idempotency-key', operation.quotedIdempotencyKey ? quoteIdempotencyKey(idempotencyKey) : idempotencyKey)
+        } catch (error) {
+          if (error instanceof TypeError) throw new InputError(error.message)
+          throw error
+        }
+      }
       stage = 'token'
       signal.throwIfAborted()
       // Signed and public operations never acquire a bearer credential.
       const source = operation.signed || operation.anonymous ? undefined : this.#options.token
+      if (operation.mutating === true) finishMutation = this.#options.observeMutation?.(signal)
       token = source ? await abortable(Promise.resolve(source()), signal) : undefined
       if (token) headers.set('authorization', 'Bearer ' + token)
       signal.throwIfAborted()
@@ -787,9 +892,9 @@ export class Transport {
       const size = bodySize(body)
       if (transfer) wait(this.#timeout + uploadAllowanceMs(size))
       const moved = () => { if (transfer) wait(this.#timeout) }
-      // A session answer is small, so a page 401, 408, 502, 503 or 504 is read up to the larger of the
-      // call's cap and the client default.
-      const answerLimit = (head: ResponseHead) => pageMode && (head.status === 401 || senderAnswerStatuses.includes(head.status))
+      // Allow a page to read the gateway's dispatch outcome even under a small call cap.
+      const answerLimit = (head: ResponseHead) => pageMode && (head.status === 401 || head.status === 503
+        || ((head.status === 502 || head.status === 504) && head.headers.get('registry-session-answer') === '1'))
         ? Math.max(cap ?? 0, this.#limit) : cap ?? (transfer ? Number.POSITIVE_INFINITY : this.#limit)
       const Xhr = xhrConstructor()
       if (pageMode && progress && body !== undefined && Xhr !== undefined) {
@@ -798,7 +903,7 @@ export class Transport {
       } else {
         const fetched = await abortable(fetcher(url, {
           method: operation.method, headers, body, redirect: 'manual', credentials: pageMode ? 'same-origin' : 'omit', signal,
-        }), signal)
+        }, operation), signal)
         try {
           receive(fetched)
         } catch (error) {
@@ -813,17 +918,12 @@ export class Transport {
       if (!response) throw new Error('Registry request failed')
       signal.throwIfAborted()
       const media = mediaType(response.headers.get('content-type'))
-      if (pageMode && response.status === 401 && isSessionProblem(raw, media, response.headers, 'expired')) {
-        throw failure('refused', 'sign-in-expired', true)
-      }
-      if (pageMode && response.status === 503 && isSessionProblem(raw, media, response.headers, 'unavailable')) {
-        throw failure('unreachable', 'status', true)
-      }
-      const sender = pageMode ? senderAnswers[response.status] : undefined
-      const senderProblem = sender && sessionProblem(raw, media, response.headers, sender.answer, response.status)
-      if (sender && senderProblem) {
-        problem = senderProblem
-        throw failure('unreachable', 'busy', sender.notForwarded)
+      const session = pageMode
+        ? sessionFailure(raw, media, response.headers, response.status) ?? previewPairFailure(raw, media, response.headers, response.status)
+        : undefined
+      if (session) {
+        problem = session.problem
+        throw failure(session.kind, session.reason, session.notForwarded)
       }
       const { status, headers: responseHeaders } = response
       if ((status === 404 || status === 410) && operation.emptyRefusals?.includes(status)
@@ -893,6 +993,7 @@ export class Transport {
           data = { bytes: raw, mediaType: media }
           break
       }
+      succeeded = true
       return { data: data as T, status: response.status, headers: response.headers, developmentPeer, idempotencyKey }
     } catch (error) {
       if (ownError && error === ownError) throw ownError
@@ -907,7 +1008,445 @@ export class Transport {
       throw failure(unreachable ? 'unreachable' : 'unexpected', reason)
     } finally {
       clearTimeout(timer)
+      const outcomeUnknown = dispatched && !succeeded && (ownError?.outcomeUnknown || ownError?.kind !== 'refused')
+      finishMutation?.(outcomeUnknown ? 'unknown' : succeeded ? 'written' : 'not-written')
     }
+  }
+}
+
+/** A page's call to one of its service's functions. */
+export interface FunctionCallOptions {
+  /** The HTTP method, `POST` when absent. */
+  method?: string
+  /** A path and query below the function's own path, such as `/items/7?view=summary`. */
+  path?: string
+  query?: Readonly<Record<string, string | number | boolean | undefined>> | URLSearchParams
+  /**
+   * The request body. A `FormData`, `URLSearchParams`, `Blob` or `Uint8Array` is sent as given, and
+   * any other value as JSON.
+   */
+  body?: unknown
+  /** Other request headers. The invoker sets the page header, the idempotency key and a JSON body's type. */
+  headers?: Readonly<Record<string, string | undefined>>
+  /**
+   * The key of this logical call. A call that may write gets a new key when it names none. To try
+   * again a call whose outcome is unknown, pass the `idempotencyKey` of its error.
+   */
+  idempotencyKey?: string
+  signal?: AbortSignal
+}
+
+/** A function's successful answer. */
+export interface FunctionAnswer {
+  /** HTTP status, or zero for a browser-filtered redirect. */
+  status: number
+  headers: Headers
+  /** A JSON answer's value, a text answer's text, any other answer's bytes, or undefined when it is empty. */
+  data: unknown
+  /** The key the call was sent under, when it has one. */
+  idempotencyKey?: string
+  /** The call's ID, from its `Registry-Call-Id` answer header, for a page to show as a reference. */
+  callId?: string
+  /** The original answer was a redirect. The invoker did not follow it. */
+  redirect?: true
+}
+
+export interface FunctionInvokerOptions {
+  /**
+   * The longest a call may take, its one busy retry included: 65 seconds when absent, a function's
+   * longest timeout and 5 seconds for the answer to arrive.
+   */
+  timeoutMs?: number
+  /** The largest answer the invoker reads, 8 MiB when absent. */
+  maxResponseBytes?: number
+  fetch?: typeof globalThis.fetch
+}
+
+export interface FunctionInvoker<Name extends string> {
+  attempt(name: Name): (options?: FunctionAttemptOptions) => Promise<FunctionAttemptResult>
+  /** @deprecated Use attempt to keep the same key across uncertain answers. */
+  invoke(name: Name, options?: FunctionCallOptions): Promise<FunctionAnswer>
+}
+
+export interface FunctionAttemptOptions extends Omit<FunctionCallOptions, 'idempotencyKey'> {
+  /** Deliberately release a previous unresolved key and send this call under a new one. */
+  abandonUnresolved?: boolean
+}
+
+/** A request is still unresolved for this method and target. */
+export class UnresolvedFunctionAttemptError extends RegistryError {
+  constructor(inFlight = false) {
+    const detail = inFlight
+      ? 'The earlier request is still in progress. Wait for it to finish.'
+      : 'The earlier attempt may have gone through. Retry unchanged or send a new request.'
+    super({ kind: 'unexpected', reason: 'input', raisedByClient: true, outcomeUnknown: true,
+      problem: { code: 'client.unresolved-function-attempt', detail } })
+    this.name = 'UnresolvedFunctionAttemptError'
+    this.message = detail
+  }
+}
+
+export interface FunctionAttemptResult {
+  ok: boolean
+  /** HTTP status, or zero when no HTTP status is visible. */
+  status: number
+  data: unknown
+  problem?: Readonly<Record<string, unknown>>
+  /** Empty when the service has not assigned a call ID. */
+  callId: string
+  outcomeUnknown: boolean
+  /** The original answer was a redirect. A browser-filtered one has status zero. */
+  redirect?: true
+  /** Present only when the session's own identity endpoint also returns 401. */
+  signedOut?: true
+}
+
+// The headers the invoker or the session service sets on a function call, which a page cannot.
+const invokerHeaders = ['authorization', 'cookie', 'idempotency-key', registryClientHeader.name.toLowerCase(), ...pageSourceHeaders]
+const functionPathPattern = /^\/api\/functions\/[a-z][a-z0-9_-]{0,63}$/u
+const functionCallTimeoutMs = 65_000
+const readMethods = ['GET', 'HEAD']
+const fetchNormalizedMethods = [...readMethods, 'DELETE', 'OPTIONS', 'POST', 'PUT']
+const functionProblemBase = 'https://id.registrystack.org/problems/registry-platform/function/'
+// A call ID as the session service or the preview gateway writes one: 32 lower-case hex, or none.
+const callIdPattern = /^[0-9a-f]{32}$/u
+const answerCallId = (headers: Headers | undefined): string | undefined => {
+  const value = headers?.get(functionCallHeaders.id)
+  return value != null && callIdPattern.test(value) ? value : undefined
+}
+
+interface FunctionAttempt {
+  url: URL
+  method: string
+  headers: Headers
+  body: RequestBody | FormData | URLSearchParams | undefined
+  budget: number
+  signal: AbortSignal | undefined
+  limit: number
+  fetcher: typeof globalThis.fetch
+  mayWrite: boolean
+  idempotencyKey: string | undefined
+}
+
+async function digestFunctionBody(bytes: BufferSource): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  return btoa(String.fromCharCode(...digest))
+}
+
+async function functionBodyFingerprint(request: FunctionAttempt, body: NonNullable<FunctionAttempt['body']>): Promise<string> {
+  const { headers } = request
+  const utf8 = new TextEncoder()
+  if (body instanceof FormData) {
+    // Fetch chooses a multipart boundary on each send. Bind the ordered fields, file metadata
+    // and file contents instead, and send a snapshot that cannot change during hashing.
+    const snapshot = new FormData()
+    for (const [name, value] of body) snapshot.append(name, value)
+    request.body = snapshot
+    const fields = []
+    for (const [name, value] of snapshot) {
+      fields.push(typeof value === 'string' ? [name, value] :
+        [name, value.name, value.type, await digestFunctionBody(await value.arrayBuffer())])
+    }
+    return 'multipart:' + await digestFunctionBody(utf8.encode(JSON.stringify([headers.get('content-type'), fields])))
+  }
+  if (body instanceof URLSearchParams) request.body = new URLSearchParams(body)
+  const bytes = body instanceof Blob ? await body.arrayBuffer() :
+    body instanceof Uint8Array ? body : utf8.encode(body.toString())
+  const type = headers.get('content-type') ??
+    (body instanceof Blob ? body.type : body instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8' : '')
+  return JSON.stringify([type, await digestFunctionBody(bytes)])
+}
+
+function functionProblemWithOutcome(problem: Record<string, unknown> | undefined, outcomeUnknown: boolean) {
+  return outcomeUnknown && problem && problem.outcomeUnknown !== true ? { ...problem, outcomeUnknown: true } : problem
+}
+
+/** One attempt of a page's function call, read as the page client reads its own calls. */
+async function invokeOnce(attempt: FunctionAttempt, noteOutcomeMarker?: () => void): Promise<FunctionAnswer> {
+  const { url, method, headers, body, budget, signal: callerSignal, limit, fetcher, mayWrite, idempotencyKey } = attempt
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(), budget)
+  const signal = callerSignal ? AbortSignal.any([deadline.signal, callerSignal]) : deadline.signal
+  let response: Response | undefined
+  let raw: Uint8Array | undefined
+  let dispatched = false
+  let markedUnknown = false
+  let stage: ErrorReason = 'network'
+  const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false, problem?: Record<string, unknown>,
+      functionOutcome?: boolean) => {
+    const status = response?.status
+    const outcomeUnknown = markedUnknown || (functionOutcome ?? (!notForwarded && dispatched && (
+      status === undefined || status === 0 || status >= 200 && status < 300 || !mayWrite && reason === 'network' ||
+      mayWrite && (status >= 500 ||
+        (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)))))
+    return new RegistryError({
+      kind: outcomeUnknown ? 'unreachable' : kind,
+      reason: outcomeUnknown && reason === 'sign-in-expired' ? 'status' : reason,
+      status: status === 0 ? undefined : status, raw, problem: functionProblemWithOutcome(problem, outcomeUnknown),
+      idempotencyKey, callId: answerCallId(response?.headers),
+      retryAfterSeconds: retryAfter(response?.headers.get('retry-after') ?? null),
+      outcomeUnknown,
+    })
+  }
+  try {
+    signal.throwIfAborted()
+    dispatched = true
+    response = await abortable(fetcher(url, {
+      method, headers, body, redirect: 'manual', credentials: 'same-origin', signal,
+    }), signal)
+    markedUnknown = hasUnknownFunctionOutcome(response.headers.get(functionOutcomeHeader))
+    if (markedUnknown) noteOutcomeMarker?.()
+    const { status } = response
+    const answeredUrl = response.url ? new URL(response.url) : undefined
+    if (response.redirected || (answeredUrl && (
+      answeredUrl.origin !== url.origin || answeredUrl.pathname !== url.pathname || answeredUrl.search !== url.search))) {
+      void response.body?.cancel().catch(() => undefined)
+      throw failure('unexpected', 'status', false, undefined, mayWrite)
+    }
+    if (!markedUnknown && (response.type === 'opaqueredirect' || status >= 300 && status < 400)) {
+      void response.body?.cancel().catch(() => undefined)
+      return { status, headers: response.headers, data: undefined, idempotencyKey, callId: answerCallId(response.headers), redirect: true }
+    }
+    raw = await readBytes(response, limit, signal)
+    const media = mediaType(response.headers.get('content-type'))
+    const session = sessionFailure(raw, media, response.headers, response.status)
+    if (session) throw failure(session.kind, session.reason, session.notForwarded, session.problem)
+    if (markedUnknown || status < 200 || status >= 300) {
+      let problem: Record<string, unknown> | undefined
+      try {
+        problem = parseProblem(raw, media)
+      } catch (error) {
+        // A problem with an integer JavaScript cannot hold is kept only as the raw answer.
+        if (!(error instanceof UnsafeInteger)) throw error
+      }
+      const kind = status >= 500 || status === 0 ? 'unreachable' : status >= 400 && problem ? 'refused' : 'unexpected'
+      const callId = answerCallId(response.headers)
+      const functionOutcome = callId !== undefined && problem?.traceId === callId && problem.status === status
+        && (problem.outcomeUnknown === true || (
+          problem.outcomeUnknown === false
+          && typeof problem.code === 'string' && /^[a-z0-9][a-z0-9_.-]{0,127}$/u.test(problem.code)
+          && problem.type === functionProblemBase + problem.code.replace(/^function[.]/u, '')))
+        ? problem.outcomeUnknown : undefined
+      throw failure(kind, status === 412 ? 'stale' : 'status', false, problem, functionOutcome)
+    }
+    stage = 'schema'
+    let data: unknown
+    if (raw.length === 0) data = undefined
+    else if (isJsonMedia(media)) data = decodeJson(raw)
+    else if (media.startsWith('text/')) data = decoder.decode(raw)
+    else data = { bytes: raw, mediaType: media } satisfies WireBytes
+    return { status, headers: response.headers, data, idempotencyKey, callId: answerCallId(response.headers) }
+  } catch (error) {
+    if (error instanceof RegistryError) throw error
+    const reason = deadline.signal.aborted ? 'timeout' : callerSignal?.aborted ? 'aborted'
+      : error instanceof AnswerTooLarge ? 'too-large' : error instanceof UnsafeInteger ? 'unsafe-integer' : stage
+    const unreachable = ['network', 'timeout', 'aborted'].includes(reason) || (response?.status ?? 0) >= 500
+    throw failure(unreachable ? 'unreachable' : 'unexpected', reason)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function isFunctionProblem(error: RegistryError, code: string, status: number): boolean {
+  return error.status === status && error.code === 'function.' + code
+    && error.problem?.status === status && error.problem.type === functionProblemBase + code
+    && error.callId !== undefined && error.problem.traceId === error.callId
+}
+
+async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttemptResult> {
+  const deadline = performance.now() + attempt.budget
+  let markedUnknown = false
+  const send = async (budget: number) => {
+    try {
+      return await invokeOnce({ ...attempt, budget }, () => { markedUnknown = true })
+    } catch (error) {
+      if (error instanceof RegistryError) return error
+      throw error
+    }
+  }
+  let answer = await send(attempt.budget)
+  const firstOutcomeUnknown = answer instanceof RegistryError && answer.outcomeUnknown
+  if (answer instanceof RegistryError) {
+    const notStarted = isFunctionProblem(answer, 'not-started', 503) && answer.problem?.outcomeUnknown === false
+    const sessionBusy = answer.reason === 'busy' && answer.retryAfterSeconds !== undefined
+    const refusedBeforeDispatch = !answer.outcomeUnknown && (notStarted || sessionBusy)
+    const readInterrupted = !attempt.mayWrite && answer.reason === 'network' && !markedUnknown
+    if ((refusedBeforeDispatch || readInterrupted) && !attempt.signal?.aborted) {
+      const delay = refusedBeforeDispatch ? Math.min((answer.retryAfterSeconds ?? 0) * 1000, longestBusyWaitMs) : 0
+      if (Math.floor(deadline - performance.now()) > delay) {
+        try {
+          if (delay) await pause(delay, attempt.signal)
+          const left = Math.floor(deadline - performance.now())
+          if (left > 0 && !attempt.signal?.aborted) answer = await send(left)
+        } catch (error) {
+          if (!attempt.signal?.aborted) throw error
+        }
+      }
+    }
+  }
+  if (!(answer instanceof RegistryError)) {
+    return { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '', outcomeUnknown: false,
+      ...(answer.redirect && { redirect: true as const }) }
+  }
+  // A refusal on the retry only describes that send. A successful replay settles the first.
+  const outcomeUnknown = firstOutcomeUnknown || answer.outcomeUnknown
+  const expired = answer.reason === 'sign-in-expired' || isFunctionProblem(answer, 'sign-in-expired', 401)
+  let signedOut = false
+  const left = Math.floor(deadline - performance.now())
+  if (!outcomeUnknown && expired && left > 0 && !attempt.signal?.aborted) {
+    try {
+      const timeout = AbortSignal.timeout(left)
+      const signal = attempt.signal ? AbortSignal.any([timeout, attempt.signal]) : timeout
+      const me = await abortable(attempt.fetcher(new URL('/session/me', attempt.url), {
+        method: 'GET', credentials: 'same-origin', redirect: 'manual', signal,
+        headers: { [registryClientHeader.name]: registryClientHeader.value },
+      }), signal)
+      signedOut = me.status === 401
+      void me.body?.cancel().catch(() => undefined)
+    } catch {
+      // The identity service could not confirm that the person signed out.
+      signedOut = false
+    }
+  }
+  const problem = functionProblemWithOutcome(answer.problem, outcomeUnknown)
+  return {
+    ok: false, status: answer.status ?? 0, data: undefined, callId: answer.callId ?? '',
+    ...(problem && { problem }), ...(signedOut && { signedOut: true as const }),
+    outcomeUnknown,
+  }
+}
+
+/**
+ * Calls a service's functions from its page, on the page's own origin, as the page client calls its
+ * products: with the page header and the page's same-origin cookies, never a token. The session
+ * service's own answers read as they do for the page client, so an expired sign-in fails with
+ * `sign-in-expired` and a busy service with `busy`. A call the session service answers busy, with a
+ * Retry-After, is tried once more, under the same idempotency key, because it was not sent on.
+ * Each `invoke` of a call that may write gets a new key unless it names one.
+ */
+export function createFunctionInvoker<Name extends string>(paths: Readonly<Record<Name, string>>,
+    options: FunctionInvokerOptions = {}): FunctionInvoker<Name> {
+  const known = new Map<string, string>()
+  for (const [name, path] of Object.entries<string>(paths)) {
+    if (typeof path !== 'string' || !functionPathPattern.test(path)) {
+      throw new TypeError("A function invoker calls only the page's own paths, /api/functions/NAME")
+    }
+    known.set(name, path)
+  }
+  const timeout = options.timeoutMs ?? functionCallTimeoutMs
+  const limit = options.maxResponseBytes ?? 8 * 1024 * 1024
+  if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > longestTimer
+      || !Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid function invoker bounds')
+  const prepare = (name: Name, call: FunctionCallOptions, includeKey = true): FunctionAttempt => {
+    const base = known.get(name)
+    if (base === undefined) throw new TypeError('Unknown function: ' + name)
+    const page = (globalThis as { location?: { origin?: unknown } }).location?.origin
+    if (typeof page !== 'string') throw new TypeError('The function invoker makes its calls from a page')
+    // A path below the function: segments that are not empty, `.` or `..`, and an optional query.
+    const below = call.path ?? ''
+    const [belowPath = ''] = typeof below === 'string' ? below.split('?', 1) : []
+    if (typeof below !== 'string' || !/^(?:\/[^?#\\]*)?(?:\?[^#]*)?$/u.test(below)
+        || belowPath.split('/').slice(1).some(part => part === '' || /^(?:\.|%2e){1,2}$/iu.test(part))) {
+      throw new TypeError('A function call names a path below its function')
+    }
+    const url = new URL(base + below, page)
+    if (url.origin !== page || url.pathname !== base && !url.pathname.startsWith(base + '/')) {
+      throw new TypeError('A function call names a path below its function')
+    }
+    if (call.query instanceof URLSearchParams) {
+      for (const [key, value] of call.query) url.searchParams.append(key, value)
+    } else {
+      for (const [key, value] of Object.entries(call.query ?? {})) {
+        if (value !== undefined) url.searchParams.append(key, String(value))
+      }
+    }
+    const method = call.method ?? 'POST'
+    const mayWrite = !readMethods.includes(method.toUpperCase())
+    const headers = new Headers()
+    for (const [key, value] of Object.entries(call.headers ?? {})) {
+      const lower = key.toLowerCase()
+      if (invokerHeaders.includes(lower) || lower.startsWith('registry-call-')) {
+        throw new TypeError('A page function call cannot send ' + key)
+      }
+      if (value !== undefined) headers.set(key, value)
+    }
+    headers.set(registryClientHeader.name, registryClientHeader.value)
+    const idempotencyKey = includeKey ? call.idempotencyKey ?? (mayWrite ? crypto.randomUUID() : undefined) : undefined
+    if (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !/^[\x21-\x7e]{1,255}$/u.test(idempotencyKey))) {
+      throw new TypeError('Invalid idempotency key')
+    }
+    if (idempotencyKey !== undefined) headers.set('idempotency-key', idempotencyKey)
+    let body: FunctionAttempt['body']
+    if (call.body !== undefined) {
+      if (!mayWrite) throw new TypeError('A ' + method + ' function call has no body')
+      if (call.body instanceof FormData || call.body instanceof URLSearchParams || call.body instanceof Blob) body = call.body
+      else if (call.body instanceof Uint8Array) body = Uint8Array.from(call.body)
+      else {
+        body = JSON.stringify(call.body)
+        headers.set('content-type', 'application/json')
+      }
+    }
+    const fetcher = options.fetch ?? globalThis.fetch
+    return { url, method, headers, body, budget: timeout, signal: call.signal, limit, fetcher, mayWrite, idempotencyKey }
+  }
+  return {
+    attempt(name) {
+      if (!known.has(name)) throw new TypeError('Unknown function: ' + name)
+      const attempts = new Map<string, {
+        key: string
+        bodyHash: string | undefined
+        active: number
+        unresolved: boolean
+        uncertain: boolean
+        succeeded: boolean
+      }>()
+      return async (call = {}) => {
+        const request = prepare(name, call, false)
+        const upper = request.method.toUpperCase()
+        const method = fetchNormalizedMethods.includes(upper) ? upper : request.method
+        const identity = JSON.stringify([method, request.url.pathname + request.url.search])
+        const bodyHash = request.body === undefined ? undefined : await functionBodyFingerprint(request, request.body)
+        const previous = attempts.get(identity)
+        const abandon = call.abandonUnresolved === true
+        if (previous && (abandon ? previous.active > 0 : previous.bodyHash !== bodyHash)) {
+          throw new UnresolvedFunctionAttemptError(previous.active > 0)
+        }
+        const state = (abandon ? undefined : previous) ?? {
+          key: crypto.randomUUID(), bodyHash, active: 0, unresolved: false, uncertain: false, succeeded: false,
+        }
+        attempts.set(identity, state)
+        request.idempotencyKey = state.key
+        request.headers.set('idempotency-key', state.key)
+        state.active++
+        let uncertain = true
+        let succeeded = false
+        try {
+          const answer = await runPageAttempt(request)
+          uncertain = answer.outcomeUnknown
+          succeeded = answer.ok
+          return answer
+        } finally {
+          state.uncertain ||= uncertain
+          state.succeeded ||= succeeded
+          if (--state.active === 0) {
+            // Only a successful replay can settle a previous uncertain write.
+            if (state.uncertain || state.unresolved && !state.succeeded) {
+              state.unresolved = true
+              state.uncertain = false
+              state.succeeded = false
+            } else {
+              attempts.delete(identity)
+            }
+          }
+        }
+      }
+    },
+    async invoke(name, call = {}) {
+      const request = prepare(name, call)
+      const attempt = (budget = timeout) => invokeOnce({ ...request, budget })
+      // Retried only when nothing was sent on, so the same key is safe for a write too.
+      return onceMoreWhenBusy(attempt, performance.now() + timeout, call.signal, error => !error.outcomeUnknown)
+    },
   }
 }
 

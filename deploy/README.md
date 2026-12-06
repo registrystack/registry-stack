@@ -297,7 +297,7 @@ This walkthrough adds the business-registration service project (the [Compose re
 
 Add the Session and application values below to `values.json` before the first `install`. `install` refuses changed inputs for an existing release. To add them to a running installation, run `upgrade` with the changed `values.json`, as [Upgrade a release](OPERATIONS.md#upgrade-a-release) describes; it keeps the active package and activates nothing.
 
-On the build workstation, work in a private directory. Set `RELEASE` to the absolute path of a checkout of the same commit or release, and `PREVIEW` to a copy of its `products/platform/examples/service-previews/business-registration` with the client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the matching `bregctl`, which the export and the host client step use. Export the preview bundle, generate the host's client and build the host image. Push the image to a registry the server can pull from, and pin it by digest:
+On the build workstation, work in a private directory. Set `RELEASE` to the absolute path of a checkout of the same commit or release, and `PREVIEW` to a copy of its `products/platform/examples/service-previews/business-registration` with the client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the matching `bregctl`, which the export uses. Export the preview bundle and build the host image. Push the image to a registry the server can pull from, and pin it by digest:
 
 ```bash
 umask 077
@@ -305,11 +305,8 @@ export RSTACK_BREGCTL_BIN="$BREGCTL"
 npm --prefix "$PREVIEW" ci
 rstack --format json dev export-preview "$PREVIEW" --output "$PWD/bundle" | tee export.json
 BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' export.json)
-node "$RELEASE/deploy/examples/business-registration/tests/build-host-client.mjs" "$PREVIEW" "$PWD/host-client"
-node "$RELEASE/deploy/examples/business-registration/tests/build-host-client.mjs" --check "$PREVIEW" "$PWD/host-client"
 HOST=registry.example.org/directory/business-host:1
-docker build --platform linux/amd64 --tag "$HOST" --build-context host-client="$PWD/host-client" \
-  "$RELEASE/deploy/examples/business-registration"
+docker build --platform linux/amd64 --tag "$HOST" "$RELEASE/deploy/examples/business-registration"
 [[ "$(docker run --rm --network none --platform linux/amd64 \
   --mount "type=bind,source=$PWD/bundle,target=/run/bundle,readonly" "$HOST" --digest /run/bundle)" == "$BUNDLE_SHA256" ]]
 docker push "$HOST"
@@ -326,9 +323,9 @@ python3 "$RELEASE/deploy/one_host_config.py" --session-bin /path/to/registry-ses
   --source "$RELEASE/deploy/examples/business-registration/session.yaml" \
   --breg-runtime "$RELEASE/deploy/examples/business-registration/breg-runtime.yaml" \
   --identity-deployment "$RELEASE/deploy/examples/business-registration/identity-deployment.yaml" \
-  --public-origin https://apply.example.org --issuer-origin https://identity.example.org \
+  --chart-functions-door --public-origin https://apply.example.org --issuer-origin https://identity.example.org \
   --listen 127.0.0.1:8443 --upstream registry=127.0.0.1:8100 \
-  --upstream pages=127.0.0.1:8200 --upstream functions=127.0.0.1:8300 \
+  --upstream pages=127.0.0.1:8200 \
   --output "$PWD/one-host"
 ```
 
@@ -462,12 +459,25 @@ Leave out the `https-ca.pem` line, and `caBundleKey` below, when clients already
   "application": {
     "enabled": true,
     "serve": true,
+    "publicOrigin": "https://apply.example.org",
     "image": {"repository": "registry.example.org/directory/business-host", "digest": "sha256:<host image digest>"},
     "nodeSelector": {"kubernetes.io/arch": "amd64"},
     "bundle": {"existingClaim": "directory-bundle-v1", "expectedDigest": "<BUNDLE_SHA256>"}
   }
 }
 ```
+
+Copy the exported manifest into the operator's values before installing. Set
+`SESSION_IN` to the directory where you unpacked the bundle above.
+
+```bash
+jq --rawfile manifest "$SESSION_IN/bundle/manifest.json" \
+  '.functions.manifest = $manifest' values.json > values-with-manifest.json
+mv values-with-manifest.json values.json
+```
+
+For a service that declares connections, add its deployment mappings.
+[Chart connection configuration](helm/registry-stack/README.md#configure-function-connections)
 
 `listenPort` and the upstream clusters match the `--listen` and `--upstream` arguments above. `expectedDigest` is the bare 64-character `BUNDLE_SHA256`. BReg's network policy admits the Session and application Pods without further values. Then run `install` as above. It starts Session and the host only after BReg and the other products are ready. `stop`, and `upgrade` with it, stops Session and the host before the products, so nothing serves in front of a stopped BReg, and starts them again last.
 

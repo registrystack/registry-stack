@@ -88,9 +88,8 @@ REFERENCE_ARTIFACTS=$REFERENCE_ARTIFACTS
 REFERENCE_SESSION_DIGEST=${REFERENCE_SESSION_DIGEST:?}
 REFERENCE_UID=${REFERENCE_UID:?}
 REFERENCE_GID=${REFERENCE_GID:?}
-BUSINESS_BUNDLE=/nonexistent/unused
-BUSINESS_BUNDLE_SHA256=unused
-REFERENCE_HOST_CLIENT=/nonexistent/unused
+REGISTRY_FUNCTIONS_BUNDLE=/nonexistent/unused
+REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused
 EOF
 before_outside=$(outside_digests)
 [[ "$before_outside" == *'artifacts/registry-session '* ]] || refuse 'The outside inputs hold no executables.'
@@ -103,7 +102,7 @@ for volume in postgres-data issuer-certs issuer-secrets; do
   docker run --rm --network none --volume "${PROJECT}_${volume}:/from:ro" --volume "$backup:/to" \
     "$ubuntu" tar -C /from -cpzf "/to/$volume.tgz" .
 done
-as_root_tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
+as_root_tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
 as_root_tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
 as_root chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz
 

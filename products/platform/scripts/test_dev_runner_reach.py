@@ -48,6 +48,8 @@ class DevRunnerReachTests(unittest.TestCase):
             ("registry-discoveryctl", "registry-rstack-dev"),
             ("registry-adapter-connectors", "registry-platform-testing"),
             ("registry-rstack", "registry-thunderid-tooling"),
+            ("registry-rstack-dev", "registry-thunderid-tooling"),
+            ("registry-discoveryctl", "registry-thunderid-tooling"),
         ):
             with self.subTest(package=package):
                 self.assertEqual(dependency_violations(metadata(package, dependency)), [])

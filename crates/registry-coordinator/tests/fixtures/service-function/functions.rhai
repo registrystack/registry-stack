@@ -8,10 +8,11 @@ fn draft_request(args) {
 fn draft_outcome(args) {
     let status = args.response.status;
     let body = args.response.body;
-    if status == 200 && "draftId" in body {
+    // Exercise a Transform that recognises the result body even in a 4xx.
+    if "draftId" in body {
         return #{state: "accepted", result: #{draftId: body.draftId}};
     }
-    if status == 422 && "reason" in body && body.reason == "not-eligible" {
+    if (status == 409 || status == 422) && "reason" in body && body.reason == "not-eligible" {
         return #{state: "refused", code: "not-eligible"};
     }
     #{state: "uncertain"}

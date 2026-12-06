@@ -1,0 +1,101 @@
+{
+  "$defs": {
+    "ConnectionMapping": {
+      "additionalProperties": false,
+      "dependentRequired": {
+        "credentialRef": [
+          "database"
+        ],
+        "database": [
+          "credentialRef"
+        ]
+      },
+      "properties": {
+        "credentialRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "The PostgreSQL credential file under the deployment's credential directory.",
+          "pattern": "^secret:file/"
+        },
+        "database": {
+          "description": "A PostgreSQL database name of 1 to 63 UTF-8 bytes.",
+          "maxLength": 63,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+          "type": "string"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "format": "ipv4"
+            },
+            {
+              "format": "ipv6"
+            },
+            {
+              "maxLength": 253,
+              "not": {
+                "pattern": "(?:^|\\.)[0-9]+$"
+              },
+              "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
+            }
+          ],
+          "description": "A literal IP address or a lowercase DNS name.",
+          "type": "string"
+        },
+        "port": {
+          "description": "The upstream TCP port.",
+          "format": "uint32",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "host",
+        "port"
+      ],
+      "type": "object"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "SecretReference": {
+      "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
+      "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/platform/connections/connections.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/platform/connections/v1alpha1",
+      "type": "string"
+    },
+    "connections": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ConnectionMapping"
+      },
+      "description": "Destination settings keyed by the connection name from the service declaration.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId",
+        "pattern": "^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$"
+      },
+      "type": "object"
+    },
+    "kind": {
+      "const": "PlatformConnectionsConfig",
+      "type": "string"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "connections"
+  ],
+  "title": "ConnectionsConfig",
+  "type": "object"
+}
