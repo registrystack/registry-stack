@@ -773,11 +773,27 @@ mod tests {
 
     const PEER_POLICY: PeerPolicy = PeerPolicy::RefuseDevelopmentPeer;
 
+    fn write_exchange_key(root: &std::path::Path, kind: &str) {
+        use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("fixture exchange key");
+        write_fixture_secret(
+            root,
+            &format!("{kind}-exchange-key"),
+            &fixture_key_document(&key).to_string(),
+        );
+    }
+
     #[test]
     fn signed_clients_refuse_unsafe_keys_at_startup() {
         use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 
-        let signed = crate::config::tests::document().replace(
+        let signed = crate::config::tests::external_sign_in(
+            &crate::config::tests::document(),
+            "citizen",
+            "https://identity.example",
+        )
+        .replace(
             "clientSecretRef: secret:file/citizen-secret",
             "clientSigningKeyRef: secret:file/citizen-key",
         );
@@ -786,6 +802,7 @@ mod tests {
         let resolver = fixture_resolver(dir.path());
         write_fixture_secret(dir.path(), "staff-secret", "test-secret");
         let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("fixture key");
+        write_exchange_key(dir.path(), "citizen");
         let mut document = fixture_key_document(&key);
         document.as_object_mut().expect("key object").remove("kid");
         for key in [
@@ -807,11 +824,17 @@ mod tests {
             &fixture_key_document(&key).to_string(),
         );
         assert!(HttpIssuer::new(&config, &resolver, PEER_POLICY).is_ok());
-        let signed = signed.replace(
+        let signed = crate::config::tests::external_sign_in(
+            &signed,
+            "staff",
+            "https://staff-identity.example",
+        )
+        .replace(
             "clientSecretRef: secret:file/staff-secret",
             "clientSigningKeyRef: secret:file/staff-key",
         );
         let config = crate::config::tests::load(&signed).expect("distinct references");
+        write_exchange_key(dir.path(), "staff");
         let mut duplicate = fixture_key_document(&key);
         duplicate["kid"] = json!("different-kid");
         write_fixture_secret(dir.path(), "staff-key", &duplicate.to_string());
@@ -827,7 +850,12 @@ mod tests {
     fn a_sign_in_key_cannot_also_authenticate_a_service_identity() {
         use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 
-        let signed = crate::config::tests::functions_with_signing_identity().replace(
+        let signed = crate::config::tests::external_sign_in(
+            &crate::config::tests::functions_with_signing_identity(),
+            "citizen",
+            "https://identity.example",
+        )
+        .replace(
             "clientSecretRef: secret:file/citizen-secret",
             "clientSigningKeyRef: secret:file/citizen-key",
         );
@@ -835,6 +863,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("secret directory");
         let resolver = fixture_resolver(dir.path());
         let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("fixture key");
+        write_exchange_key(dir.path(), "citizen");
         let mut document = fixture_key_document(&key);
         write_fixture_secret(dir.path(), "citizen-key", &document.to_string());
         document["kid"] = json!("service-kid");
@@ -857,9 +886,14 @@ mod tests {
     fn exchange_signing_keys_require_valid_material_distinct_from_both_other_uses() {
         use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 
-        let signed = crate::config::tests::functions_with_signing_identity().replace(
+        let signed = crate::config::tests::external_sign_in(
+            &crate::config::tests::functions_with_signing_identity(),
+            "citizen",
+            "https://identity.example",
+        )
+        .replace(
             "clientSecretRef: secret:file/citizen-secret",
-            "clientSigningKeyRef: secret:file/citizen-key\n    identityProvider:\n      id: https://identity.example\n      authorization: https://identity.example/authorize\n      token: https://identity.example/token\n      jwks: https://identity.example/jwks\n    productTokens:\n      clientId: portal-exchange\n      signingKeyRef: secret:file/exchange-key\n      scopes: []",
+            "clientSigningKeyRef: secret:file/citizen-key",
         );
         let config = crate::config::tests::load(&signed).expect("distinct references");
         let dir = tempfile::tempdir().expect("secret directory");
@@ -878,7 +912,7 @@ mod tests {
 
         let mut duplicate = fixture_key_document(&sign_in);
         duplicate["kid"] = json!("different-exchange-kid");
-        write_fixture_secret(dir.path(), "exchange-key", &duplicate.to_string());
+        write_fixture_secret(dir.path(), "citizen-exchange-key", &duplicate.to_string());
         let error = HttpIssuer::new(&config, &resolver, PEER_POLICY)
             .err()
             .expect("shared sign-in and exchange key is refused")
@@ -892,7 +926,11 @@ mod tests {
             .as_object_mut()
             .expect("key object")
             .remove("kid");
-        write_fixture_secret(dir.path(), "exchange-key", &exchange_document.to_string());
+        write_fixture_secret(
+            dir.path(),
+            "citizen-exchange-key",
+            &exchange_document.to_string(),
+        );
         let error = HttpIssuer::new(&config, &resolver, PEER_POLICY)
             .err()
             .expect("exchange key without kid is refused")
@@ -900,7 +938,11 @@ mod tests {
         assert!(error.contains("signIns.citizen.productTokens.signingKeyRef"));
 
         let mut exchange_document = fixture_key_document(&exchange);
-        write_fixture_secret(dir.path(), "exchange-key", &exchange_document.to_string());
+        write_fixture_secret(
+            dir.path(),
+            "citizen-exchange-key",
+            &exchange_document.to_string(),
+        );
         exchange_document["kid"] = json!("different-service-kid");
         write_fixture_secret(dir.path(), "service-key", &exchange_document.to_string());
         let (_, sign_in_keys) = HttpIssuer::new(&config, &resolver, PEER_POLICY).expect("issuer");
@@ -968,7 +1010,7 @@ mod tests {
 
         let (requests, mut received) = tokio::sync::mpsc::channel(4);
         let app = Router::new().route(
-            "/oauth2/token",
+            "/token",
             post(move |headers: HeaderMap, body: Bytes| async move {
                 assert!(!headers.contains_key("authorization"));
                 assert_eq!(headers["content-type"], "application/x-www-form-urlencoded");
@@ -1002,12 +1044,15 @@ mod tests {
             .expect("test listener");
         let issuer = format!("http://{}", listener.local_addr().expect("address"));
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
-        let config = crate::config::tests::development()
-            .replace("http://127.0.0.1:9000", &issuer)
-            .replace(
-                "clientSecretRef: secret:file/citizen-secret",
-                "clientSigningKeyRef: secret:file/upstream-jwk",
-            );
+        let config = crate::config::tests::external_sign_in(
+            &crate::config::tests::development(),
+            "citizen",
+            &issuer,
+        )
+        .replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/upstream-jwk",
+        );
         let config = crate::config::tests::load(&config).expect("signed configuration");
         let dir = tempfile::tempdir().expect("secret directory");
         let key = generate_private_jwk(GeneratedKeyAlgorithm::Ed25519).expect("fixture key");
@@ -1017,6 +1062,7 @@ mod tests {
             &fixture_key_document(&key).to_string(),
         );
         write_fixture_secret(dir.path(), "staff-secret", "test-secret");
+        write_exchange_key(dir.path(), "citizen");
         let resolver = fixture_resolver(dir.path());
         let (configured, _) = HttpIssuer::new(&config, &resolver, PEER_POLICY).expect("issuer");
         let CodeClient::Signed(client) = &configured.kinds["citizen"].client else {
@@ -1076,7 +1122,7 @@ mod tests {
         }
         captured_logs();
         let refused = configured
-            .redeem(&Redemption {
+            .redeem_identity(&Redemption {
                 kind: "citizen",
                 code: "refused-code",
                 verifier,

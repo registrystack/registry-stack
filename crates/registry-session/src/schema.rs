@@ -54,6 +54,7 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     }
     sign_in["properties"]["clientSigningKeyRef"]["pattern"] = json!("^secret:file/");
     sign_in["dependentRequired"] = json!({
+        "clientSigningKeyRef": ["identityProvider", "productTokens"],
         "identityProvider": ["productTokens"],
         "productTokens": ["identityProvider"]
     });
@@ -833,6 +834,37 @@ mod tests {
     }
 
     #[test]
+    fn schema_refuses_native_signing_key() {
+        let native = document();
+        let signed = native.replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/citizen-key",
+        );
+        let schema = validator();
+        assert!(schema.is_valid(&as_json(&native)));
+        assert!(!schema.is_valid(&as_json(&signed)));
+    }
+
+    #[test]
+    fn external_client_credentials_are_judged_alike_by_schema_and_reader() {
+        let external = crate::config::tests::external_sign_in(
+            &document(),
+            "citizen",
+            "https://identity.example",
+        );
+        let schema = validator();
+        for (reference, accepted) in [
+            ("clientSecretRef: secret:file/citizen-secret", true),
+            ("clientSigningKeyRef: secret:file/citizen-key", true),
+            ("clientSigningKeyRef: secret:env/CITIZEN_KEY", false),
+        ] {
+            let text = external.replace("clientSecretRef: secret:file/citizen-secret", reference);
+            assert_eq!(schema.is_valid(&as_json(&text)), accepted);
+            assert_eq!(reader_accepts(&text), accepted);
+        }
+    }
+
+    #[test]
     fn runtime_members_are_judged_alike_by_schema_and_reader() {
         let validator = validator();
         for (from, to, accepted) in [
@@ -867,16 +899,6 @@ mod tests {
             (
                 "clientSecretRef: secret:file/citizen-secret",
                 "clientSecretRef: inline",
-                false,
-            ),
-            (
-                "clientSecretRef: secret:file/citizen-secret",
-                "clientSigningKeyRef: secret:file/citizen-key",
-                true,
-            ),
-            (
-                "clientSecretRef: secret:file/citizen-secret",
-                "clientSigningKeyRef: secret:env/CITIZEN_KEY",
                 false,
             ),
             (
