@@ -155,7 +155,7 @@ async function bundle(options) {
   }
 }
 
-async function stagePreview(plan, directory, functionsOnly) {
+async function stagePreview(plan, directory, buildPage) {
   const workspace = await realpath(plan.workspaceRoot)
   const serviceFile = await checkedSource(workspace, plan.file)
   const project = dirname(serviceFile)
@@ -222,7 +222,7 @@ async function stagePreview(plan, directory, functionsOnly) {
   return {
     entries: inventory.filter(([name]) => selected.has(name))
       .map(([name, path]) => [name, join(staged, relative(project, path))]),
-    pageEntry: functionsOnly ? undefined : join(stagedUi, 'src', 'page.ts'), publicInput: join(stagedUi, 'public'),
+    pageEntry: !buildPage ? undefined : join(stagedUi, 'src', 'page.ts'), publicInput: join(stagedUi, 'public'),
     staged, staticOutput, policy,
   }
 }
@@ -253,7 +253,7 @@ export function previewManifest(plan, functions, staticOutput) {
   }) + '\n'
 }
 
-export async function buildPreview(plan, directory, { functionsOnly = false } = {}) {
+export async function buildPreview(plan, directory, { functionsOnly = false, devUi = false } = {}) {
   if (!isAbsolute(directory) || !localId.test(plan.product?.id) || typeof plan.product.profile !== 'string') {
     throw new Error('The preview build needs a checked plan and absolute artifact directory.')
   }
@@ -266,14 +266,16 @@ export async function buildPreview(plan, directory, { functionsOnly = false } = 
     }
     await checkedSource(run, plan.sourceProject)
   }
-  const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory, functionsOnly)
+  const buildPage = !functionsOnly && !devUi
+  const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory, buildPage)
   await runGenerator(plan, staged)
   if (pageEntry) typecheck(pageEntry, entries, staged)
   // Type-only imports are absent from esbuild's emitted modules, but editing
   // one can still change whether the next function generation builds.
   const sourceInputs = pageEntry && !entries.length ? []
     : typecheck(undefined, entries, staged, Boolean(pageEntry))
-  if (!functionsOnly) {
+  if (devUi) await mkdir(staticOutput, { recursive: true })
+  if (buildPage) {
     await copySource(publicInput, staticOutput)
 
     const browser = await bundle({

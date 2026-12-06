@@ -143,7 +143,7 @@ impl RouteProduct {
 pub(super) struct BuildPlan {
     pub file: PathBuf,
     workspace_root: PathBuf,
-    ui: UiReference,
+    pub(super) ui: UiReference,
     /// Entry files of the functions the preview serves.
     functions: BTreeMap<LocalId, PathBuf>,
     /// The service products each served function reaches as the person
@@ -760,14 +760,14 @@ impl Preview {
             return refusal().map_err(Into::into);
         }
         let ui_inputs = [ui.project.join("src/page.ts"), ui.project.join("public")];
-        if ui.project == root
-            || !ui_inputs[0].is_file()
-            || !ui_inputs[1].is_dir()
-            || ui_inputs.iter().any(|path| {
+        let has_builtin_page = ui_inputs[0].is_file()
+            && ui_inputs[1].is_dir()
+            && ui_inputs.iter().all(|path| {
                 path.canonicalize()
-                    .as_ref()
-                    .map_or(true, |canonical| canonical != path)
-            })
+                    .is_ok_and(|canonical| canonical == *path)
+            });
+        if ui.project == root
+            || (ui.dev.is_none() && !has_builtin_page)
             || ui.output.starts_with(ui.project.join("src"))
             || ui.output.starts_with(ui.project.join("public"))
         {

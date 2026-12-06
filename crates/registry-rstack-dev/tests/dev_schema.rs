@@ -36,6 +36,20 @@ const IDENTIFIERS: [&str; 3] = [
 ];
 
 #[test]
+fn service_schema_accepts_only_an_argument_list_for_dev_ui() {
+    let schema = compile(&documents().unwrap()["service.v1alpha1.schema.json"]);
+    let mut service =
+        example("products/platform/examples/service-previews/business-registration/service.yaml");
+    service["ui"]["dev"] =
+        json!({"command": ["node", "server.mjs"], "url": "http://localhost:5173/staff/"});
+    assert!(schema.is_valid(&service));
+    for command in [json!("node server.mjs"), json!([])] {
+        service["ui"]["dev"]["command"] = command;
+        assert!(!schema.is_valid(&service));
+    }
+}
+
+#[test]
 fn dev_schema_checks_tcp_connection_names_and_addresses() {
     let documents = documents().unwrap();
     let schema = compile(&documents["dev.v1alpha1.schema.json"]);

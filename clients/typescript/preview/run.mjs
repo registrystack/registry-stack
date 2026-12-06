@@ -85,6 +85,7 @@ async function run() {
   try {
     const shared = {
       publicDirectory: join(artifactDirectory, artifact.staticOutput),
+      devUiUrl: config.preview.devUiUrl === undefined ? undefined : new URL(config.preview.devUiUrl),
       preview: artifact.preview,
     }
     const reviewCredentials = new Map()

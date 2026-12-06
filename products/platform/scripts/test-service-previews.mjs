@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { constants } from 'node:fs'
 import { cp, lstat, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { createServer } from 'node:http'
+import { createServer, request } from 'node:http'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -959,10 +959,138 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
   return { name: 'business-registration', exported: true, bundleDigest: first.report.bundleDigest }
 }
 
+async function devUiPreview(project, browser, dev) {
+  const ui = join(project, 'web')
+  const reservation = createServer().listen(0, '127.0.0.1')
+  await once(reservation, 'listening')
+  const port = reservation.address().port
+  await new Promise(resolve => reservation.close(resolve))
+  await replaceIn(join(project, 'service.yaml'), '  output: dist\n',
+    `  output: dist\n  dev:\n    command: [node, dev-server.mjs, "${port}"]\n    url: http://127.0.0.1:${port}/staff/\n`)
+  await replaceIn(join(project, 'dev.yaml'), 'journeyFile:', `  second-registrar:
+    subject: 00000000-0000-4000-8000-000000000209
+    client: business-registrar
+    roles: [registrar]
+    claims:
+      breg:
+        registry_office: central
+journeyFile:`)
+  await replaceIn(join(project, 'dev.yaml'), /^preview:\n[\s\S]*$/mu, `preview:
+  page: /
+  actors:
+    registrar:
+      breg:
+        get: [/v1/records/businesses]
+    second-registrar:
+      breg:
+        get: [/v1/records/businesses]
+`)
+  // A framework does not need the built-in page source or static directory.
+  await rm(join(ui, 'src'), { recursive: true })
+  await rm(join(ui, 'public'), { recursive: true })
+  await writeFile(join(ui, 'dev-server.mjs'), `
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import { fileURLToPath } from 'node:url'
+assert.equal(process.cwd() + '/', fileURLToPath(new URL('.', import.meta.url)))
+assert.deepEqual(Object.keys(process.env).sort(), ['HOME', 'PATH'])
+const server = createServer((req, res) => {
+  assert.equal(req.headers.authorization, undefined)
+  assert.equal(req.headers.cookie, undefined)
+  if (req.url === '/exit') {
+    console.error('fixture dev server exited')
+    process.exit(23)
+  }
+  res.setHeader('content-type', 'text/html')
+  res.setHeader('set-cookie', 'fixture=discard')
+  res.end('<p>Dev UI ' + req.url + '</p>')
+})
+server.on('upgrade', (req, socket) => {
+  assert.equal(req.headers.authorization, undefined)
+  assert.equal(req.headers.cookie, undefined)
+  const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+  socket.write('HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\nSec-WebSocket-Accept: ' + accept + '\\r\\n\\r\\n')
+  socket.end(Buffer.from([0x81, 2, 111, 107]))
+})
+server.listen(Number(process.argv[2]), '127.0.0.1')
+`)
+  const upstream = `http://127.0.0.1:${port}`
+  const report = await dev('start', project, '--ttl', '5m')
+  const origin = loopback(report.preview ?? report.application).origin
+  const page = await browser.newPage()
+  const requestStatus = (path, headers) => new Promise((resolve, reject) => {
+    const pending = request(origin + path, { headers }, response => {
+      response.resume()
+      resolve(response.statusCode)
+    })
+    pending.on('upgrade', (_, socket) => {
+      socket.destroy()
+      reject(new Error('The gateway admitted a refused websocket.'))
+    })
+    pending.on('error', reject)
+    pending.setTimeout(2_000, () => pending.destroy(new Error('Gateway did not answer.')))
+    pending.end()
+  })
+  try {
+    const origins = Object.values(report.previewActors).map(address => loopback(address).origin)
+    assert.equal(new Set(origins).size, 2)
+    for (const actorOrigin of origins) {
+      const response = await page.goto(actorOrigin)
+      assert.equal(response.status(), 200)
+      assert.equal(response.headers()['content-security-policy'], undefined)
+      assert.equal(response.headers()['set-cookie'], undefined)
+      assert.equal(await page.locator('p').textContent(), 'Dev UI /staff/')
+      assert.equal(await page.evaluate(() => new Promise((resolve, reject) => {
+        const socket = new WebSocket(location.origin.replace('http:', 'ws:') + '/hmr')
+        socket.onmessage = event => resolve(event.data)
+        socket.onerror = reject
+        setTimeout(() => reject(new Error('HMR socket did not answer')), 2_000)
+      })), 'ok')
+    }
+    assert.equal(await requestStatus('/', { Authorization: 'Bearer fixture-canary', Cookie: 'fixture=canary' }), 200)
+    assert.equal(await requestStatus('/', { Host: 'foreign.invalid' }), 403)
+    assert.equal(await requestStatus('/hmr', {
+      Origin: 'http://foreign.invalid', Connection: 'Upgrade', Upgrade: 'websocket',
+      'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13',
+    }), 403)
+    const registry = '/registry/businesses/v1/records/businesses'
+    assert.equal(await requestStatus(registry, {}), 403)
+    assert.equal(await requestStatus(registry, { 'Registry-Client': 'page', Origin: 'http://foreign.invalid' }), 403)
+    assert.equal(await requestStatus(registry, { 'Registry-Client': 'page', Accept: 'application/json' }), 200)
+  } finally {
+    await page.close()
+    await dev('stop', report.run_id, '--clean')
+  }
+  await assert.rejects(fetch(upstream, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
+  const failed = await dev('start', project, '--ttl', '5m')
+  try {
+    await assert.rejects(fetch(upstream + '/exit', { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
+    const retained = join(dirname(dirname(failed.logs)), 'failed', failed.run_id, 'logs')
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await stat(retained).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })) break
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    const log = await readFile(join(retained, 'ui-dev-runtime.log'), 'utf8')
+    assert.match(log, /fixture dev server exited/u)
+    const supervisor = await readFile(join(retained, 'supervisor.log'), 'utf8')
+    assert.match(supervisor, /ui\.dev\.command exited/u)
+    await assert.rejects(fetch(failed.application, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
+    assert.equal((await command('docker', ['volume', 'ls', '-q', '--filter', `name=${failed.database.volume}`])).trim(),
+      failed.database.volume, 'The managed volume should survive an exit after readiness.')
+  } finally {
+    await dev('stop', failed.run_id, '--clean')
+  }
+  console.log('Dev UI served page and websocket through the actor gateway, kept API checks, and cleaned up on stop and exit.')
+}
+
 async function main() {
-  const inputs = process.argv.slice(2)
+  const devUiOnly = process.argv.includes('--dev-ui')
+  const inputs = process.argv.slice(2).filter(input => input !== '--dev-ui')
   assert.ok(inputs.length === 3 && inputs.every(isAbsolute),
-    'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz')
+    'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz [--dev-ui]')
   const [rstack, browserModule, clientTarball] = inputs
   const examples = process.env.RSTACK_PREVIEW_EXAMPLES_DIR ?? sourceExamples
   const roots = [process.env.RSTACK_PREVIEW_INSTALL_ROOT, process.env.RSTACK_PREVIEW_BIN_DIR]
@@ -1058,6 +1186,12 @@ async function main() {
 
   try {
     await mkdir(state, { mode: 0o700 })
+    if (!managed || devUiOnly) {
+      keepScratch = true
+      await devUiPreview(await installProject('business-registration', 'dev-ui-business'), browser, dev)
+      keepScratch = false
+      if (devUiOnly) return
+    }
     let currentSource
     if (!managed) {
       const review = await installProject('business-registration', 'current-source-review')

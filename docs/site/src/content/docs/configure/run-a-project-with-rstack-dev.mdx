@@ -47,11 +47,36 @@ The `--clean` flag permanently removes that example's managed development data.
 
 Write the inventory and its functions in `service.yaml`, and select the test actor, initial page
 and BReg routes in `dev.yaml` under `preview`. Key `audiences` by project ID and set
-`issuer: run`. The preview builds one UI with optional TypeScript functions.
-Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
+`issuer: run`. The preview serves one UI with optional TypeScript functions.
+With the built-in page, Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
 Each `functions/<id>/index.ts` exports its handler through `defineFunction` from `generated/server.ts`.
-Start again after changing a page or function to build from the updated source.
+Restart the run to rebuild a built-in page after editing its sources.
+
+For a local framework preview, declare its development server in `service.yaml`:
+
+```yaml
+ui:
+  project: web
+  output: dist
+  dev:
+    command: [pnpm, exec, vite, --port, "5173", --strictPort]
+    url: http://localhost:5173/
+```
+
+Set `url` to the server's HTTP loopback address, including its base path if it has one.
+Install the frontend dependencies in `ui.project` before starting the run.
+Stack runs the argument list in that directory with only `PATH` and `HOME` from its environment.
+Open the actor URL from `rstack dev start`. All actors share the same server and receive page updates through their own gateway origin.
+The gateway forwards page and WebSocket traffic without credentials or the built preview's page policy.
+The gateway still applies the existing access checks to product and function requests.
+
+If the development server exits, the run stops. In the run state directory, check
+`failed/<run-id>/logs/ui-dev-runtime.log`, fix the command or URL, and start again.
+
+{/* Evidence: crates/registry-rstack-dev/src/products.rs start_dev_ui, services_alive. */}
+{/* Evidence: clients/typescript/preview/gateway.mjs startPreviewGateway. */}
+{/* Evidence: products/platform/scripts/test-service-previews.mjs devUiPreview. */}
 
 If your page only calls declared BReg routes, omit `functions` from `service.yaml`, and you can
 omit the `functions/` directory. The gateway serves the page and relays the declared BReg routes.

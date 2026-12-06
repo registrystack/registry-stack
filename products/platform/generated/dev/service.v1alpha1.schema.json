@@ -345,9 +345,35 @@
       ],
       "type": "object"
     },
+    "UiDev": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "Executable followed by its arguments, run from the UI project.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "url": {
+          "description": "HTTP URL on loopback. Its path may name the frontend's base path.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command",
+        "url"
+      ],
+      "type": "object"
+    },
     "UiReference": {
       "additionalProperties": false,
       "properties": {
+        "dev": {
+          "$ref": "#/$defs/UiDev",
+          "description": "An optional development-only frontend server."
+        },
         "output": {
           "description": "Build output directory relative to the frontend project, such as `dist`.",
           "type": "string"
