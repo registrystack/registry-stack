@@ -624,7 +624,7 @@ impl Preview {
             plan::refuse(
             "/preview",
             "A browser preview requires one named BReg in service.yaml, a UI, and issuer run.",
-            "Declare the one BReg project under products in service.yaml, set its audience in dev.yaml, and remove any explicit application or external issuer from this preview.",
+            "Declare the one BReg project under products in service.yaml, set its audience in dev.yaml, and use the run issuer.",
         )
         };
         let multi = self.actors.is_some();
@@ -689,8 +689,15 @@ impl Preview {
             people_roles,
         )?;
         let service_id = service.service_id().cloned();
-        if native.application.is_some()
-            || native.issuer != "run"
+        if native.application.is_some() {
+            return plan::refuse(
+                "/preview",
+                "A development run cannot combine a browser preview and an application.",
+                "Use a second dev.yaml with the same products and a preview. Remove application from that file, then run rstack function call FUNCTION --as ROLE from the running preview's project directory.",
+            )
+            .map_err(Into::into);
+        }
+        if native.issuer != "run"
             || native
                 .products
                 .iter()
@@ -707,7 +714,7 @@ impl Preview {
             return plan::refuse(
                 "/preview",
                 "Checked Session routes are unsupported in local browser previews.",
-                "Use a preview service without Session. Follow https://github.com/registrystack/registry-stack/issues/2870 for checked Session route generation.",
+                "Use a preview service without Session.",
             )
             .map_err(Into::into);
         }
@@ -1613,6 +1620,54 @@ functions:
             .downcast_ref::<plan::SemanticRefusal>()
             .unwrap_or_else(|| panic!("not a semantic refusal: {error:#}"))
             .to_string()
+    }
+
+    #[test]
+    fn preview_with_application_suggests_a_separate_function_run() {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path());
+        let mut plan = native(actors());
+        plan.application = Some(
+            serde_json::from_value(json!({
+                "client": "browser-client", "callbackPath": "/callback", "healthPath": "/health",
+                "entry": "dist/main.js", "prepare": "dist/prepare.js",
+                "checker": "dist/check.js", "deployment": "deployment.json",
+                "configSchema": "example/host-run/v1", "configEnvironment": "HOST_CONFIG",
+                "prepareVersion": "example-prepare 1.0"
+            }))
+            .unwrap(),
+        );
+        let error = refusal(plan.preview.as_ref().unwrap().build_plan(
+            root.path(),
+            &plan,
+            &people_roles(),
+        ));
+        assert!(error.contains("second dev.yaml"), "{error}");
+        assert!(
+            error.contains("rstack function call FUNCTION --as ROLE"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn preview_with_session_points_to_a_service_without_session() {
+        let error = refusal(build_with(actors(), |root| {
+            fs::write(root.join("session.yaml"), "{}\n").unwrap();
+            fs::write(
+                root.join("service.yaml"),
+                format!("{SERVICE}session: session.yaml\n"),
+            )
+            .unwrap();
+        }));
+        assert!(
+            error.contains("Checked Session routes are unsupported in local browser previews."),
+            "{error}"
+        );
+        assert!(
+            error.contains("Use a preview service without Session."),
+            "{error}"
+        );
+        assert!(!error.contains("2870"), "{error}");
     }
 
     #[test]
