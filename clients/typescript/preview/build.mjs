@@ -7,7 +7,7 @@ import ts from 'typescript'
 import {
   artifactDirectory, digest, functionProducts, functionServiceProducts, manifestFunctionLimits, localId, machineFunctions, productKinds, versionLine,
 } from './config.mjs'
-import { collectStaticFiles, previewPolicy } from './gateway.mjs'
+import { collectStaticFiles, isApiPath, previewPolicy } from './gateway.mjs'
 import { staticContentType, staticPathSegment } from './static-files.mjs'
 
 const runFile = promisify(execFile)
@@ -40,7 +40,9 @@ async function copySource(path, target, { exclude, staticAssets = false } = {}) 
       }
       if (!staticAssets || source === path) return true
       const name = relative(dirname(source), source)
-      return staticPathSegment.test(name) && (metadata.isDirectory() || staticContentType(name) !== undefined)
+      const route = '/' + relative(path, source).split(sep).join('/')
+      return !isApiPath(route) && staticPathSegment.test(name)
+        && (metadata.isDirectory() || staticContentType(name) !== undefined)
     },
   })
 }

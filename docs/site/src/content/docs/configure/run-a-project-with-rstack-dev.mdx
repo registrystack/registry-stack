@@ -26,6 +26,10 @@ binding, isolation and recovery.
 Copy either maintained example, `medical-renewal` or `business-registration`, from
 `products/platform/examples/service-previews/` in the matching Stack source.
 Install Node.js 24, Docker, and the matching `rstack`, `breg`, and `bregctl` components.
+Both examples run functions. Use a Linux machine with Bubblewrap installed and user and PID
+namespaces available to it. Your Node.js installation must run with the sandbox's system libraries.
+{/* Evidence: clients/typescript/preview/function-generation.mjs sandboxArgs. */}
+
 The examples use Base Registry Engine (BReg) to store their Records.
 Place the client tarball that matches the starter lock beside `package-lock.json`.
 Name it `registry-preview-client.tgz` and run `npm ci` in the starter directory.
@@ -648,12 +652,23 @@ mapping. PostgreSQL connections need no development mapping.
     crates/registry-rstack-dev/src/lib.rs worker;
     clients/typescript/preview/config.mjs readFunctionConnections. */}
 
-The function runs with the function host process's permissions. Its code can read
-the run host key and the actor credential files. The run key admits Coordinator
-to every function with a machine or Coordinator caller.
-The reserved port is released a moment before the function listener
-binds it, as the other reserved ports are, so another local process could take it in that
-window and receive the key.
+Each preview function runs in a separate Bubblewrap child. The parent keeps the run host key
+and actor credential files. The child receives its bundle, its declared development secrets
+and connection settings, and a call pass for an admitted request. The sandbox prevents it from
+reading the parent credentials. This applies at startup and when you use `--no-watch`.
+
+An active function host rebuilds changes to function code, limits, and declared secrets.
+It can add or remove functions within the run's existing wiring. Restart a page-only preview
+when you add its first function, so the runner can start a function host. Restart when you
+change callers, roles, products or connections.
+
+The runner releases the reserved private listener port, then the host binds it.
+Another local process could claim that port during the handover and receive the host key.
+
+{/* Evidence: clients/typescript/preview/function-generation.mjs sandboxArgs, startChild. */}
+{/* Evidence: clients/typescript/preview/run.mjs run. */}
+{/* Evidence: crates/registry-rstack-dev/src/reload.rs restart_needed. */}
+{/* Evidence: crates/registry-rstack-dev/src/products.rs start_application. */}
 
 ### Generate Session's functions block
 
@@ -694,7 +709,8 @@ rstack dev export-preview . --output ../preview-bundle
 The bundle holds the preview's `manifest.json`, each compiled function under `functions/`, and
 the assets the built preview serves. The asset types are HTML, JavaScript, CSS, SVG, PNG,
 ICO, WOFF, WOFF2, TrueType, and OpenType. Files with unsupported extensions or paths are omitted
-from `staticOutput` and do not affect the bundle digest. The reference host also verifies
+from `staticOutput` and do not affect the bundle digest. The reserved `/api`, `/registry`,
+and `/_rstack` paths are also excluded. The reference host also verifies
 previously exported bundles against their original pins.
 
 The manifest names the service in
