@@ -3111,3 +3111,84 @@ try {
 }
 `, compile())
 })
+
+test('native 101 handoffs with late or raw headers hold the page retry key', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, request } from 'node:http'
+import { pathToFileURL } from 'node:url'
+const root = pathToFileURL(process.argv[2] + '/')
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', root))
+const { createFunctionInvoker } = await import(new URL('../node_modules/@registrystack/client/dist/core.js', root))
+const peer = createServer((_incoming, response) => response.writeHead(204).end())
+const seen = []
+peer.on('upgrade', (incoming, socket) => {
+  seen.push(incoming.headers.upgrade)
+  socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: fixture\r\n\r\n')
+})
+await once(peer.listen(0, '127.0.0.1'), 'listening')
+const productsUrl = '127.0.0.1:' + peer.address().port
+const origin = 'http://' + productsUrl
+globalThis.location = { origin }
+try {
+  const results = []
+  for (const [headers, status] of [['ordinary', 429], ['late', 429], ['raw', 429], ['late', 502], ['raw', 502]]) {
+    const raw = ['Host', productsUrl, 'Connection', 'Upgrade', 'Upgrade', 'fixture']
+    const handler = defineFunction('renew', async () => {
+      if (headers !== 'ordinary') {
+        const outgoing = request(origin, headers === 'raw' ? { headers: raw } : {})
+        if (headers === 'late') {
+          outgoing.setHeader('Connection', 'Upgrade')
+          outgoing.setHeader('Upgrade', 'fixture')
+        }
+        const upgraded = once(outgoing, 'upgrade')
+        const closed = once(outgoing, 'close')
+        outgoing.end()
+        const [response, socket] = await upgraded
+        socket.destroy()
+        assert.equal(response.statusCode, 101)
+        await closed
+      }
+      if (status === 429) return new Response(null, { status })
+      throw new FunctionProblem(status, 'application.refused', 'Fixture refusal', {
+        type: 'https://app.example/problems/refused', outcomeUnknown: false,
+      })
+    })
+    let marker
+    const keys = []
+    const attempt = createFunctionInvoker({ renew: '/api/functions/renew' }, {
+      fetch: async (url, init) => {
+        const sent = new Headers(init.headers)
+        keys.push(sent.get('idempotency-key'))
+        if (keys.length > 1) return new Response(null, { status: 204 })
+        const answer = await handler.handle(new Request(url, { ...init,
+          headers: platformHeaders(Object.fromEntries(sent)),
+        }), hostCall({ productsUrl }))
+        marker = answer.headers.get('registry-function-outcome')
+        return answer
+      },
+    }).attempt('renew')
+    const answer = await attempt({ body: { value: 'original' } })
+    const changed = await attempt({ body: { value: 'changed' } }).then(result => result.status, error => error.name)
+    if (changed === 'UnresolvedFunctionAttemptError') {
+      assert.equal((await attempt({ body: { value: 'original' } })).status, 204)
+    }
+    assert.ok(keys.every(Boolean))
+    results.push([headers, answer.status, marker, answer.outcomeUnknown, changed, keys[0] === keys[1]])
+  }
+  assert.deepEqual(seen, ['fixture', 'fixture', 'fixture', 'fixture'])
+  assert.deepEqual(results, [
+    ['ordinary', 429, null, false, 204, false],
+    ['late', 503, 'unknown', true, 'UnresolvedFunctionAttemptError', true],
+    ['raw', 503, 'unknown', true, 'UnresolvedFunctionAttemptError', true],
+    ['late', 502, 'unknown', true, 'UnresolvedFunctionAttemptError', true],
+    ['raw', 502, 'unknown', true, 'UnresolvedFunctionAttemptError', true],
+  ])
+} finally {
+  await new Promise(resolve => peer.close(resolve))
+}
+`, compile())
+})
