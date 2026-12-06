@@ -293,6 +293,8 @@ PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`
 
 ### Serve a service project through Session
 
+Use [Generate and review a Helm service bundle](#generate-and-review-a-helm-service-bundle) to prepare the files for this installation.
+
 This walkthrough adds the business-registration service project (the [Compose reference host](examples/business-registration/README.md)'s project) to the single server: Registry Session and its gateway as the public front, and the page and function host behind it. The chart's [Session, gateway and application input contract](helm/registry-stack/README.md#session-gateway-and-application-input-contract) defines each input. The CI job `deploy/helm/registry-stack/tests/cluster/run-one-host.sh` is a serving smoke for these values: on a throwaway cluster it serves the project through Session, its gateway and the host, and probes signed-out refusals, the sign-in redirect and function egress on K3s with NetworkPolicy enabled. It provisions the BReg database roles outside the chart. Then `stack_operator.py` installs the release, which runs the BReg plan, initial apply, status and doctor Jobs, and the run checks status, stops the release and reopens it with `install` before it probes. It runs no upgrade or restore. The chart contract tests render every operator Job from these one-host values, including the successor plan and apply. The examples use the namespace and release `directory`, the public origin `https://apply.example.org` and the issuer `https://identity.example.org`.
 
 Add the Session and application values below to `values.json` before the first `install`. `install` refuses changed inputs for an existing release. To add them to a running installation, run `upgrade` with the changed `values.json`, as [Upgrade a release](OPERATIONS.md#upgrade-a-release) describes; it keeps the active package and activates nothing.
@@ -498,6 +500,57 @@ curl --silent --output /dev/null --write-out '%{http_code}\n' -H 'Registry-Clien
 ```
 
 The first `curl` prints `302` and the second `401`. Then sign in at `https://apply.example.org/apply/` as a registrar and register one test business. The Compose recipe's `tests/smoke.sh` holds the full set of signed-out checks the CI job runs.
+
+## Generate and review a Helm service bundle
+
+Use this command for a service that declares a BReg project and a UI in `service.yaml`.
+Use the chart, product images, `rstack` and `registry-session` from the same verified source.
+Install Helm and mikefarah yq v4 on the build workstation. The reference chart serves one project per product.
+
+Prepare the deployment inputs on your build workstation.
+
+- Export the built application with `rstack --format json dev export-preview`. Save its JSON report and its output directory.
+- Generate an identity receipt and prepare the Session runtime file for that identity. [Generate Session's functions block](../docs/site/src/content/docs/configure/run-a-project-with-rstack-dev.mdx#generate-sessions-functions-block)
+- Write the Helm values in JSON using the [chart input contract](helm/registry-stack/README.md#ownership-boundary). Give the staged BReg package's claim and digest. Supply verified OCI image digests and existing Secret and volume names.
+- Supply every IPv4 Pod and Service range in `application.networkPolicy.clusterCidrs` so the function egress proxy denies requests to those ranges.
+- Set `application.publicOrigin` and `session.upstreams`. Map each Session product route to its declared product and each page route to `pages`. Use `session.ingress` for public ingress. If the gateway terminates TLS, stage `app.crt` and `app.key` in the named gateway TLS Secret.
+
+The command derives `functions.manifest` and `application.bundle.expectedDigest` from the checked export. You can omit both fields from the input values.
+
+```bash
+python3 -B deploy/helm_service_bundle.py \
+  --service "$PREVIEW/service.yaml" \
+  --values ./deployment-values.json \
+  --session-runtime ./session.yaml \
+  --identity-receipt ./identity/identity-receipt.json \
+  --preview-bundle ./preview-bundle --preview-report ./export.json \
+  --namespace directory --release directory --database-id directory \
+  --output ./helm-bundle
+```
+
+Review `bundle.json` for the target, service digest and file hashes. Review the
+serving manifest in `workloads.yaml` and the checked files under `config/`.
+The manifests under `operations/` show the BReg plan and initial activation
+Jobs with review names.
+Record the printed bundle manifest SHA-256 with your review.
+
+Stage the sealed product packages and runtime ConfigMaps. Prepare the audit
+volumes and Secrets using the installation procedure. Stage `application/` in
+the claim named in `application.bundle.existingClaim`. Give the generated Session
+and gateway ConfigMaps new names when their content changes.
+
+Give the bundle and reviewed digest to the operator. It checks the hashes
+and applies the generated ConfigMaps in the recorded namespace. It then checks
+the live database plan and runs the operation Jobs before opening the public service.
+
+```bash
+python3 -B deploy/stack_operator.py --kube-context "$KUBE_CONTEXT" \
+  --bundle ./helm-bundle --bundle-manifest-sha256 "$REVIEWED_MANIFEST_SHA256" \
+  install --operator-reference "$CHANGE_REFERENCE"
+```
+
+[Upgrade an existing installation](OPERATIONS.md#upgrade-a-release) using its
+upgrade and backup procedure.
 
 ## Use a Restricted namespace
 
