@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { applyClaimSession, registrarDocument } from './claim-config.mjs'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -70,19 +71,20 @@ test('the reference session forwards exactly the preview declaration', async t =
     t.skip('Set REFERENCE_YAML_MODULE to a yaml package entry to check the shipped files.')
     return
   }
-  const { parse } = await import(pathToFileURL(module))
+  const { parse, parseDocument } = await import(pathToFileURL(module))
   const read = async url => parse(await readFile(url, 'utf8'))
   const session = await read(new URL('../session.yaml', import.meta.url))
-  const service = await read(new URL(
+  const bytes = await readFile(new URL(
     '../../../../products/platform/examples/service-previews/business-registration/service.yaml',
     import.meta.url,
-  ))
-  assert.deepEqual(functionRouteDifferences(session, service), [])
+  ), 'utf8')
+  const claimSession = structuredClone(session)
+  applyClaimSession(claimSession)
+  assert.deepEqual(functionRouteDifferences(claimSession, parse(bytes)), [])
   assert.equal(session.gateway.functionHost.address, 'unix:/run/registry/functions/host.sock')
-  const declarationBytes = await readFile(new URL(
-    '../../../../products/platform/examples/service-previews/business-registration/service.yaml', import.meta.url,
-  ))
-  assert.equal(session.functions.declarationDigest, 'sha256:' + createHash('sha256').update(declarationBytes).digest('hex'))
+  const registrar = registrarDocument(parseDocument(bytes)).toString({ flowCollectionPadding: false })
+  assert.deepEqual(functionRouteDifferences(session, parse(registrar)), [])
+  assert.equal(session.functions.declarationDigest, 'sha256:' + createHash('sha256').update(registrar).digest('hex'))
 })
 
 test('the reference readiness probe uses the public function path', async () => {

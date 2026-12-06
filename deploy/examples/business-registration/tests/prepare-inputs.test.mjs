@@ -16,6 +16,7 @@ import {
   socketRoutes,
 } from './function-host-routes.mjs'
 import { staffTokensToFunctionHost } from './routes.mjs'
+import { registrarOnly } from './claim-config.mjs'
 
 const recipe = fileURLToPath(new URL('../', import.meta.url))
 const preview = fileURLToPath(new URL('../../../../products/platform/examples/service-previews/business-registration/',
@@ -25,7 +26,7 @@ const reviewedSource = fileURLToPath(new URL('../../../../products/breg/acceptan
   import.meta.url))
 const yamlModule = process.env.REFERENCE_YAML_MODULE
 
-async function stage(t, profile, { chartReview = false } = {}) {
+async function stage(t, profile, { chartReview = false, claim = false } = {}) {
   const { parse } = await import(pathToFileURL(yamlModule))
   const root = mkdtempSync(join(tmpdir(), `reference-${profile}-inputs-`))
   t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -36,14 +37,18 @@ async function stage(t, profile, { chartReview = false } = {}) {
   }
   writeFileSync(join(root, 'trust/postgres-ca.pem'), 'synthetic CA\n')
   const previewProject = join(preview, 'project')
-  const project = chartReview ? join(root, 'chart-preview', 'project') : previewProject
-  if (chartReview) {
+  const project = chartReview || claim ? join(root, 'chart-preview', 'project') : previewProject
+  if (chartReview || claim) {
     cpSync(previewProject, project, { recursive: true })
     cpSync(join(preview, 'service.yaml'), join(project, '..', 'service.yaml'))
     cpSync(join(preview, 'dev.yaml'), join(project, '..', 'dev.yaml'))
+    const flags = claim ? ['--claim'] : []
+    const prepared = spawnSync('node', [join(recipe, 'tests/claim-config.mjs'), yamlModule,
+      join(project, '..'), ...flags], { encoding: 'utf8' })
+    assert.equal(prepared.status, 0, prepared.stderr)
   }
   const staged = spawnSync('node', [join(recipe, 'tests/prepare-inputs.mjs'), profile, root, yamlModule,
-    project], { encoding: 'utf8' })
+    project, ...(claim ? ['', '--claim'] : [])], { encoding: 'utf8' })
   assert.equal(staged.status, 0, staged.stderr)
   if (chartReview) {
     const review = spawnSync('node', [join(cluster, 'prepare-review.mjs'), yamlModule, recipe, reviewedSource,
@@ -56,7 +61,9 @@ async function stage(t, profile, { chartReview = false } = {}) {
 test('the issuer roles come from the preview service, never a recipe copy', { skip: !yamlModule }, async t => {
   const { parse } = await import(pathToFileURL(yamlModule))
   assert.equal(existsSync(join(recipe, 'service.yaml')), false, 'The recipe keeps no copy of the service roles.')
-  const roles = parse(readFileSync(join(preview, 'service.yaml'), 'utf8')).roles
+  const service = parse(readFileSync(join(preview, 'service.yaml'), 'utf8'))
+  registrarOnly(service)
+  const { roles } = service
   const read = await stage(t, 'breg')
   assert.deepEqual(read('service.yaml').roles, roles)
   const casework = (await stage(t, 'casework'))('service.yaml').roles
@@ -65,12 +72,15 @@ test('the issuer roles come from the preview service, never a recipe copy', { sk
     ['casework-administrator', 'casework-requester', 'casework-staff'])
 })
 
-test('the BReg and Coordinator receipts hash the exact service declaration exported with the bundle', {
+test('the BReg and Coordinator variants stage only the registrar declaration', {
   skip: !yamlModule,
 }, async t => {
+  const { parse } = await import(pathToFileURL(yamlModule))
+  const original = parse(readFileSync(join(preview, 'service.yaml'), 'utf8'))
+  registrarOnly(original)
   for (const profile of ['breg', 'coordinator']) {
     const read = await stage(t, profile)
-    assert.equal(read('service.yaml', text => text), readFileSync(join(preview, 'service.yaml'), 'utf8'), profile)
+    assert.deepEqual(read('service.yaml'), original, profile)
   }
 })
 
@@ -89,7 +99,10 @@ test('the chart checks the enriched declaration before rendering the Session gat
   const dev = read('chart-preview/dev.yaml')
   assert.deepEqual(dev.people.operator.roles, ['operator'])
   assert.deepEqual(dev.preview.actors.operator.breg.post, ['/v1/actions/correct-status/proposals'])
-  assert.deepEqual(dev.preview.actors.registrar.breg, parse(readFileSync(join(preview, 'dev.yaml'), 'utf8')).preview.breg)
+  assert.deepEqual(dev.preview.actors.registrar.breg, (() => {
+    const { preview: dev } = parse(readFileSync(join(preview, 'dev.yaml'), 'utf8'))
+    return dev.actors?.registrar?.breg ?? dev.breg
+  })())
 
   const runner = readFileSync(join(cluster, 'run-one-host.sh'), 'utf8')
   const identity = runner.indexOf('identity generate thunderid --deployment "$preview/identity-deployment.yaml"')
@@ -158,4 +171,34 @@ test('no profile sends the function host a staff or reviewer product token', { s
   // Every profile's findings at once, so one failing profile hides no other.
   const findings = Object.entries(profiles).map(([profile, session]) => [profile, staffTokensToFunctionHost(session)])
   assert.deepEqual(Object.fromEntries(findings), Object.fromEntries(findings.map(([profile]) => [profile, []])))
+})
+
+test('claim staging admits three distinct requesters with one service role', { skip: !yamlModule }, async t => {
+  const read = await stage(t, 'breg', { claim: true })
+  const { allowedClients, clientActorKinds, audience } = read('breg/identity-runtime.yaml').authentication.oidc.issuers.thunderid
+  assert.deepEqual(allowedClients, [
+    'business-registrar', 'business-claimant', 'register-business-functions-claim-service', 'business-claim-steward',
+  ])
+  assert.deepEqual(clientActorKinds, {
+    'business-registrar': 'human',
+    'business-claimant': 'human',
+    'register-business-functions-claim-service': 'service',
+    'business-claim-steward': 'human',
+  })
+  const service = read('service.yaml')
+  assert.deepEqual(service.roles['claim-service'].accessProfiles, { breg: ['business-claim-service'] })
+  assert.equal(service.roles.claimant, undefined)
+  const { parse } = await import(pathToFileURL(yamlModule))
+  const registry = parse(readFileSync(join(preview, 'project/registry.yaml'), 'utf8'))
+  const claimProfile = registry.accessProfiles['business-claim-service']
+  assert.deepEqual(claimProfile.requiredScopes, ['registry:business:claim'])
+  assert.deepEqual(Object.keys(claimProfile.permissions).sort(), ['actions', 'records'])
+  assert.deepEqual(claimProfile.permissions.records.map(({ recordType, operations }) => [recordType, operations]),
+    [['business', ['lookup']]])
+  assert.deepEqual(claimProfile.permissions.actions.map(({ action, operations }) => [action, operations]),
+    [['claim-business', ['invoke']]])
+  const session = read('session.yaml')
+  assert.equal(session.personAudience, audience)
+  assert.deepEqual(Object.keys(session.functions.entries), ['register-business', 'claim-business'])
+  assert.deepEqual(staffTokensToFunctionHost(session), [])
 })
