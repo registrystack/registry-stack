@@ -14,10 +14,10 @@ use jsonwebtoken::Algorithm;
 use registry_platform_config::SecretResolver;
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::client::{
-    ClientSecretClient, ClientSecretConfig, OAuthErrorCode, PrivateKeyJwt, PrivateKeyJwtConfig,
-    TokenError,
+    ClientSecretClient, ClientSecretConfig, IssuedTokenParts, OAuthErrorCode, PrivateKeyJwt,
+    PrivateKeyJwtConfig, TokenError,
 };
-use registry_platform_httputil::{BearerToken, FetchUrlPolicy, PeerPolicy};
+use registry_platform_httputil::{BearerToken, PeerPolicy};
 use registry_platform_oidc::{
     refuses_development_assertion, refuses_development_claim, IssuerNetworkPolicy, JwksFetcher,
     JwksFetcherConfig, OidcError, TokenVerifier, TokenVerifierConfig, POSTURE_CLAIM,
@@ -42,8 +42,13 @@ pub(crate) const ID_TOKEN_ALGORITHMS: [Algorithm; 5] = [
     Algorithm::PS256,
 ];
 
+enum CodeClient {
+    Secret(Box<ClientSecretClient>),
+    Signed(Box<PrivateKeyJwt>),
+}
+
 struct KindClient {
-    client: ClientSecretClient,
+    client: CodeClient,
     verifier: TokenVerifier,
 }
 
@@ -59,47 +64,29 @@ pub struct HttpIssuer {
     ended: Option<EndedSessions>,
 }
 
-fn endpoint(text: &str) -> Result<Url, TokenError> {
-    Url::parse(text).map_err(|_| TokenError::Configuration {
-        reason: "an issuer endpoint is not a URL",
-    })
-}
-
-/// Load a dedicated upstream signing key and bind it to a declared token
-/// endpoint and assertion audience. The returned client builds a fresh
-/// assertion for each authorization-code redemption.
-pub fn signed_code_client(
+pub(crate) fn load_signing_key(
     secrets: &SecretResolver,
+    field: &str,
     reference: &str,
-    token: Url,
-    client_id: &str,
-    audience: &str,
-    timeout: Duration,
-    policy: FetchUrlPolicy,
-) -> Result<PrivateKeyJwt, RuntimeError> {
-    let field = "upstream client signing key";
+) -> Result<PrivateJwk, RuntimeError> {
     let secret = secrets
         .resolve(reference)
         .map_err(|error| RuntimeError::Secret(describe_secret_failure(field, reference, &error)))?;
-    let key = std::str::from_utf8(secret.expose_secret())
+    std::str::from_utf8(secret.expose_secret())
         .ok()
         .and_then(|text| PrivateJwk::parse(text).ok())
-        .ok_or_else(|| RuntimeError::Secret(format!("{field} must hold a private signing JWK")))?;
-    let config = PrivateKeyJwtConfig::new(token, client_id, key)
-        .with_audience(audience)
-        .with_attempt_timeout(timeout)
-        .with_fetch_url_policy(policy);
-    PrivateKeyJwt::new(config).map_err(|error| RuntimeError::Issuer(error.to_string()))
+        .ok_or_else(|| RuntimeError::Secret(format!("{field} must hold a private signing JWK")))
 }
 
 impl HttpIssuer {
     /// Build one client per kind from the runtime file and the resolved client
-    /// secrets. No network call is made.
-    pub fn new(
+    /// secrets. Return the signed clients' key owners for the service identity
+    /// check. No network call is made.
+    pub(crate) fn new(
         config: &RuntimeConfig,
         secrets: &SecretResolver,
         peer_policy: PeerPolicy,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<(Self, HashMap<String, String>), RuntimeError> {
         let issuer = config.issuer.id.as_str();
         let network = IssuerNetworkPolicy::new(issuer, false)
             .map_err(|error| RuntimeError::Issuer(error.to_string()))?;
@@ -110,32 +97,64 @@ impl HttpIssuer {
             policy.clone(),
         ));
         let mut kinds = HashMap::new();
+        let mut key_owners = HashMap::new();
+        let timeout = Duration::from_millis(config.issuer.timeout_milliseconds.get());
         for sign_in in &config.sign_ins {
-            let reference = sign_in.client_secret_ref.as_str();
-            let secret = secrets.resolve(reference).map_err(|error| {
-                RuntimeError::Secret(describe_secret_failure(
-                    "signIns.clientSecretRef",
-                    reference,
-                    &error,
-                ))
-            })?;
-            let secret = std::str::from_utf8(secret.expose_secret())
-                .map(|text| Zeroizing::new(text.trim_end_matches(['\n', '\r']).to_owned()))
-                .map_err(|_| RuntimeError::ClientSecret)?;
+            let kind = sign_in.id.as_str();
             let client_id = sign_in.client_id.as_str();
-            let client_config = endpoint(config.issuer.token.as_str())
-                .and_then(|token| ClientSecretConfig::new(token, client_id, secret))
-                .and_then(|client_config| {
-                    client_config
-                        .with_revocation_endpoint(endpoint(config.issuer.revocation.as_str())?)
-                })
-                .map_err(|error| RuntimeError::Issuer(error.to_string()))?
-                .with_request_timeout(Duration::from_millis(
-                    config.issuer.timeout_milliseconds.get(),
-                ))
-                .with_fetch_url_policy(policy.clone());
-            let client = ClientSecretClient::new(client_config)
-                .map_err(|error| RuntimeError::Issuer(error.to_string()))?;
+            let token = config.issuer.token.to_url();
+            let client = match (&sign_in.client_secret_ref, &sign_in.client_signing_key_ref) {
+                (Some(reference), None) => {
+                    let reference = reference.as_str();
+                    let secret = secrets.resolve(reference).map_err(|error| {
+                        RuntimeError::Secret(describe_secret_failure(
+                            "signIns.clientSecretRef",
+                            reference,
+                            &error,
+                        ))
+                    })?;
+                    let secret = std::str::from_utf8(secret.expose_secret())
+                        .map(|text| Zeroizing::new(text.trim_end_matches(['\n', '\r']).to_owned()))
+                        .map_err(|_| RuntimeError::ClientSecret)?;
+                    let client_config = ClientSecretConfig::new(token, client_id, secret)
+                        .and_then(|client_config| {
+                            client_config
+                                .with_revocation_endpoint(config.issuer.revocation.to_url())
+                        })
+                        .map_err(|error| RuntimeError::Issuer(error.to_string()))?
+                        .with_request_timeout(timeout)
+                        .with_fetch_url_policy(policy.clone());
+                    CodeClient::Secret(Box::new(
+                        ClientSecretClient::new(client_config)
+                            .map_err(|error| RuntimeError::Issuer(error.to_string()))?,
+                    ))
+                }
+                (None, Some(reference)) => {
+                    let field = format!("signIns.{kind}.clientSigningKeyRef");
+                    let key = load_signing_key(secrets, &field, reference.as_str())?;
+                    let thumbprint = key.public().jkt().map_err(|_| {
+                        RuntimeError::Secret(format!("{field} has no usable key thumbprint"))
+                    })?;
+                    if let Some(owner) = key_owners.insert(thumbprint, kind.to_owned()) {
+                        return Err(RuntimeError::Secret(format!(
+                            "{field} holds the same key as signIns.{owner}.clientSigningKeyRef"
+                        )));
+                    }
+                    let client_config = PrivateKeyJwtConfig::new(token, client_id, key)
+                        .with_audience(issuer)
+                        .with_attempt_timeout(timeout)
+                        .with_fetch_url_policy(policy.clone());
+                    CodeClient::Signed(Box::new(
+                        PrivateKeyJwt::new(client_config)
+                            .map_err(|error| RuntimeError::Issuer(format!("{field}: {error}")))?,
+                    ))
+                }
+                _ => {
+                    return Err(RuntimeError::Issuer(format!(
+                        "signIns.{kind} requires exactly one client credential"
+                    )))
+                }
+            };
             let verifier = TokenVerifier::new(
                 TokenVerifierConfig::access_token_profile(
                     issuer,
@@ -152,7 +171,7 @@ impl HttpIssuer {
                 KindClient { client, verifier },
             );
         }
-        Ok(Self {
+        let issuer = Self {
             kinds,
             peer_policy,
             machine: crate::check::machine_door::MachineVerifier::new(config, jwks, peer_policy),
@@ -163,7 +182,8 @@ impl HttpIssuer {
                 .map(str::to_owned)
                 .collect(),
             ended: None,
-        })
+        };
+        Ok((issuer, key_owners))
     }
 
     /// Hand the refresh tokens of refused responses to `ended`.
@@ -316,20 +336,52 @@ impl Redeemer for HttpIssuer {
     async fn redeem(&self, redemption: &Redemption<'_>) -> Result<Redeemed, GrantError> {
         let kind = self.kinds.get(redemption.kind).ok_or(GrantError::Refused)?;
         let redirect_uri = Url::parse(redemption.redirect_uri).map_err(|_| GrantError::Refused)?;
-        let issued = kind
-            .client
-            .redeem_authorization_code(
-                redemption.code,
-                &redirect_uri,
-                redemption.verifier,
-                Some(redemption.resource),
-            )
-            .await
-            .map_err(|error| {
-                tracing::warn!(kind = error.kind(), "the token request failed");
-                redeem_failure(&error)
-            })?;
-        let parts = issued.into_parts();
+        let parts = match &kind.client {
+            CodeClient::Secret(client) => client
+                .redeem_authorization_code(
+                    redemption.code,
+                    &redirect_uri,
+                    redemption.verifier,
+                    Some(redemption.resource),
+                )
+                .await
+                .map_err(|error| {
+                    tracing::warn!(kind = error.kind(), "the token request failed");
+                    redeem_failure(&error)
+                })?
+                .into_parts(),
+            CodeClient::Signed(client) => {
+                let issued = client
+                    .redeem_authorization_code(redemption.code, &redirect_uri, redemption.verifier)
+                    .await
+                    .map_err(|error| {
+                        match error {
+                            TokenError::Refused { code } => tracing::warn!(
+                                sign_in_kind = redemption.kind,
+                                error_code = code.as_str(),
+                                "the signed token request was refused. Check the registered public key, the issuer identifier and the host clock"
+                            ),
+                            _ => tracing::warn!(
+                                sign_in_kind = redemption.kind,
+                                error_code = error.kind(),
+                                "the signed token request failed"
+                            ),
+                        }
+                        redeem_failure(&error)
+                    })?;
+                let expires_at = issued.expires_at();
+                let id_token = issued
+                    .id_token()
+                    .map(|token| Zeroizing::new(token.to_owned()));
+                IssuedTokenParts {
+                    access_token: issued.into_access_token(),
+                    expires_at,
+                    lifetime_stated: expires_at.is_some(),
+                    id_token,
+                    refresh_token: None,
+                }
+            }
+        };
         // A session never outlives its access token, so a token without a
         // stated lifetime opens none.
         let (Some(expires_at), Some(id_token)) = (parts.expires_at, parts.id_token.as_ref()) else {
@@ -392,8 +444,10 @@ impl Grants for HttpIssuer {
         resource: &str,
     ) -> Result<Renewed, GrantError> {
         let kind = self.kinds.get(kind_name).ok_or(GrantError::Unavailable)?;
-        let issued = kind
-            .client
+        let CodeClient::Secret(client) = &kind.client else {
+            return Err(GrantError::Refused);
+        };
+        let issued = client
             .refresh(refresh_token, Some(resource))
             .await
             .map_err(|error| match error {
@@ -446,7 +500,10 @@ impl Grants for HttpIssuer {
 
     async fn revoke(&self, kind: &str, refresh_token: &RefreshToken) -> Result<(), GrantError> {
         let kind = self.kinds.get(kind).ok_or(GrantError::Unavailable)?;
-        kind.client
+        let CodeClient::Secret(client) = &kind.client else {
+            return Err(GrantError::Refused);
+        };
+        client
             .revoke_refresh_token(refresh_token)
             .await
             .map_err(|error| {
@@ -464,128 +521,272 @@ mod tests {
 
     const PEER_POLICY: PeerPolicy = PeerPolicy::RefuseDevelopmentPeer;
 
+    #[test]
+    fn signed_clients_refuse_unsafe_keys_at_startup() {
+        use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+        let signed = crate::config::tests::document().replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/citizen-key",
+        );
+        let config = crate::config::tests::load(&signed).expect("signed configuration");
+        let dir = tempfile::tempdir().expect("secret directory");
+        let resolver = fixture_resolver(dir.path());
+        write_fixture_secret(dir.path(), "staff-secret", "test-secret");
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("fixture key");
+        let mut document = fixture_key_document(&key);
+        document.as_object_mut().expect("key object").remove("kid");
+        for key in [
+            document.to_string(),
+            r#"{"kty":"RSA","kid":"registry-notary-rs256-1024-test","alg":"RS256","n":"0XamHpbNC-FqjNCuvjTv3JlceEpQlZtsULPcCTy0CYnGxMNHNYUdcUuVXSFtIQCpHPWUwLL-GWu5PmF_svocDHHsbnlbPj3Eg9dVN2m1g-du7jK1IA3eeTmfWZAkZC9R_ITsULIr7QjrMrUm2GgejMLqnaeZpVxmCD6X6ER02Ik","e":"AQAB","d":"yOuWzSC57vt6yTgjZjBBJMm2-WvPgLJlY8Qi_HlN-Rg_od3vIFdftp1Z2MuHcnC_xxeKaI1JT_kU59F-PJ_M5iWqT5f4fXLgEcBMkBjXTgK-uK3hwHQUKz7F20p3_hJDZoG9v1bBxLhBtk1NPx2O1GggRsrAVpw1yy6ZwcwdRkE","p":"-Vee6DQ7Sam8Gr1BFda8bkY2RufiBmJ6rQvZiOD3kOU8Lm9lQYQ0l4_w2n3KBblsQ6qamCfw2_WLDxgBiyn94w","q":"1w5vxxGu66T1WEJo-yl8Xz109DrG9upv-YNuPUPHy9U6B4A8_2iaK1ony6jwwmEDmroepEw8CpX9M0IySA3bow","dp":"D3seNaKQj8lHEY3wjY-QkXQwiIR7JxRUM4xJzFLTbB6fdu6ZpdC0hzh7psUqluJlU2ozQQEx1iZPpPdDmUVZKw","dq":"TCmWuJ-wnU_cfBd46op0u54eT2iJkmTQp0M-xX-9wJiRZpqp_6JiBzx0n5IDQjPtfNyxgWpmUTFxbLfi6tXNlQ","qi":"qA3t0sbVQvSRcUYOZmh9re_Ln6B5qxfqUcgRG7naqe1HL_7pGpE9CaeVZ_koLmXSRrYZ8Y5m14vJjQd7aGta8w"}"#.to_owned(),
+        ] {
+            write_fixture_secret(dir.path(), "citizen-key", &key);
+            let error = HttpIssuer::new(&config, &resolver, PEER_POLICY)
+                .err()
+                .expect("startup refuses unsafe key")
+                .to_string();
+            assert!(error.contains("citizen"));
+            assert!(!error.contains(&key));
+        }
+
+        write_fixture_secret(
+            dir.path(),
+            "citizen-key",
+            &fixture_key_document(&key).to_string(),
+        );
+        assert!(HttpIssuer::new(&config, &resolver, PEER_POLICY).is_ok());
+        let signed = signed.replace(
+            "clientSecretRef: secret:file/staff-secret",
+            "clientSigningKeyRef: secret:file/staff-key",
+        );
+        let config = crate::config::tests::load(&signed).expect("distinct references");
+        let mut duplicate = fixture_key_document(&key);
+        duplicate["kid"] = json!("different-kid");
+        write_fixture_secret(dir.path(), "staff-key", &duplicate.to_string());
+        let error = HttpIssuer::new(&config, &resolver, PEER_POLICY)
+            .err()
+            .expect("startup refuses reused material")
+            .to_string();
+        assert!(error.contains("staff") && error.contains("citizen"));
+        assert!(!error.contains("different-kid"));
+    }
+
+    #[test]
+    fn a_sign_in_key_cannot_also_authenticate_a_service_identity() {
+        use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+        let signed = crate::config::tests::functions_with_signing_identity().replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/citizen-key",
+        );
+        let config = crate::config::tests::load(&signed).expect("distinct references");
+        let dir = tempfile::tempdir().expect("secret directory");
+        let resolver = fixture_resolver(dir.path());
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("fixture key");
+        let mut document = fixture_key_document(&key);
+        write_fixture_secret(dir.path(), "citizen-key", &document.to_string());
+        document["kid"] = json!("service-kid");
+        write_fixture_secret(dir.path(), "service-key", &document.to_string());
+        write_fixture_secret(dir.path(), "staff-secret", "test-secret");
+        let (_, sign_in_keys) = HttpIssuer::new(&config, &resolver, PEER_POLICY).expect("issuer");
+        let loaded = crate::service_tokens::ServiceTokens::load(
+            &config,
+            &resolver,
+            PEER_POLICY,
+            &sign_in_keys,
+        );
+        let error = loaded.err().expect("cross-purpose key reuse").to_string();
+        assert!(error.contains("signIns.citizen.clientSigningKeyRef"));
+        assert!(error.contains("functions.serviceIdentities.0.signingKeyRef"));
+        assert!(!error.contains("service-kid"));
+    }
+
+    fn fixture_key_document(key: &PrivateJwk) -> Value {
+        let mut document = serde_json::to_value(key.public()).expect("fixture public members");
+        document["d"] = json!(key.d.as_deref().expect("fixture private member"));
+        document
+    }
+
+    fn fixture_resolver(root: &std::path::Path) -> SecretResolver {
+        use registry_platform_config::SecretProvider;
+
+        SecretResolver::new([SecretProvider::File], root).expect("resolver")
+    }
+
+    fn write_fixture_secret(root: &std::path::Path, name: &str, body: &str) {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(root.join(name))
+            .expect("fixture secret file")
+            .write_all(body.as_bytes())
+            .expect("fixture secret contents");
+    }
+
     #[tokio::test]
     async fn signed_code_redemption_authenticates_each_request_with_a_fresh_assertion() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        use axum::{body::Bytes, http::HeaderMap, routing::post, Router};
-        use registry_platform_config::SecretProvider;
+        use crate::check::tests::captured_logs;
+        use axum::{body::Bytes, http::HeaderMap, http::StatusCode, routing::post, Router};
         use registry_platform_crypto::{generate_private_jwk, verify, GeneratedKeyAlgorithm};
 
         let (requests, mut received) = tokio::sync::mpsc::channel(4);
         let app = Router::new().route(
-            "/token",
+            "/oauth2/token",
             post(move |headers: HeaderMap, body: Bytes| async move {
                 assert!(!headers.contains_key("authorization"));
                 assert_eq!(headers["content-type"], "application/x-www-form-urlencoded");
                 let form: HashMap<String, String> =
                     url::form_urlencoded::parse(&body).into_owned().collect();
+                let reply = if form["code"] == "refused-code" {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        json!({
+                            "error": "invalid_client",
+                            "error_description": form["client_assertion"]
+                        }),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        json!({
+                            "token_type": "Bearer",
+                            "access_token": "fixture-access",
+                            "id_token": "fixture-identity",
+                            "expires_in": 120
+                        }),
+                    )
+                };
                 requests.send(form).await.expect("test receiver");
-                axum::Json(json!({
-                    "token_type": "Bearer",
-                    "access_token": "fixture-access",
-                    "id_token": "fixture-identity",
-                    "expires_in": 120
-                }))
+                (reply.0, axum::Json(reply.1))
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("test listener");
         let issuer = format!("http://{}", listener.local_addr().expect("address"));
-        let token = endpoint(&format!("{issuer}/token")).expect("token URL");
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
-
+        let config = crate::config::tests::development()
+            .replace("http://127.0.0.1:9000", &issuer)
+            .replace(
+                "clientSecretRef: secret:file/citizen-secret",
+                "clientSigningKeyRef: secret:file/upstream-jwk",
+            );
+        let config = crate::config::tests::load(&config).expect("signed configuration");
         let dir = tempfile::tempdir().expect("secret directory");
         let key = generate_private_jwk(GeneratedKeyAlgorithm::Ed25519).expect("fixture key");
-        let path = dir.path().join("upstream-jwk");
-        let mut document = serde_json::to_value(key.public()).expect("fixture public members");
-        document["d"] = json!(key.d.as_deref().expect("fixture private member"));
-        std::fs::write(&path, document.to_string()).expect("fixture key file");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .expect("restrict fixture key");
-        let resolver = SecretResolver::new([SecretProvider::File], dir.path()).expect("resolver");
-
-        let client_id = "session-client";
-        let redirect = endpoint("https://session.example/signed-in").expect("redirect URL");
-        let verifier = "synthetic-pkce-verifier-0123456789-0123456789-0123456789";
-        let policy = IssuerNetworkPolicy::new(&issuer, false)
-            .expect("issuer network policy")
-            .declared_jwks_fetch_policy();
-        let mut seen = HashSet::new();
-        for audience in [issuer.as_str(), token.as_str()] {
-            let client = signed_code_client(
-                &resolver,
-                "secret:file/upstream-jwk",
-                token.clone(),
-                client_id,
-                audience,
-                Duration::from_secs(2),
-                policy.clone(),
-            )
-            .expect("signed upstream client");
-            for code in ["first-code", "second-code"] {
-                let started_at = time::OffsetDateTime::now_utc().unix_timestamp();
-                let result = client
-                    .redeem_authorization_code(code, &redirect, verifier)
-                    .await
-                    .expect("code redemption");
-                assert_eq!(result.id_token(), Some("fixture-identity"));
-                assert!(result.expires_at().is_some());
-
-                let mut form = received.recv().await.expect("token request");
-                let assertion = form.remove("client_assertion").expect("client assertion");
-                assert_eq!(
-                    form,
-                    HashMap::from([
-                        ("client_id".to_owned(), client_id.to_owned()),
-                        ("grant_type".to_owned(), "authorization_code".to_owned()),
-                        (
-                            "client_assertion_type".to_owned(),
-                            "urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_owned(),
-                        ),
-                        ("code".to_owned(), code.to_owned()),
-                        ("redirect_uri".to_owned(), redirect.to_string()),
-                        ("code_verifier".to_owned(), verifier.to_owned()),
-                    ]),
-                );
-
-                let header = jsonwebtoken::decode_header(&assertion).expect("assertion header");
-                assert_eq!(header.alg, Algorithm::EdDSA);
-                assert_eq!(header.kid.as_deref(), key.kid.as_deref());
-                let (input, sig) = assertion.rsplit_once('.').expect("assertion signature");
-                let sig = URL_SAFE_NO_PAD.decode(sig).expect("signature encoding");
-                assert!(verify(input.as_bytes(), &sig, &key.public()).is_ok());
-
-                let claims = jwt_claims(&assertion).expect("assertion claims");
-                assert!(claims["iss"] == client_id && claims["sub"] == client_id);
-                assert!(claims["aud"] == audience);
-                let issued = claims["iat"].as_i64().expect("iat");
-                let expires = claims["exp"].as_i64().expect("exp");
-                assert!(
-                    (started_at..=time::OffsetDateTime::now_utc().unix_timestamp())
-                        .contains(&issued)
-                );
-                assert!((1..=60).contains(&(expires - issued)));
-                let jti = claims["jti"].as_str().expect("jti");
-                assert!(!jti.is_empty() && seen.insert(jti.to_owned()));
-            }
-        }
-        // A registered public key cannot stand in for the client's private key.
-        std::fs::write(
-            &path,
-            serde_json::to_vec(&key.public()).expect("public key"),
-        )
-        .expect("fixture key file");
-        let refused = signed_code_client(
-            &resolver,
-            "secret:file/upstream-jwk",
-            token,
-            client_id,
-            &issuer,
-            Duration::from_secs(2),
-            policy,
+        write_fixture_secret(
+            dir.path(),
+            "upstream-jwk",
+            &fixture_key_document(&key).to_string(),
         );
+        write_fixture_secret(dir.path(), "staff-secret", "test-secret");
+        let resolver = fixture_resolver(dir.path());
+        let (configured, _) = HttpIssuer::new(&config, &resolver, PEER_POLICY).expect("issuer");
+        let CodeClient::Signed(client) = &configured.kinds["citizen"].client else {
+            panic!("citizen must use a signed client");
+        };
+
+        let client_id = "citizen-app";
+        let redirect = Url::parse("https://session.example/signed-in").expect("redirect URL");
+        let verifier = "synthetic-pkce-verifier-0123456789-0123456789-0123456789";
+        let mut seen = HashSet::new();
+        for code in ["first-code", "second-code"] {
+            let started_at = time::OffsetDateTime::now_utc().unix_timestamp();
+            let result = client
+                .redeem_authorization_code(code, &redirect, verifier)
+                .await
+                .expect("code redemption");
+            assert_eq!(result.id_token(), Some("fixture-identity"));
+            assert!(result.expires_at().is_some());
+
+            let mut form = received.recv().await.expect("token request");
+            let assertion = form.remove("client_assertion").expect("client assertion");
+            assert_eq!(
+                form,
+                HashMap::from([
+                    ("client_id".to_owned(), client_id.to_owned()),
+                    ("grant_type".to_owned(), "authorization_code".to_owned()),
+                    (
+                        "client_assertion_type".to_owned(),
+                        "urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_owned(),
+                    ),
+                    ("code".to_owned(), code.to_owned()),
+                    ("redirect_uri".to_owned(), redirect.to_string()),
+                    ("code_verifier".to_owned(), verifier.to_owned()),
+                ]),
+            );
+
+            let header = jsonwebtoken::decode_header(&assertion).expect("assertion header");
+            assert_eq!(header.alg, Algorithm::EdDSA);
+            assert_eq!(header.typ.as_deref(), Some("client-authentication+jwt"));
+            assert_eq!(header.kid.as_deref(), key.kid.as_deref());
+            let (input, sig) = assertion.rsplit_once('.').expect("assertion signature");
+            let sig = URL_SAFE_NO_PAD.decode(sig).expect("signature encoding");
+            assert!(verify(input.as_bytes(), &sig, &key.public()).is_ok());
+
+            let claims = jwt_claims(&assertion).expect("assertion claims");
+            assert!(claims["iss"] == client_id && claims["sub"] == client_id);
+            assert!(claims["aud"] == issuer);
+            assert_eq!(claims.as_object().expect("claims object").len(), 6);
+            let issued = claims["iat"].as_i64().expect("iat");
+            let expires = claims["exp"].as_i64().expect("exp");
+            assert!(
+                (started_at..=time::OffsetDateTime::now_utc().unix_timestamp()).contains(&issued)
+            );
+            assert_eq!(expires - issued, 60);
+            let jti = claims["jti"].as_str().expect("jti");
+            assert!(!jti.is_empty() && seen.insert(jti.to_owned()));
+        }
+        captured_logs();
+        let refused = configured
+            .redeem(&Redemption {
+                kind: "citizen",
+                code: "refused-code",
+                verifier,
+                redirect_uri: redirect.as_str(),
+                resource: "https://api.example/person",
+                nonce: "fixture-nonce",
+            })
+            .await;
+        assert!(matches!(refused, Err(GrantError::Refused)));
+        let refused_form = received.try_recv().expect("refused token request");
+        assert!(
+            received.try_recv().is_err(),
+            "code redemption was sent once"
+        );
+        let logs = captured_logs();
+        assert!(logs.contains("invalid_client"));
+        assert!(
+            logs.contains("the registered public key, the issuer identifier and the host clock")
+        );
+        assert!(!logs.contains(&refused_form["client_assertion"]));
+        assert!(!logs.contains(key.d.as_deref().expect("fixture private member")));
+
+        let refresh_token = RefreshToken::new("unused-refresh").expect("fixture refresh token");
+        assert!(matches!(
+            configured
+                .refresh("citizen", &refresh_token, "https://api.example/person")
+                .await,
+            Err(GrantError::Refused)
+        ));
+        assert_eq!(
+            configured.revoke("citizen", &refresh_token).await,
+            Err(GrantError::Refused)
+        );
+        assert!(received.try_recv().is_err());
+
+        // A registered public key cannot stand in for the client's private key.
+        write_fixture_secret(
+            dir.path(),
+            "upstream-jwk",
+            &serde_json::to_string(&key.public()).expect("public key"),
+        );
+        let refused = HttpIssuer::new(&config, &resolver, PEER_POLICY);
         assert!(matches!(refused, Err(RuntimeError::Secret(_))));
         server.abort();
     }

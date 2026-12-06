@@ -586,7 +586,13 @@ pub struct SignInConfig {
     /// The client identifier at the provider.
     pub client_id: ExternalId,
     /// Secret reference to the client secret, under a declared provider.
-    pub client_secret_ref: SecretReference,
+    #[serde(default, deserialize_with = "present_secret_reference")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<SecretReference>"))]
+    pub client_secret_ref: Option<SecretReference>,
+    /// File secret reference to a dedicated private JWK for code redemption.
+    #[serde(default, deserialize_with = "present_secret_reference")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<SecretReference>"))]
+    pub client_signing_key_ref: Option<SecretReference>,
     /// Scopes requested beside `openid`, which the service always requests.
     #[serde(deserialize_with = "scope_list")]
     #[cfg_attr(
@@ -594,6 +600,12 @@ pub struct SignInConfig {
         schemars(schema_with = "crate::schema::scopes_schema")
     )]
     pub scopes: UniqueList<ScopeToken>,
+}
+
+fn present_secret_reference<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SecretReference>, D::Error> {
+    SecretReference::deserialize(deserializer).map(Some)
 }
 
 impl Identified for SignInConfig {
@@ -1461,26 +1473,76 @@ impl Finding {
     }
 }
 
+fn sign_in_authentication_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
+    use registry_platform_config::SecretProvider;
+
+    let mut key_references: std::collections::HashSet<_> = config
+        .functions
+        .iter()
+        .flat_map(|block| &block.service_identities)
+        .map(|identity| &identity.signing_key_ref)
+        .collect();
+    for sign_in in &config.sign_ins {
+        let kind = sign_in.id.as_str();
+        let pointer = format!("/signIns/{kind}");
+        let (member, reference) =
+            match (&sign_in.client_secret_ref, &sign_in.client_signing_key_ref) {
+                (Some(reference), None) => ("clientSecretRef", reference),
+                (None, Some(reference)) => {
+                    let key_pointer = format!("{pointer}/clientSigningKeyRef");
+                    if reference.provider() != SecretProvider::File {
+                        findings.push(Finding::new(
+                            "platform.session-runtime.sign-in-key-file-required",
+                            &key_pointer,
+                            "the sign-in signing key must be a file secret",
+                            "Use a secret:file/ reference to a dedicated private signing JWK.",
+                        ));
+                        continue;
+                    }
+                    if !key_references.insert(reference) {
+                        findings.push(Finding::new(
+                            "platform.session-runtime.reused-sign-in-key-reference",
+                            &key_pointer,
+                            "another client uses this signing key reference",
+                            "Use a dedicated private signing JWK for this sign-in kind.",
+                        ));
+                    }
+                    ("clientSigningKeyRef", reference)
+                }
+                _ => {
+                    findings.push(Finding::new(
+                        "platform.session-runtime.sign-in-client-authentication",
+                        &pointer,
+                        "the sign-in kind requires exactly one client credential",
+                        "Set either clientSecretRef or clientSigningKeyRef.",
+                    ));
+                    continue;
+                }
+            };
+        if let Err(error) = config
+            .secret_providers
+            .check_reference(&format!("signIns.{kind}.{member}"), reference.as_str())
+        {
+            findings.push(block_finding(&error));
+        }
+    }
+}
+
 /// Every refusal of a decoded file.
 fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Finding> {
     let mut findings = Vec::new();
     listener_findings(config, defers, &mut findings);
-    let mut blocks = vec![
+    let blocks = [
         config.secret_providers.check(),
         config.audit.key.check(&config.secret_providers),
     ];
-    for sign_in in &config.sign_ins {
-        blocks.push(config.secret_providers.check_reference(
-            &format!("signIns.{}.clientSecretRef", sign_in.id.as_str()),
-            sign_in.client_secret_ref.as_str(),
-        ));
-    }
     findings.extend(
         blocks
             .iter()
             .filter_map(|result| result.as_ref().err())
             .map(block_finding),
     );
+    sign_in_authentication_findings(config, &mut findings);
     endpoint_findings(config, defers, &mut findings);
     for sign_in in &config.sign_ins {
         for (index, scope) in sign_in.scopes.iter().enumerate() {
@@ -2550,6 +2612,40 @@ audit:
                 assert!(rejection.suggested_action.contains("sourceReads"));
             }
         }
+    }
+
+    pub(crate) fn functions_with_signing_identity() -> String {
+        include_str!("../tests/gateway/runtime-functions.yaml").replace(
+            "  serviceId: permits\n",
+            "  serviceId: permits\n  serviceIdentities:\n    - {role: lookup, clientId: permits-functions-lookup, signingKeyRef: secret:file/service-key}\n",
+        )
+    }
+
+    #[test]
+    fn signed_sign_in_key_references_belong_to_one_client() {
+        let signed = document().replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/shared-key",
+        );
+        assert!(load(&signed).is_ok());
+        refused(
+            &signed.replace(
+                "clientSecretRef: secret:file/staff-secret",
+                "clientSigningKeyRef: secret:file/shared-key",
+            ),
+            &code("reused-sign-in-key-reference"),
+            "/signIns/staff/clientSigningKeyRef",
+        );
+
+        let shared = functions_with_signing_identity().replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/service-key",
+        );
+        found(
+            &shared,
+            &code("reused-sign-in-key-reference"),
+            "/signIns/citizen/clientSigningKeyRef",
+        );
     }
 
     #[test]
