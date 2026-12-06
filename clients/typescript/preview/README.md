@@ -47,3 +47,13 @@ work registered with `afterResponse` to finish.
 Function previews currently require Linux, a usable Bubblewrap with user
 and PID namespaces, and a Node 24 installation that runs with the sandbox's
 system libraries. Page-only previews use the original launch path.
+
+The builder records project-local source inputs used by the bundled function
+outputs in `function-inputs.json`. The supervisor watches these paths along
+with `service.yaml`, `dev.yaml`, the function tree, and the declared secret
+fixtures. The runner atomically writes `functions-active.json` after a
+successful activation or a startup refusal. It records `generation`,
+`attempted`, `lastReload` (Unix seconds, or null), and `startupFailed`.
+The supervisor reports the acknowledged generation. With
+`rstack dev start --no-watch` it sets `RSTACK_PREVIEW_NO_WATCH=1` for the
+runner and skips publication.

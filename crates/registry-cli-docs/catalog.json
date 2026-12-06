@@ -30646,6 +30646,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--no-watch",
+                  "description": "Disable function reloads for this development run",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--format <FORMAT>",
                   "description": "Report encoding. Defaults to human even when stdout is piped. Supply `--format` at most once. Only forwarded evidence test and evidence fixtures run commands accept junit",
                   "always_required": false,

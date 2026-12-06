@@ -620,6 +620,18 @@ impl Preview {
         native: &plan::Plan,
         people_roles: &BTreeMap<String, BTreeSet<String>>,
     ) -> Result<BuildPlan> {
+        self.build_plan_for_issuer(root, native, people_roles, &native.issuer)
+    }
+
+    /// The running plan has already resolved its loopback issuer. Rebuilds
+    /// retain that runtime authority while checking the authored issuer mode.
+    pub(super) fn build_plan_for_issuer(
+        &self,
+        root: &Path,
+        native: &plan::Plan,
+        people_roles: &BTreeMap<String, BTreeSet<String>>,
+        authored_issuer: &str,
+    ) -> Result<BuildPlan> {
         let refusal = || {
             plan::refuse(
             "/preview",
@@ -697,7 +709,7 @@ impl Preview {
             )
             .map_err(Into::into);
         }
-        if native.issuer != "run"
+        if authored_issuer != "run"
             || native
                 .products
                 .iter()

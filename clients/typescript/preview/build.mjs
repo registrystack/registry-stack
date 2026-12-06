@@ -104,7 +104,7 @@ async function runGenerator(plan, staged) {
   }
 }
 
-function typecheck(page, functions, staged) {
+function typecheck(page, functions, staged, collectOnly = false) {
   const generated = join(staged, 'generated', 'server.ts')
   const program = ts.createProgram([...(page ? [page] : []), ...functions.map(([, path]) => path), ...(ts.sys.fileExists(generated) ? [generated] : [])], {
     noEmit: true,
@@ -115,6 +115,8 @@ function typecheck(page, functions, staged) {
     lib: ['lib.es2023.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'],
     skipLibCheck: true,
   })
+  const inputs = program.getSourceFiles().map(source => relative(staged, source.fileName))
+  if (collectOnly) return inputs
   const errors = ts.getPreEmitDiagnostics(program)
   if (errors.length > 0) {
     const details = errors.slice(0, 10).map(({ file, start, code }) => {
@@ -124,7 +126,7 @@ function typecheck(page, functions, staged) {
     })
     throw new Error('Preview TypeScript check failed.\n' + details.join('\n'))
   }
-  if (!ts.sys.fileExists(generated)) return
+  if (!ts.sys.fileExists(generated)) return inputs
   const checker = program.getTypeChecker()
   const packageBinding = ts.sys.realpath(join(staged, 'node_modules', '@registrystack', 'client', 'dist', 'functions', 'index.d.ts'))
   for (const [name, path] of functions) {
@@ -142,6 +144,7 @@ function typecheck(page, functions, staged) {
       throw new Error('functions/' + name + '/index.ts must export default defineFunction(' + JSON.stringify(name) + ', handler).')
     }
   }
+  return inputs
 }
 
 async function bundle(options) {
@@ -198,7 +201,7 @@ async function stagePreview(plan, directory, functionsOnly) {
   const staticOutput = join(staged, relative(project, output))
   const stagedUi = join(staged, relative(project, ui))
   await mkdir(staged, { mode: 0o700 })
-  if (!functionsOnly) await copySource(ui, stagedUi, output)
+  await copySource(ui, stagedUi, output)
   if (inventory.length) await copySource(join(project, 'functions'), join(staged, 'functions'))
   await writeFile(join(staged, 'package.json'), '{"type":"module"}\n', { flag: 'wx' })
 
@@ -265,7 +268,11 @@ export async function buildPreview(plan, directory, { functionsOnly = false } = 
   }
   const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory, functionsOnly)
   await runGenerator(plan, staged)
-  typecheck(pageEntry, entries, staged)
+  if (pageEntry) typecheck(pageEntry, entries, staged)
+  // Type-only imports are absent from esbuild's emitted modules, but editing
+  // one can still change whether the next function generation builds.
+  const sourceInputs = pageEntry && !entries.length ? []
+    : typecheck(undefined, entries, staged, Boolean(pageEntry))
   if (!functionsOnly) {
     await copySource(publicInput, staticOutput)
 
@@ -296,7 +303,7 @@ export async function buildPreview(plan, directory, { functionsOnly = false } = 
     await writeFile(entry, "import './server.ts'\nexport { default } from '../functions/" + name + "/index.ts'\n", { flag: 'wx' })
     return ['functions/' + name, entry]
   }))
-  if (!functionsOnly || functionEntries.length) await bundle({
+  const compiled = (!functionsOnly || functionEntries.length) ? await bundle({
     // Resolve paths from the staged project, and keep the staged
     // node_modules link rather than its target, so the module comments name
     // only staged paths: the same wherever the run directory and the project
@@ -323,7 +330,19 @@ export async function buildPreview(plan, directory, { functionsOnly = false } = 
     format: 'esm',
     platform: 'node',
     target: 'node24',
-  })
+    metafile: true,
+  }) : undefined
+  const inputs = new Set()
+  const recordInput = input => {
+    if (inside(staged, resolve(staged, input)) && !/(?:^|\/)(?:generated|node_modules)\//u.test(input)) inputs.add(input)
+  }
+  for (const input of sourceInputs) recordInput(input)
+  for (const [file, output] of Object.entries(compiled?.metafile.outputs ?? {})) {
+    if (!file.endsWith('.mjs') || !resolve(staged, file).startsWith(join(directory, 'functions') + sep)) continue
+    for (const input of Object.keys(output.inputs)) recordInput(input)
+  }
+  await writeFile(join(directory, 'function-inputs.json'), JSON.stringify([...inputs].sort()) + '\n',
+    { flag: 'wx', mode: 0o600 })
   await writeFile(join(directory, 'manifest.json'),
     previewManifest(plan, entries.map(([name]) => name), relative(directory, staticOutput)),
     { flag: 'wx', mode: 0o600 })

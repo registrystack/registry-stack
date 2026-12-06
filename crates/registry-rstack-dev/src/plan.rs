@@ -1553,8 +1553,7 @@ pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
 }
 
 /// The service roles each authored person holds.
-fn person_roles(document: &Document) -> BTreeMap<String, BTreeSet<String>> {
-    let authored = document.to_json_value();
+pub(super) fn person_roles(authored: &Value) -> BTreeMap<String, BTreeSet<String>> {
     let Some(people) = authored.get("people").and_then(Value::as_object) else {
         return BTreeMap::new();
     };
@@ -1590,7 +1589,11 @@ fn preview_plan(
         );
         return Err(refusal_report(decoded, &refusal).into());
     }
-    let build = preview.build_plan(root, &decoded.value, &person_roles(&decoded.document));
+    let build = preview.build_plan(
+        root,
+        &decoded.value,
+        &person_roles(&decoded.document.to_json_value()),
+    );
     match build {
         Ok(build) => {
             anyhow::ensure!(

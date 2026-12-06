@@ -1117,13 +1117,48 @@ impl<'a> ProductRunner<'a> {
             .preview
             .as_ref()
             .context("missing preview build")?;
+        self.build_preview_into(&preview.plan, root, None)
+    }
+
+    pub(super) fn build_function_generation(
+        &self,
+        plan: &super::preview::BuildPlan,
+        directory: &Path,
+        generation: u64,
+        run_deadline: Instant,
+    ) -> Result<()> {
+        self.build_preview_into(plan, directory, Some((generation, run_deadline)))
+    }
+
+    pub(super) fn generation_log(&self, generation: u64) -> PathBuf {
+        log_path(
+            self.root,
+            &format!("application-preview-generation-{generation}"),
+        )
+    }
+
+    fn build_preview_into(
+        &self,
+        plan: &super::preview::BuildPlan,
+        directory: &Path,
+        generation: Option<(u64, Instant)>,
+    ) -> Result<()> {
+        let preview = self
+            .input
+            .preview
+            .as_ref()
+            .context("missing preview build")?;
         let node = self
             .input
             .application_node
             .as_ref()
             .context("missing preview Node executable")?;
-        let source = self.root.join("application-preview-plan.json");
-        let mut build = serde_json::to_value(&preview.plan)?;
+        let name = generation.map_or_else(
+            || "application-preview-build".to_owned(),
+            |(number, _)| format!("application-preview-generation-{number}"),
+        );
+        let source = self.root.join(format!("{name}-plan.json"));
+        let mut build = serde_json::to_value(plan)?;
         build["sourceProject"] = json!(self
             .preview_project
             .as_ref()
@@ -1132,14 +1167,43 @@ impl<'a> ProductRunner<'a> {
             build["sourceProjects"] = json!(self.preview_projects);
         }
         write_private(&source, &serde_json::to_vec(&build)?)?;
-        self.application_tool(
-            "application-preview-build",
+        let verb = if generation.is_some() {
+            "build-functions"
+        } else {
+            "build"
+        };
+        let mut command = self.application_tool_command(
+            &name,
             node,
             &self.input.project,
             &preview.helper,
-            &["build".as_ref(), source.as_os_str(), root.as_os_str()],
+            &[verb.as_ref(), source.as_os_str(), directory.as_os_str()],
             Some(&self.input.binaries[&Product::Breg].tool),
-        )
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut child = command
+            .spawn()
+            .context("cannot start preview builder")
+            .map_err(operational)?;
+        let status = wait_for_guarded_tool(&mut child, || {
+            let Some((_, run_deadline)) = generation else {
+                return self.ensure_active();
+            };
+            ensure!(
+                !stopping(self.root, self.terminate),
+                "development run was stopped"
+            );
+            ensure!(
+                Instant::now() < deadline.min(run_deadline),
+                "preview rebuild exceeded its deadline"
+            );
+            Ok(())
+        })?;
+        ensure!(
+            status.success(),
+            "{name} refused the declared application; inspect the owner-only run log"
+        );
+        Ok(())
     }
 
     pub(super) fn prepare_application(
@@ -1361,6 +1425,9 @@ impl<'a> ProductRunner<'a> {
             plan.config_environment.clone(),
             config_file.to_string_lossy().into_owned(),
         );
+        if preview_artifact.is_some() && self.input.no_watch {
+            environment.insert("RSTACK_PREVIEW_NO_WATCH".to_owned(), "1".to_owned());
+        }
         if review_listener.is_some() {
             environment.insert(guard::REVIEW_LISTENER_ENV.to_owned(), "0".to_owned());
         }
@@ -1397,6 +1464,29 @@ impl<'a> ProductRunner<'a> {
         arguments: &[&std::ffi::OsStr],
         bregctl: Option<&Path>,
     ) -> Result<()> {
+        let mut command =
+            self.application_tool_command(name, node, root, entry, arguments, bregctl)?;
+        let mut child = command
+            .spawn()
+            .with_context(|| format!("cannot start {name}"))
+            .map_err(operational)?;
+        let status = wait_for_guarded_tool(&mut child, || self.ensure_active())?;
+        ensure!(
+            status.success(),
+            "{name} refused the declared application; inspect the owner-only run log"
+        );
+        Ok(())
+    }
+
+    fn application_tool_command(
+        &self,
+        name: &str,
+        node: &Path,
+        root: &Path,
+        entry: &Path,
+        arguments: &[&std::ffi::OsStr],
+        bregctl: Option<&Path>,
+    ) -> Result<guard::Command> {
         let mut environment =
             BTreeMap::from([(super::POSTURE_ENV.to_owned(), super::DEVELOPMENT.to_owned())]);
         if let Some(tool) = bregctl {
@@ -1421,16 +1511,7 @@ impl<'a> ProductRunner<'a> {
         command.arg(entry).args(arguments);
         let log = open_log(self.root, name)?;
         command.stdout(log.try_clone()?).stderr(log);
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("cannot start {name}"))
-            .map_err(operational)?;
-        let status = wait_for_guarded_tool(&mut child, || self.ensure_active())?;
-        ensure!(
-            status.success(),
-            "{name} refused the declared application; inspect the owner-only run log"
-        );
-        Ok(())
+        Ok(command)
     }
 
     fn activate_breg(
@@ -8838,6 +8919,7 @@ exit 1
             managed_database: false,
             project_key: None,
             clean: false,
+            no_watch: false,
             issuer_only: false,
         }
     }
