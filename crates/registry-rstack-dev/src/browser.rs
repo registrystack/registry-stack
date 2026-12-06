@@ -52,16 +52,15 @@ impl BrowserClient {
         origin: &str,
         callback_path: &str,
     ) -> Self {
-        let post_logout_redirect_uri = if callback_path == "/session/callback" {
-            format!("{origin}/session/signed-out")
-        } else {
-            origin.to_owned()
-        };
+        let mut post_logout_redirect_uris = vec![origin.to_owned()];
+        if callback_path == "/session/callback" {
+            post_logout_redirect_uris.push(format!("{origin}/session/signed-out"));
+        }
         Self {
             id,
             secret,
             redirect_uri: format!("{origin}{callback_path}"),
-            post_logout_redirect_uris: vec![post_logout_redirect_uri],
+            post_logout_redirect_uris,
         }
     }
 }
@@ -1325,25 +1324,91 @@ mod tests {
     }
 
     #[test]
-    fn browser_callback_registration_selects_the_exact_logout_return() {
-        let origin = "http://127.0.0.1:4000";
-        for (callback_path, expected_return) in [
-            ("/callback", origin),
-            ("/session/callback/other", origin),
-            (
-                "/session/callback",
-                "http://127.0.0.1:4000/session/signed-out",
-            ),
-        ] {
+    fn browser_callback_registration_preserves_exact_logout_returns() {
+        let scratch = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let app_origin = "http://127.0.0.1:4000";
+        let signed_out = "http://127.0.0.1:4000/session/signed-out";
+        let run_id = "0123456789abcdef0123456789abcdef";
+        for callback_path in ["/callback", "/session/callback/other", "/session/callback"] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let issuer_origin = format!("http://{}", listener.local_addr().unwrap());
+            let input: RunInput = serde_json::from_value(json!({
+                "run_id": run_id, "project": "/project", "ttl_seconds": 1800,
+                "plan": {"issuer": issuer_origin, "products": [], "people": {},
+                    "journeyFile": "dev-journeys.yaml"},
+                "schema_people": [], "casework_principals": {}, "binaries": {}
+            }))
+            .unwrap();
             let client = BrowserClient::for_callback(
                 "app".to_owned(),
                 Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
-                origin,
+                app_origin,
                 callback_path,
             );
-            assert_eq!(client.redirect_uri, format!("{origin}{callback_path}"));
-            assert_eq!(client.post_logout_redirect_uris, [expected_return]);
-            assert!(validate_client(&client).is_ok());
+            assert_eq!(client.redirect_uri, format!("{app_origin}{callback_path}"));
+            let server = BrowserServer::start(
+                listener,
+                Arc::new(input),
+                Arc::new(Issuer::create(scratch.path()).unwrap()),
+                client,
+            )
+            .unwrap();
+            runtime.block_on(async {
+                let http = reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap();
+                let logout = |return_uri: &str| {
+                    http.get(format!("{}/logout", server.origin))
+                        .query(&[
+                            ("client_id", "app"),
+                            ("post_logout_redirect_uri", return_uri),
+                        ])
+                        .send()
+                };
+                let bare_origin = logout(app_origin).await.unwrap();
+                assert_eq!(
+                    bare_origin.status(),
+                    StatusCode::SEE_OTHER,
+                    "bare origin for {callback_path}"
+                );
+                assert_eq!(
+                    bare_origin.headers()[header::LOCATION],
+                    format!("{app_origin}/")
+                );
+                let landing = logout(signed_out).await.unwrap();
+                if callback_path == "/session/callback" {
+                    assert_eq!(landing.status(), StatusCode::SEE_OTHER);
+                    assert_eq!(landing.headers()[header::LOCATION], signed_out);
+                } else {
+                    assert_eq!(landing.status(), StatusCode::BAD_REQUEST);
+                    assert!(!landing.headers().contains_key(header::SET_COOKIE));
+                }
+                let cookie = format!(
+                    "{}=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/",
+                    cookie_name(run_id)
+                );
+                for response in [&bare_origin, &landing] {
+                    if response.status() == StatusCode::SEE_OTHER {
+                        assert_eq!(response.headers()[header::SET_COOKIE], cookie);
+                        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                    }
+                }
+                for unrelated in ["http://127.0.0.1:4000/session/other", "http://evil.invalid"] {
+                    let refused = logout(unrelated).await.unwrap();
+                    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+                    assert!(!refused.headers().contains_key(header::SET_COOKIE));
+                    assert_eq!(
+                        refused.json::<Value>().await.unwrap()["error"],
+                        "invalid_request"
+                    );
+                }
+            });
         }
     }
 
