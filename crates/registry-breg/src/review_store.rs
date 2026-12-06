@@ -2214,7 +2214,7 @@ pub(crate) async fn enqueue_submission(
                 .map_err(|_| MutationError::Unavailable)?,
         },
         requester_reference: requester_reference.to_owned(),
-        title: title.map(str::to_owned),
+        title: title.filter(|title| !title.is_empty()).map(str::to_owned),
         initiator: initiator.cloned(),
         context: registry_review_client::ReviewContext::CurrentSource {
             binding: SourceContextBinding {
