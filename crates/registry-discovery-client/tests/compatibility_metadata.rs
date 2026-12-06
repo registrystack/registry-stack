@@ -23,8 +23,8 @@ fn unified_sdk_metadata_names_the_tested_discovery_patch_line_and_proof() {
             },
             "namespaces": {
                 "discovery": {
-                    "testedServerBaseline": "0.52.0",
-                    "compatibleServerPatchLine": "0.52.x",
+                    "testedServerBaseline": "0.53.0",
+                    "compatibleServerPatchLine": "0.53.x",
                     "responseCompatibility": {
                         "additiveObjectMembers": "ignored-after-duplicate-key-rejection",
                         "unknownProblemCodes": "retained-with-problem-type-when-valid",
