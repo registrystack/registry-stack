@@ -77,7 +77,8 @@ class Exemption:
 @dataclass(frozen=True)
 class RustBlock:
     """A runtime struct field that must hold a shared block type, or a `Vec` of
-    it when `repeated` is set. With `variant` set, `struct` names a tagged
+    it when `repeated` is set or an `Option` of it when `optional` is set.
+    With `variant` set, `struct` names a tagged
     union and `field` one of its newtype variants: the variant's members are
     the shared block's, read beside the union's tag. With `member` set too,
     `field` names a struct variant and `member` its named field holding the
@@ -92,6 +93,7 @@ class RustBlock:
     repeated: bool = False
     variant: bool = False
     member: str = ""
+    optional: bool = False
 
 
 @dataclass(frozen=True)
@@ -691,6 +693,11 @@ ROWS: tuple[Row, ...] = (
             ),
             RustBlock(
                 "crates/registry-session/src/config.rs", "SignInConfig", "client_secret_ref", "SecretReference",
+                optional=True,
+            ),
+            RustBlock(
+                "crates/registry-session/src/config.rs", "SignInConfig", "client_signing_key_ref", "SecretReference",
+                optional=True,
             ),
             RustBlock(
                 "crates/registry-session/src/config.rs", "AuditConfig", "key", "AuditKeyConfig",
@@ -1095,7 +1102,8 @@ def check_rust_blocks(root: Path, row: Row, canonical: dict[str, object]) -> lis
             )
             continue
         written = fields.get(entry.field)
-        expected = f"Vec<{entry.block}>" if entry.repeated else entry.block
+        wrapper = "Vec" if entry.repeated else "Option" if entry.optional else None
+        expected = f"{wrapper}<{entry.block}>" if wrapper else entry.block
         if entry.member:
             found = variant_member(
                 code,
@@ -1119,8 +1127,8 @@ def check_rust_blocks(root: Path, row: Row, canonical: dict[str, object]) -> lis
         else:
             field = entry.field
         written = unwrap_gated(written)
-        if entry.repeated:
-            item = re.fullmatch(r"Vec<(.+)>", written or "")
+        if wrapper:
+            item = re.fullmatch(rf"{wrapper}<(.+)>", written or "")
             written = item.group(1) if item else None
         if written == f"{PLATFORM_CRATE}::{entry.block}":
             continue
