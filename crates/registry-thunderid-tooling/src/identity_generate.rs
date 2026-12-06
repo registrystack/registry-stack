@@ -33,8 +33,8 @@ use crate::identity_deployment::{
     self as deployment_file, relative_path, ClaimValue, IdentityDeployment, Side,
 };
 use crate::identity_facts::{
-    self as facts_file, https_url, AccessProfile, ActorKind, Admission, AssertionMapping,
-    ClaimType, MergedFacts, ProductFacts, ACTOR_KIND_CLAIM,
+    self as facts_file, https_url, valid_client_id, AccessProfile, ActorKind, Admission,
+    AssertionMapping, ClaimType, MergedFacts, ProductFacts, ACTOR_KIND_CLAIM,
 };
 use crate::render::{Area, DeploymentExtras, ExtensionUserType, Mode};
 use crate::version::ThunderIdPin;
@@ -43,6 +43,7 @@ use crate::{local, ToolingError};
 mod functions;
 #[cfg(any(feature = "function-call", test))]
 mod key_custody;
+mod session_exchange;
 pub mod session_receipt;
 
 pub const RECEIPT_API_VERSION: &str = "id.registrystack.org/formats/platform/identity-receipt/v1";
@@ -1095,12 +1096,24 @@ fn project_token_attributes(
 /// The issuer, the merged facts, and the operator file, turned into
 /// ThunderID configuration. Pure: see the module documentation.
 pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
-    generate_with_function_keys(inputs, None)
+    generate_with_session_runtime(inputs, None)
+}
+
+/// Generate issuer resources from the usual inputs and an optional Session
+/// runtime. The caller supplies public JWKS bytes for the exchange clients.
+pub fn generate_with_session_runtime(
+    inputs: &Inputs<'_>,
+    session_runtime: Option<Source<'_>>,
+) -> Result<Generated, ToolingError> {
+    let projection = session_exchange::project(session_runtime)?;
+    generate_with_function_keys(inputs, None, &projection, session_runtime)
 }
 
 fn generate_with_function_keys(
     inputs: &Inputs<'_>,
     key_output: Option<(&Path, &FunctionKeys)>,
+    projection: &session_exchange::Projection,
+    session_runtime: Option<Source<'_>>,
 ) -> Result<Generated, ToolingError> {
     let pin = ThunderIdPin::load()?;
     let documents = inputs
@@ -1168,8 +1181,9 @@ fn generate_with_function_keys(
     };
     let service = decode_role_document(inputs.service.label, inputs.service.bytes)
         .map_err(service_refusal)?;
-    let function_bindings =
+    let mut function_bindings =
         functions::bind(inputs.service, &deployment, &document, &service.roles)?;
+    projection.bind_keys(&deployment, &mut function_bindings)?;
     let has_functions = function_bindings.has_functions;
     let assigned_roles: BTreeSet<&str> = deployment
         .clients
@@ -1394,21 +1408,20 @@ fn generate_with_function_keys(
         .audience
         .as_deref()
         .and_then(|audience| server_id(&description, audience));
-    let function_clients =
-        function_bindings
-            .generated_clients()
-            .map(|id| deployment_file::Client {
-                id: id.to_owned(),
-                public_jwks_file: functions::jwks_file(id),
-                coordinator_project: None,
-                side: None,
-                roles: function_bindings
-                    .roles
-                    .get(id)
-                    .map(|(role, _)| vec![role.clone()])
-                    .unwrap_or_default(),
-                claims: BTreeMap::new(),
-            });
+    let function_clients = function_bindings
+        .function_clients()
+        .map(|id| deployment_file::Client {
+            id: id.to_owned(),
+            public_jwks_file: functions::jwks_file(id),
+            coordinator_project: None,
+            side: None,
+            roles: function_bindings
+                .roles
+                .get(id)
+                .map(|(role, _)| vec![role.clone()])
+                .unwrap_or_default(),
+            claims: BTreeMap::new(),
+        });
     for (index, client) in deployment
         .clients
         .iter()
@@ -1617,6 +1630,7 @@ fn generate_with_function_keys(
             unit: placed_in,
             access_token_lifetime_seconds: 300,
             token_exchange,
+            identity_exchange_only: false,
         });
         let mut identity = json!({"kind": "machine", "sub": agent_id});
         if has_functions && !is_default && !function_bindings.roles.contains_key(&client.id) {
@@ -2099,6 +2113,7 @@ fn generate_with_function_keys(
                 .collect(),
         });
     }
+    projection.render(&mut description, inputs, &facts.issuer, &mut identities)?;
     description.schema_attributes = schema_attributes.into_iter().collect();
 
     if !findings.found.is_empty() {
@@ -2210,6 +2225,17 @@ fn generate_with_function_keys(
         "facts": {},
         "publicJwks": {},
     });
+    if let Some(source) = session_runtime {
+        inputs_receipt["sessionRuntime"] = json!({"digest": digest_of(source.bytes)});
+    }
+    for (client, path) in function_bindings
+        .exchange_keys
+        .keys()
+        .map(|client| (client, functions::jwks_file(client)))
+    {
+        inputs_receipt["publicJwks"][client] =
+            json!({"digest": digest_of(&inputs.public_jwks[&path])});
+    }
     for source in inputs.facts {
         // The product name is the key; the label (often a path) is never recorded.
         let product = facts_file::read(source.label, source.bytes)?.product;
@@ -2419,11 +2445,24 @@ pub fn generate_to_directory_with_expected_issuer(
     output: &Path,
     expected_issuer: Option<&str>,
 ) -> Result<Summary, ToolingError> {
+    generate_to_directory_with_session_runtime(deployment, facts, output, expected_issuer, None)
+}
+
+/// Generate from an optional Session runtime, delegating generated keys to
+/// the host when needed.
+pub fn generate_to_directory_with_session_runtime(
+    deployment: &Path,
+    facts: &[PathBuf],
+    output: &Path,
+    expected_issuer: Option<&str>,
+    session_runtime: Option<&Path>,
+) -> Result<Summary, ToolingError> {
     generate_to_directory_with_keys(
         deployment,
         facts,
         output,
         expected_issuer,
+        session_runtime,
         without_function_keys,
     )
 }
@@ -2437,11 +2476,25 @@ pub fn generate_on_host(
     expected_issuer: Option<&str>,
     keys: FunctionKeyOptions<'_>,
 ) -> Result<Summary, ToolingError> {
+    generate_on_host_with_session_runtime(deployment, facts, output, expected_issuer, keys, None)
+}
+
+/// Generate the issuer tree and its private function and Session exchange keys.
+#[cfg(any(feature = "function-call", test))]
+pub fn generate_on_host_with_session_runtime(
+    deployment: &Path,
+    facts: &[PathBuf],
+    output: &Path,
+    expected_issuer: Option<&str>,
+    keys: FunctionKeyOptions<'_>,
+    session_runtime: Option<&Path>,
+) -> Result<Summary, ToolingError> {
     generate_to_directory_with_keys(
         deployment,
         facts,
         output,
         expected_issuer,
+        session_runtime,
         |bindings, jwks, issuer| key_custody::prepare(bindings, jwks, issuer, keys),
     )
 }
@@ -2451,6 +2504,7 @@ fn generate_to_directory_with_keys(
     facts: &[PathBuf],
     output: &Path,
     expected_issuer: Option<&str>,
+    session_runtime: Option<&Path>,
     generate_keys: impl FnOnce(
         &functions::FunctionBindings,
         &mut BTreeMap<String, Vec<u8>>,
@@ -2478,7 +2532,15 @@ fn generate_to_directory_with_keys(
         label: &service_label,
         bytes: &service_bytes,
     };
-    let bindings = function_bindings(service, &parsed, &document)?;
+    let session_label = session_runtime.map(|path| path.display().to_string());
+    let session_bytes = session_runtime.map(session_exchange::read).transpose()?;
+    let session_runtime = session_label
+        .as_deref()
+        .zip(session_bytes.as_deref())
+        .map(|(label, bytes)| Source { label, bytes });
+    let projection = session_exchange::project(session_runtime)?;
+    let mut bindings = function_bindings(service, &parsed, &document)?;
+    projection.bind_keys(&parsed, &mut bindings)?;
     let labels: Vec<String> = facts
         .iter()
         .map(|path| path.display().to_string())
@@ -2526,6 +2588,8 @@ fn generate_to_directory_with_keys(
             public_jwks: &public_jwks,
         },
         absolute_output.as_deref().map(|root| (root, &keys)),
+        &projection,
+        session_runtime,
     )?;
     if expected_issuer.is_some_and(|expected| expected != generated.summary.issuer) {
         return Err(ToolingError::IdentityRefused {

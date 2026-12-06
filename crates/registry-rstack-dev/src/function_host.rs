@@ -10,7 +10,7 @@ use registry_platform_httputil::{select::select_credential_destination, Outbound
 use registry_platform_yaml::LocalId;
 use registry_thunderid_tooling::function_caller::{invoke, Answer, Call, CallError};
 use registry_thunderid_tooling::identity_generate::{
-    generate_on_host, FunctionKeyChange, FunctionKeyOptions,
+    generate_on_host_with_session_runtime, FunctionKeyChange, FunctionKeyOptions,
 };
 use registry_thunderid_tooling::ToolingError;
 use reqwest::{header, Method, Request, Url};
@@ -40,6 +40,8 @@ pub(super) struct FunctionIdentity {
     output: PathBuf,
     #[arg(long)]
     expected_issuer: Option<String>,
+    #[arg(long)]
+    session_runtime_config: Option<PathBuf>,
     #[arg(long)]
     reuse_keys_from: Option<PathBuf>,
     #[arg(long, requires = "reuse_keys_from")]
@@ -386,7 +388,7 @@ pub(super) fn identity(
         (None, []) => None,
         _ => return diagnostic(stderr, &"choose one function key rotation step", 2),
     };
-    match generate_on_host(
+    match generate_on_host_with_session_runtime(
         &args.deployment,
         &args.facts,
         &args.output,
@@ -395,6 +397,7 @@ pub(super) fn identity(
             previous: args.reuse_keys_from.as_deref(),
             change,
         },
+        args.session_runtime_config.as_deref(),
     ) {
         Ok(summary) => {
             if serde_json::to_writer(&mut *stdout, &summary).is_ok() && stdout.flush().is_ok() {

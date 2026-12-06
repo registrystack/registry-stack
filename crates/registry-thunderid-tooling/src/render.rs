@@ -612,6 +612,12 @@ pub(crate) fn build(
     }
 
     for issuer in &description.exchange_issuers {
+        let path = format!("connections/{}.yaml", issuer.id);
+        let mut document = json!({
+            "resource_type": "connection", "id": issuer.id, "type": "oidc",
+            "name": issuer.name, "issuer": issuer.issuer,
+            "jwksEndpoint": issuer.jwks_endpoint, "tokenExchangeEnabled": true
+        });
         // Fixed user-type resolution selects mappings without consulting any
         // untrusted claim. Exchange never resolves this marker to a local user.
         //
@@ -635,24 +641,19 @@ pub(crate) fn build(
                 .keys()
                 .map(|name| json!({"external_attribute": name, "local_attribute": name}))
                 .collect(),
-        });
-        let document = json!({
-            "resource_type": "connection", "id": issuer.id, "type": "oidc",
-            "name": issuer.name, "issuer": issuer.issuer,
-            "jwksEndpoint": issuer.jwks_endpoint, "tokenExchangeEnabled": true,
-            "attributeConfiguration": {
-                "user_type_resolution": {"default": "registry-exchange"},
-                "user_type_attribute_mappings": [{
-                    "user_type": "registry-exchange", "attributes": attributes
-                }]
+            ExchangeMapping::IdentityToken { ref trusted_audience } => {
+                document["trustedTokenAudience"] = json!(trusted_audience);
+                emit(&mut outputs, Area::Resources, path, &document)?;
+                continue;
             }
         });
-        emit(
-            &mut outputs,
-            Area::Resources,
-            format!("connections/{}.yaml", issuer.id),
-            &document,
-        )?;
+        document["attributeConfiguration"] = json!({
+            "user_type_resolution": {"default": "registry-exchange"},
+            "user_type_attribute_mappings": [{
+                "user_type": "registry-exchange", "attributes": attributes
+            }]
+        });
+        emit(&mut outputs, Area::Resources, path, &document)?;
     }
 
     let user_type_name = |user_id: &str| {
@@ -878,7 +879,16 @@ pub(crate) fn build(
                 }
             ]
         });
-        if client.token_exchange.is_some() {
+        if client.identity_exchange_only {
+            let config = &mut document["inboundAuthConfig"][0]["config"];
+            config["grantTypes"] = json!(["urn:ietf:params:oauth:grant-type:token-exchange"]);
+            config["token"]["accessToken"] = json!({
+                "userConfig": {
+                    "validityPeriod": client.access_token_lifetime_seconds,
+                    "attributes": []
+                }
+            });
+        } else if client.token_exchange.is_some() {
             let config = &mut document["inboundAuthConfig"][0]["config"];
             let first_party = description.exchange_issuers.iter().find(|issuer| {
                 issuer.mapping == ExchangeMapping::FirstParty

@@ -300,6 +300,7 @@ pub fn typed_local_description(
             attributes: client.claims,
             access_token_lifetime_seconds: 300,
             token_exchange: None,
+            identity_exchange_only: false,
             unit: None,
         });
     }

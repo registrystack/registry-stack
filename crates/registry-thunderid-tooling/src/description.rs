@@ -174,6 +174,8 @@ pub struct MachineClient {
     /// bootstrap grant; first-party mappings retain the client's authored
     /// permissions and project only their declared signed claims.
     pub token_exchange: Option<TokenExchangeClient>,
+    /// A signed client limited to external ID token exchange.
+    pub identity_exchange_only: bool,
 }
 
 /// The exact permission that bounds an institutional exchange client's
@@ -212,10 +214,11 @@ pub struct ExchangeIssuer {
 /// The most signed claims one first-party exchange connection may project.
 pub use registry_platform_config::identity_facts::MAX_FIRST_PARTY_TOKEN_ATTRIBUTES;
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum ExchangeMapping {
     InstitutionalGrant,
     FirstParty,
+    IdentityToken { trusted_audience: String },
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -521,7 +524,8 @@ impl IssuerDescription {
                     "each resource server identifier is a distinct absolute URI without a fragment or userinfo",
                 );
             }
-            if server.resources.is_empty() {
+            // Deployed Session exchanges can name an audience with no permission scopes.
+            if development && server.resources.is_empty() {
                 return refuse("each resource server states at least one resource");
             }
             let mut handles = BTreeSet::new();
@@ -698,10 +702,22 @@ impl IssuerDescription {
             {
                 return refuse("first-party issuer clients and token attributes are bounded");
             }
-            if issuer.mapping == ExchangeMapping::InstitutionalGrant
+            if issuer.mapping != ExchangeMapping::FirstParty
                 && (!issuer.clients.is_empty() || !issuer.token_attributes.is_empty())
             {
-                return refuse("institutional grant mapping has no first-party claim projection");
+                return refuse(match issuer.mapping {
+                    ExchangeMapping::InstitutionalGrant => {
+                        "institutional grant mapping has no first-party claim projection"
+                    }
+                    _ => "ID token exchange has no first-party claim projection",
+                });
+            }
+            if let ExchangeMapping::IdentityToken { trusted_audience } = &issuer.mapping {
+                if !crate::identity_facts::valid_client_id(trusted_audience)
+                    || matches!(profile, Profile::Deployment { issuer } if issuer == trusted_audience)
+                {
+                    return refuse("ID token exchange requires a distinct trusted client audience");
+                }
             }
             for client_id in &issuer.clients {
                 if issuer.mapping != ExchangeMapping::FirstParty
@@ -800,6 +816,18 @@ impl IssuerDescription {
                     .any(|name| protected_attribute(name))
             {
                 return refuse("client credentials cannot emit the protected grant namespace");
+            }
+            if client.identity_exchange_only
+                && (development
+                    || client.token_exchange.is_some()
+                    || !client.attributes.is_empty()
+                    || !client.token_attributes.is_empty()
+                    || client.access_token_lifetime_seconds > 3600
+                    || !self.exchange_issuers.iter().any(|issuer| {
+                        matches!(issuer.mapping, ExchangeMapping::IdentityToken { .. })
+                    }))
+            {
+                return refuse("a Session exchange client requires an identity provider and the exchange-only client profile");
             }
             if let Some(exchange) = &client.token_exchange {
                 if self.exchange_issuers.is_empty()

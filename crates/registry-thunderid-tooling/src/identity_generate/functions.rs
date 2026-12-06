@@ -67,15 +67,21 @@ pub(super) struct FunctionBindings {
     pub(super) scopes: BTreeSet<String>,
     pub(super) caller: Option<String>,
     pub(super) clients: BTreeMap<String, BTreeSet<String>>,
+    pub(super) exchange_keys: BTreeMap<String, registry_platform_config::SecretReference>,
     pub(super) roles: BTreeMap<String, (String, BTreeSet<String>)>,
 }
 
 impl FunctionBindings {
-    pub(super) fn generated_clients(&self) -> impl Iterator<Item = &str> {
+    pub(super) fn function_clients(&self) -> impl Iterator<Item = &str> {
         self.caller
             .iter()
             .chain(self.roles.keys())
             .map(String::as_str)
+    }
+
+    pub(super) fn generated_clients(&self) -> impl Iterator<Item = &str> {
+        self.function_clients()
+            .chain(self.exchange_keys.keys().map(String::as_str))
     }
 }
 
@@ -410,7 +416,12 @@ fn is_service_role(roles: &ServiceRoles, role: &LocalId) -> bool {
 }
 
 pub(super) fn jwks_file(client: &str) -> String {
-    format!("keys/{client}.jwks.json")
+    if LocalId::new(client).is_ok() {
+        format!("keys/{client}.jwks.json")
+    } else {
+        let id = local::derived_uuid(&format!("identity-exchange-key:{client}"));
+        format!("keys/{id}.jwks.json")
+    }
 }
 
 pub(super) fn signing_directory(bindings: &FunctionBindings, client: &str) -> &'static str {

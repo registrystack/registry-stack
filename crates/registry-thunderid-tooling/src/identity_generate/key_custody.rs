@@ -63,6 +63,7 @@ pub(super) fn prepare(
             ));
         }
         let directory = signing_directory(bindings, client);
+        let requested_reference = bindings.exchange_keys.get(client);
         let existing = previous
             .as_ref()
             .and_then(|(root, receipt)| {
@@ -71,6 +72,13 @@ pub(super) fn prepare(
                     .map(|entry| read_existing(root, directory, &path, entry))
             })
             .transpose()?;
+        if let (Some((active, _)), Some(reference)) = (&existing, requested_reference) {
+            if &active.reference != reference {
+                return Err(refused(
+                    "a reused Session exchange key must use the previous signingKeyRef",
+                ));
+            }
+        }
         let (mut active, public) = match (
             existing,
             options.change.filter(|change| change.client() == client),
@@ -81,7 +89,7 @@ pub(super) fn prepare(
                         "retire a previously rotated key before publishing a ninth public key",
                     ));
                 }
-                let active = mint(client)?;
+                let active = mint(client, requested_reference)?;
                 registered["keys"]
                     .as_array_mut()
                     .unwrap()
@@ -107,14 +115,21 @@ pub(super) fn prepare(
                 (active, public)
             }
             (None, _) => {
-                let active = mint(client)?;
+                let active = mint(client, requested_reference)?;
                 let public = encode(&json!({"keys": [active.key.public()]}))?;
                 (active, public)
             }
         };
         let file = format!("{directory}/{}", active.reference.name());
-        keys.private
-            .insert(file, std::mem::take(&mut active.private));
+        if keys
+            .private
+            .insert(file, std::mem::take(&mut active.private))
+            .is_some()
+        {
+            return Err(refused(
+                "generated signing keys require distinct file names",
+            ));
+        }
         keys.references.insert(client.to_owned(), active.reference);
         jwks.insert(path, public);
     }
@@ -188,7 +203,10 @@ fn read_existing(
     ))
 }
 
-fn mint(client: &str) -> Result<Active, ToolingError> {
+fn mint(
+    client: &str,
+    requested_reference: Option<&SecretReference>,
+) -> Result<Active, ToolingError> {
     #[derive(Serialize)]
     struct SigningKeyFile<'a> {
         #[serde(flatten)]
@@ -199,9 +217,13 @@ fn mint(client: &str) -> Result<Active, ToolingError> {
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).map_err(|_| fault())?;
     let kid = key.kid.as_deref().ok_or_else(fault)?;
     let hash = digest_of(kid.as_bytes());
-    let reference =
-        SecretReference::parse(format!("secret:file/signing-{client}-{}.jwk", &hash[7..39]))
-            .map_err(|_| fault())?;
+    let reference = match requested_reference {
+        Some(reference) => reference.clone(),
+        None => {
+            SecretReference::parse(format!("secret:file/signing-{client}-{}.jwk", &hash[7..39]))
+                .map_err(|_| fault())?
+        }
+    };
     // The standard PrivateJwk serializer only exposes the public half.
     let mut private = Zeroizing::new(Vec::with_capacity(512));
     let signing_key = SigningKeyFile {
