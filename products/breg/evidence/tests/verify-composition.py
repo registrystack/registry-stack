@@ -96,6 +96,26 @@ def bind_logged_fixture_headers(project: Path) -> None:
         write(path, fixture)
 
 
+def bind_int64_fixture_field(project: Path) -> None:
+    """Replay the expanded BReg projection with an unset optional fact."""
+    for path in (project / "fixtures").glob("record-*.yaml"):
+        fixture = read(path)
+        for query in fixture["common"]["expectedRequestParts"]["query"]:
+            if query["name"] == "$select":
+                query["value"] = query["value"].replace(",status", ",sequence,status")
+        for case in fixture["cases"]:
+            for exchange in case.get("acquisition", {}).get("exchanges", []):
+                request = exchange["request"]
+                if "query" in request:
+                    request["query"] = request["query"].replace("%2Cstatus", "%2Csequence%2Cstatus")
+                body = exchange["response"].get("body")
+                data = body.get("data") if isinstance(body, dict) else None
+                record = data.get("domainData") if isinstance(data, dict) else None
+                if isinstance(record, dict):
+                    record["sequence"] = None
+        write(path, fixture)
+
+
 def new_local_target(project: Path, target: Path, binaries: dict[str, Path],
                      environment: dict[str, str]) -> None:
     """Generate a complete local target and bind the synthetic registry connection."""
@@ -790,6 +810,7 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
     write(project / "evidence.yaml", authored)
     for directory in ("functions", "fixtures"):
         shutil.copytree(INPUTS / "starter" / directory, project / directory, dirs_exist_ok=True)
+    bind_int64_fixture_field(project)
 
     run(binaries["evidencectl"], "target", "new", target, "--local", "--project", project,
         environment=environment)
