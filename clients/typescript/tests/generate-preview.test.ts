@@ -1575,6 +1575,25 @@ for (const [productAnswer, unknown] of [
   assert.equal(explicitlyRefused.headers.get('registry-function-outcome'), unknown ? 'unknown' : null)
   assert.equal((await explicitlyRefused.json()).outcomeUnknown, unknown)
 }
+for (const productAnswer of [
+  () => Response.json({ status: 422 }, { status: 422, headers: { 'content-type': 'application/problem+json' } }),
+  () => new Response(new ReadableStream({
+    pull(controller) { controller.error(new Error('The answer did not finish.')) },
+  }), { status: 422, headers: { 'content-type': 'application/problem+json' } }),
+]) {
+  reply = productAnswer
+  const ordinary = await call(async (_request, ctx) => {
+    await assert.rejects(submitMessage(ctx), { name: 'RegistryError', status: 422 })
+    return new Response('Check the input', { status: 422 })
+  })
+  assert.equal(ordinary.status, 422)
+  assert.equal(ordinary.headers.get('registry-function-outcome'), 'unknown')
+  assert.equal(await ordinary.text(), 'Check the input')
+  const explicitlyRefused = await call(explicitRefusal)
+  assert.equal(explicitlyRefused.status, 422)
+  assert.equal(explicitlyRefused.headers.get('registry-function-outcome'), 'unknown')
+  assert.equal((await explicitlyRefused.json()).outcomeUnknown, true)
+}
 const queued = Promise.withResolvers()
 reply = () => queued.promise
 let queuedProduct
@@ -1881,6 +1900,19 @@ try {
       results.push([answer.status, answer.headers.get('registry-function-outcome'), (await answer.json()).outcomeUnknown])
     }
     assert.deepEqual(results, [[422, null, false], [422, 'unknown', true]], transport)
+    for (const status of [422, 429]) {
+      const handler = defineFunction('renew', async () => {
+        await send(origin + '/marked')
+        return new Response('Check the input', { status })
+      })
+      const answer = await handler.handle(new Request(origin + '/api/functions/renew', {
+        headers: platformHeaders(),
+      }), hostCall({ productsUrl }))
+      assert.equal(answer.status, status === 429 ? 503 : status, transport)
+      assert.equal(answer.headers.get('registry-function-outcome'), 'unknown', transport)
+      if (status === 429) assert.equal((await answer.json()).outcomeUnknown, true)
+      else assert.equal(await answer.text(), 'Check the input')
+    }
   }
 } finally {
   await new Promise(resolve => peer.close(resolve))

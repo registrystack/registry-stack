@@ -289,6 +289,7 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
     body: JSON.stringify({ legalName, registrationNumber: 'BR-STARTUP-2026-001' }),
   })
   assert.ok([409, 422].includes(duplicate.status), 'BReg must refuse the duplicate registration.')
+  assert.equal(duplicate.outcomeMarker, null)
   assert.deepEqual([duplicate.body?.code, duplicate.body?.outcomeUnknown], ['function.product-refused', false])
   const calls = []
   await page.route('**/api/functions/register-business', async route => {
@@ -384,7 +385,8 @@ async function actorCall(origin, path, init = {}) {
     signal: AbortSignal.timeout(8_000),
     redirect: 'error',
   })
-  return { status: response.status, body: await response.json().catch(() => null) }
+  return { status: response.status, body: await response.json().catch(() => null),
+    outcomeMarker: response.headers.get('registry-function-outcome') }
 }
 
 async function permitRetry(page, applicantUrl) {
@@ -779,7 +781,7 @@ async function checkProductFailures(businessOutput, medicalOutput) {
     request.resume()
     request.once('end', () => {
       if (request.url === '/registry-call-pass') response.writeHead(204).end()
-      else sendReply(response)
+      else sendReply(response, request)
     })
   })
   peer.listen(0, '127.0.0.1')
@@ -787,8 +789,19 @@ async function checkProductFailures(businessOutput, medicalOutput) {
   const productsUrl = '127.0.0.1:' + peer.address().port
   const recordId = randomUUID()
   const failures = [
-    ['unauthorized', response => response.writeHead(401).end(), 502, 'function.upstream-failed', null],
-    ['busy', response => response.writeHead(429, { 'retry-after': '7' }).end(), 503, 'function.busy', '7'],
+    ['unauthorized', response => response.writeHead(401).end(), 502, 'function.upstream-failed', null, true],
+    ['validated unauthorized', (response, request) => {
+      const traceparent = request.headers.traceparent
+      assert.match(traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/u)
+      response.writeHead(401, {
+        'content-type': 'application/problem+json', 'www-authenticate': 'Bearer', traceparent,
+      }).end(JSON.stringify({
+        type: 'https://id.registrystack.org/problems/registry-breg/authentication/refused',
+        title: 'Unauthorized', status: 401, detail: 'The bearer token or delivery signature was not accepted.',
+        code: 'authentication.refused', traceId: traceparent.split('-')[1],
+      }))
+    }, 502, 'function.upstream-failed', null, false],
+    ['busy', response => response.writeHead(429, { 'retry-after': '7' }).end(), 503, 'function.busy', '7', true],
     ['unvalidated', response => response.writeHead(422, { 'content-type': 'application/problem+json' }).end('{"status":422}'), 502, null, null],
     ['incomplete', response => {
       response.writeHead(422, { 'content-type': 'application/problem+json', 'content-length': '1024' })
@@ -809,7 +822,7 @@ async function checkProductFailures(businessOutput, medicalOutput) {
       const caller = { kind: 'person', via: 'page', person: {
         subject: 'example', issuer: 'https://issuer.example', signInKind: 'holder', claims: {},
       } }
-      for (const [label, write, status, code, retryAfter] of failures) {
+      for (const [label, write, status, code, retryAfter, outcomeUnknown] of failures) {
         sendReply = write
         const answer = await handler.handle(new Request('http://127.0.0.1/api/functions/' + name, {
           method: 'POST', body: JSON.stringify(body), headers: {
@@ -823,8 +836,8 @@ async function checkProductFailures(businessOutput, medicalOutput) {
           limits: { timeoutSeconds: 3, bodyBytes: 65536 }, log() {} })
         const problem = await answer.json()
         outcomes.push([name, label, answer.status, problem.code ?? null, answer.headers.get('retry-after'),
-          answer.headers.get('registry-function-outcome')])
-        expected.push([name, label, status, code, retryAfter, 'unknown'])
+          answer.headers.get('registry-function-outcome'), problem.outcomeUnknown])
+        expected.push([name, label, status, code, retryAfter, outcomeUnknown === false ? null : 'unknown', outcomeUnknown])
       }
     }
     assert.deepEqual(outcomes, expected)
