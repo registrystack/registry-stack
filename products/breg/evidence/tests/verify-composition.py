@@ -791,7 +791,6 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
         "origin": "https://registry.example.invalid",
         "authentication": {
             "type": "oauth2-private-key-jwt",
-            "tokenEndpoint": "https://identity.example.invalid/token",
             "clientIdRef": "secret:file/deployed-client-id",
             "clientAssertionKeyRef": "secret:file/deployed-client-key",
             "clientAssertionAudience": "https://identity.example.invalid",

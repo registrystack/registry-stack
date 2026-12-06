@@ -726,6 +726,11 @@ impl<'a> ProductRunner<'a> {
             }
             let project = self.product_project(entry);
             if entry.product == Product::Evidence {
+                if self.input.plan.bindings.evidence_source.is_some() {
+                    // Inspection checks a private target with the binding filled in.
+                    // Activation checks the target with the actual listener and key references.
+                    continue;
+                }
                 // Evidence checks a project against a target. The project's
                 // `local-target.yaml` names its development connections.
                 let target = project.join("local-target.yaml");
