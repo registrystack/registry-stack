@@ -165,7 +165,7 @@ enum Entry {
     Status {
         #[arg(long)]
         json: bool,
-        run_id: String,
+        target: PathBuf,
     },
     Token {
         #[arg(long = "as")]
@@ -510,7 +510,7 @@ fn live_run_id(entry: io::Result<fs::DirEntry>) -> Result<Option<String>> {
     let Ok(id) = entry.file_name().into_string() else {
         return Ok(None);
     };
-    if !run_dir_name(&id) {
+    if !run_dir_name(&id) || !entry.file_type()?.is_dir() {
         return Ok(None);
     }
     let root = entry.path();
@@ -761,7 +761,7 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                 .and_then(|()| export_preview(&project, &output));
             (json, outcome.map(|value| (value, 0)))
         }
-        Entry::Status { run_id, json } => (json, status(&run_id).map(|value| (value, 0))),
+        Entry::Status { target, json } => (json, status_target(&target).map(|value| (value, 0))),
         Entry::Token {
             run_id,
             person,
@@ -872,6 +872,25 @@ fn add_preview_actors(report: &mut Value, actors: &BTreeMap<String, String>) {
 fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Result<()> {
     if machine {
         return writeln!(output, "{report}");
+    }
+    if let Some(runs) = report["runs"].as_array() {
+        writeln!(
+            output,
+            "Development runs for {}",
+            report["project"].as_str().unwrap_or("?")
+        )?;
+        if runs.is_empty() {
+            writeln!(output, "  No active runs")?;
+        }
+        for run in runs {
+            writeln!(
+                output,
+                "  Run {} {}",
+                run["run_id"].as_str().expect("run ID"),
+                run["status"].as_str().expect("run status"),
+            )?;
+        }
+        return Ok(());
     }
     if report["status"] == "exported" {
         writeln!(
@@ -2441,6 +2460,72 @@ fn reply(output: &mut dyn Write, message: &WorkerReply) -> Result<()> {
 
 fn status(run_id: &str) -> Result<Value> {
     status_at(&run_dir(run_id)?, run_id)
+}
+
+fn status_target(target: &Path) -> Result<Value> {
+    if let Some(run_id) = target.to_str().filter(|value| run_dir_name(value)) {
+        status(run_id)
+    } else {
+        status_project_at(target, &state_dir()?)
+    }
+}
+
+fn status_project_at(project: &Path, state: &Path) -> Result<Value> {
+    let project = project.canonicalize().map_err(|error| {
+        Usage(format!(
+            "cannot open development project {}: {error}",
+            project.display()
+        ))
+    })?;
+    ensure!(
+        project.is_dir(),
+        Usage(format!(
+            "{} is not a development project directory",
+            project.display()
+        ))
+    );
+    let live = match ensure_private(state, false) {
+        Ok(()) => live_run_ids(state)?,
+        Err(error) if missing_run_file(&error) => LiveRuns::default(),
+        Err(error) => return Err(error),
+    };
+    if let Some(error) = live.error {
+        return Err(error);
+    }
+    let mut runs = Vec::new();
+    for run_id in live.ids {
+        let root = state.join(&run_id);
+        match live_project_run(&root, &run_id, &project) {
+            Ok(Some(status)) => runs.push(json!({"run_id": run_id, "status": status})),
+            Ok(None) => {}
+            Err(error)
+                if error.is::<RecoveryNeeded>() || missing_run_file(&error) || !root.exists() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(json!({
+        "schema_version": SCHEMA,
+        "status": "complete",
+        "project": project.to_string_lossy(),
+        "runs": runs,
+    }))
+}
+
+fn missing_run_file(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+fn live_project_run(root: &Path, run_id: &str, project: &Path) -> Result<Option<String>> {
+    if read_run_input(root)?.project != project {
+        return Ok(None);
+    }
+    let report = status_at(root, run_id)?;
+    Ok(report["status"]
+        .as_str()
+        .filter(|status| matches!(*status, "ready" | "stopping"))
+        .map(str::to_owned))
 }
 
 fn status_at(root: &Path, run_id: &str) -> Result<Value> {
@@ -4025,6 +4110,67 @@ mod tests {
         assert!(text.contains(&unknown), "{text}");
         let (_, code) = error_report(&error);
         assert_eq!(code, 2);
+    }
+
+    #[test]
+    fn project_status_lists_live_runs_from_only_the_canonical_project() {
+        let scratch = tempfile::tempdir().unwrap();
+        let state = scratch.path().join("state");
+        let project = scratch.path().join("project");
+        let other = scratch.path().join("other");
+        for path in [&state, &project, &other] {
+            private_directory(path).unwrap();
+        }
+        let project = project.canonicalize().unwrap();
+        let mut locks = Vec::new();
+        for (prefix, source, live) in [
+            ('1', &project, true),
+            ('2', &project, true),
+            ('3', &other, true),
+            ('4', &project, false),
+        ] {
+            let run_id = prefix.to_string().repeat(32);
+            let root = state.join(&run_id);
+            private_directory(&root).unwrap();
+            fake_run(
+                &root,
+                json!([{"product": "breg", "project": ".", "audience": "registry"}]),
+                false,
+            );
+            let mut input: Value = read_json(&root.join("input.json"), 1024 * 1024).unwrap();
+            input["run_id"] = json!(run_id);
+            input["project"] = json!(source);
+            write_private(&root.join("input.json"), input.to_string().as_bytes()).unwrap();
+            write_private(
+                &root.join(REPORT),
+                simple_report(&run_id, "ready").to_string().as_bytes(),
+            )
+            .unwrap();
+            let lock = File::create(root.join("worker.lock")).unwrap();
+            if live {
+                flock(&lock, FlockOperation::LockExclusive).unwrap();
+                locks.push(lock);
+            }
+        }
+        File::create(state.join("5".repeat(32))).unwrap();
+
+        let report = status_project_at(&project.join("../project"), &state).unwrap();
+        assert_eq!(report["project"], json!(project));
+        assert_eq!(
+            report["runs"],
+            json!([
+                {"run_id": "1".repeat(32), "status": "ready"},
+                {"run_id": "2".repeat(32), "status": "ready"}
+            ])
+        );
+        let mut output = Vec::new();
+        emit(&mut output, &report, false).unwrap();
+        let human = String::from_utf8(output).unwrap();
+        assert!(human.contains(&"1".repeat(32)) && human.contains(&"2".repeat(32)));
+        assert!(!human.contains(&"3".repeat(32)) && !human.contains(&"4".repeat(32)));
+
+        let empty = status_project_at(&project, &scratch.path().join("missing-state")).unwrap();
+        assert_eq!(empty["runs"], json!([]));
     }
 
     #[test]

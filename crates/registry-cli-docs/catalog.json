@@ -30783,13 +30783,13 @@
             {
               "name": "status",
               "invocation": "rstack dev status",
-              "about": "Report the state of a development environment",
+              "about": "Report one development run or list the live runs of a project",
               "long_about": null,
-              "usage": "rstack dev status [OPTIONS] <RUN_ID>",
+              "usage": "rstack dev status [OPTIONS] <RUN_ID_OR_PROJECT>",
               "arguments": [
                 {
-                  "display": "<RUN_ID>",
-                  "description": "Run ID returned by rstack dev start",
+                  "display": "<RUN_ID_OR_PROJECT>",
+                  "description": "Run ID returned by rstack dev start, or a development project directory",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
