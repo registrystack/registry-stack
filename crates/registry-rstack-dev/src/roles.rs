@@ -39,6 +39,9 @@ pub(super) struct AuthoredPerson {
         schemars(with = "registry_platform_yaml::ExternalId")
     )]
     client: String,
+    /// Let this service identity use the run token endpoint with a private-key JWT.
+    #[serde(default)]
+    pub(super) client_credentials: bool,
     /// Job identifiers declared in the roles section of service.yaml.
     #[cfg_attr(feature = "schema", schemars(schema_with = "role_ids_schema"))]
     #[serde(deserialize_with = "registry_platform_config::identity_facts::set")]
@@ -149,6 +152,13 @@ fn decode_token_fixtures<'de, D: serde::Deserializer<'de>>(
     .collect())
 }
 
+fn client_credentials_field(alias: &str) -> String {
+    format!(
+        "/people/{}/clientCredentials",
+        escape_pointer_segment(alias)
+    )
+}
+
 fn refusal(document: &Document, field: &str, message: &str) -> Report {
     document.report_with([document.diagnostic_at_value(
         Severity::Error,
@@ -183,6 +193,23 @@ pub(super) fn resolve(
         application,
         preview,
     } = authored;
+    let mut marked_clients = BTreeSet::new();
+    for (alias, person) in people
+        .iter()
+        .filter(|(_, person)| person.client_credentials)
+    {
+        let field = client_credentials_field(alias);
+        let invalid = |message| refusal(document, &field, message);
+        if external_jwks_uri.is_some() {
+            return Err(invalid("clientCredentials requires the run's own signing key. Remove externalJwksUri or this opt-in.").into());
+        }
+        if bindings.names_identity(alias) {
+            return Err(invalid("This identity already belongs to a run binding. Choose a separate service identity for clientCredentials.").into());
+        }
+        if !marked_clients.insert(&person.client) {
+            return Err(invalid("Marked identities must use distinct client IDs. Set a different client or remove clientCredentials.").into());
+        }
+    }
     let (service_roles, service_digest, compiled) = if people.is_empty() && preview.is_none() {
         (None, None, None)
     } else {
@@ -228,14 +255,27 @@ pub(super) fn resolve(
         .as_ref()
         .map_or(&empty_roles, |service| &service.roles);
     for (name, person) in &people {
-        assign_roles(roles, &person.roles).map_err(|error| {
+        let assignment = assign_roles(roles, &person.roles).map_err(|error| {
             refusal(
                 document,
                 &format!("/people/{}/roles", escape_pointer_segment(name)),
                 &error.to_string(),
             )
         })?;
+        if person.client_credentials
+            && (assignment.actor_kind
+                != registry_platform_config::identity_facts::ActorKind::Service
+                || assignment.profiles.is_empty())
+        {
+            return Err(refusal(
+                document,
+                &client_credentials_field(name),
+                "clientCredentials requires a service role with a product grant.",
+            )
+            .into());
+        }
     }
+
     let mut served_identities: BTreeMap<
         String,
         registry_platform_config::service_roles::ServiceRole,
@@ -329,6 +369,18 @@ pub(super) fn resolve(
             external_jwks_uri.is_none(),
         )
         .map_err(|message| refusal(document, &field, &message))?;
+        if person.client_credentials
+            && person
+                .grants
+                .values()
+                .chain(person.project_grants.values())
+                .any(|grant| {
+                    registry_platform_httputil::validate_requested_scopes(&grant.scopes).is_err()
+                })
+        {
+            return Err(refusal(document, &client_credentials_field(&name),
+                "clientCredentials requires each grant to supply 1 to 32 distinct scopes that encode within 4096 bytes.").into());
+        }
         resolved.insert(name, person);
     }
     let function_identities = served_identities
@@ -341,6 +393,7 @@ pub(super) fn resolve(
             let person = AuthoredPerson {
                 subject: client.clone(),
                 client,
+                client_credentials: false,
                 display_name: None,
                 roles: vec![id.clone()],
                 claims: BTreeMap::new(),
@@ -604,6 +657,7 @@ fn resolve_person(
         subject: person.subject,
         display_name: person.display_name,
         client: person.client,
+        client_credentials: person.client_credentials,
         grants,
         project_grants,
     })

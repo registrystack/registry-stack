@@ -201,7 +201,7 @@ impl Issuer {
         &self,
         input: &RunInput,
         person: &TestPerson,
-        product: Product,
+        entry: &super::plan::ProductPlan,
         requested_scopes: &[String],
         expires: u64,
         lifetime: u64,
@@ -209,7 +209,7 @@ impl Issuer {
         self.sign_access(
             input,
             person,
-            input.plan.product(product),
+            entry,
             &person.client,
             requested_scopes,
             expires,

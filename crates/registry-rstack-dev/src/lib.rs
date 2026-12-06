@@ -1053,6 +1053,17 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     if let Some(token_endpoint) = report["token_endpoint"].as_str() {
         writeln!(output, "  Token endpoint {token_endpoint}")?;
     }
+    for (client, entry) in report["clients"].as_object().into_iter().flatten() {
+        let resources = entry["resources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let key = entry["key_file"].as_str().unwrap_or_default();
+        writeln!(output, "  Client {client} key file {key} for {resources}")?;
+    }
     if let Some(application) = report["application"].as_str() {
         writeln!(output, "  Application {application}")?;
     }
@@ -1852,8 +1863,9 @@ fn reserve_project_issuer(
         plan.application.is_some()
             || plan.preview.is_some()
             || plan.paired_run_binding()
-            || plan.runs_evidence(),
-        "run issuer requires an application, an exact paired binding, or Evidence"
+            || plan.runs_evidence()
+            || plan.has_marked_clients(),
+        "run issuer requires an application, an exact paired binding, Evidence, or an opted-in service identity"
     );
     let port = match state.filter(|_| !clean) {
         Some(state) if state.try_exists()? => {
@@ -2287,6 +2299,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             (url, issuer)
         });
         add_run_addresses(&mut report, &input.plan, application);
+        products.report_client_credentials(&mut report, expires_at);
         if let Some(actors) = &preview_actors {
             add_preview_actors(&mut report, actors);
         }

@@ -36,6 +36,16 @@ const IDENTIFIERS: [&str; 3] = [
 ];
 
 #[test]
+fn dev_schema_accepts_only_a_boolean_client_credentials_opt_in() {
+    let schema = compile(&documents().unwrap()["dev.v1alpha1.schema.json"]);
+    let mut plan = example("products/platform/conformance/projects/breg-project-dev/dev.yaml");
+    plan["people"]["operator"]["clientCredentials"] = json!(true);
+    assert!(schema.is_valid(&plan));
+    plan["people"]["operator"]["clientCredentials"] = json!("true");
+    assert!(!schema.is_valid(&plan));
+}
+
+#[test]
 fn service_schema_accepts_only_an_argument_list_for_dev_ui() {
     let schema = compile(&documents().unwrap()["service.v1alpha1.schema.json"]);
     let mut service =

@@ -2037,6 +2037,12 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
+    pub(super) fn report_client_credentials(&self, report: &mut Value, expires: u64) {
+        if let Some(bindings) = &self.bindings {
+            bindings.report_client_credentials(report, expires);
+        }
+    }
+
     pub(super) fn breg_client_declaration_report(&self) -> Option<Value> {
         (!self.breg_client_declarations.is_empty()).then(|| json!(self.breg_client_declarations))
     }

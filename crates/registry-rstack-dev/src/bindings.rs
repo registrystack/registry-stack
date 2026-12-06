@@ -30,7 +30,7 @@ use std::{
     net::{Ipv4Addr, TcpListener},
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, Weak,
     },
     thread,
@@ -235,6 +235,29 @@ impl Bindings {
             .as_ref()
             .is_some_and(|binding| binding.run_issuer_binding.is_some())
             || self.coordinator_review_producer.is_some()
+    }
+
+    pub(super) fn names_identity(&self, alias: &str) -> bool {
+        [
+            self.breg_review_authority
+                .as_ref()
+                .map(|binding| &binding.identity),
+            self.casework_context_provider
+                .as_ref()
+                .map(|binding| &binding.identity),
+            self.coordinator_review_producer
+                .as_ref()
+                .map(|binding| &binding.identity),
+            self.coordinator_breg_client
+                .as_ref()
+                .map(|binding| &binding.identity),
+            self.evidence_source
+                .as_ref()
+                .map(|binding| &binding.identity),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|identity| identity == alias)
     }
 
     pub(super) fn validate(&self, plan: &Plan) -> plan::SemanticResult<()> {
@@ -728,6 +751,8 @@ pub(super) struct RuntimeBindings {
     input: Option<Arc<RunInput>>,
     origins: BTreeMap<Product, String>,
     evidence_key: Option<Zeroizing<Vec<u8>>>,
+    clients_report: serde_json::Map<String, Value>,
+    marked_expiry: Option<Arc<AtomicU64>>,
     // Kept outside the server state so Issuer's Tokio runtime is dropped on
     // the supervisor thread, never from inside the token server's runtime.
     _issuer: Option<Arc<Issuer>>,
@@ -746,6 +771,7 @@ impl RuntimeBindings {
             && bindings.coordinator_review_producer.is_none()
             && bindings.coordinator_breg_client.is_none()
             && bindings.evidence_source.is_none()
+            && !input.plan.has_marked_clients()
         {
             return Ok(Self::default());
         }
@@ -824,14 +850,87 @@ impl RuntimeBindings {
         } else {
             None
         };
-        let server = start_token_server(input.clone(), issuer.clone(), clients)?;
+        let mut clients_report = serde_json::Map::new();
+        if input.plan.has_marked_clients() {
+            let keys = root.join("client-credentials");
+            super::private_directory(&keys)?;
+            for (alias, person) in input.plan.marked_clients() {
+                let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256)?;
+                let key_file = keys.join(alias);
+                write_private(&key_file, &encode_private_jwk(&key)?)?;
+                let resources: BTreeMap<String, BTreeSet<String>> = input
+                    .plan
+                    .products
+                    .iter()
+                    .filter_map(|entry| {
+                        person.grant_for(entry).map(|grant| {
+                            (
+                                entry.audience.clone(),
+                                grant.scopes.iter().cloned().collect(),
+                            )
+                        })
+                    })
+                    .collect();
+                clients_report.insert(
+                    person.client.clone(),
+                    json!({
+                        "key_file": key_file, "resources": resources.keys().collect::<Vec<_>>(),
+                    }),
+                );
+                clients.push(MachineClient {
+                    client_id: person.client.clone(),
+                    person: alias.clone(),
+                    public_key: key.public(),
+                    grant: MachineGrant::Marked(resources),
+                });
+            }
+        }
+        let marked_expiry = (!clients_report.is_empty()).then(|| Arc::new(AtomicU64::new(0)));
+        let retained_port = marked_expiry
+            .as_ref()
+            .and_then(|_| input.project_state(root))
+            .map(|state| state.join("client-credentials-port"));
+        let port = retained_port
+            .as_deref()
+            .map(|file| super::retained_loopback_port(file, "the client credentials endpoint"))
+            .transpose()?
+            .flatten()
+            .unwrap_or_default();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .context("cannot bind the run-local token endpoint; free its saved port or start with --clean to discard kept data and choose a new port")
+            .map_err(super::operational)?;
+        if let Some(file) = retained_port {
+            if port == 0 {
+                write_private(&file, listener.local_addr()?.port().to_string().as_bytes())?;
+            }
+        }
+        let server = start_token_server(
+            listener,
+            input.clone(),
+            issuer.clone(),
+            clients,
+            marked_expiry.clone(),
+        )?;
         Ok(Self {
             server: Some(server),
             input: Some(input),
             origins: origins.clone(),
             evidence_key,
+            clients_report,
+            marked_expiry,
             _issuer: Some(issuer),
         })
+    }
+
+    pub(super) fn report_client_credentials(&self, report: &mut Value, expires: u64) {
+        if let (Some(expiry), Some(server), Some(input)) =
+            (&self.marked_expiry, &self.server, &self.input)
+        {
+            expiry.store(expires, Ordering::Release);
+            report["issuer"] = json!(input.plan.issuer);
+            report["token_endpoint"] = json!(server.endpoint);
+            report["clients"] = json!(self.clients_report);
+        }
     }
 
     pub(super) fn configure_evidence(&mut self, target: &Path, secrets: &Path) -> Result<()> {
@@ -1218,10 +1317,12 @@ fn machine_client(
     let client = MachineClient {
         client_id: person.client.clone(),
         person: person_alias.to_owned(),
-        product,
         public_key: key.public(),
-        resource: input.plan.product(product).audience.clone(),
-        scope: grant.scopes.join(" "),
+        grant: MachineGrant::Binding {
+            product,
+            resource: input.plan.product(product).audience.clone(),
+            scope: grant.scopes.join(" "),
+        },
     };
     Ok((client, encode_private_jwk(&key)?))
 }
@@ -1279,10 +1380,17 @@ pub(super) fn encode_private_jwk(key: &PrivateJwk) -> Result<Zeroizing<Vec<u8>>>
 struct MachineClient {
     client_id: String,
     person: String,
-    product: Product,
     public_key: PublicJwk,
-    resource: String,
-    scope: String,
+    grant: MachineGrant,
+}
+
+enum MachineGrant {
+    Binding {
+        product: Product,
+        resource: String,
+        scope: String,
+    },
+    Marked(BTreeMap<String, BTreeSet<String>>),
 }
 
 struct TokenState {
@@ -1290,17 +1398,17 @@ struct TokenState {
     issuer: Weak<Issuer>,
     clients: Vec<MachineClient>,
     audience: String,
+    marked_expiry: Option<Arc<AtomicU64>>,
 }
 
 fn start_token_server(
+    listener: TcpListener,
     input: Arc<RunInput>,
     issuer: Arc<Issuer>,
     clients: Vec<MachineClient>,
+    marked_expiry: Option<Arc<AtomicU64>>,
 ) -> Result<TokenServer> {
-    ensure!(!clients.is_empty(), "a binding token client is required");
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .context("cannot bind the run-local token endpoint")
-        .map_err(super::operational)?;
+    ensure!(!clients.is_empty(), "a run token client is required");
     listener.set_nonblocking(true)?;
     let origin = format!("http://{}", listener.local_addr()?);
     let endpoint = format!("{origin}/oauth2/token");
@@ -1309,6 +1417,7 @@ fn start_token_server(
         input,
         issuer: Arc::downgrade(&issuer),
         clients,
+        marked_expiry,
     });
     let app = Router::new()
         .route("/oauth2/token", post(token))
@@ -1528,44 +1637,57 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
     let Some(form) = parse_form(&body) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    if !has_exact_form_keys(&form, CLIENT_CREDENTIALS_FORM_KEYS) {
+    if !CLIENT_CREDENTIALS_FORM_KEYS
+        .iter()
+        .all(|key| *key == "scope" || form.contains_key(*key))
+        || !form
+            .keys()
+            .all(|key| CLIENT_CREDENTIALS_FORM_KEYS.contains(&key.as_str()))
+        || (!form.contains_key("scope")
+            && !state.clients.iter().any(|client| {
+                client.client_id == form["client_id"]
+                    && matches!(client.grant, MachineGrant::Marked(_))
+            }))
+    {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    if form.get("grant_type").map(String::as_str) != Some("client_credentials") {
+    if form["grant_type"] != "client_credentials" {
         return oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type");
     }
-    if form.get("client_assertion_type").map(String::as_str) != Some(ASSERTION_TYPE) {
+    if form["client_assertion_type"] != ASSERTION_TYPE {
         return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
     }
-    let (Some(client_id), Some(assertion), Some(resource), Some(scope)) = (
-        form.get("client_id"),
-        form.get("client_assertion"),
-        form.get("resource"),
-        form.get("scope"),
-    ) else {
-        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
-    };
+    let resource = &form["resource"];
+    let scope = form.get("scope");
     let Ok(now) = clock() else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
-    let Some(client) = verify_client_assertion(assertion, &state.audience, now, |kid| {
-        state
-            .clients
-            .iter()
-            .find(|candidate| {
-                candidate.client_id == client_id.as_str()
-                    && candidate.public_key.kid.as_deref() == Some(kid)
-                    && candidate.resource == resource.as_str()
-                    && candidate.scope == scope.as_str()
-            })
-            .map(|candidate| {
-                (
-                    candidate,
-                    candidate.client_id.as_str(),
-                    &candidate.public_key,
-                )
-            })
-    }) else {
+    let Some(client) =
+        verify_client_assertion(&form["client_assertion"], &state.audience, now, |kid| {
+            state
+                .clients
+                .iter()
+                .find(|candidate| {
+                    candidate.client_id == form["client_id"]
+                        && candidate.public_key.kid.as_deref() == Some(kid)
+                        && match &candidate.grant {
+                            MachineGrant::Binding {
+                                resource: expected,
+                                scope: exact,
+                                ..
+                            } => expected == resource && scope == Some(exact),
+                            MachineGrant::Marked(_) => true,
+                        }
+                })
+                .map(|candidate| {
+                    (
+                        candidate,
+                        candidate.client_id.as_str(),
+                        &candidate.public_key,
+                    )
+                })
+        })
+    else {
         return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
     };
     let Some(person) = state.input.plan.people.get(&client.person) else {
@@ -1574,15 +1696,57 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
     let Some(issuer) = state.issuer.upgrade() else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
-    let Ok(access_token) = issuer
-        .sign(
-            &state.input,
-            person,
-            client.product,
-            now.saturating_add(TOKEN_LIFETIME_SECONDS),
-        )
-        .await
-    else {
+    let max_expires = now.saturating_add(TOKEN_LIFETIME_SECONDS);
+    let (signed, expires) = match &client.grant {
+        MachineGrant::Binding { product, .. } => (
+            issuer
+                .sign(&state.input, person, *product, max_expires)
+                .await,
+            max_expires,
+        ),
+        MachineGrant::Marked(resources) => {
+            let Some(granted) = resources.get(resource) else {
+                return oauth_error(StatusCode::BAD_REQUEST, "invalid_target");
+            };
+            let scopes = match scope {
+                None => granted.iter().cloned().collect(),
+                Some(scope) => match parse_requested_scopes(scope, granted) {
+                    Some(scopes) => scopes,
+                    None => return oauth_error(StatusCode::BAD_REQUEST, "invalid_scope"),
+                },
+            };
+            let expiry = state
+                .marked_expiry
+                .as_ref()
+                .expect("marked credential expiry")
+                .load(Ordering::Acquire);
+            let expires = max_expires.min(expiry);
+            if expires <= now {
+                return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
+            }
+            let entry = state
+                .input
+                .plan
+                .products
+                .iter()
+                .find(|entry| &entry.audience == resource)
+                .expect("marked resource names a plan product");
+            (
+                issuer
+                    .sign_client_access(
+                        &state.input,
+                        person,
+                        entry,
+                        &scopes,
+                        expires,
+                        TOKEN_LIFETIME_SECONDS,
+                    )
+                    .await,
+                expires,
+            )
+        }
+    };
+    let Ok(access_token) = signed else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
     (
@@ -1594,7 +1758,7 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
         Json(json!({
             "access_token": &*access_token,
             "token_type": "Bearer",
-            "expires_in": TOKEN_LIFETIME_SECONDS,
+            "expires_in": expires.saturating_sub(now),
         })),
     )
         .into_response()
@@ -1995,7 +2159,7 @@ async fn handle_dev_token(state: Arc<DevIssuerState>, headers: HeaderMap, body: 
                 .sign_client_access(
                     &state.input,
                     person,
-                    grant.product,
+                    state.input.plan.product(grant.product),
                     &scopes,
                     expires,
                     TOKEN_LIFETIME_SECONDS,
@@ -2168,6 +2332,7 @@ mod tests {
                 (
                     "producer".to_owned(),
                     TestPerson {
+                        client_credentials: false,
                         project_grants: Default::default(),
                         subject: "review-producer".to_owned(),
                         display_name: None,
@@ -2181,6 +2346,7 @@ mod tests {
                 (
                     "context-reader".to_owned(),
                     TestPerson {
+                        client_credentials: false,
                         project_grants: Default::default(),
                         subject: "context-reader".to_owned(),
                         display_name: None,
@@ -2879,6 +3045,7 @@ mod tests {
         dev_plan.people.insert(
             "citizen".to_owned(),
             TestPerson {
+                client_credentials: false,
                 project_grants: Default::default(),
                 subject: "citizen-subject-42".to_owned(),
                 display_name: None,
@@ -3216,6 +3383,7 @@ mod tests {
         dev_plan.people.insert(
             "duplicate-producer".to_owned(),
             TestPerson {
+                client_credentials: false,
                 project_grants: Default::default(),
                 subject: "other-producer".to_owned(),
                 display_name: None,
@@ -3258,6 +3426,7 @@ mod tests {
         dev_plan.people.insert(
             "staff".to_owned(),
             TestPerson {
+                client_credentials: false,
                 project_grants: Default::default(),
                 subject: "staff-subject".to_owned(),
                 display_name: None,
@@ -3280,6 +3449,7 @@ mod tests {
         dev_plan.people.insert(
             "minimal-staff".to_owned(),
             TestPerson {
+                client_credentials: false,
                 project_grants: Default::default(),
                 subject: "minimal-staff-subject".to_owned(),
                 display_name: None,
@@ -3808,6 +3978,7 @@ mod tests {
         value.people = BTreeMap::from([(
             "coordinator-producer".to_owned(),
             TestPerson {
+                client_credentials: false,
                 project_grants: Default::default(),
                 subject: "coordinator-producer".to_owned(),
                 display_name: None,
@@ -4131,6 +4302,7 @@ mod tests {
         value.people = BTreeMap::from([(
             "coordinator-service".to_owned(),
             TestPerson {
+                client_credentials: false,
                 project_grants: Default::default(),
                 subject: "coordinator-service".to_owned(),
                 display_name: None,
