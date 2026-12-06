@@ -767,7 +767,7 @@ impl Preview {
                     .is_ok_and(|canonical| canonical == *path)
             });
         if ui.project == root
-            || (ui.dev.is_none() && !has_builtin_page)
+            || (ui.dev.is_none() && ui.build.is_none() && !has_builtin_page)
             || ui.output.starts_with(ui.project.join("src"))
             || ui.output.starts_with(ui.project.join("public"))
         {

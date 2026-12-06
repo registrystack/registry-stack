@@ -754,7 +754,7 @@ async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch })
   const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
   assert.deepEqual(manifest.functions, [])
   assert.equal(manifest.serviceId, 'register-business')
-  assert.equal(manifest.declarationDigest, sha256(await readFile(join(project, 'service.yaml'))))
+  assert.match(manifest.declarationDigest, /^[0-9a-f]{64}$/u)
   assert.equal(manifest.declarationDigest, report.declarationDigest)
   const staticOutput = 'project/web/dist'
   assert.equal(manifest.staticOutput, staticOutput)
@@ -1086,11 +1086,73 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
   console.log('Dev UI served page and websocket through the actor gateway, kept API checks, and cleaned up on stop and exit.')
 }
 
+async function builtUiPreview(project, scratch, dev) {
+  const ui = join(project, 'web')
+  const service = join(project, 'service.yaml')
+  const original = await readFile(service, 'utf8')
+  const build = '  build: [node, build-ui.cjs, "literal argument"]\n'
+  const frontend = command => `  dev:\n    command: [node, ${command}]\n    url: http://127.0.0.1:5173/\n`
+  const author = extra => writeFile(service, original.replace('  output: dist\n', '  output: dist\n' + build + extra))
+  const builtIn = await dev('start', project, '--ttl', '5m')
+  try {
+    const page = await fetch(builtIn.application, { signal: AbortSignal.timeout(5_000) })
+    assert.equal(page.status, 200)
+    assert.match(page.headers.get('content-security-policy'), /default-src 'self'/u)
+    assert.match(await page.text(), /app\.js/u)
+  } finally {
+    await dev('stop', builtIn.run_id, '--clean')
+  }
+  await rm(join(ui, 'src'), { recursive: true })
+  await rm(join(ui, 'public'), { recursive: true })
+  await writeFile(join(ui, 'build-ui.cjs'), `
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+assert.equal(process.cwd(), __dirname)
+assert.deepEqual(Object.keys(process.env).sort(), ['HOME', 'PATH'])
+assert.equal(process.argv[2], 'literal argument')
+fs.mkdirSync('dist', { recursive: true })
+fs.writeFileSync('dist/index.html', '<p>Declared preview build</p><link rel="stylesheet" href="/test.css">')
+fs.writeFileSync('dist/test.css', 'p { color: green }')
+`)
+  async function checkStart(...options) {
+    const report = await dev('start', project, '--ttl', '5m', ...options)
+    try {
+      const page = await fetch(report.application, { signal: AbortSignal.timeout(5_000) })
+      assert.equal(page.status, 200)
+      assert.match(page.headers.get('content-security-policy'), /default-src 'self'/u)
+      assert.match(await page.text(), /Declared preview build/u)
+      const css = await fetch(new URL('/test.css', report.application), { signal: AbortSignal.timeout(5_000) })
+      assert.equal(css.status, 200)
+      assert.match(await css.text(), /green/u)
+      await registryGet(new URL('/registry/businesses/v1/records/businesses', report.application))
+    } finally {
+      await dev('stop', report.run_id, '--clean')
+    }
+  }
+  await author(frontend('must-not-launch.cjs'))
+  await checkStart('--strict')
+  const exports = []
+  for (const [index, extra] of [frontend('must-not-launch.cjs'), frontend('changed.cjs'), ''].entries()) {
+    await author(extra)
+    const directory = join(scratch, `built-export-${index}`)
+    const report = await dev('export-preview', project, '--output', directory)
+    exports.push([report.bundleDigest, report.declarationDigest, await treeDigest(directory)])
+  }
+  assert.deepEqual(exports, [exports[0], exports[0], exports[0]])
+  await replaceIn(service, 'literal argument"]', 'literal argument", "additional build input"]')
+  const changed = await dev('export-preview', project, '--output', join(scratch, 'built-export-changed'))
+  assert.notEqual(changed.declarationDigest, exports[0][1])
+  assert.notEqual(changed.bundleDigest, exports[0][0])
+  await checkStart()
+  console.log('Built-in and declared builds served the page policy, and export ignored edited or absent ui.dev.')
+}
+
 async function main() {
   const devUiOnly = process.argv.includes('--dev-ui')
-  const inputs = process.argv.slice(2).filter(input => input !== '--dev-ui')
+  const builtUiOnly = process.argv.includes('--built-ui')
+  const inputs = process.argv.slice(2).filter(input => !['--dev-ui', '--built-ui'].includes(input))
   assert.ok(inputs.length === 3 && inputs.every(isAbsolute),
-    'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz [--dev-ui]')
+    'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz [--dev-ui | --built-ui]')
   const [rstack, browserModule, clientTarball] = inputs
   const examples = process.env.RSTACK_PREVIEW_EXAMPLES_DIR ?? sourceExamples
   const roots = [process.env.RSTACK_PREVIEW_INSTALL_ROOT, process.env.RSTACK_PREVIEW_BIN_DIR]
@@ -1186,6 +1248,12 @@ async function main() {
 
   try {
     await mkdir(state, { mode: 0o700 })
+    if ((!managed && !devUiOnly) || builtUiOnly) {
+      keepScratch = true
+      await builtUiPreview(await installProject('business-registration', 'built-ui-business'), scratch, dev)
+      keepScratch = false
+      if (builtUiOnly) return
+    }
     if (!managed || devUiOnly) {
       keepScratch = true
       await devUiPreview(await installProject('business-registration', 'dev-ui-business'), browser, dev)

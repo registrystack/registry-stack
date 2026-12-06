@@ -1144,28 +1144,8 @@ impl<'a> ProductRunner<'a> {
                 target
             })
             .collect::<Vec<_>>();
-        let environment = ["PATH", "HOME"]
-            .into_iter()
-            .filter_map(|name| {
-                std::env::var(name)
-                    .ok()
-                    .map(|value| (name.to_owned(), value))
-            })
-            .collect();
-        let (program, arguments) = dev
-            .command
-            .split_first()
-            .context("missing ui.dev.command executable")?;
         let kind = RuntimeKind::DevUi;
-        let mut command = guard::Command::isolated(
-            self.root,
-            kind.name(),
-            Path::new(program),
-            &plan.ui.project,
-            &environment,
-        )?;
-        let log = open_log(self.root, "ui-dev-runtime")?;
-        command.args(arguments).stdout(log.try_clone()?).stderr(log);
+        let mut command = self.ui_command("ui-dev-runtime", &plan.ui.project, &dev.command)?;
         drop(listeners);
         let child = command
             .spawn()
@@ -1202,13 +1182,80 @@ impl<'a> ProductRunner<'a> {
         }
     }
 
-    pub(super) fn build_preview(&self, root: &Path) -> Result<()> {
+    fn ui_command(
+        &self,
+        name: &str,
+        directory: &Path,
+        arguments: &[String],
+    ) -> Result<guard::Command> {
+        ensure!(
+            directory.canonicalize()? == directory,
+            "ui.project must be a directory without symbolic links"
+        );
+        let environment = ["PATH", "HOME"]
+            .into_iter()
+            .filter_map(|name| {
+                std::env::var(name)
+                    .ok()
+                    .map(|value| (name.to_owned(), value))
+            })
+            .collect();
+        let (program, arguments) = arguments
+            .split_first()
+            .context("missing UI command executable")?;
+        let mut command =
+            guard::Command::isolated(self.root, name, Path::new(program), directory, &environment)?;
+        let log = open_log(self.root, name)?;
+        command.args(arguments).stdout(log.try_clone()?).stderr(log);
+        Ok(command)
+    }
+
+    pub(super) fn build_preview(&self, root: &Path, export: bool) -> Result<()> {
         let preview = self
             .input
             .preview
             .as_ref()
             .context("missing preview build")?;
-        self.build_preview_into(&preview.plan, root, None)
+        if self.dev_ui_url.is_none() {
+            if let Some(arguments) = &preview.plan.ui.build {
+                let ui = &preview.plan.ui;
+                for path in ui.output.ancestors().take_while(|path| *path != ui.project) {
+                    match fs::symlink_metadata(path) {
+                        Ok(metadata) => ensure!(metadata.is_dir(), "ui.output must name a directory inside ui.project without symbolic links"),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error).context("cannot inspect ui.output"),
+                    }
+                }
+                let name = "ui-build";
+                let mut command = self.ui_command(name, &ui.project, arguments)?;
+                let mut child = command
+                    .spawn()
+                    .context(
+                        "cannot start ui.build; check the executable and arguments in service.yaml",
+                    )
+                    .map_err(operational)?;
+                let deadline = Instant::now() + Duration::from_secs(120);
+                let status = wait_for_guarded_tool(&mut child, || {
+                    self.ensure_active()?;
+                    ensure!(
+                        Instant::now() < deadline,
+                        "ui.build timed out{}",
+                        failure_detail(&log_path(self.root, name))
+                    );
+                    Ok(())
+                })?;
+                ensure!(
+                    status.success(),
+                    "ui.build failed; check the command in service.yaml{}",
+                    failure_detail(&log_path(self.root, name))
+                );
+            } else {
+                ensure!(preview.plan.ui.project.join("src/page.ts").is_file()
+                    && preview.plan.ui.project.join("public").is_dir(),
+                    "The built preview needs ui.build or the built-in src/page.ts and public/ in ui.project");
+            }
+        }
+        self.build_preview_into(&preview.plan, root, None, export)
     }
 
     pub(super) fn build_function_generation(
@@ -1218,7 +1265,7 @@ impl<'a> ProductRunner<'a> {
         generation: u64,
         run_deadline: Instant,
     ) -> Result<()> {
-        self.build_preview_into(plan, directory, Some((generation, run_deadline)))
+        self.build_preview_into(plan, directory, Some((generation, run_deadline)), false)
     }
 
     pub(super) fn generation_log(&self, generation: u64) -> PathBuf {
@@ -1233,6 +1280,7 @@ impl<'a> ProductRunner<'a> {
         plan: &super::preview::BuildPlan,
         directory: &Path,
         generation: Option<(u64, Instant)>,
+        export: bool,
     ) -> Result<()> {
         let preview = self
             .input
@@ -1256,6 +1304,33 @@ impl<'a> ProductRunner<'a> {
             .context("missing captured BReg source")?);
         if !self.preview_projects.is_empty() {
             build["sourceProjects"] = json!(self.preview_projects);
+        }
+        if export {
+            let bytes = plan::read(
+                &plan.file,
+                registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64,
+            )?;
+            ensure!(
+                registry_platform_config::service_compiler::declaration_digest(&bytes)
+                    == plan.declaration_digest,
+                "The service declaration changed after it was checked. Start again."
+            );
+            let document = registry_platform_yaml::Reader::new(plan.file.to_string_lossy()).read(
+                &bytes,
+                &registry_platform_yaml::Expect::one(
+                    &registry_platform_config::service_compiler::SERVICE_FORMAT,
+                ),
+            )?;
+            let mut declaration: Value = document.decode()?;
+            declaration["ui"]
+                .as_object_mut()
+                .context("missing preview UI declaration")?
+                .remove("dev");
+            build["exportDeclarationDigest"] = json!(
+                registry_platform_config::service_compiler::declaration_digest(
+                    &registry_platform_canonical_json::canonicalize_json(&declaration)?
+                )
+            );
         }
         write_private(&source, &serde_json::to_vec(&build)?)?;
         let verb = if generation.is_some() {
@@ -9104,6 +9179,7 @@ exit 1
             project_key: None,
             clean: false,
             no_watch: false,
+            strict: false,
             issuer_only: false,
         }
     }
