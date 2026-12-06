@@ -14,7 +14,7 @@
 {{- $config = $config | replace "http_port 172.30.51.2:3128" "http_port 3128" | replace "172.30.51.0/28 " "" }}
 {{- $config = $config | replace "http_access deny forbidden_dst" (printf "acl cluster_dst dst %s\nhttp_access deny forbidden_dst\nhttp_access deny cluster_dst" (join " " $network.clusterCidrs)) }}
 {{- $entrypoint = $entrypoint | replace "http_access allow function_host" "http_access allow all" }}
-{{- $revision := list $config $entrypoint | toJson | sha256sum | trunc 16 }}
+{{- $revision := list .Release.Namespace .Release.Name $name $config $entrypoint | toJson | sha256sum | trunc 16 }}
 {{- $configName := printf "%s-%s" ($name | trunc 46 | trimSuffix "-") $revision }}
 apiVersion: v1
 kind: ConfigMap
@@ -55,6 +55,7 @@ spec:
         runAsGroup: 13
         seccompProfile:
           type: RuntimeDefault
+      {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}
       initContainers:
         - name: stage-proxy-config
           image: {{ include "registry-stack.image" .Values.staging.image | quote }}
