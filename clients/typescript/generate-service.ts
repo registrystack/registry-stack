@@ -700,6 +700,8 @@ type DispatchContext = {
 }
 
 const node = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process
+const yieldToHost = (node?.getBuiltinModule?.("node:timers") as
+  { setImmediate(callback: () => void): unknown } | undefined)?.setImmediate ?? ((callback: () => void) => setTimeout(callback, 0))
 const AsyncLocalStorage = (node?.getBuiltinModule?.("node:async_hooks") as
   { AsyncLocalStorage: new () => DispatchContext } | undefined)?.AsyncLocalStorage
 type OutboundTracking = {
@@ -715,7 +717,23 @@ const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: Ou
 type DiagnosticRequest = {
   method?: string; headers?: unknown; getHeader?(name: string): unknown; once?(event: "close", listener: () => void): void
 }
-type RequestEvent = { request?: DiagnosticRequest; response?: { statusCode?: number } }
+type RequestEvent = { request?: DiagnosticRequest; response?: { statusCode?: number; headers?: unknown } }
+
+function diagnosticOutcomeUnknown(headers: unknown): boolean {
+  const asText = (value: unknown) => typeof value === "string" ? value
+    : value instanceof Uint8Array ? new TextDecoder().decode(value) : undefined
+  if (Array.isArray(headers)) {
+    // Undici supplies a flat array of header name and value pairs.
+    for (let index = 0; index + 1 < headers.length; index += 2) {
+      if (asText(headers[index])?.toLowerCase() === functionOutcomeHeader
+        && hasUnknownFunctionOutcome(asText(headers[index + 1]))) return true
+    }
+    return false
+  }
+  return plainObject(headers) && Object.entries(headers).some(([name, value]) =>
+    name.toLowerCase() === functionOutcomeHeader && (Array.isArray(value) ? value : [value])
+      .some(item => hasUnknownFunctionOutcome(asText(item))))
+}
 
 function diagnosticTrace(request: DiagnosticRequest): unknown {
   if (request.getHeader !== undefined) return request.getHeader("traceparent")
@@ -767,13 +785,14 @@ function installOutboundTracking(): OutboundTracking | undefined {
   const active = new Set<Dispatch>()
   const capturedFetch = globalThis.fetch.bind(globalThis)
   const ownedTraces = new Map<string, Dispatch | null>()
-  const pending = new WeakMap<DiagnosticRequest, { dispatches: Dispatch[]; write: boolean; status?: number }>()
+  const pending = new WeakMap<DiagnosticRequest, { dispatches: Dispatch[]; write: boolean; status?: number; marked: boolean }>()
   const finish = ({ request, response }: RequestEvent, answered: boolean) => {
     if (request === undefined) return
     const entry = pending.get(request)
     if (entry === undefined) return
     pending.delete(request)
-    const known = answered && knownOutboundAnswer(response?.statusCode ?? entry.status)
+    const known = answered && !entry.marked && !diagnosticOutcomeUnknown(response?.headers)
+      && knownOutboundAnswer(response?.statusCode ?? entry.status)
     for (const dispatch of entry.dispatches) {
       dispatch.pending--
       if (entry.write && known) dispatch.unconfirmedWrites--
@@ -789,7 +808,7 @@ function installOutboundTracking(): OutboundTracking | undefined {
     // Charge every handler active when Node first reports the request.
     const dispatches = owner === undefined ? [...active] : [owner]
     const write = owner === undefined && isWriteMethod(request.method)
-    pending.set(request, { dispatches, write })
+    pending.set(request, { dispatches, write, marked: false })
     for (const dispatch of dispatches) {
       dispatch.pending++
       if (write) {
@@ -822,7 +841,8 @@ function installOutboundTracking(): OutboundTracking | undefined {
       const response = Reflect.apply(original, this, args)
       current.pending++
       return response.then(answer => {
-        if (write && !answer.redirected && knownOutboundAnswer(answer.status)) current.unconfirmedWrites--
+        if (write && !answer.redirected && knownOutboundAnswer(answer.status)
+          && !hasUnknownFunctionOutcome(answer.headers.get(functionOutcomeHeader))) current.unconfirmedWrites--
         return answer
       }).finally(() => { current.pending-- })
     }
@@ -831,7 +851,10 @@ function installOutboundTracking(): OutboundTracking | undefined {
   diagnostics.subscribe("undici:request:create", start)
   diagnostics.subscribe("undici:request:headers", ({ request, response }) => {
     const entry = request === undefined ? undefined : pending.get(request)
-    if (entry !== undefined) entry.status = response?.statusCode
+    if (entry !== undefined) {
+      entry.status = response?.statusCode
+      entry.marked ||= diagnosticOutcomeUnknown(response?.headers)
+    }
   })
   diagnostics.subscribe("undici:request:trailers", event => finish(event, true))
   diagnostics.subscribe("undici:request:error", event => finish(event, false))
@@ -988,6 +1011,7 @@ async function readBody(body: ReadableStream<Uint8Array>, limit: number, expires
   const reader = body.getReader()
   let bytes = new Uint8Array(0)
   let length = 0
+  let reads = 0
   let open = true
   let stopped: "ended" | "aborted" | undefined
   const cancel = () => { if (open) void reader.cancel().catch(() => undefined) }
@@ -1001,6 +1025,7 @@ async function readBody(body: ReadableStream<Uint8Array>, limit: number, expires
   try {
     if (signal.aborted) abort()
     for (;;) {
+      if (++reads % 64 === 0) await new Promise<void>(resolve => { yieldToHost(resolve) })
       // A stream that keeps its read promises ready can prevent the timer from running.
       if (performance.now() >= expiresAt) stop("ended")
       if (stopped !== undefined) return stopped
@@ -1091,11 +1116,15 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   const refusedMutations = new WeakSet<AbortSignal>()
   let pendingMutations = 0
   let mutationOutcomeUnknown = false
+  const unresolvedEffect = () => pendingMutations > 0 || mutationOutcomeUnknown || dispatch.unconfirmedWrites > 0 || pendingWork > 0
+  const unresolvedAnswer = () => connectionReads > 0 || unresolvedEffect()
   const observeMutation = (requestSignal: AbortSignal) => {
     pendingMutations++
-    return (unknown: boolean) => {
+    countWrite(dispatch)
+    return (outcome: "unknown" | "written" | "not-written") => {
       pendingMutations--
-      mutationOutcomeUnknown ||= unknown && !refusedMutations.has(requestSignal)
+      if (outcome === "not-written" || refusedMutations.has(requestSignal)) dispatch.writes--
+      else mutationOutcomeUnknown ||= outcome === "unknown"
     }
   }
   const failureAnswer = (status: number, suffix: string, title: string, detail: string, retryAfter?: string,
@@ -1140,7 +1169,6 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     const requestSignal = init?.signal ? AbortSignal.any([init.signal, signal]) : signal
     requestSignal.throwIfAborted()
     const write = operation?.mutating === true
-    if (write) countWrite(dispatch)
     dispatch.pending++
     const response = await sendDoorRequest(door, callId, input, { ...init, headers, signal: requestSignal }, dispatch)
       .finally(() => { dispatch.pending-- })
@@ -1154,10 +1182,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         const kind = code.slice("session.".length) as DoorProblem
         if (code === "session." + kind && Object.hasOwn(doorProblems, kind) && response.status === doorProblems[kind].from
           && plainObject(refusal) && refusal.type === sessionProblemType + kind && refusal.status === response.status) {
-          if (write) {
-            dispatch.writes--
-            if (init?.signal) refusedMutations.add(init.signal)
-          }
+          if (write && init?.signal) refusedMutations.add(init.signal)
           if (kind === "refused") log.error("The platform refused a call to " + product + ".")
           failedSwap ??= { kind, retryAfter: response.headers.get("retry-after") ?? "1" }
         }
@@ -1226,7 +1251,6 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   let answer: Response
   let answerDeadline: Promise<unknown> | undefined
   let started = false
-  let activityAtHandlerStart = 0
   try {
     const invoke = async () => {
       const body = request.body === null ? undefined : await readBody(request.body, host.limits.bodyBytes, expiresAt, ended, request.signal)
@@ -1239,22 +1263,28 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       const ctx = makeContext()
       if (performance.now() >= expiresAt) return "ended" as const
       started = true
-      // A response stream can start work during construction, before the handler returns.
-      activityAtHandlerStart = writeActivity()
-      return runHandler(dispatch, () => handler(copy, ctx))
+      return runHandler(dispatch, () => {
+        const atReturn = (response: Response) => ({
+          response, activityAtResponse: writeActivity(), unresolvedAtResponse: unresolvedAnswer(),
+        })
+        const response = handler(copy, ctx)
+        // For a synchronous handler, take the snapshot before an eager pull can run.
+        return response instanceof Response ? atReturn(response) : Promise.resolve(response).then(atReturn)
+      })
     }
-    const result = await Promise.race([invoke(), ended])
-    if (result === "ended") {
+    const handled = await Promise.race([invoke(), ended])
+    if (handled === "ended") {
       log.error("The function did not answer by the call's deadline.")
       answer = timeoutAnswer()
-    } else if (result === "aborted") {
+    } else if (handled === "aborted") {
       answer = notStarted(request)
-    } else if (result === "body-too-large") {
+    } else if (handled === "body-too-large") {
       answer = problem(413, "body-too-large", "Function body too large", "The request body exceeds the function limit.", callId, false)
     } else if (failedSwap !== undefined) {
-      if (result instanceof Response) void result.body?.cancel().catch(() => undefined)
+      if (handled.response instanceof Response) void handled.response.body?.cancel().catch(() => undefined)
       answer = swapAnswer(failedSwap)
     } else {
+      const { response: result, activityAtResponse, unresolvedAtResponse } = handled
       if (!(result instanceof Response)) throw new TypeError("The handler did not return a Response.")
       const length = result.headers.get("content-length")
       const oversized = length !== null && /^[0-9]+$/u.test(length) && Number(length) > host.limits.bodyBytes
@@ -1272,14 +1302,15 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
             .catch(() => undefined)
           if (buffered instanceof Blob && !signal.aborted && remaining() > 0) body = buffered
         }
-        if (body === undefined || stream !== null && writeActivity() !== activityAtHandlerStart || rateLimited && outcomeUnknown()) {
+        if (body === undefined || writeActivity() !== activityAtResponse || rateLimited && outcomeUnknown()) {
           log.warn("The function's error answer could not be sent with a known outcome. The answer status was changed to 503.")
           answer = problem(503, "busy", "Function busy", "The function may have made a change.", callId, true,
             { "retry-after": result.headers.get("retry-after") ?? "1" })
         } else {
           answerDeadline = ended
           answer = new Response(body,
-            { status: result.status, statusText: result.statusText, headers: answerHeaders(result.headers, callId, outcomeUnknown()) })
+            { status: result.status, statusText: result.statusText,
+              headers: answerHeaders(result.headers, callId, unresolvedAtResponse || unresolvedAnswer()) })
         }
       } else if (oversized) {
         void result.body?.cancel().catch(() => undefined)
@@ -1288,7 +1319,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         answerDeadline = ended
         answer = new Response(result.body,
           { status: result.status, statusText: result.statusText,
-            headers: answerHeaders(result.headers, callId, result.status >= 400 && outcomeUnknown()) })
+            headers: answerHeaders(result.headers, callId, result.status >= 400 && (unresolvedAtResponse || unresolvedAnswer())) })
       }
     }
   } catch (error) {
@@ -1319,7 +1350,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         const { body, requestedStatus, declaredOutcome } = outboundTracking === undefined
           ? encodeProblem() : outboundTracking.context.run(dispatch, encodeProblem)
         const unknown = declaredOutcome === false
-          ? pendingMutations > 0 || mutationOutcomeUnknown || dispatch.unconfirmedWrites > 0 || pendingWork > 0
+          ? unresolvedEffect()
           : declaredOutcome === true || outcomeUnknown()
         const status = requestedStatus === 429 && unknown ? 503 : requestedStatus
         // Append the binding's fields without running the author's JSON hooks again.
@@ -1465,7 +1496,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     }) + ','
   })
   return [
-    'import { RegistryError, functionCallHeaders, functionDoorHeaders, functionOutcomeHeader } from ' + JSON.stringify(packageName + '/core'),
+    'import { RegistryError, functionCallHeaders, functionDoorHeaders, functionOutcomeHeader, hasUnknownFunctionOutcome } from ' + JSON.stringify(packageName + '/core'),
     'import { deriveFunctionKey, functionCallerKey, FunctionProblem, registerFunctionBinding, type FunctionModule, type HostCall, type HostConnection, type TcpConnection } from ' + JSON.stringify(packageName + '/functions'),
     'export { FunctionProblem }',
     'export type { FunctionModule, HostCall, HostConnection }',

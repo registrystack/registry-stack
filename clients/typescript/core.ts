@@ -35,6 +35,11 @@ export const functionCallHeaders = Object.freeze({
 /** The binding's write outcome on an error response returned by a handler. */
 export const functionOutcomeHeader = 'registry-function-outcome'
 
+/** @internal Recognizes the binding's marker, including combined header values. */
+export function hasUnknownFunctionOutcome(value: string | null | undefined): boolean {
+  return value?.split(',').some(item => item.trim().toLowerCase() === 'unknown') ?? false
+}
+
 /**
  * The headers a function's binding sends to the gateway's internal listener beside the pass: the
  * authority a product call acts with (`caller` or `service`), the digest of the declaration and of
@@ -68,8 +73,8 @@ export interface ClientOptions {
   writeIdempotencyKey?: (operationId: string, supplied?: string) => string
   /** Observes a failed exchange before the client returns its error. */
   onFailure?: (error: RegistryError) => void
-  /** @internal Tracks a binding's dispatched mutation through response decoding. */
-  observeMutation?: (signal: AbortSignal) => (outcomeUnknown: boolean) => void
+  /** @internal Tracks a binding's mutation through credential acquisition and response decoding. */
+  observeMutation?: (signal: AbortSignal) => (outcome: 'unknown' | 'written' | 'not-written') => void
 }
 
 export interface CallOptions {
@@ -767,7 +772,7 @@ export class Transport {
     let stage: ErrorReason = 'input'
     let callerSignal: AbortSignal | undefined
     let ownError: RegistryError | undefined
-    let finishMutation: ((outcomeUnknown: boolean) => void) | undefined
+    let finishMutation: ReturnType<NonNullable<ClientOptions['observeMutation']>> | undefined
     let succeeded = false
     const pageMode = this.#options.token === undefined && !operation.signed && !operation.anonymous
     const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false) => {
@@ -874,13 +879,13 @@ export class Transport {
       signal.throwIfAborted()
       // Signed and public operations never acquire a bearer credential.
       const source = operation.signed || operation.anonymous ? undefined : this.#options.token
+      if (operation.mutating === true) finishMutation = this.#options.observeMutation?.(signal)
       token = source ? await abortable(Promise.resolve(source()), signal) : undefined
       if (token) headers.set('authorization', 'Bearer ' + token)
       signal.throwIfAborted()
       const fetcher = this.#options.fetch ?? globalThis.fetch
       stage = 'network'
       dispatched = true
-      if (operation.mutating === true) finishMutation = this.#options.observeMutation?.(signal)
       // Only page-mode calls send cookies, and only to the page's own origin.
       const progress = (transfer || mixedResponse || operation.signed) && values.onProgress ? progressReporter(values.onProgress) : undefined
       const downloads = progress && successVariants.some(variant => variant.mode === 'binary')
@@ -1003,7 +1008,8 @@ export class Transport {
       throw failure(unreachable ? 'unreachable' : 'unexpected', reason)
     } finally {
       clearTimeout(timer)
-      finishMutation?.(ownError?.outcomeUnknown ?? !succeeded)
+      const outcomeUnknown = ownError?.outcomeUnknown ?? (dispatched && !succeeded)
+      finishMutation?.(outcomeUnknown ? 'unknown' : succeeded ? 'written' : 'not-written')
     }
   }
 }
@@ -1166,8 +1172,8 @@ async function invokeOnce(attempt: FunctionAttempt, noteOutcomeMarker?: () => vo
       functionOutcome?: boolean) => {
     const status = response?.status
     const outcomeUnknown = markedUnknown || (functionOutcome ?? (!notForwarded && dispatched && (
-      status === undefined || status === 0 || !mayWrite && reason === 'network' ||
-      mayWrite && (status >= 500 || status >= 200 && status < 300 ||
+      status === undefined || status === 0 || status >= 200 && status < 300 || !mayWrite && reason === 'network' ||
+      mayWrite && (status >= 500 ||
         (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)))))
     // The binding's header takes precedence over an outcome claimed in an ordinary response body.
     if (markedUnknown && problem?.outcomeUnknown === false) problem = { ...problem, outcomeUnknown: true }
@@ -1185,8 +1191,7 @@ async function invokeOnce(attempt: FunctionAttempt, noteOutcomeMarker?: () => vo
     response = await abortable(fetcher(url, {
       method, headers, body, redirect: 'manual', credentials: 'same-origin', signal,
     }), signal)
-    markedUnknown = response.headers.get(functionOutcomeHeader)?.split(',')
-      .some(value => value.trim().toLowerCase() === 'unknown') ?? false
+    markedUnknown = hasUnknownFunctionOutcome(response.headers.get(functionOutcomeHeader))
     if (markedUnknown) noteOutcomeMarker?.()
     const { status } = response
     const answeredUrl = response.url ? new URL(response.url) : undefined

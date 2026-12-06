@@ -79,13 +79,13 @@ const platformHeaders = (overrides = {}) => Object.fromEntries(Object.entries({
 }).filter(([, value]) => value !== undefined))
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 // A synthetic peer publishes the same events as a completed Undici request.
-const peerDispatch = (method, statusCode = 204) => {
+const peerDispatch = (method, statusCode = 204, headers) => {
   const { channel } = process.getBuiltinModule('node:diagnostics_channel')
   const request = { method }
   channel('undici:request:create').publish({ request })
   if (statusCode === null) channel('undici:request:error').publish({ request })
   else {
-    channel('undici:request:headers').publish({ request, response: { statusCode } })
+    channel('undici:request:headers').publish({ request, response: { statusCode, headers } })
     channel('undici:request:trailers').publish({ request })
   }
 }
@@ -1149,7 +1149,30 @@ const starved = await defineFunction('renew', () => {
   }, { highWaterMark: 0 }), { status: 422 })
 }).handle(request('120'), small)
 assert.deepEqual([eager.status, eager.headers.get('registry-function-outcome'), starved.status, starvedCancelled],
-  [503, 'unknown', 503, true])
+  [422, 'unknown', 503, true])
+const eagerPull = await defineFunction('renew', (_request, ctx) => new Response(new ReadableStream({
+  async pull(controller) {
+    await write(ctx)
+    controller.enqueue(encoder.encode('Refused'))
+    controller.close()
+  },
+}), { status: 422 })).handle(request(), hostCall())
+assert.equal(eagerPull.status, 503)
+assert.equal(eagerPull.headers.get('registry-function-outcome'), 'unknown')
+const disconnect = new AbortController()
+let reads = 0
+let disconnectedBody = false
+const interrupted = await defineFunction('renew', () => new Response(new ReadableStream({
+  pull(controller) {
+    if (++reads === 1) setImmediate(() => disconnect.abort())
+    if (reads === 512) controller.close()
+    else controller.enqueue(new Uint8Array(0))
+  },
+  cancel() { disconnectedBody = true },
+}, { highWaterMark: 0 }), { status: 422 }))
+  .handle(new Request(request(), { signal: disconnect.signal }), small)
+assert.deepEqual([interrupted.status, disconnectedBody], [503, true])
+assert.ok(reads < 512)
 const tiny = await defineFunction('renew', () => new Response(new ReadableStream({
   start(controller) {
     for (const byte of encoder.encode('Refused')) {
@@ -1459,7 +1482,7 @@ await assertProblem(call(async (_request, ctx) => {
     senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
   } })
   return new Response(null, { status: 204 })
-}), 413, 'product-refused', true, 'notifications')
+}), 413, 'product-refused', false, 'notifications')
 const rejected = await call(() => new Response('Check the input', {
   status: 422, headers: { 'Registry-Function-Outcome': 'unknown' },
 }))
@@ -1473,9 +1496,9 @@ const writtenRefusal = await call(async (_request, ctx) => {
   } })
   return new Response('Check the input', { status: 422 })
 })
-assert.equal(writtenRefusal.status, 503)
-assert.equal(writtenRefusal.headers.get('registry-function-outcome'), 'unknown')
-assert.equal((await writtenRefusal.json()).outcomeUnknown, true)
+assert.equal(writtenRefusal.status, 422)
+assert.equal(writtenRefusal.headers.get('registry-function-outcome'), null)
+assert.equal(await writtenRefusal.text(), 'Check the input')
 const explicitRefusal = async (_request, ctx) => {
   try {
     await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
@@ -1498,6 +1521,23 @@ for (const [productAnswer, unknown] of [
   assert.equal(explicitlyRefused.headers.get('registry-function-outcome'), unknown ? 'unknown' : null)
   assert.equal((await explicitlyRefused.json()).outcomeUnknown, unknown)
 }
+const queued = Promise.withResolvers()
+reply = () => queued.promise
+let queuedProduct
+const earlyRefusal = await call((_request, ctx) => {
+  throw new FunctionProblem(422, 'application.invalid', 'Check the input', {
+    outcomeUnknown: false,
+    metadata: { toJSON() {
+      queuedProduct = ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+        senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
+      } }).catch(() => undefined)
+      return 'queued'
+    } },
+  })
+})
+queued.resolve(new Response(null, { status: 204 }))
+await queuedProduct
+const queuedResult = [earlyRefusal.headers.get('registry-function-outcome'), (await earlyRefusal.json()).outcomeUnknown]
 const checkExplicitOutcome = async effect => {
   const release = Promise.withResolvers()
   const received = Promise.withResolvers()
@@ -1545,13 +1585,40 @@ const effects = [
     reply = () => new Response(null, { status: 204 })
     await rawWrite()
   }, known],
+  ['raw fetch marked after success', async () => {
+    reply = () => new Response(null, { status: 204, headers: { 'Registry-Function-Outcome': 'known, UnKnOwN' } })
+    await rawWrite()
+  }, unresolved],
   ['observed write lost', () => peerDispatch('POST', null), unresolved],
   ['observed write refused', () => peerDispatch('POST', 409), known],
+  ['observed write marked after refusal', () => peerDispatch('POST', 422,
+    [Buffer.from('Registry-Function-Outcome'), Buffer.from(' unknown ')]), unresolved],
   ['afterResponse queued', (ctx, _hold, _received, queued) => { ctx.afterResponse(queued) }, unresolved],
 ]
-const results = []
+const results = [['queued while serializing', queuedResult]]
 for (const [name, effect] of effects) results.push([name, await checkExplicitOutcome(effect)])
-assert.deepEqual(results, effects.map(([name, , expected]) => [name, expected]))
+const plainRefusals = []
+for (const pending of [false, true]) {
+  const release = Promise.withResolvers()
+  const sent = Promise.withResolvers()
+  reply = pending ? () => { sent.resolve(); return release.promise } : product(422)
+  let write
+  const refusal = await call(async (_request, ctx) => {
+    write = ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+      senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
+    } }).catch(() => undefined)
+    await (pending ? sent.promise : write)
+    return new Response('Check the input', { status: 422 })
+  })
+  release.resolve(new Response(null, { status: 204 }))
+  await write
+  plainRefusals.push([refusal.status, refusal.headers.get('registry-function-outcome')])
+  await refusal.text()
+}
+assert.deepEqual({ results, plainRefusals }, {
+  results: [['queued while serializing', unresolved], ...effects.map(([name, , expected]) => [name, expected])],
+  plainRefusals: [[422, null], [422, 'unknown']],
+})
 assert.ok(logs.some(line => /refused.*notifications/u.test(line.message)))
 assert.ok(logs.some(line => /notifications.*401/u.test(line.message)))
 reply = product(500)

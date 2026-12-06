@@ -739,3 +739,43 @@ test('a read whose answer stream fails retries once with the same key', async t 
   assert.equal((await expired.functions.attempt('renew')({ method: 'GET' })).ok, false)
   assert.equal(expired.seen.length, 1)
 })
+
+test('an incomplete success answer keeps the read key for a successful replay', async t => {
+  for (const method of ['GET', 'HEAD']) {
+    for (const reason of ['network', 'abort', 'deadline', 'too large', 'schema']) {
+      await t.test(method + ' ' + reason, async t => {
+        const abort = new AbortController()
+        let reading!: () => void
+        const started = new Promise<void>(resolve => { reading = resolve })
+        const incomplete = () => {
+          if (reason === 'schema') return new Response('{', { headers: { 'content-type': 'application/json' } })
+          if (reason === 'too large') return new Response('too large')
+          return new Response(new ReadableStream({
+            pull(controller) {
+              reading()
+              if (reason === 'network') controller.error(new TypeError('answer connection closed'))
+            },
+          }, { highWaterMark: 0 }))
+        }
+        const finished = () => new Response(null, { status: 204 })
+        const { functions, seen } = invoker(t, [incomplete, ...(reason === 'network' ? [incomplete] : []), finished], {
+          timeoutMs: reason === 'deadline' ? 50 : 1_000,
+          maxResponseBytes: reason === 'too large' ? 3 : undefined,
+        })
+        const renew = functions.attempt('renew')
+        const pending = renew({ method, signal: abort.signal })
+        if (reason === 'abort') {
+          await started
+          abort.abort()
+        }
+        const answer = await pending
+        assert.deepEqual([answer.status, answer.outcomeUnknown, seen.length], [200, true, reason === 'network' ? 2 : 1])
+        const firstKey = seen[0]!.headers.get('idempotency-key')
+        assert.equal((await renew({ method })).ok, true)
+        assert.ok(seen.every(call => call.headers.get('idempotency-key') === firstKey))
+        assert.equal((await renew({ method })).ok, true)
+        assert.notEqual(seen.at(-1)!.headers.get('idempotency-key'), firstKey)
+      })
+    }
+  }
+})
