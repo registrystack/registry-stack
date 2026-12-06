@@ -2244,6 +2244,7 @@ mod tests {
             managed_database: false,
             project_key: None,
             clean: false,
+            no_watch: false,
             issuer_only: false,
         }
     }

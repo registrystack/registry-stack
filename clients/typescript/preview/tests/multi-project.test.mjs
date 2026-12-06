@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 import { previewClientArchive, stagePreviewClient } from '../../../../products/platform/scripts/prepare-service-preview-locks.mjs'
@@ -96,6 +97,82 @@ test('a function can write and read separate BReg projects through their authore
     assert.deepEqual(await answer.json(), ['First Registry Cooperative', 'Second Registry Cooperative'])
   } finally {
     const stopped = JSON.parse((await run('stop', started.run_id, '--clean')).stdout)
+    assert.equal(stopped.cleaned, true)
+  }
+})
+
+test('rstack publishes successful function saves and keeps the last good bundle on refusal', { skip }, async t => {
+  const { project, run } = await fixture(t)
+  await stagePreviewClient(project, await previewClientArchive(tarball), { pin: true })
+  await exec('npm', ['ci', '--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund'])
+  const source = join(project, 'functions/register-business/index.ts')
+  const declaration = join(project, 'service.yaml')
+  const initialDeclaration = await readFile(declaration, 'utf8')
+  const implementation = label => [
+    "import { defineFunction } from '@registrystack/client/functions'",
+    "export default defineFunction('register-business', () => {",
+    '  return new Response(' + JSON.stringify(label) + ')',
+    '})',
+  ].join('\n')
+  await writeFile(source, implementation('first'))
+  const started = JSON.parse((await run('start', project, '--ttl', '5m')).stdout)
+  try {
+    const origin = new URL(started.previewActors.registrar).origin
+    const call = async () => {
+      const answer = await fetch(origin + '/api/functions/register-business', {
+        headers: { 'registry-client': 'page' }, signal: AbortSignal.timeout(10_000),
+      })
+      assert.equal(answer.status, 200)
+      return answer.text()
+    }
+    const waitForStatus = async accept => {
+      const deadline = performance.now() + 60_000
+      while (performance.now() < deadline) {
+        const status = JSON.parse((await run('status', started.run_id)).stdout)
+        if (accept(status.functionReload)) return status
+        await delay(250)
+      }
+      assert.fail('Function reload status did not reach the expected state.')
+    }
+    assert.equal(started.functionReload.generation, 1)
+    assert.equal(await call(), 'first')
+    await writeFile(source, implementation('second'))
+    const activated = await waitForStatus(reload => reload?.generation > 1)
+    assert.ok(activated.functionReload.lastReload > 0)
+    assert.deepEqual(activated.products, started.products)
+    assert.equal(await call(), 'second')
+    await writeFile(source, implementation('broken').replace('new Response("broken")', ')'))
+    const failed = await waitForStatus(reload => reload?.buildError)
+    assert.equal(failed.functionReload.generation, activated.functionReload.generation)
+    assert.equal(failed.functionReload.buildError.file, 'functions/register-business/index.ts')
+    assert.equal(failed.functionReload.buildError.line, 3)
+    assert.match(failed.functionReload.buildError.message, /^TS[0-9]+$/u)
+    assert.equal(await call(), 'second')
+    await writeFile(declaration, initialDeclaration.replace('      page:\n        roles: [registrar]', '      page: {}'))
+    const refused = await waitForStatus(reload => reload?.restartNeeded)
+    assert.equal(refused.functionReload.restartNeeded, 'restart needed: register-business callers changed')
+    assert.equal(refused.functionReload.generation, activated.functionReload.generation)
+    assert.equal(await call(), 'second')
+  } finally {
+    const stopped = JSON.parse((await run('stop', started.run_id, '--clean')).stdout)
+    assert.equal(stopped.cleaned, true)
+  }
+  await writeFile(declaration, initialDeclaration)
+  await writeFile(source, implementation('scripted'))
+  const scripted = JSON.parse((await run('start', project, '--ttl', '5m', '--no-watch')).stdout)
+  try {
+    assert.equal(scripted.functionReload.watching, false)
+    const origin = new URL(scripted.previewActors.registrar).origin
+    await writeFile(source, implementation('unpublished'))
+    await delay(1200)
+    const response = await fetch(origin + '/api/functions/register-business', {
+      headers: { 'registry-client': 'page' }, signal: AbortSignal.timeout(10_000),
+    })
+    assert.deepEqual([response.status, await response.text()], [200, 'scripted'])
+    const status = JSON.parse((await run('status', scripted.run_id)).stdout)
+    assert.deepEqual(status.functionReload, { watching: false, generation: 1, lastReload: null })
+  } finally {
+    const stopped = JSON.parse((await run('stop', scripted.run_id, '--clean')).stdout)
     assert.equal(stopped.cleaned, true)
   }
 })

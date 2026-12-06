@@ -453,22 +453,23 @@ test('preview build and run serve a page only page functions, and Coordinator on
     assert.deepEqual([code, output.trim()], [1, message])
   }
 
-  const runner = spawn(process.execPath, [join(artifact, 'run.mjs')], {
-    env: { ...process.env, [configEnvironment]: configFile }, stdio: ['ignore', 'ignore', 'pipe'],
+  const launch = extra => spawn(process.execPath, [join(artifact, 'run.mjs')], {
+    env: { ...process.env, [configEnvironment]: configFile, ...extra }, stdio: ['ignore', 'ignore', 'pipe'],
   })
+  const ready = async runner => {
+    for (let attempt = 0; attempt < 200 && runner.exitCode === null; attempt++) {
+      const response = await fetch(origin + healthPath, { signal: AbortSignal.timeout(250) }).catch(() => undefined)
+      if (response?.ok) return true
+      await delay(25)
+    }
+    return false
+  }
+  const runner = launch()
   let stderr = ''
   runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
   const finished = once(runner, 'close')
   try {
-    const ready = async () => {
-      for (let attempt = 0; attempt < 200 && runner.exitCode === null; attempt++) {
-        const response = await fetch(origin + healthPath, { signal: AbortSignal.timeout(250) }).catch(() => undefined)
-        if (response?.ok) return true
-        await delay(25)
-      }
-      return false
-    }
-    assert.equal(await Promise.race([ready(), finished.then(() => false)]), true, stderr)
+    assert.equal(await Promise.race([ready(runner), finished.then(() => false)]), true, stderr)
     const call = async (name, headers) =>
       (await fetch('http://127.0.0.1:' + hostPort + '/functions/' + name, { method: 'POST', headers })).status
     const page = { authorization: 'Bearer synthetic.actor.token', 'x-registry-preview-function': key }
@@ -484,9 +485,13 @@ test('preview build and run serve a page only page functions, and Coordinator on
     process.execPath = generator
     try {
       await writeFile(join(ui, 'src', 'page.ts'), 'this is intentionally invalid TypeScript')
-      await writeFile(functions.draft, `export default { name: 'draft', notStarted() {},
-        handle(_request: Request, host: { limits: { timeoutSeconds: number } }) {
-          return new Response('new ' + host.limits.timeoutSeconds)
+      await writeFile(join(ui, 'src', 'label.ts'), 'export const label = "new "')
+      await writeFile(join(ui, 'src', 'budget.ts'), 'export type Budget = { timeoutSeconds: number }')
+      await writeFile(functions.draft, `import { label } from '../../web/src/label.ts'
+        import type { Budget } from '../../web/src/budget.ts'
+        export default { name: 'draft', notStarted() {},
+        handle(_request: Request, host: { limits: Budget }) {
+          return new Response(label + host.limits.timeoutSeconds)
         } }`)
       await buildPreview(nextPlan, generation, { functionsOnly: true })
     } finally {
@@ -499,15 +504,33 @@ test('preview build and run serve a page only page functions, and Coordinator on
       await rename(temporary, join(root, 'functions-generation.json'))
     }
     await publish({ generation: 2 })
-    let answer
-    for (let attempt = 0; attempt < 100 && answer !== 'new 2'; attempt++) {
-      answer = await (await pageCall()).text()
-      if (answer !== 'new 2') await delay(25)
+    let receipt
+    for (let attempt = 0; attempt < 100 && !receipt; attempt++) {
+      receipt = await readFile(join(root, 'functions-active.json'), 'utf8').then(JSON.parse, () => undefined)
+      if (!receipt) await delay(10)
     }
-    assert.equal(answer, 'new 2')
+    assert.equal(receipt?.generation, 2)
+    assert.equal(receipt?.attempted, 2)
+    assert.equal(receipt?.startupFailed, false)
+    assert.ok(receipt?.lastReload > 0)
+    assert.equal(await (await pageCall()).text(), 'new 2')
     assert.equal(await (await pageCall({ 'x-registry-preview-generation': '1' })).text(), 'new 2')
+    assert.deepEqual(JSON.parse(await readFile(join(generation, 'function-inputs.json'), 'utf8')),
+      ['functions/draft/index.ts', 'functions/publish/index.ts', 'web/src/budget.ts', 'web/src/label.ts'])
+    const brokenGeneration = join(root, 'generation-3')
+    await cp(generation, brokenGeneration, { recursive: true, verbatimSymlinks: true })
+    await writeFile(join(brokenGeneration, 'functions', 'draft.mjs'), 'export default {')
+    await publish({ generation: 3 })
+    for (let attempt = 0; attempt < 200 && receipt.attempted !== 3; attempt++) {
+      await delay(10)
+      receipt = JSON.parse(await readFile(join(root, 'functions-active.json'), 'utf8'))
+    }
+    assert.equal(receipt.attempted, 3)
+    assert.equal(receipt.generation, 2)
+    assert.equal(receipt.startupFailed, true)
+    assert.equal(await (await pageCall()).text(), 'new 2')
     const error = 'serving the last good build: functions/draft/index.ts:7 TS1005'
-    await publish({ generation: 3, error: { file: 'functions/draft/index.ts', line: 7, message: 'TS1005' } })
+    await publish({ generation: 4, error: { file: 'functions/draft/index.ts', line: 7, message: 'TS1005' } })
     for (let attempt = 0; attempt < 100 && !stderr.includes(error); attempt++) await delay(25)
     assert.ok(stderr.includes(error))
     assert.equal(await (await pageCall()).text(), 'new 2')
@@ -516,6 +539,21 @@ test('preview build and run serve a page only page functions, and Coordinator on
   } finally {
     runner.kill()
     await finished
+  }
+  await rm(join(root, 'application-preview-function-origin'))
+  const staged = join(root, 'pointer.tmp')
+  await writeFile(staged, JSON.stringify({ generation: 2 }), { mode: 0o600 })
+  await rename(staged, join(root, 'functions-generation.json'))
+  const scripted = launch({ RSTACK_PREVIEW_NO_WATCH: '1' })
+  const scriptedFinished = once(scripted, 'close')
+  try {
+    assert.equal(await Promise.race([ready(scripted), scriptedFinished.then(() => false)]), true)
+    await delay(750)
+    const result = await fetch(origin + '/api/functions/draft', { headers: { 'registry-client': 'page' } })
+    assert.deepEqual([result.status, await result.text()], [200, ''])
+  } finally {
+    scripted.kill()
+    await scriptedFinished
   }
 })
 

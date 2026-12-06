@@ -1,4 +1,4 @@
-import { realpath, writeFile } from 'node:fs/promises'
+import { realpath, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { createCallPasses, startCallListener } from './call-pass.mjs'
@@ -121,6 +121,12 @@ async function run() {
       const generations = createFunctionGenerations({
         childEntry: join(artifactDirectory, 'function-child.mjs'),
         pointer,
+        async onResult(receipt) {
+          const file = join(dirname(pointer), 'functions-active.json')
+          const staged = file + '.tmp'
+          await writeFile(staged, JSON.stringify(receipt) + '\n', { mode: 0o600 })
+          await rename(staged, file)
+        },
         async load(id) {
           const directory = id === 1 ? artifactDirectory : functionGenerationDirectory(pointer, id)
           if (id !== 1 && await realpath(directory) !== directory) throw new Error('Invalid function generation directory.')
@@ -196,7 +202,7 @@ async function run() {
       shared.serviceProducts = Object.fromEntries(Object.entries(config.preview.functionServiceCredentials ?? {})
         .map(([role, products]) => [role, Object.fromEntries(Object.entries(products).map(([id, product]) =>
           [id, { ...product, audience: audiences.get(id), authorization: () => readAuthorization(product.authorizationFile) }]))]))
-      generations.watch()
+      if (process.env.RSTACK_PREVIEW_NO_WATCH !== '1') generations.watch()
     }
     if (actors === undefined) {
       listeners.push(await startPreviewGateway({

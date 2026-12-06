@@ -30,6 +30,7 @@ mod preview;
 mod preview_export;
 mod products;
 mod recovery;
+mod reload;
 mod roles;
 #[cfg(feature = "schema")]
 pub mod schema;
@@ -145,6 +146,8 @@ enum Entry {
         #[arg(long)]
         clean: bool,
         #[arg(long)]
+        no_watch: bool,
+        #[arg(long)]
         json: bool,
         project: PathBuf,
     },
@@ -228,6 +231,8 @@ struct RunInput {
     project_key: Option<String>,
     #[serde(default)]
     clean: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    no_watch: bool,
     /// When true, the supervisor runs only the loopback development issuer
     /// (JWKS + OAuth token endpoint with RFC 8693 token exchange) and starts
     /// no products or databases.
@@ -712,6 +717,7 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
             application_root,
             ttl,
             clean,
+            no_watch,
             json,
         } => {
             let outcome = require_development(declared(None))
@@ -732,7 +738,13 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                             let _ = writeln!(stderr, "rstack dev: {error:#}");
                         }
                     }
-                    start(&project, application_root.as_deref(), ttl.as_deref(), clean)
+                    start(
+                        &project,
+                        application_root.as_deref(),
+                        ttl.as_deref(),
+                        clean,
+                        no_watch,
+                    )
                 });
             let failed = outcome.as_ref().is_ok_and(|value| {
                 value["scenarios"].as_array().is_some_and(|scenarios| {
@@ -919,6 +931,31 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     let run = report["run_id"].as_str().expect("run report");
     let status = report["status"].as_str().expect("run status");
     writeln!(output, "Run {run} {status}")?;
+    if let Some(reload) = report.get("functionReload") {
+        if reload["watching"] == false {
+            writeln!(output, "  Function reload disabled")?;
+        } else {
+            writeln!(output, "  Function generation {}", reload["generation"])?;
+        }
+        if let Some(at) = reload["lastReload"].as_u64() {
+            writeln!(output, "  Last function reload at Unix time {at}")?;
+        }
+        if let Some(message) = reload["restartNeeded"].as_str() {
+            writeln!(output, "  {message}")?;
+        }
+        if let Some(error) = reload
+            .get("buildError")
+            .or_else(|| reload.get("startupError"))
+        {
+            writeln!(
+                output,
+                "  Function reload failed at {}:{} {}",
+                error["file"].as_str().unwrap_or("service.yaml"),
+                error["line"],
+                error["message"].as_str().unwrap_or("Build failed")
+            )?;
+        }
+    }
     if let Some(message) = report["message"].as_str() {
         writeln!(output, "  {message}")?;
     }
@@ -1274,6 +1311,7 @@ fn start(
     application_root: Option<&Path>,
     ttl: Option<&str>,
     clean: bool,
+    no_watch: bool,
 ) -> Result<Value> {
     let ttl_seconds = parse_ttl(ttl.unwrap_or(DEFAULT_TTL))?;
     let project = project.canonicalize().with_context(|| {
@@ -1400,6 +1438,7 @@ fn start(
         managed_database,
         project_key,
         clean,
+        no_watch,
         issuer_only: false,
     };
     spawn_supervisor(&base, &root, &input, &signals)
@@ -1491,6 +1530,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         managed_database: false,
         project_key: None,
         clean: false,
+        no_watch: false,
         issuer_only: false,
     });
     let built = root.join("application-preview");
@@ -1589,6 +1629,7 @@ fn capture_issuer_input(
         managed_database: false,
         project_key: None,
         clean: false,
+        no_watch: false,
         issuer_only: true,
     })
 }
@@ -1938,12 +1979,17 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         .map(|_| root.join("application-preview"));
     let mut preview_signer = None;
     let mut preview_actors = None;
+    let mut function_reload = None;
     let prepared = catch_startup(|| {
+        function_reload = reload::Watcher::start(root, &input)?;
         products.capture_preview_project()?;
         products.check()?;
         products.prepare_casework()?;
         if let Some(artifact) = &preview_artifact {
             products.build_preview(artifact)?;
+            if let Some(watcher) = &mut function_reload {
+                watcher.capture_initial_inputs(artifact, &input.project)?;
+            }
         }
         products.ensure_active()?;
         let issuer = Arc::new(Issuer::create(root)?);
@@ -2227,6 +2273,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             write_private(&state.join(format!("run-{}", input.run_id)), key.as_bytes())?;
         }
         write_private(&root.join(REPORT), &capture_report(&report)?)?;
+        reload::add_status(root, &mut report)?;
         Ok::<_, anyhow::Error>(report)
     });
 
@@ -2262,6 +2309,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                             }
                         }
                         refresh = Instant::now() + Duration::from_secs(30 * 60);
+                    }
+                    if let Some(watcher) = &mut function_reload {
+                        if let Err(error) = watcher.poll(&input, &products, deadline) {
+                            eprintln!("rstack dev: function reload status unavailable: {error}");
+                            function_reload = None;
+                        }
                     }
                     thread::sleep(POLL);
                 }
@@ -2500,7 +2553,10 @@ fn reply(output: &mut dyn Write, message: &WorkerReply) -> Result<()> {
 }
 
 fn status(run_id: &str) -> Result<Value> {
-    status_at(&run_dir(run_id)?, run_id)
+    let root = run_dir(run_id)?;
+    let mut report = status_at(&root, run_id)?;
+    reload::add_status(&root, &mut report)?;
+    Ok(report)
 }
 
 fn status_target(target: &Path) -> Result<Value> {
@@ -2617,8 +2673,9 @@ fn token(run_id: &str, person: &str) -> Result<Value> {
             "invalid test person name \"{person}\"; start with a lowercase letter and use lowercase letters, digits, underscores, and hyphens"
         ))
     );
-    let report = status(run_id)?;
-    token_from_report(&run_dir(run_id)?, run_id, person, &report)
+    let root = run_dir(run_id)?;
+    let report = status_at(&root, run_id)?;
+    token_from_report(&root, run_id, person, &report)
 }
 
 fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) -> Result<Value> {
@@ -4276,7 +4333,10 @@ mod tests {
         assert!(error.contains("\"Bad Name\""), "{error}");
 
         let missing = Path::new("/definitely/missing/project");
-        let error = format!("{:#}", start(missing, None, None, false).unwrap_err());
+        let error = format!(
+            "{:#}",
+            start(missing, None, None, false, false).unwrap_err()
+        );
         assert!(error.contains("/definitely/missing/project"), "{error}");
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_ne!(check(missing, false, false, &mut out, &mut err), 0);
@@ -5189,6 +5249,7 @@ EOF
             preview: None,
             preview_review_source: None,
             automatic_review: false,
+            no_watch: false,
             issuer_only: false,
             plan,
             scenarios: Vec::new(),

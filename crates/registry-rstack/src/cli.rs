@@ -356,6 +356,9 @@ enum DevCommand {
         /// Lifetime after readiness, from 1s to 24h. Defaults to 8h.
         #[arg(long, value_name = "DURATION")]
         ttl: Option<String>,
+        /// Disable function reloads for this development run.
+        #[arg(long)]
+        no_watch: bool,
     },
     /// Start a development issuer for a registry project without starting services.
     ///
@@ -2676,6 +2679,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             database_url,
             clean,
             ttl,
+            no_watch,
         } => (
             "start",
             application_root
@@ -2683,6 +2687,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
                 .map(|root| option("application-root", root.as_os_str()))
                 .chain(ttl.iter().map(|ttl| option("ttl", ttl.as_ref())))
                 .chain(clean.then(|| OsString::from("--clean")))
+                .chain(no_watch.then(|| OsString::from("--no-watch")))
                 .collect(),
             project.as_os_str(),
             database_url.as_deref(),
@@ -2999,6 +3004,18 @@ mod tests {
             service_review_tool(&cli, "unknown", &[], &terminate),
             Err(service_plan::ReviewToolFailure::Interrupted)
         ));
+    }
+
+    #[test]
+    fn dev_start_accepts_no_watch_only_on_start() {
+        let start = Cli::try_parse_from(["rstack", "dev", "start", "--no-watch", "."]).unwrap();
+        assert!(matches!(
+            start.command,
+            Some(Command::Dev {
+                command: DevCommand::Start { no_watch: true, .. }
+            })
+        ));
+        assert!(Cli::try_parse_from(["rstack", "dev", "status", "--no-watch", "run"]).is_err());
     }
 
     #[test]

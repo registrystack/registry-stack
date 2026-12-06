@@ -271,11 +271,12 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
 // The supervisor renames an owner-written pointer into the run directory only
 // after it has finished writing the immutable generation directory. An absent
 // pointer means the original artifact (generation 1).
-export function createFunctionGenerations({ childEntry, pointer, load, log = console.error }) {
+export function createFunctionGenerations({ childEntry, pointer, load, onResult = async () => {}, log = console.error }) {
   const generations = new Map()
   const retired = new Set()
   let active
   let attempted = 1
+  let lastReload = null
   let pending
   let closed = false
   let reloadError
@@ -334,10 +335,26 @@ export function createFunctionGenerations({ childEntry, pointer, load, log = con
         report('serving the last good build: ' + error.file + ':' + error.line + ' ' + error.message)
         return
       }
-      await prepare(generation)
+      try {
+        await prepare(generation)
+      } catch (error) {
+        await recordResult(true)
+        throw error
+      }
+      lastReload = Math.floor(Date.now() / 1000)
       reloadError = undefined
+      await recordResult(false)
     } catch (error) {
       report('Cannot load preview function generation ' + attempted + '. ' + error.message)
+    }
+  }
+
+  async function recordResult(startupFailed) {
+    if (closed) return
+    try {
+      await onResult({ generation: active.id, attempted, lastReload, startupFailed })
+    } catch {
+      log('Cannot write the function generation activation receipt.')
     }
   }
 

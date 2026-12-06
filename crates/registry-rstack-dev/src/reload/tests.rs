@@ -1,0 +1,129 @@
+use super::*;
+use serde_json::json;
+
+#[test]
+fn function_limits_and_secret_names_reload_but_callers_and_outbound_require_restart() {
+    let mut before = json!({"functions":{"draft":{
+        "callers":{"page":["officer"]},"limits":{"timeout":"2s"},"secrets":["original"]
+    }}});
+    let mut after = before.clone();
+    after["functions"]["draft"]["limits"]["timeout"] = json!("3s");
+    after["functions"]["draft"]["secrets"] = json!(["replacement"]);
+    assert_eq!(restart_needed(&before, &after, true), None);
+    after["functions"]["draft"]["callers"]["page"] = json!(["supervisor"]);
+    assert_eq!(
+        restart_needed(&before, &after, true).as_deref(),
+        Some("restart needed: draft callers changed")
+    );
+    after["functions"]["draft"]["callers"] = before["functions"]["draft"]["callers"].clone();
+    after["functions"]["draft"]["outbound"] = json!(["fixture.invalid"]);
+    assert_eq!(
+        restart_needed(&before, &after, true).as_deref(),
+        Some("restart needed: draft outbound changed")
+    );
+    before["functions"] = json!({});
+    assert_eq!(
+        restart_needed(&before, &after, false).as_deref(),
+        Some("restart needed: draft function host changed")
+    );
+}
+
+#[test]
+fn function_additions_reuse_the_existing_host_and_wiring() {
+    let before = json!({"functions":{"draft":{"asCaller":["permits"],"connections":["ledger"]}}});
+    let mut after = before.clone();
+    after["functions"]["check"] = json!({"asCaller":["permits"],"connections":["ledger"]});
+    assert_eq!(restart_needed(&before, &after, true), None);
+    after["functions"]["check"]["connections"] = json!(["new-database"]);
+    assert_eq!(
+        restart_needed(&before, &after, true).as_deref(),
+        Some("restart needed: check connections changed")
+    );
+    after["functions"]["check"]["connections"] = json!(["ledger"]);
+    after["functions"]["check"]["callers"] = json!({"machine":{}});
+    assert_eq!(
+        restart_needed(&before, &after, true).as_deref(),
+        Some("restart needed: check callers changed")
+    );
+}
+
+#[test]
+fn a_build_failure_reports_only_its_validated_location_and_code() {
+    let files = BTreeSet::from([PathBuf::from("functions/draft/index.ts")]);
+    let build =
+        "Preview TypeScript check failed.\nfunctions/draft/index.ts:7:2 TS1005\nsynthetic secret";
+    assert_eq!(
+        build_diagnostic(build, &files),
+        BuildDiagnostic {
+            file: "functions/draft/index.ts".into(),
+            line: 7,
+            message: "TS1005".into(),
+        }
+    );
+    let diagnostic = build_diagnostic("../synthetic-secret.ts:5:2 TS1005", &files);
+    assert_eq!(diagnostic.file, "service.yaml");
+    assert!(!diagnostic.message.contains("synthetic-secret"));
+}
+
+#[test]
+fn status_keeps_the_acknowledged_generation_on_a_failed_build() {
+    let root = tempfile::tempdir().unwrap();
+    let mut report = json!({"status":"ready"});
+    write_state(
+        root.path(),
+        &WatchState {
+            enabled: true,
+            attempted: 2,
+            restart_needed: None,
+            build_error: Some(BuildDiagnostic {
+                file: "functions/draft/index.ts".into(),
+                line: 7,
+                message: "TS1005".into(),
+            }),
+        },
+    )
+    .unwrap();
+    add_status(root.path(), &mut report).unwrap();
+    assert_eq!(report["functionReload"]["generation"], 1);
+    assert_eq!(
+        report["functionReload"]["buildError"]["file"],
+        "functions/draft/index.ts"
+    );
+    assert_eq!(report["functionReload"]["buildError"]["line"], 7);
+    write_state(root.path(), &WatchState::new(true)).unwrap();
+    add_status(root.path(), &mut report).unwrap();
+    assert_eq!(report["functionReload"]["generation"], 1);
+    assert!(report["functionReload"]["buildError"].is_null());
+    write_private(
+        &root.path().join(RECEIPT),
+        br#"{"generation":2,"attempted":3,"lastReload":123,"startupFailed":true}"#,
+    )
+    .unwrap();
+    write_state(
+        root.path(),
+        &WatchState {
+            enabled: true,
+            attempted: 3,
+            restart_needed: None,
+            build_error: None,
+        },
+    )
+    .unwrap();
+    add_status(root.path(), &mut report).unwrap();
+    assert_eq!(report["functionReload"]["generation"], 2);
+    assert_eq!(report["functionReload"]["lastReload"], 123);
+    assert!(report["functionReload"]["startupError"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("3"));
+}
+
+#[test]
+fn no_watch_records_disabled_without_writing_a_generation_pointer() {
+    let root = tempfile::tempdir().unwrap();
+    let mut report = json!({"status":"ready"});
+    write_state(root.path(), &WatchState::new(false)).unwrap();
+    add_status(root.path(), &mut report).unwrap();
+    assert_eq!(report["functionReload"]["watching"], false);
+    assert!(!root.path().join(POINTER).exists());
+}
