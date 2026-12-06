@@ -44,12 +44,12 @@ RUNTIME_PACKAGES = {
     },
     "libssl3t64": {
         "archive": "debian-security",
-        "snapshot": "20260930T060347Z",
+        "snapshot": "20261204T051318Z",
         "pool": "pool/updates/main/o/openssl",
-        "version": "3.5.7-1~deb13u3",
+        "version": "3.5.10-1~deb13u1",
         "sha256": {
-            "amd64": "ff16bc048bcd7d1b256094450b79c77947d8e76fe2a24bd99b91021d591fa074",
-            "arm64": "d0681293a160392186c6ef85a165e40603d1628a099936137d24d391bd591f97",
+            "amd64": "0637cf06d62cb22ef7b285b2e9b43a2ad6c27efcd6cc477e4b17115ded573031",
+            "arm64": "4b4eaf64e5c5eccbbd561f30620f4e37e66b32de0cde5f90c7c44f5c2a42fc56",
         },
     },
     "zlib1g": {

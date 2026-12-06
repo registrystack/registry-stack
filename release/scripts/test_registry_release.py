@@ -3582,14 +3582,14 @@ class RegistryReleaseTest(TestCase):
                 + "https://snapshot.debian.org/archive/debian/20261114T144101Z/"
                 + "pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb "
                 + "/workspace/runtime-packages/libc6_2.41-12+deb13u5_arm64.deb",
-                "ADD --checksum=sha256:ff16bc048bcd7d1b256094450b79c77947d8e76fe2a24bd99b91021d591fa074 "
-                + "https://snapshot.debian.org/archive/debian-security/20260930T060347Z/"
-                + "pool/updates/main/o/openssl/libssl3t64_3.5.7-1~deb13u3_amd64.deb "
-                + "/workspace/runtime-packages/libssl3t64_3.5.7-1~deb13u3_amd64.deb",
-                "ADD --checksum=sha256:d0681293a160392186c6ef85a165e40603d1628a099936137d24d391bd591f97 "
-                + "https://snapshot.debian.org/archive/debian-security/20260930T060347Z/"
-                + "pool/updates/main/o/openssl/libssl3t64_3.5.7-1~deb13u3_arm64.deb "
-                + "/workspace/runtime-packages/libssl3t64_3.5.7-1~deb13u3_arm64.deb",
+                "ADD --checksum=sha256:0637cf06d62cb22ef7b285b2e9b43a2ad6c27efcd6cc477e4b17115ded573031 "
+                + "https://snapshot.debian.org/archive/debian-security/20261204T051318Z/"
+                + "pool/updates/main/o/openssl/libssl3t64_3.5.10-1~deb13u1_amd64.deb "
+                + "/workspace/runtime-packages/libssl3t64_3.5.10-1~deb13u1_amd64.deb",
+                "ADD --checksum=sha256:4b4eaf64e5c5eccbbd561f30620f4e37e66b32de0cde5f90c7c44f5c2a42fc56 "
+                + "https://snapshot.debian.org/archive/debian-security/20261204T051318Z/"
+                + "pool/updates/main/o/openssl/libssl3t64_3.5.10-1~deb13u1_arm64.deb "
+                + "/workspace/runtime-packages/libssl3t64_3.5.10-1~deb13u1_arm64.deb",
                 "ADD --checksum=sha256:8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb "
                 + "https://snapshot.debian.org/archive/debian-security/20261107T075304Z/"
                 + "pool/updates/main/z/zlib/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb "

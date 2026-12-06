@@ -274,10 +274,10 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                     },
                 ),
                 "libssl3t64": (
-                    "3.5.7-1~deb13u3",
+                    "3.5.10-1~deb13u1",
                     {
-                        "amd64": "ff16bc048bcd7d1b256094450b79c77947d8e76fe2a24bd99b91021d591fa074",
-                        "arm64": "d0681293a160392186c6ef85a165e40603d1628a099936137d24d391bd591f97",
+                        "amd64": "0637cf06d62cb22ef7b285b2e9b43a2ad6c27efcd6cc477e4b17115ded573031",
+                        "arm64": "4b4eaf64e5c5eccbbd561f30620f4e37e66b32de0cde5f90c7c44f5c2a42fc56",
                     },
                 ),
                 "zlib1g": (
@@ -324,10 +324,10 @@ class ReleaseImagePolicyTests(unittest.TestCase):
         )
         self.assertIn(
             "ADD --checksum=sha256:"
-            "ff16bc048bcd7d1b256094450b79c77947d8e76fe2a24bd99b91021d591fa074 "
-            "https://snapshot.debian.org/archive/debian-security/20260930T060347Z/"
-            "pool/updates/main/o/openssl/libssl3t64_3.5.7-1~deb13u3_amd64.deb "
-            "/workspace/runtime-packages/libssl3t64_3.5.7-1~deb13u3_amd64.deb",
+            "0637cf06d62cb22ef7b285b2e9b43a2ad6c27efcd6cc477e4b17115ded573031 "
+            "https://snapshot.debian.org/archive/debian-security/20261204T051318Z/"
+            "pool/updates/main/o/openssl/libssl3t64_3.5.10-1~deb13u1_amd64.deb "
+            "/workspace/runtime-packages/libssl3t64_3.5.10-1~deb13u1_amd64.deb",
             POLICY.RUNTIME_PACKAGE_ADDS,
         )
         # Debian package file names leave out the version's epoch.
@@ -380,8 +380,8 @@ class ReleaseImagePolicyTests(unittest.TestCase):
 
     def test_runtime_package_installer_requires_the_libssl3t64_checksum(self) -> None:
         for checksum in (
-            "ff16bc048bcd7d1b256094450b79c77947d8e76fe2a24bd99b91021d591fa074",
-            "d0681293a160392186c6ef85a165e40603d1628a099936137d24d391bd591f97",
+            "0637cf06d62cb22ef7b285b2e9b43a2ad6c27efcd6cc477e4b17115ded573031",
+            "4b4eaf64e5c5eccbbd561f30620f4e37e66b32de0cde5f90c7c44f5c2a42fc56",
         ):
             with (
                 self.subTest(checksum=checksum),
@@ -689,7 +689,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
         )
         security_adds = []
         for marker in (
-            "/libssl3t64_3.5.7-1~deb13u3_",
+            "/libssl3t64_3.5.10-1~deb13u1_",
             "/zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_",
             "/libzstd1_1.5.7+dfsg-1+deb13u1_",
         ):
