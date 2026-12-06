@@ -17,7 +17,23 @@ functions:
     callers:
       page:
         roles: [registrar]
+  claim-business:
+    secrets: [claimant-issuer]
+    asService:
+      role: claim-service
+      products: [businesses]
+    callers:
+      page:
+        roles: [claimant]
 roles:
+  claimant:
+    actorKind: human
+    accessProfiles:
+      breg: [business-claimant]
+  claim-service:
+    actorKind: service
+    accessProfiles:
+      breg: [business-claim-service]
   registrar:
     actorKind: human
     claims: [registry_office]
