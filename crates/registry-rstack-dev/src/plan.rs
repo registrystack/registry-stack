@@ -1657,6 +1657,10 @@ fn preview_plan(
 }
 
 impl Plan {
+    pub(super) fn browser_eligible(&self, alias: &str, person: &TestPerson) -> bool {
+        !person.client_credentials && !self.bindings.names_identity(alias)
+    }
+
     pub(super) fn marked_clients(&self) -> impl Iterator<Item = (&String, &TestPerson)> {
         self.people
             .iter()
