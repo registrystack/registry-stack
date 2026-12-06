@@ -13,6 +13,7 @@ mod ingestion;
 mod metadata;
 pub(crate) mod proposals;
 mod record_attachments;
+mod record_batch_read;
 mod service;
 mod statistics;
 
@@ -128,7 +129,20 @@ fn route_set(service: Arc<HttpService>) -> Router {
 
     for route in &service.registry.routes().routes {
         app = match route.operation {
-            Operation::Get | Operation::List => app.route(
+            Operation::Get => {
+                let app = app.route(
+                    &route.path,
+                    get(read_dispatch).layer(Extension(route.clone())),
+                );
+                match route.batch_get_path() {
+                    Some(path) => app.route(
+                        &path,
+                        post(record_batch_read::dispatch).layer(Extension(route.clone())),
+                    ),
+                    None => app,
+                }
+            }
+            Operation::List => app.route(
                 &route.path,
                 get(read_dispatch).layer(Extension(route.clone())),
             ),
@@ -503,23 +517,23 @@ async fn openapi(
         let proposal_links = surface.route.revision_kind.is_some()
             && proposal_link_access(&service, &claims, surface.context.selected_profile())
                 .is_some();
+        let spec = OpenApiOperationSpec {
+            registry_identifier: service.registry.registry_id(),
+            route: surface.route,
+            entity: surface.entity,
+            response_entity: surface.response_entity,
+            query: service.registry.queries(),
+            schema_ref: &surface.response_entity.id,
+            request_schema_ref: &request_schema_ref,
+            readable_fields: Some(&surface.readable_fields),
+            access_profiles: OpenApiAccessProfiles::Selected(surface.context.selected_profile()),
+            proposal_links,
+        };
         methods.insert(
             method_name(surface.route.method).to_owned(),
-            openapi_operation(OpenApiOperationSpec {
-                registry_identifier: service.registry.registry_id(),
-                route: surface.route,
-                entity: surface.entity,
-                response_entity: surface.response_entity,
-                query: service.registry.queries(),
-                schema_ref: &surface.response_entity.id,
-                request_schema_ref: &request_schema_ref,
-                readable_fields: Some(&surface.readable_fields),
-                access_profiles: OpenApiAccessProfiles::Selected(
-                    surface.context.selected_profile(),
-                ),
-                proposal_links,
-            }),
+            openapi_operation(spec),
         );
+        crate::artifacts::append_batch_get_openapi(&mut paths, spec);
         if surface.route.operation == Operation::Get
             && surface.read_path.is_none()
             && surface.entity.access_log.is_some()

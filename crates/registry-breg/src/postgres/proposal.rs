@@ -4,7 +4,7 @@
 //! PostgreSQL transactions and connections. The coordinator owns effects.
 use super::*;
 use crate::api::proposals::ReviewDocumentSource;
-use crate::api::proposals::{ProposalListQuery, ProposalMutationInput};
+use crate::api::proposals::{ProposalListQuery, ProposalMutationInput, ProposalTargetRead};
 use crate::api::VerifiedRequestClaims;
 use crate::model::{ProposalOperation, ProposalParty};
 use crate::mutation::{link_readable, CheckedProposalTaskAuthority, ProposalApplyPreflight};
@@ -26,6 +26,8 @@ struct ProposalReviewSnapshot {
     progress_binding: Option<crate::review_store::ReviewProgressBinding>,
 }
 
+const PROPOSAL_CANDIDATE_BATCH: i64 = 32;
+
 // Keep status selection in the single candidate query before its scan bound.
 // Party binding is exact here, so another holder's Proposal never reaches a
 // per-candidate read; `$4` and `$7` pair each `$1` Action with the caller's
@@ -34,10 +36,15 @@ struct ProposalReviewSnapshot {
 // are the caller's optional `action` and `state` filters: they only narrow rows
 // the collection authority already lists, so applying them here spends the scan
 // budget on candidates that can match without revealing anything further.
+// The indexed target predicate also leaves candidates for a matching subject
+// authority, whose readable input set can only be checked per document.
 const PROPOSAL_LIST_CANDIDATES: &str = "SELECT p.proposal_id,p.action_id,p.workflow_revision,({open_ask}) AS ask_open,p.owner_reference,p.subject_reference FROM registry_internal.registry_proposal_state p
                 WHERE p.action_id=ANY($1) AND ($2::uuid IS NULL OR p.proposal_id>$2)
                   AND ($5::text IS NULL OR p.action_id=$5)
                   AND ($6::text IS NULL OR p.state=$6)
+                  AND ($10::uuid[] IS NULL OR p.proposal_id=ANY($10))
+                  AND ($8::jsonb IS NULL
+                    OR jsonb_path_query_array(p.input_targets, '$[*][1]') @> $8{subject_target})
                   AND EXISTS (SELECT 1 FROM unnest($1::text[],$4::text[],$7::text[]) AS a(action_id,owner_reference,subject_reference)
                     WHERE a.action_id=p.action_id
                       AND ((a.owner_reference IS NULL AND a.subject_reference IS NULL)
@@ -55,10 +62,17 @@ const PROPOSAL_LIST_CANDIDATES: &str = "SELECT p.proposal_id,p.action_id,p.workf
                       AND (s.snapshot->'reviewRequirement'->>'type'='none'
                         OR (NOT review.withdrawn AND r.status='approved' AND r.available_until>statement_timestamp()))
                   )))
-                ORDER BY p.proposal_id LIMIT 9";
+                ORDER BY p.proposal_id LIMIT $9";
 
-fn proposal_list_candidates_sql() -> String {
-    PROPOSAL_LIST_CANDIDATES.replace("{open_ask}", proposal_store::OPEN_ASK_SQL)
+fn proposal_list_candidates_sql(has_subject_authority: bool) -> String {
+    let subject_target = if has_subject_authority {
+        " OR p.subject_reference = ANY($7::text[])"
+    } else {
+        ""
+    };
+    PROPOSAL_LIST_CANDIDATES
+        .replace("{open_ask}", proposal_store::OPEN_ASK_SQL)
+        .replace("{subject_target}", subject_target)
 }
 
 impl PostgresRecordMutationService {
@@ -76,7 +90,7 @@ impl PostgresRecordMutationService {
             .query_one(
                 &format!(
                     "EXPLAIN (ANALYZE, FORMAT JSON) {}",
-                    proposal_list_candidates_sql()
+                    proposal_list_candidates_sql(false)
                 ),
                 &[
                     &actions,
@@ -86,6 +100,9 @@ impl PostgresRecordMutationService {
                     &Option::<String>::None,
                     &Option::<String>::None,
                     &vec![None::<String>; actions.len()],
+                    &Option::<Value>::None,
+                    &PROPOSAL_CANDIDATE_BATCH,
+                    &Option::<Vec<Uuid>>::None,
                 ],
             )
             .await
@@ -1643,6 +1660,7 @@ impl PostgresRecordMutationService {
         query: &ProposalListQuery,
         claims: &VerifiedRequestClaims,
         correlation: &crate::correlation::RequestCorrelation,
+        titles: Option<ProposalTargetRead<'_>>,
     ) -> Result<Value, MutationError> {
         let deadline = tokio::time::Instant::now() + self.action_timeout;
         let mut attempts = Vec::new();
@@ -1689,14 +1707,7 @@ impl PostgresRecordMutationService {
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = match tokio::time::timeout_at(
             deadline,
-            self.list_proposals_in(
-                guard.client(),
-                authorities,
-                query,
-                claims,
-                correlation,
-                deadline,
-            ),
+            self.list_proposals_in(guard.client(), authorities, query, claims, deadline),
         )
         .await
         {
@@ -1708,6 +1719,39 @@ impl PostgresRecordMutationService {
                 guard.cancel_and_discard().await;
                 Err(MutationError::Unavailable)
             }
+        };
+        // A title uses the Record read service and may need this same
+        // pool, including when it has only one available connection.
+        drop(guard);
+        let result = match result {
+            Ok(mut value) => tokio::time::timeout_at(deadline, async {
+                if let Some(titles) = titles {
+                    titles
+                        .add_to_page(
+                            &mut value,
+                            authorities,
+                            correlation,
+                            proposal_page_items_budget(query),
+                        )
+                        .await?;
+                }
+                append_proposal_lookup_outcomes(&mut value, query)?;
+                self.audit_proposal_list(&value, authorities, query, correlation)
+                    .await?;
+                if authorities.iter().any(|authority| {
+                    authority
+                        .task_grant
+                        .as_ref()
+                        .is_some_and(|binding| !binding.is_current())
+                }) {
+                    return Err(MutationError::PreconditionFailed);
+                }
+                Ok(value)
+            })
+            .await
+            .map_err(|_| MutationError::Unavailable)
+            .and_then(|result| result),
+            Err(error) => Err(error),
         };
         if result.is_err() {
             for authority in authorities {
@@ -1725,16 +1769,17 @@ impl PostgresRecordMutationService {
         authorities: &[ProposalAuthority],
         query: &ProposalListQuery,
         claims: &VerifiedRequestClaims,
-        correlation: &crate::correlation::RequestCorrelation,
         deadline: tokio::time::Instant,
     ) -> Result<Value, MutationError> {
         // A caller-visible input can approach the Action's 2 MiB snapshot
         // ceiling. Leave room for the rest of the Proposal and keep pages
         // below the maintained client's 8 MiB response ceiling.
-        const MAXIMUM_PAGE_BYTES: usize = 4 * 1024 * 1024;
+        let maximum_page_items_bytes = proposal_page_items_budget(query);
         // A turn match needs the full authorized projection. Bound projections,
         // privately scanning raw batches under the existing request deadline.
-        const MAXIMUM_SCANNED_PROPOSALS: usize = 8;
+        let authorization_budget = 2 * query.limit;
+        let ids = (!query.ids.is_empty()).then(|| query.ids.iter().copied().collect::<Vec<_>>());
+        let target_candidate = query.target.map(|target| json!([target]));
         let mut page_bytes = 0usize;
         let action_ids = authorities
             .iter()
@@ -1762,12 +1807,12 @@ impl PostgresRecordMutationService {
                 })
             })
             .collect::<Vec<_>>();
+        let sql = proposal_list_candidates_sql(subject_references.iter().any(Option::is_some));
         let mut after = query.after;
         let mut items = Vec::new();
         let mut has_more = false;
         let mut continuation = None;
         let mut authorized_projections = 0;
-        let mut last_authorized = None;
         'page: loop {
             if tokio::time::Instant::now() >= deadline {
                 return Err(MutationError::Unavailable);
@@ -1776,7 +1821,7 @@ impl PostgresRecordMutationService {
             // filter. Row/ownership concealment precedes filtering and counts.
             let candidates = client
                 .query(
-                    &proposal_list_candidates_sql(),
+                    &sql,
                     &[
                         &action_ids,
                         &after,
@@ -1785,6 +1830,9 @@ impl PostgresRecordMutationService {
                         &query.action,
                         &query.state,
                         &subject_references,
+                        &target_candidate,
+                        &PROPOSAL_CANDIDATE_BATCH,
+                        &ids,
                     ],
                 )
                 .await
@@ -1793,7 +1841,7 @@ impl PostgresRecordMutationService {
                 break 'page;
             }
             let count = candidates.len();
-            for candidate in candidates.into_iter().take(MAXIMUM_SCANNED_PROPOSALS) {
+            for candidate in candidates {
                 let id: Uuid = candidate.get(0);
                 let action_id: String = candidate.get(1);
                 after = Some(id);
@@ -1839,19 +1887,7 @@ impl PostgresRecordMutationService {
                         .map_err(|_| MutationError::Unavailable)?;
                     continue;
                 }
-                // Only an authorized UUID may become a continuation. An extra
-                // authorized candidate proves another bounded page is useful.
-                if authorized_projections == MAXIMUM_SCANNED_PROPOSALS {
-                    continuation = last_authorized;
-                    has_more = true;
-                    guarded
-                        .commit()
-                        .await
-                        .map_err(|_| MutationError::Unavailable)?;
-                    break 'page;
-                }
                 authorized_projections += 1;
-                last_authorized = Some(id);
                 let matches = query
                     .action
                     .as_ref()
@@ -1879,57 +1915,60 @@ impl PostgresRecordMutationService {
                         .await?;
                     // The turn is derived from the projection, so the filter
                     // applies to it before the page limit counts the item.
-                    if query
+                    let projection_matches = query
                         .turn
                         .as_ref()
-                        .is_some_and(|turn| value["turn"].as_str() != Some(turn.as_str()))
-                        || query.pending_manual_application
-                            && (value["applicationStatus"]["mode"] != "manual"
-                                || value["applicationStatus"]["state"] != "pending")
-                    {
-                        guarded
-                            .commit()
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
-                        continue;
-                    }
-                    if items.len() == query.limit {
-                        has_more = true;
-                        guarded
-                            .commit()
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
-                        break 'page;
-                    }
-                    let value_bytes = serde_json::to_vec(&value)
-                        .map_err(|_| MutationError::Unavailable)?
-                        .len();
-                    if page_bytes
-                        .checked_add(value_bytes)
-                        .is_none_or(|total| total > MAXIMUM_PAGE_BYTES)
-                    {
-                        if items.is_empty() {
-                            return Err(MutationError::Unavailable);
+                        .is_none_or(|turn| value["turn"].as_str() == Some(turn.as_str()))
+                        && (!query.pending_manual_application
+                            || (value["applicationStatus"]["mode"] == "manual"
+                                && value["applicationStatus"]["state"] == "pending"));
+                    if projection_matches {
+                        if items.len() == query.limit {
+                            has_more = true;
+                            guarded
+                                .commit()
+                                .await
+                                .map_err(|_| MutationError::Unavailable)?;
+                            break 'page;
                         }
-                        has_more = true;
-                        guarded
-                            .commit()
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
-                        break 'page;
+                        let value_bytes = serde_json::to_vec(&value)
+                            .map_err(|_| MutationError::Unavailable)?
+                            .len()
+                            + 1;
+                        if page_bytes
+                            .checked_add(value_bytes)
+                            .is_none_or(|total| total > maximum_page_items_bytes)
+                        {
+                            if items.is_empty() {
+                                return Err(MutationError::Unavailable);
+                            }
+                            has_more = true;
+                            guarded
+                                .commit()
+                                .await
+                                .map_err(|_| MutationError::Unavailable)?;
+                            break 'page;
+                        }
+                        page_bytes += value_bytes;
+                        items.push(value);
                     }
-                    page_bytes += value_bytes;
-                    items.push(value);
                 }
                 guarded
                     .commit()
                     .await
                     .map_err(|_| MutationError::Unavailable)?;
+                if ids.is_none() && authorized_projections == authorization_budget {
+                    // Resume after the last authorized candidate already
+                    // considered. Do not inspect a further row to decide
+                    // whether to emit this continuation.
+                    continuation = Some(id);
+                    has_more = true;
+                    break 'page;
+                }
             }
-            if count > MAXIMUM_SCANNED_PROPOSALS {
-                continue;
+            if count < PROPOSAL_CANDIDATE_BATCH as usize {
+                break 'page;
             }
-            break 'page;
         }
         let mut value = json!({"items":items});
         if authorities.iter().any(|authority| {
@@ -1951,41 +1990,96 @@ impl PostgresRecordMutationService {
                 value["nextCursor"] = id.clone();
             }
         }
+        Ok(value)
+    }
+    async fn audit_proposal_list(
+        &self,
+        value: &Value,
+        authorities: &[ProposalAuthority],
+        query: &ProposalListQuery,
+        correlation: &crate::correlation::RequestCorrelation,
+    ) -> Result<(), MutationError> {
+        let items = value["items"]
+            .as_array()
+            .ok_or(MutationError::Unavailable)?;
         for authority in authorities {
+            let party = authority.party.map(|party| json!(party));
+            let disclosed = items
+                .iter()
+                .filter(|item| {
+                    item["actionId"].as_str() == Some(authority.common.action_id())
+                        && item.get("partyRole") == party.as_ref()
+                })
+                .collect::<Vec<_>>();
+            let mut disclosure =
+                crate::mutation::ProposalReadDisclosure::for_list(disclosed.iter().copied());
+            if !query.ids.is_empty() {
+                let key = self.audit.profile().key_hasher();
+                disclosure.record_references = Some(
+                    disclosed
+                        .iter()
+                        .map(|item| {
+                            let id = item["id"].as_str().ok_or(MutationError::Unavailable)?;
+                            key.audit_reference_hash(
+                                "breg-record-v1",
+                                &self.expected.database_id,
+                                id,
+                            )
+                            .map_err(|_| MutationError::Unavailable)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                );
+            }
             self.coordinator
                 .finish_proposal_read_audit_detail(
                     authority,
                     crate::model::HttpMethod::Get,
                     None,
-                    value["items"].as_array().map_or(0, |items| {
-                        items
-                            .iter()
-                            .filter(|item| {
-                                // Each party's entry counts only the items it governed.
-                                item["actionId"].as_str() == Some(authority.common.action_id())
-                                    && item.get("partyRole")
-                                        == authority.party.map(|party| json!(party)).as_ref()
-                            })
-                            .count()
-                    }),
-                    crate::mutation::ProposalReadDisclosure::for_list(
-                        &value,
-                        authority.common.action_id(),
-                    ),
+                    disclosed.len(),
+                    disclosure,
                     correlation,
                 )
                 .await?;
         }
-        if authorities.iter().any(|authority| {
-            authority
-                .task_grant
-                .as_ref()
-                .is_some_and(|binding| !binding.is_current())
-        }) {
-            return Err(MutationError::PreconditionFailed);
-        }
-        Ok(value)
+        Ok(())
     }
+}
+
+fn proposal_page_items_budget(query: &ProposalListQuery) -> usize {
+    // Reserve room for the envelope, continuation and unresolved IDs. Each
+    // item separately counts its possible delimiter.
+    4 * 1024 * 1024 - 96 - 40 * query.ids.len()
+}
+
+fn append_proposal_lookup_outcomes(
+    value: &mut Value,
+    query: &ProposalListQuery,
+) -> Result<(), MutationError> {
+    if query.ids.is_empty() {
+        return Ok(());
+    }
+    let returned = value["items"]
+        .as_array()
+        .ok_or(MutationError::Unavailable)?
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect::<BTreeSet<_>>();
+    let next = value["nextCursor"]
+        .as_str()
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| MutationError::Unavailable)?;
+    let not_found = query
+        .ids
+        .iter()
+        .filter(|id| {
+            query.after.is_none_or(|after| **id > after) && next.is_none_or(|next| **id <= next)
+        })
+        .map(Uuid::to_string)
+        .filter(|id| !returned.contains(id.as_str()))
+        .collect::<Vec<_>>();
+    value["notFound"] = json!(not_found);
+    Ok(())
 }
 
 #[cfg(test)]

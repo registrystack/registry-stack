@@ -501,7 +501,7 @@ fn projection<'a>(
         .filter(|projection| projection.access_profile == surface.context.selected_profile())
 }
 
-fn title_fields(service: &HttpService, surface: &AuthorizedSurface<'_>) -> Vec<String> {
+pub(super) fn title_fields(service: &HttpService, surface: &AuthorizedSurface<'_>) -> Vec<String> {
     if let Some(field) = &surface.response_entity.display.title_field {
         return readable_text_or_string(surface, field)
             .then(|| field.clone())

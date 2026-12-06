@@ -257,6 +257,130 @@ impl BaseRegistryClient {
         decode_breg_single(wire, format, self.deployment_prefix())
     }
 
+    /// Read up to 100 distinct UUIDs through one Get grant, in request order.
+    pub async fn get_records(
+        &self,
+        record_route: &str,
+        record_ids: &[String],
+        access_profile: Option<&str>,
+        access_reason: Option<&BRegAccessReason>,
+    ) -> Result<BRegComplete<Vec<BRegBatchGetItem>>, BaseRegistryClientError> {
+        validate_record_route(record_route)?;
+        if !(1..=100).contains(&record_ids.len()) {
+            return Err(BaseRegistryClientError::invalid_request(
+                "Record batch Get requires 1 to 100 ids",
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for id in record_ids {
+            validate_record_uuid(id)?;
+            if !seen.insert(id) {
+                return Err(BaseRegistryClientError::invalid_request(
+                    "Record batch Get ids must be distinct",
+                ));
+            }
+        }
+        let mut pairs = Vec::new();
+        if let Some(profile) = access_profile {
+            validate_breg_identifier(
+                profile,
+                "the Base Registry Engine access profile is invalid",
+            )?;
+            pairs.push(("accessProfile".to_owned(), profile.to_owned()));
+        }
+        let batch_route = format!("{record_route}:get");
+        let url = self.url_with_query(&["v1", "records", &batch_route], &pairs)?;
+        let builder = self
+            .transport
+            .http
+            .request(Method::POST, url)
+            .header(ACCEPT, APPLICATION_JSON)
+            .header(CONTENT_TYPE, APPLICATION_JSON)
+            .body(serde_json::json!({"ids":record_ids}).to_string());
+        let builder = self
+            .authorize(
+                with_access_reason(builder, access_reason),
+                Credential::Optional,
+            )
+            .await?;
+        let response = self.transport.send(builder).await?;
+        let wire = self
+            .wire(response, APPLICATION_JSON, EntityTagExpectation::Forbidden)
+            .await?;
+        let invalid = || body_failure(wire.status, wire.metadata.trace_id().clone());
+        let value = crate::strict_json::from_slice(&wire.body).map_err(|_| invalid())?;
+        let page = value
+            .as_object()
+            .filter(|page| page.len() == 1)
+            .ok_or_else(invalid)?;
+        let items = page
+            .get("items")
+            .and_then(Value::as_array)
+            .filter(|items| items.len() == record_ids.len())
+            .ok_or_else(invalid)?;
+        let mut first_meta = None;
+        let mut outcomes = Vec::with_capacity(record_ids.len());
+        for (item, expected) in items.iter().zip(record_ids) {
+            let item = item
+                .as_object()
+                .filter(|item| item.len() == 2)
+                .ok_or_else(invalid)?;
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| *id == expected)
+                .ok_or_else(invalid)?
+                .to_owned();
+            let outcome = if let Some(record) = item.get("record") {
+                let bytes = serde_json::to_vec(record).map_err(|_| invalid())?;
+                let RegistryRecordResponse::Single(record) = decode_registry_record(
+                    &bytes,
+                    BRegRecordFormat::Json,
+                    wire.status,
+                    wire.metadata.trace_id(),
+                )?
+                else {
+                    return Err(invalid());
+                };
+                validate_breg_records(
+                    std::slice::from_ref(&record.data),
+                    &record.meta.record_type_id,
+                    wire.status,
+                    wire.metadata.trace_id(),
+                )?;
+                if record.data.record_id != id
+                    || first_meta.as_ref().is_some_and(|meta| meta != &record.meta)
+                {
+                    return Err(invalid());
+                }
+                first_meta.get_or_insert_with(|| record.meta.clone());
+                BRegBatchGetItem::Record {
+                    id,
+                    record: Box::new(record),
+                }
+            } else {
+                let code = BRegProblemCode::ResourceNotFound.code();
+                let problem = item
+                    .get("problem")
+                    .and_then(Value::as_object)
+                    .filter(|problem| problem.len() == 1)
+                    .ok_or_else(invalid)?;
+                if problem.get("code").and_then(Value::as_str) != Some(code) {
+                    return Err(invalid());
+                }
+                BRegBatchGetItem::Concealed {
+                    id,
+                    problem: BRegBatchGetProblem { code },
+                }
+            };
+            outcomes.push(outcome);
+        }
+        Ok(BRegComplete {
+            value: outcomes,
+            metadata: wire.metadata,
+        })
+    }
+
     /// Retrieve the first page of one Base Registry Engine record collection.
     pub async fn list_records(
         &self,

@@ -34,6 +34,7 @@
     "from",
     "to",
     "status",
+    "id",
     "action",
     "owner",
     "target",
@@ -115,6 +116,12 @@
       "node": ["BaseRegistryClient.statisticsLatestRelease.selection", "BaseRegistryClient.statisticsReleaseSeries.selection"],
       "python": ["BaseRegistryClient.statistics_latest_release.selection", "BaseRegistryClient.statistics_release_series.selection"]
     },
+    "id": {
+      "source": "distinct Proposal IDs in the ordinary Proposal list",
+      "rust": ["BRegProposalQuery.ids"],
+      "node": ["BaseRegistryClient.listProposals.query"],
+      "python": ["BaseRegistryClient.list_proposals.query"]
+    },
     "action": {
       "rust": ["BRegProposalQuery.action"],
       "node": ["BaseRegistryClient.listProposals.query"],
@@ -168,10 +175,10 @@
       "python": ["BaseRegistryClient.download_proposal_review_document.field"]
     },
     "include": {
-      "source": "fixed progress projection requested through the Proposal's server-issued status link",
-      "rust": ["BaseRegistryClient.read_proposal_review_status_with_progress.proposal"],
-      "node": ["BaseRegistryClient.readProposalReviewStatusWithProgress.proposal"],
-      "python": ["BaseRegistryClient.read_proposal_review_status_with_progress.proposal"]
+      "source": "fixed progress projection through the Proposal's status link or target titles in its list projection",
+      "rust": ["BaseRegistryClient.read_proposal_review_status_with_progress.proposal", "BRegProposalQuery.include_targets"],
+      "node": ["BaseRegistryClient.readProposalReviewStatusWithProgress.proposal", "BaseRegistryClient.listProposals.query"],
+      "python": ["BaseRegistryClient.read_proposal_review_status_with_progress.proposal", "BaseRegistryClient.list_proposals.query"]
     },
     "effectDigest": {
       "source": "exact frozen submission in the server-issued Review context",
@@ -224,18 +231,22 @@
       "id": "direct-reads",
       "rust": [
         "get_record",
+        "get_records",
         "list_records",
         "continue_list",
         "lookup_record"
       ],
       "node": [
         "getRecord",
+        "getRecords",
+        "getRecordsJson",
         "listRecords",
         "continueList",
         "lookupRecord"
       ],
       "python": [
         "get_record",
+        "get_records",
         "list_records",
         "continue_list",
         "lookup_record"

@@ -786,6 +786,38 @@ pub trait RecordReadService: Send + Sync {
         request: RecordReadRequest,
     ) -> ServiceFuture<'_, Result<Option<HeldReadResponse>, ReadServiceError>>;
 
+    /// Execute a bounded set of exact reads with the ordinary Get projection,
+    /// concealment, and audit for every item.
+    fn get_many(
+        &self,
+        requests: Vec<RecordReadRequest>,
+    ) -> ServiceFuture<'_, Result<Vec<Option<HeldReadResponse>>, ReadServiceError>> {
+        Box::pin(async move {
+            use super::record_batch_read::{MAXIMUM_BATCH_IDS, MAXIMUM_BATCH_RESPONSE_BYTES};
+            if requests.is_empty()
+                || requests.len() > MAXIMUM_BATCH_IDS
+                || requests
+                    .iter()
+                    .any(|request| !matches!(request.kind, RecordReadKind::Get { .. }))
+            {
+                return Err(ReadServiceError::Unavailable);
+            }
+            let mut items = Vec::with_capacity(requests.len());
+            // Reserve room for the envelope, item IDs and concealed outcomes.
+            let mut remaining = MAXIMUM_BATCH_RESPONSE_BYTES - 128 * requests.len();
+            for request in requests {
+                let item = self.get(request).await?;
+                if let Some(record) = &item {
+                    remaining = remaining
+                        .checked_sub(record.body().len())
+                        .ok_or(ReadServiceError::Unavailable)?;
+                }
+                items.push(item);
+            }
+            Ok(items)
+        })
+    }
+
     /// Download one exact retained Proposal attachment under current GET authority.
     fn attachment(
         &self,
