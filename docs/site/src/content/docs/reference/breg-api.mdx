@@ -91,8 +91,9 @@ Action write or a Proposal Apply with `403 write.outside-boundary`.
 
 Placeholders use the router's snake_case form. `{route}` is the Record type's configured route,
 `{record_id}` a record UUID, `{read_path}` a declared read path, `{action}` an Action ID, and
-`{transition}` one of the promoted Proposal transitions. Read routes answer GET only; only the
-probes also answer HEAD.
+`{transition}` one of the promoted Proposal transitions.
+Record lookups and batch Record Get take a request body over `POST`.
+The liveness and readiness probes also answer `HEAD`.
 
 <ApiReferenceTable id="routes" />
 
