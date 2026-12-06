@@ -1,18 +1,48 @@
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
-import { createServer, request as httpRequest } from 'node:http'
+import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
-import { healthPath, localId, loopbackOrigin, readAuthorization } from './config.mjs'
-import { maxRequestBodySize } from './host.mjs'
-import { sourcePairShapes } from './source-pair.mjs'
+import {
+  callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
+  plainSegment,
+} from './call-pass.mjs'
+import {
+  defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxPageFunctionTimeoutSeconds, readAuthorization,
+} from './config.mjs'
+import { coordinatorHeaders, coordinatorRun, machineTokenVerifier } from './function-identity.mjs'
+import { previewCallerHeader, previewMachineHeader, previewNotStartedHeader } from './host.mjs'
+import { singleLogLine } from './log.mjs'
 
 const maxResponseSize = 4 * 1024 * 1024
+// A page's own product call.
+const maxProductBodySize = 32_768
 const maxStaticSize = 32 * 1024 * 1024
 const timeout = 15_000
-// The session service's default send deadline, from a call's arrival to
-// Casework's answer.
-const sourcePairDeadline = 9_000
+const functionTransportMarginMs = 5_000
+// Scheduling rejects unknown query fields. Only these public operations
+// select an access profile in the query.
+const schedulingProfilePaths = new Set(['/v1/operational/appointments', '/v1/source-busy/apply', '/v1/source-busy/preview'])
 const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
+const pageFunctionPrefix = '/api/functions'
+const machineFunctionPrefix = '/api/machine/functions'
+const csrfMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+// Envoy compares the original host and port without normalizing them. An
+// absent or empty Origin falls back to Referer. An opaque Origin refuses.
+function csrfSourceAuthority({ origin, referer }) {
+  if (origin === 'null') return ''
+  const source = origin || referer || ''
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/?#@\\\s]*@)?([^/?#@\\\s]+)(?:[/?#]\S*)?$/iu.exec(source)?.[1]
+  return authority !== undefined && URL.canParse(source) ? authority : source
+}
+
+// Session permits a final slash and URL path segments, without path parameters or encoded NUL.
+function cleanFunctionPath(path) {
+  return path.slice(1).split('/').every((part, index, parts) => part === ''
+    ? index === parts.length - 1
+    : plainSegment(part) && !part.includes(';') && !part.includes('%00'))
+}
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
 const revision = /^[1-9][0-9]{0,18}$/u
 const maximumRevision = '9223372036854775807'
@@ -69,33 +99,26 @@ export function compileRoutes(routes = {}) {
 
 // The gateway options for each actor, in plan order. An actor's gateway gets
 // only that actor's credential files, and for each product only the routes the
-// actor declares for its kind. Functions run under the actor's own BReg
-// credential, and an actor without one serves no function route. A Casework
-// product the run marks `sourcePair` (its context provider reads current
-// source data with the reviewer's own BReg credential) also carries the
-// actor's BReg credential and profile as the source pair its review routes
-// need. A submitted-only project gets none, as its collection routes refuse it.
+// actor declares for its kind. A function call gets a pass, not a credential:
+// its product calls reach only the products it declares that the actor holds
+// a credential for.
 export function actorGatewayOptions(artifact, actors) {
   const policy = previewPolicy(artifact.preview)
   const kinds = new Map((artifact.routeProducts ?? []).map(product => [product.id, product.kind]))
   kinds.set(artifact.product.id, 'breg')
-  const paired = new Set((artifact.routeProducts ?? [])
-    .filter(product => product.kind === 'casework' && product.sourcePair === true).map(product => product.id))
+  const functionProductAliases = new Map((artifact.routeProducts ?? [])
+    .filter(product => product.functionReference !== undefined).map(product => [product.functionReference, product.id]))
   const none = compileRoutes({})
   return actors.map(actor => {
     const routes = policy.actors.get(actor.name)
-    const breg = Object.hasOwn(actor.products, artifact.product.id) ? actor.products[artifact.product.id] : undefined
     const products = Object.fromEntries(Object.entries(actor.products).map(([id, product]) => {
       const kind = kinds.get(id)
       return [id, {
         origin: product.baseUrl,
+        kind,
         profile: product.profile,
         authorization: () => readAuthorization(product.authorizationFile),
-        allows: kind !== undefined && Object.hasOwn(routes, kind) ? routes[kind] : none,
-        ...(paired.has(id) && breg ? { sourcePair: {
-          profile: breg.profile,
-          authorization: () => readAuthorization(breg.authorizationFile),
-        } } : {}),
+        allows: kind !== undefined && (kind !== 'breg' || id === artifact.product.id) && Object.hasOwn(routes, kind) ? routes[kind] : none,
       }]
     }))
     return {
@@ -103,7 +126,7 @@ export function actorGatewayOptions(artifact, actors) {
       port: actor.port,
       actor: actor.name,
       products,
-      functionAuthorization: breg ? () => readAuthorization(breg.authorizationFile) : null,
+      functionProductAliases,
     }
   })
 }
@@ -147,6 +170,7 @@ export function previewPolicy(preview) {
     functions: new Set(preview.functions),
     coordinatorFunctions: new Set(coordinatorFunctions),
     actors,
+    functionActors: functionActors(preview),
     allowsBreg,
   }
 }
@@ -190,16 +214,20 @@ export async function collectStaticFiles(directory) {
   return files
 }
 
-async function readRequestBody(request) {
+async function readRequestBody(request, limit, signal) {
   const chunks = []
   let length = 0
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    signal?.throwIfAborted()
     length += chunk.length
-    if (length > maxRequestBodySize) throw new RequestError(413, 'Payload too large')
+    if (length > limit) throw new RequestError(413, 'Payload too large')
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
 }
+
+// An answer longer than the gateway reads, counted once decoded.
+class AnswerTooLarge extends Error {}
 
 async function readResponseBody(response) {
   let length = 0
@@ -207,223 +235,113 @@ async function readResponseBody(response) {
   if (!response.body) return Buffer.alloc(0)
   for await (const chunk of response.body) {
     length += chunk.length
-    if (length > maxResponseSize) throw new Error('Preview upstream response exceeds its limit.')
+    if (length > maxResponseSize) throw new AnswerTooLarge('Preview upstream response exceeds its limit.')
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
 }
 
 const responseSecurity = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
-const sourcePairSecurity = { ...responseSecurity, 'content-security-policy': "default-src 'none'; frame-ancestors 'none'" }
+const sessionProblemSecurity = { ...responseSecurity, 'content-security-policy': "default-src 'none'; frame-ancestors 'none'" }
 
 function sendError(response, status, message, headers = responseSecurity) {
   response.writeHead(status, { ...headers, connection: 'close', 'content-type': 'application/json' })
   response.end(JSON.stringify({ message }))
 }
 
-// The rules the session service applies when it sends a source-pair call, so a
-// page behaves the same in the preview as behind that service.
-const sourcePairBodySize = 256 * 1024
-const sourcePairQueryValueSize = 512
-const sourcePairQuerySize = 2048
-// Headers the session service reads or copies as one value: a repeated one is refused.
-const sourcePairSingleHeaders = ['cookie', 'origin', 'registry-client', 'sec-fetch-site', 'content-type', 'accept',
-  'idempotency-key', 'if-match', 'accept-language', 'traceparent']
-// Copied on every shape, after a syntax check; Idempotency-Key and If-Match only on the shapes that name them.
-const sourcePairCopiedAlways = ['accept', 'accept-language', 'traceparent']
-const sourcePairCopiedWhenNamed = ['idempotency-key', 'if-match']
-const sourcePairCopiedValueSize = 256
-// A W3C trace context in lower-case hex: version, trace id, parent id and flags.
-const traceContext = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/u
-// One to 256 bytes of visible ASCII and spaces.
-const plainValue = /^[\x20-\x7e]{1,256}$/u
-const sourcePairResponseHeaders = ['content-type', 'etag', 'retry-after', 'content-language', 'registry-posture']
 const sourceHeaders = ['registry-source-authorization', 'registry-source-profile']
-const lowerUuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u
-const compiledShapes = sourcePairShapes.map(shape => ({ ...shape, parts: shape.path.slice(1).split('/'), names: new Set(shape.query) }))
-
-// A failure of a source-pair call, answered as the session service answers
-// its own: a marked Session problem a page client recognises.
-class SourcePairError extends RequestError {}
-
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
-// The session service's problem kind and title for each status a source-pair call fails with.
+const functionOutcomeHeader = 'registry-function-outcome'
+// The common Session problem for each status.
 const sessionProblems = new Map([
-  [400, ['refused', 'Forbidden']], [403, ['refused', 'Forbidden']], [408, ['request-timeout', 'Request timeout']],
-  [413, ['refused', 'Forbidden']], [415, ['refused', 'Forbidden']], [502, ['upstream-unavailable', 'Upstream unavailable']],
-  [503, ['unavailable', 'Session service unavailable']], [504, ['upstream-timeout', 'Upstream timeout']],
+  [400, ['refused', 'Forbidden']], [403, ['refused', 'Forbidden']],
+  [503, ['unavailable', 'Session service unavailable']],
 ])
 
-function sendSessionProblem(response, status) {
-  const [kind, title] = sessionProblems.get(status)
+// A function problem the gateway answers itself, in the shape of the binding's
+// own. The function ran, so whether its work took effect is unknown.
+const functionProblemType = 'https://id.registrystack.org/problems/registry-platform/function/'
+const functionTimeout = ['timeout', 'Function timed out', 'The function did not answer in time.']
+const bodyTooLarge = ['body-too-large', 'Function body too large', 'The request body exceeds the function limit.']
+const answerTooLarge = ['answer-too-large', 'Function answer too large', "The function's answer exceeds 4 MiB."]
+const answerUndecodable = ['failed', 'Function failed', "The function's answer could not be decoded."]
+const functionNotStarted = ['not-started', 'Function not started', 'The function did not start this call. Try again.']
+const functionUpstreamFailed = ['upstream-failed', 'Function upstream failed', 'The function host could not complete the call.']
+function sendFunctionProblem(response, status, callId, [suffix, title, detail], outcomeUnknown = true, headers = {}) {
+  response.writeHead(status, { ...responseSecurity, connection: 'close', 'content-type': 'application/problem+json',
+    [functionCallHeaders.id]: callId, ...headers, ...(outcomeUnknown && { [functionOutcomeHeader]: 'unknown' }) })
+  response.end(JSON.stringify({
+    type: functionProblemType + suffix, title, status, code: 'function.' + suffix, detail, traceId: callId, outcomeUnknown,
+  }))
+}
+
+// Node's fetch decodes gzip, deflate, br and zstd as it reads. A body that
+// does not decode ends the read with the decoder's own error, which carries
+// an errno and a code and names no system call, unlike a network failure.
+function undecodable(error) {
+  const cause = error?.cause
+  return cause instanceof Error && typeof cause.errno === 'number' && typeof cause.code === 'string'
+    && cause.syscall === undefined
+}
+
+function sendSessionProblem(response, status, [kind, title] = sessionProblems.get(status), headers = {}, detail) {
+  const head = response.req.method === 'HEAD'
   response.writeHead(status, {
-    ...sourcePairSecurity, connection: 'close', 'content-type': 'application/problem+json', 'registry-session-answer': '1',
+    ...sessionProblemSecurity, ...headers, connection: 'close', 'registry-session-answer': '1',
+    ...(!head && { 'content-type': 'application/problem+json' }),
   })
-  response.end(JSON.stringify({ type: sessionProblemType + kind, title, status, code: 'session.' + kind }))
-}
-
-/** `application/json`, with no parameter or only `charset=utf-8`, in any case, spaces around the parts allowed. */
-function jsonContentType(value) {
-  const [media, parameter, extra] = value.split(';').map(part => part.trim())
-  return media.toLowerCase() === 'application/json' && extra === undefined
-    && (parameter === undefined || parameter.toLowerCase() === 'charset=utf-8')
-}
-
-// The headers a source-pair call reads hold one value each, and its body is
-// not encoded.
-function sourcePairSingleValues(request) {
-  if (sourcePairSingleHeaders.some(name => (request.headersDistinct[name]?.length ?? 0) > 1)) {
-    throw new SourcePairError(400, 'A header is repeated')
-  }
-  if (request.headers['content-encoding'] !== undefined) throw new SourcePairError(400, 'The body must not be encoded')
-}
-
-// The page's headers the call passes on, each checked. Accept defaults to JSON.
-function sourcePairCopiedHeaders(shape, headers) {
-  const copied = []
-  for (const name of [...sourcePairCopiedAlways, ...sourcePairCopiedWhenNamed.filter(name => shape.headers.includes(name))]) {
-    const value = headers[name]
-    if (value === undefined) continue
-    const valid = name === 'traceparent' ? traceContext.test(value) : plainValue.test(value) && value.length <= sourcePairCopiedValueSize
-    if (!valid) throw new SourcePairError(400, 'A header is malformed')
-    copied.push([name, value])
-  }
-  if (headers.accept === undefined) copied.push(['accept', 'application/json'])
-  return copied
-}
-
-// The body the headers announce fits the shape, before any byte is read.
-function sourcePairBodyHeaders(shape, headers) {
-  const declared = headers['content-length']
-  if (declared !== undefined && !/^[0-9]+$/u.test(declared)) throw new SourcePairError(400, 'The body length is malformed')
-  if (!shape.jsonBody) {
-    if (headers['transfer-encoding'] !== undefined || Number(declared ?? 0) > 0) throw new SourcePairError(400, 'This route takes no body')
-    return
-  }
-  if (!jsonContentType(headers['content-type'] ?? '')) throw new SourcePairError(415, 'The body must be JSON')
-  if (declared !== undefined && Number(declared) > sourcePairBodySize) throw new SourcePairError(413, 'Payload too large')
-}
-
-// The call comes from the service's own page.
-function sourcePairPageRules(headers, method, origin) {
-  if (headers['registry-client'] !== 'page'
-    || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
-    || (method !== 'GET' && headers.origin !== origin)) {
-    throw new SourcePairError(403, 'Open the service page to make this request')
-  }
-}
-
-// The source-pair shape a request matches by method and path, with the task or
-// review request ID in lower-case hyphenated form only.
-function sourcePairShape(method, path) {
-  const parts = path.slice(1).split('/')
-  return compiledShapes.find(shape => shape.method === method && shape.parts.length === parts.length
-    && shape.parts.every((part, index) => part.startsWith('{') ? lowerUuid.test(parts[index]) : part === parts[index]))
-}
-
-const utf8 = new TextDecoder('utf-8', { fatal: true })
-
-// A path segment percent-decoded: each `%XX` in either hex case becomes its
-// byte, and a malformed `%` stays as written. Undefined when the bytes are
-// not UTF-8.
-function percentDecoded(part) {
-  const bytes = []
-  for (let index = 0; index < part.length; index += 1) {
-    const pair = part.slice(index + 1, index + 3)
-    if (part[index] === '%' && /^[0-9a-f]{2}$/iu.test(pair)) {
-      bytes.push(Number.parseInt(pair, 16))
-      index += 2
-    } else {
-      bytes.push(...Buffer.from(part[index]))
-    }
-  }
-  try {
-    return utf8.decode(Uint8Array.from(bytes))
-  } catch {
-    return undefined
-  }
-}
-
-// The canonical spelling of a decoded path segment Casework would read as a
-// UUID: hyphenated, 32 hex digits, or hyphenated within braces or after
-// `urn:uuid:`, in any case. Anything else is not an identifier.
-function canonicalUuid(text) {
-  if (text.length === 38 && text.startsWith('{') && text.endsWith('}')) text = text.slice(1, -1)
-  else if (text.length === 45 && text.slice(0, 9).toLowerCase() === 'urn:uuid:') text = text.slice(9)
-  const hex = text.length === 32 ? text
-    : text.length === 36 && [8, 13, 18, 23].every(index => text[index] === '-') ? text.replaceAll('-', '') : undefined
-  if (hex === undefined || !/^[0-9a-f]{32}$/iu.test(hex)) return undefined
-  const lower = hex.toLowerCase()
-  return [lower.slice(0, 8), lower.slice(8, 12), lower.slice(12, 16), lower.slice(16, 20), lower.slice(20)].join('-')
-}
-
-// Only the shape's own query names, each once and not percent-encoded, with
-// bounded values. An empty query is no query.
-function sourcePairQuery(shape, query) {
-  if (query === '') return ''
-  if (query.length > sourcePairQuerySize) throw new SourcePairError(400, 'The query is too long')
-  const seen = new Set()
-  for (const member of query.split('&')) {
-    const [name, ...value] = member.split('=')
-    if (!shape.names.has(name) || seen.has(name) || value.join('=').length > sourcePairQueryValueSize) {
-      throw new SourcePairError(400, 'The query is not one this route takes')
-    }
-    seen.add(name)
-  }
-  return '?' + query
+  response.end(head ? undefined
+    : JSON.stringify({ type: sessionProblemType + kind, title, status, code: 'session.' + kind, ...(detail && { detail }) }))
 }
 
 // A W3C trace context the browser may receive from the peer: version 00 and
 // neither the trace id nor the parent id all zeros.
 const answerTraceContext = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u
-const answerMediaTypes = ['application/json', 'application/problem+json']
+const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === functionOutcomeHeader
+// The page's headers a function call passes on: all but credentials, the
+// connection's own, the page's trace context, which the call's replaces, and
+// the call and outcome headers, which the platform owns.
+const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length', 'cookie', 'expect', 'host', 'keep-alive',
+  'proxy-authorization', 'proxy-connection', 'te', 'traceparent', 'trailer', 'transfer-encoding', 'upgrade',
+  'x-registry-preview-function', 'x-registry-preview-origin', previewMachineHeader, ...sourceHeaders, ...coordinatorHeaders])
+// A function's answer passes on its own headers and cookies, except the
+// connection's own headers, the encoding the relay already undid, the session
+// service's answer marker and the call headers, which only the gateway may
+// send, and any cookie of the session service's, so a function cannot sign a
+// browser in or out. The binding's outcome header travels with the answer.
+// Every answer gets nosniff.
+const unpassedAnswerHeaders = new Set(['connection', 'content-encoding', 'content-length', 'keep-alive', 'proxy-connection',
+  'registry-session-answer', 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
+const sessionCookies = new Set(['__host-registry-session', 'registry-session', '__host-registry-signin', 'registry-signin'])
+const cookieName = cookie => (cookie.includes('=') ? cookie.slice(0, cookie.indexOf('=')) : cookie).trim().toLowerCase()
 
-// One request to the peer over plain HTTP, so every header value it answers
-// with stays visible (fetch would join repeats and decode an encoding). No
-// redirect is followed. The answer is read up to the response bound.
-function sendToPeer(target, method, headers, body, signal) {
-  return new Promise((resolve, reject) => {
-    const outgoing = httpRequest(target, { method, headers, signal }, peer => {
-      const chunks = []
-      let length = 0
-      peer.on('data', chunk => {
-        length += chunk.length
-        if (length > maxResponseSize) {
-          peer.destroy()
-          reject(new Error('Preview upstream response exceeds its limit.'))
-          return
-        }
-        chunks.push(chunk)
-      })
-      peer.on('end', () => resolve({
-        status: peer.statusCode, headers: peer.headersDistinct, values: peer.rawHeaders.filter((_, index) => index % 2),
-        body: Buffer.concat(chunks, length),
-      }))
-      peer.on('error', reject)
-    })
-    outgoing.on('error', reject)
-    outgoing.end(body)
-  })
+function functionAnswerHeaders(headers, callId) {
+  const result = { [functionCallHeaders.id]: callId }
+  for (const [name, value] of headers) if (!unpassedAnswerHeaders.has(name) && !isCallHeader(name)) result[name] = value
+  const cookies = headers.getSetCookie().filter(cookie => !sessionCookies.has(cookieName(cookie)))
+  if (cookies.length) result['set-cookie'] = cookies
+  result['x-content-type-options'] = 'nosniff'
+  return result
 }
 
-// Production's rule for a peer answer: one JSON or problem JSON content
-// type, or none at all for an empty body.
-function jsonOrEmpty(headers, body) {
-  const types = headers['content-type'] ?? []
-  if (types.length === 0) return body.length === 0
-  return types.length === 1 && answerMediaTypes.includes(types[0].split(';')[0].trim().toLowerCase())
-}
-
-const echoes = (text, secrets) => secrets.some(secret => secret.length > 0 && text.includes(secret))
-
-const jsonEscapes = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }
-
-// `text` with its JSON string escapes decoded, without parsing it, so a token
-// written as escapes in a JSON answer is still found. Read left to right, an
-// escaped backslash is one character and starts no escape.
-function decodedJsonEscapes(text) {
-  return text.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])/gu,
-    (_, escape) => escape.length === 5 ? String.fromCharCode(Number.parseInt(escape.slice(1), 16)) : jsonEscapes[escape])
+function functionRequestHeaders(request, machineCall) {
+  const headers = new Headers()
+  const raw = request.rawHeaders
+  const cookies = []
+  for (let index = 0; index < raw.length; index += 2) {
+    const name = raw[index].toLowerCase()
+    const value = raw[index + 1]
+    if (name === 'cookie') {
+      if (machineCall) continue
+      for (const pair of value.split(';')) {
+        if (pair.trim() && !sessionCookies.has(cookieName(pair))) cookies.push(pair.trim())
+      }
+    } else if (!unrelayedHeaders.has(name) && !isReservedFunctionRequestHeader(name)) {
+      headers.append(name, value)
+    }
+  }
+  if (cookies.length) headers.set('cookie', cookies.join('; '))
+  return headers
 }
 
 // The products one gateway reaches, keyed by service product ID. Each carries
@@ -456,37 +374,95 @@ export async function startPreviewGateway({
   actor = null,
   application,
   authorization,
-  functionAuthorization = authorization,
   publicDirectory,
   preview,
   functionKey,
-  sourcePairDeadlineMs = sourcePairDeadline,
+  // The run's live call passes, shared with its internal listener.
+  passes = createCallPasses(),
+  // The product IDs each function declares, by function name.
+  functionProducts = {},
+  functionServiceProducts = {},
+  serviceProducts = {},
+  declarationDigest,
+  machine,
+  functionProductAliases = new Map(),
+  // Each function's timeout in milliseconds, by function name.
+  functionTimeouts,
+  functionLimits = {},
+  // The person behind this gateway as the run names them: a subject, an
+  // issuer and the sign-in kind. A gateway that serves a page function needs one.
+  person = null,
+  log: writeLog = message => console.error(message),
 }) {
+  const log = message => writeLog(singleLogLine(message))
+  const timeoutFor = functionTimeoutFor(functionTimeouts)
+  const transportTimeout = Object.values(functionTimeouts ?? {}).reduce(
+    (longest, budget) => Math.max(longest, budget + functionTransportMarginMs), timeout)
+  const bodyLimitFor = name => Object.hasOwn(functionLimits, name) ? functionLimits[name].bodyBytes : defaultFunctionBodyBytes
+  const verifyMachineToken = machine === undefined ? undefined : machineTokenVerifier(machine)
+  // The actor this gateway signs in as: its own in an actors preview, or the
+  // plan's one actor.
+  const signedIn = actor ?? preview.actor ?? null
   const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts })
   const policy = previewPolicy(preview)
-  const applicationOrigin = application === undefined && !policy.functions.size ? null : loopbackOrigin(application)
-  if (typeof functionAuthorization !== 'function' && functionAuthorization !== null) {
-    throw new Error('The preview needs the actor credential for its functions, or null to serve none.')
+  // A page caller waits at most 60 seconds. Longer calls are for machine callers, which reach the host directly.
+  if ([...policy.functions].some(name => timeoutFor(name) > maxPageFunctionTimeoutSeconds * 1000)) {
+    throw new Error("Expected each page function's timeout as whole milliseconds up to 60 seconds.")
   }
+  const applicationOrigin = application === undefined && !policy.functions.size ? null : loopbackOrigin(application)
+  // A page function runs for the person the gateway signs in as.
+  if (applicationOrigin && policy.functions.size && person === null) {
+    throw new Error('A page function acts for the person the preview signs in as. Name preview.actor in dev.yaml.')
+  }
+  const caller = applicationOrigin && policy.functions.size ? callerHeader(pageCaller(person)) : undefined
+  const callerKey = caller === undefined ? undefined
+    : createHash('sha256').update(JSON.stringify([person.issuer, person.subject])).digest('hex')
   const files = await collectStaticFiles(publicDirectory)
   if (!files.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
   let origin = initialOrigin
+  // The gateway owns the passes it mints, and holds a bounded number at once.
+  const passOwner = Symbol('gateway')
 
-  async function relay(request, response, target, authorization, privateFunction = false) {
+  function fetchRelay(target, init, traceparent) {
+    // A gateway relay is host traffic even while another handler is active.
+    const tracker = globalThis[Symbol.for('@registrystack/client/functions/dispatch')]
+    if (tracker === undefined) return fetch(target, init)
+    if (traceparent === undefined) {
+      traceparent = callTraceparent(newCallId())
+      init.headers.set('traceparent', traceparent)
+    }
+    return tracker.sendOwned(traceparent, () => tracker.capturedFetch(target, init))
+  }
+
+  async function relay(request, response, target, authorization, {
+    streamUpload = false, timeoutMs = timeout, traceparent,
+  } = {}) {
     const headers = new Headers({ authorization: await authorization() })
-    if (privateFunction && functionKey) headers.set('x-registry-preview-function', functionKey)
-    for (const name of ['accept', 'content-type', 'if-match', 'idempotency-key']) {
+    for (const name of ['accept', 'content-type', 'if-match', 'if-none-match', 'idempotency-key']) {
       const value = request.headers[name]
       if (typeof value === 'string') headers.set(name, value)
     }
-    const upstream = await fetch(target, {
+    if (traceparent !== undefined) headers.set('traceparent', traceparent)
+    let body
+    if (streamUpload) {
+      // Like the deployed pass door, let the product enforce its own route's limit.
+      const length = request.headers['content-length']
+      if (!['GET', 'HEAD'].includes(request.method)
+        && ((length !== undefined && length !== '0') || request.headers['transfer-encoding'] !== undefined)) {
+        if (length !== undefined) headers.set('content-length', length)
+        body = request.iterator({ destroyOnReturn: false })
+      }
+    } else if (['POST', 'PUT', 'PATCH'].includes(request.method)) {
+      body = await readRequestBody(request, maxProductBodySize)
+    }
+    const upstream = await fetchRelay(target, {
       method: request.method,
-      body: request.method === 'POST' || request.method === 'PUT' ? await readRequestBody(request) : undefined,
+      body, duplex: 'half',
       headers,
       redirect: 'error',
-      signal: AbortSignal.timeout(timeout),
-    })
-    const body = await readResponseBody(upstream)
+      signal: AbortSignal.timeout(timeoutMs),
+    }, traceparent)
+    const answer = await readResponseBody(upstream)
     const result = { ...responseSecurity }
     for (const name of ['content-type', 'etag', 'retry-after']) {
       const value = upstream.headers.get(name)
@@ -496,144 +472,195 @@ export async function startPreviewGateway({
     // empty answers apart. Repeated values arrive joined and fail the test.
     const trace = upstream.headers.get('traceparent')
     if (trace !== null && answerTraceContext.test(trace)) result.traceparent = trace
-    response.writeHead(upstream.status, result).end(body)
-  }
-
-  // Sends one source-pair call as the session service does, with its checks in
-  // the same order: the actor's Casework credential plus its BReg credential
-  // and profile, the page's own query (the access profile included), and only
-  // a JSON answer back.
-  async function sendSourcePair(request, response, product, shape, path, rawQuery) {
-    // One deadline from the call's arrival: before dispatch it answers 408
-    // and sends nothing, after it 504, as the session service does. The
-    // clock decides; the signal only cancels pending reads and the peer call.
-    const deadline = performance.now() + sourcePairDeadlineMs
-    const signal = AbortSignal.timeout(sourcePairDeadlineMs)
-    const inTime = () => {
-      if (performance.now() >= deadline) throw new SourcePairError(408, 'The request did not arrive in time')
-    }
-    const beforeDispatch = async work => {
-      const pending = Promise.resolve().then(work)
-      pending.catch(() => {})
-      const settled = new Promise((resolve, reject) => {
-        const expired = () => reject(new SourcePairError(408, 'The request did not arrive in time'))
-        if (signal.aborted) return expired()
-        signal.addEventListener('abort', expired, { once: true })
-        pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', expired))
-      })
-      // The clock decides on either outcome: a wait that ends past the
-      // deadline, in success or failure, is a request timeout.
-      try {
-        return await settled
-      } finally {
-        inTime()
-      }
-    }
-    // Both credentials, read and checked. One the preview cannot read: 503,
-    // as the session service answers when it holds no usable token.
-    const credentials = () => beforeDispatch(() =>
-      Promise.all([product.authorization(), product.sourcePair.authorization()]).catch(() => {
-        throw new SourcePairError(503, 'The preview could not read a credential')
-      }))
-    const { headers } = request
-    if (['authorization', ...sourceHeaders].some(name => headers[name] !== undefined)) {
-      throw new SourcePairError(403, 'A page cannot send a credential')
-    }
-    sourcePairSingleValues(request)
-    const copied = sourcePairCopiedHeaders(shape, headers)
-    // The body follows the shape's jsonBody, not its method: a claim is a POST
-    // with no body, and deleting a draft takes none either.
-    sourcePairBodyHeaders(shape, headers)
-    sourcePairPageRules(headers, shape.method, origin)
-    const query = sourcePairQuery(shape, rawQuery)
-    // The pair must be usable before any upload byte is read.
-    await credentials()
-    let body
-    if (shape.jsonBody) {
-      body = await beforeDispatch(async () => {
-        const chunks = []
-        let length = 0
-        for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-          length += chunk.length
-          if (length > sourcePairBodySize) throw new SourcePairError(413, 'Payload too large')
-          chunks.push(chunk)
-        }
-        return Buffer.concat(chunks)
-      })
-    }
-    // Read again just before sending, as a file may have changed during the upload.
-    const [authorization, sourceAuthorization] = await credentials()
-    const outgoing = new Headers({
-      authorization,
-      'registry-source-authorization': sourceAuthorization,
-      'registry-source-profile': product.sourcePair.profile,
-    })
-    if (shape.jsonBody) outgoing.set('content-type', headers['content-type'])
-    for (const [name, value] of copied) outgoing.set(name, value)
-    inTime()
-    let upstream
-    try {
-      upstream = await sendToPeer(product.origin + path + query, shape.method, Object.fromEntries(outgoing), body, signal)
-    } catch {
-      // Too slow: 504, as the session service answers. Unreachable or too
-      // large: 502.
-      if (signal.aborted) throw new SourcePairError(504, 'Preview upstream timeout')
-      throw new SourcePairError(502, 'Preview service unavailable')
-    }
-    const answer = upstream.body
-    const secrets = [authorization, sourceAuthorization].map(value => value.replace(/^Bearer /u, ''))
-    // A redirect, any encoding, a body that is not JSON (an empty body may
-    // name no type) or a token anywhere: 502, as the session service answers.
-    if ((upstream.status >= 300 && upstream.status < 400)
-      || upstream.headers['content-encoding'] !== undefined
-      || !jsonOrEmpty(upstream.headers, answer)
-      || echoes(answer.toString('latin1'), secrets)
-      || echoes(decodedJsonEscapes(answer.toString('latin1')), secrets)
-      || upstream.values.some(value => echoes(value, secrets))) {
-      throw new SourcePairError(502, 'Preview service unavailable')
-    }
-    const result = { ...sourcePairSecurity }
-    for (const name of sourcePairResponseHeaders) {
-      if (upstream.headers[name] !== undefined) result[name] = upstream.headers[name]
-    }
-    // The peer's trace context, when it sent exactly one well-formed value,
-    // so the page can tell Casework's own empty answers apart.
-    const traceparents = upstream.headers.traceparent ?? []
-    if (traceparents.length === 1 && answerTraceContext.test(traceparents[0])) result.traceparent = traceparents[0]
     response.writeHead(upstream.status, result).end(answer)
   }
 
-  // A shape's operation asked for at another door: HEAD on a read shape, or a
-  // shape's path with an identifier spelled other than in lower-case
-  // hyphenated form. Each operation has one address, so these are refused.
-  function sourcePairOtherDoor(method, rawPath) {
-    const [, prefix, id, ...rest] = rawPath.split('/')
-    const product = prefix === 'registry' ? products.get(id) : undefined
-    if (!product?.sourcePair || !rest.length) return false
-    const asked = method === 'HEAD' ? 'GET' : method
-    if (sourcePairShape(asked, '/' + rest.join('/')) !== undefined) return method === 'HEAD'
-    // Casework percent-decodes every segment and reads an identifier in any
-    // spelling its UUID parser accepts.
-    const decoded = rest.map(percentDecoded)
-    if (decoded.some(part => part === undefined)) return false
-    return sourcePairShape(asked, '/' + decoded.map(part => canonicalUuid(part) ?? part).join('/')) !== undefined
+  // Relays one function call to the function host. The gateway mints a pass
+  // for the call and sends it in place of any credential, with the call ID and
+  // its trace context, the time left and the caller. The function's
+  // clients bring the pass back on the internal listener for the products it
+  // declares. The pass lives until its deadline or until the function host
+  // releases it, so the gateway holds a bounded number and answers busy above
+  // that, as the session service does.
+  async function relayFunction(request, response, name, callId, below, query, machineCall, run) {
+    const timeout = Math.min(timeoutFor(name), run?.timeout ?? Infinity)
+    const deadline = performance.now() + timeout
+    const signal = AbortSignal.timeout(timeout)
+    const checkDeadline = () => {
+      if (performance.now() >= deadline) throw new DOMException('The call deadline passed.', 'TimeoutError')
+    }
+    const replyRetryable = (status, problem, outcomeUnknown = true) => {
+      sendFunctionProblem(response, machineCall ? 503 : status, callId, problem, outcomeUnknown,
+        machineCall ? { 'retry-after': '1' } : {})
+    }
+    let body
+    let abortUpload
+    try {
+      if (!['GET', 'HEAD'].includes(request.method)) {
+        const interrupted = new Promise((_, reject) => {
+          abortUpload = () => reject(signal.reason)
+          signal.addEventListener('abort', abortUpload, { once: true })
+        })
+        body = await Promise.race([readRequestBody(request, bodyLimitFor(name), signal), interrupted])
+      }
+      checkDeadline()
+    } catch (error) {
+      if (error?.name === 'TimeoutError') {
+        replyRetryable(504, functionTimeout, false)
+        return
+      }
+      if (!(error instanceof RequestError) || error.status !== 413) throw error
+      sendFunctionProblem(response, 413, callId, bodyTooLarge, false)
+      return
+    } finally {
+      if (abortUpload) signal.removeEventListener('abort', abortUpload)
+    }
+    const service = Object.hasOwn(functionServiceProducts, name) ? functionServiceProducts[name] : undefined
+    const pass = passes.mint({
+      owner: machineCall?.client ?? passOwner, functionName: name, callId, deadline, declarationDigest,
+      person: machineCall ? undefined : callerKey,
+      products: machineCall || !Object.hasOwn(functionProducts, name) ? [] : functionProducts[name],
+      serviceProducts: service?.products,
+      forward: (request, response, id, path, query, authority) =>
+        forwardProductCall(name, callId, deadline, request, response, id, path, query, authority === 'service' ? service.role : undefined),
+    })
+    if (pass === undefined) {
+      if (machineCall) sendSessionProblem(response, 429, ['rate-limited', 'Too many requests'], { 'retry-after': '1' })
+      else sendSessionProblem(response, 503, ['busy', 'Busy'], { 'retry-after': '1' })
+      return
+    }
+    const headers = functionRequestHeaders(request, machineCall)
+    if (functionKey) headers.set('x-registry-preview-function', functionKey)
+    headers.set('x-registry-preview-origin', origin)
+    if (machineCall) headers.set(previewMachineHeader, '1')
+    if (!machineCall) headers.set(previewCallerHeader, callerKey)
+    headers.set(functionCallHeaders.pass, pass)
+    headers.set(functionCallHeaders.id, callId)
+    const traceparent = callTraceparent(callId)
+    headers.set('traceparent', traceparent)
+    headers.set(functionCallHeaders.timeout, String(Math.max(0, Math.floor(deadline - performance.now()))))
+    headers.set(functionCallHeaders.caller, machineCall
+      ? callerHeader({ kind: 'service', via: machineCall.kind, role: machineCall.role, clientId: machineCall.client })
+      : caller)
+    if (run) {
+      headers.set('registry-call-run-id', run.id)
+      headers.set('registry-call-run-step', run.step)
+      headers.set('registry-call-run-attempt', run.attempt)
+    }
+    let upstream
+    let answer
+    let dispatched = false
+    try {
+      // Only the configured origin supplies the authority. The admitted route supplies the path and query.
+      const target = new URL(applicationOrigin)
+      target.pathname = '/functions/' + name + below
+      target.search = query
+      checkDeadline()
+      dispatched = true
+      upstream = await fetchRelay(target, {
+        method: request.method, body, headers, redirect: 'manual',
+        signal,
+      }, traceparent)
+      answer = await readResponseBody(upstream)
+      checkDeadline()
+    } catch (error) {
+      const late = error?.name === 'TimeoutError' || performance.now() >= deadline
+      const refused = upstream === undefined && error?.cause?.code === 'ECONNREFUSED'
+      const mayHaveStarted = dispatched && !refused
+      if (!mayHaveStarted) passes.end(pass)
+      // An answer the function gave in time that the page cannot be given is
+      // the function's failure: 500, with a function problem.
+      let unanswerable
+      if (!late && error instanceof AnswerTooLarge) unanswerable = ['its answer exceeds 4 MiB.', answerTooLarge]
+      else if (!late && undecodable(error)) unanswerable = ['its answer could not be decoded.', answerUndecodable]
+      if (unanswerable !== undefined) {
+        log('Function ' + name + ' call ' + callId + ': ' + unanswerable[0])
+        sendFunctionProblem(response, 500, callId, unanswerable[1])
+        return
+      }
+      log('Function ' + name + ' call ' + callId + (late ? ' did not answer in time.' : ' could not complete.'))
+      if (late) {
+        replyRetryable(504, functionTimeout, mayHaveStarted)
+        return
+      }
+      if (refused) {
+        sendFunctionProblem(response, 503, callId, functionNotStarted, false, { 'retry-after': '1' })
+        return
+      }
+      replyRetryable(502, functionUpstreamFailed, mayHaveStarted)
+      return
+    }
+    if (upstream.headers.get(previewNotStartedHeader) === '1') passes.end(pass)
+    response.writeHead(upstream.status, functionAnswerHeaders(upstream.headers, callId)).end(answer)
   }
 
-  // The declared source-pair call `method` and `rawPath` name, if any.
-  function sourcePairCall(method, rawPath) {
-    const [, prefix, id, ...rest] = rawPath.split('/')
-    const product = prefix === 'registry' ? products.get(id) : undefined
-    if (!product?.sourcePair || !rest.length) return undefined
-    const path = '/' + rest.join('/')
-    const shape = sourcePairShape(method, path)
-    return shape && product.allows(method, path) ? { product, shape, path } : undefined
+  // Forwards one product call a function made with its pass, from the
+  // internal listener, with this actor's own credential for that product and
+  // the access profile the gateway pins. Each call carries the pass's trace
+  // context. Refusals are marked, with no detail.
+  async function forwardProductCall(name, callId, deadline, request, response, id, path, rawQuery, role) {
+    const refuse = () => {
+      log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' was refused.')
+      sendSessionProblem(response, 403)
+    }
+    const runtimeId = functionProductAliases.get(id) ?? id
+    const roleProducts = role !== undefined && Object.hasOwn(serviceProducts, role) ? serviceProducts[role] : undefined
+    const product = role === undefined ? products.get(runtimeId)
+      : roleProducts && Object.hasOwn(roleProducts, id) ? roleProducts[id] : undefined
+    // The pass listener already checked each product path segment.
+    if (!product || path.length + rawQuery.length > 8192) {
+      refuse()
+      return
+    }
+    try {
+      const url = new URL(path + (rawQuery ? '?' + rawQuery : ''), 'http://127.0.0.1')
+      if (product.profile !== null) {
+        const requested = url.searchParams.getAll('accessProfile')
+        if (requested.length > 1 || requested.some(value => value !== product.profile)) {
+          refuse()
+          return
+        }
+        if (product.kind !== 'scheduling' || schedulingProfilePaths.has(path)) {
+          url.searchParams.set('accessProfile', product.profile)
+        }
+      }
+      let credential = product.authorization
+      if (role !== undefined) {
+        try {
+          const bearer = await product.authorization()
+          credential = () => bearer
+        } catch (error) {
+          const cause = ['ENOENT', 'EACCES', 'EPERM', 'EIO'].includes(error?.code) ? error.code : 'invalid authorization file'
+          log('Function ' + name + ' call ' + callId + ': could not read the credential for service role '
+            + role + ' and audience ' + product.audience + ' (' + cause + ').')
+          sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
+          return
+        }
+      }
+      await relay(request, response, product.origin + path + url.search, credential, {
+        streamUpload: true, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())),
+        traceparent: callTraceparent(callId),
+      })
+    } catch (error) {
+      log('Function ' + name + ' call ' + callId + ': a call to ' + id + ' could not complete.')
+      const timedOut = error?.name === 'TimeoutError'
+      sendFunctionProblem(response, timedOut ? 504 : 502, callId, timedOut ? functionTimeout : functionUpstreamFailed)
+    }
   }
 
   async function route(request, response) {
+    const arrived = performance.now()
     const { method, url: rawTarget, headers } = request
     const [rawPath, ...search] = rawTarget.split('?')
     if (headers.host !== new URL(origin).host || request.headersDistinct.host?.length !== 1) {
       throw new RequestError(403, 'Use the local preview address')
+    }
+    // Only the gateway sets a call header, on a call it admits to a function.
+    // The pass works only on the internal listener. The binding's outcome
+    // header only reaches the caller on an answer.
+    for (const name of Object.keys(headers)) if (isReservedFunctionRequestHeader(name)) delete headers[name]
+    for (const name of Object.keys(request.headersDistinct)) {
+      if (isReservedFunctionRequestHeader(name)) delete request.headersDistinct[name]
     }
     if (method === 'GET' && rawTarget === healthPath) {
       response.writeHead(204, responseSecurity).end()
@@ -650,12 +677,70 @@ export async function startPreviewGateway({
         .end(JSON.stringify({ actor }))
       return
     }
-    if (sourcePairOtherDoor(method, rawPath)) throw new SourcePairError(403, 'Use the address the page client sends')
+    const functionPrefix = [pageFunctionPrefix, machineFunctionPrefix]
+      .find(prefix => rawPath === prefix || rawPath.startsWith(prefix + '/'))
     if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||
-      (rawPath !== '/' && !rawPath.slice(1).split('/').every(part => segment.test(part)))) {
+      (!functionPrefix && rawPath !== '/' && !rawPath.slice(1).split('/').every(part => segment.test(part)))) {
       throw new RequestError(404, 'Unknown preview route')
     }
+    const machineRoute = functionPrefix === machineFunctionPrefix
+    if (functionPrefix && !cleanFunctionPath(rawPath)) {
+      sendSessionProblem(response, machineRoute ? 401 : 403, ['refused', 'Forbidden'],
+        machineRoute ? { 'www-authenticate': 'Bearer' } : {})
+      return
+    }
+    const foreignOrigin = headers.origin !== undefined && headers.origin !== origin
+    // Envoy's CSRF filter runs before Session looks up the page function.
+    const pageFunctionWrite = functionPrefix === pageFunctionPrefix && csrfMethods.has(method)
+    if (pageFunctionWrite && csrfSourceAuthority(headers) !== headers.host) {
+      response.writeHead(403, { ...responseSecurity, 'content-type': 'text/plain' }).end('Invalid origin')
+      return
+    }
+    const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
     const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
+    if (machineRoute) {
+      const refuse = () => sendSessionProblem(response, 401, ['refused', 'Forbidden'], { 'www-authenticate': 'Bearer' })
+      // Authenticate before disclosing whether the function has a machine route.
+      const identity = verifyMachineToken?.(request.headersDistinct.authorization)
+      if (!identity) return refuse()
+      const callers = Object.hasOwn(machine.functions, name) ? machine.functions[name] : undefined
+      if (!applicationOrigin || !(policy.functions.has(name) || policy.coordinatorFunctions.has(name))
+        || !callers || Object.keys(callers).length === 0) {
+        sendSessionProblem(response, 404, ['not-found', 'Not found'])
+        return
+      }
+      const { client, scopes } = identity
+      if (!Object.hasOwn(callers, client) || !scopes.includes('function:' + name)) return refuse()
+      const machineCall = { ...callers[client], client }
+      const keys = request.headersDistinct['idempotency-key']
+      if (method !== 'GET' && method !== 'HEAD' && (keys?.length !== 1 || !keys[0].trim())) {
+        sendSessionProblem(response, 400, ['refused', 'Forbidden'], {}, 'Machine requests other than GET or HEAD require one idempotency-key header.')
+        return
+      }
+      const callId = newCallId()
+      response.setHeader(functionCallHeaders.id, callId)
+      const run = machineCall.kind === 'coordinator' ? coordinatorRun(request.headersDistinct) : undefined
+      if (machineCall.kind === 'coordinator') {
+        const refuseRun = (status, reason, title) => {
+          log('Function ' + name + ' call ' + callId + ': refused Coordinator caller ' + JSON.stringify(machineCall.client)
+            + ' (session.' + reason + ').')
+          sendSessionProblem(response, status, [reason, title])
+        }
+        if (run === undefined) {
+          return refuseRun(400, 'coordinator-run-headers', 'Invalid Coordinator run headers')
+        }
+        run.timeout = Math.floor(Math.min(timeoutFor(name), run.timeout) - (performance.now() - arrived))
+        if (run.timeout <= 0) {
+          return refuseRun(504, 'coordinator-timeout', 'Coordinator call timed out')
+        }
+      }
+      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, machineCall, run)
+      return
+    }
+    if (functionPrefix && (!applicationOrigin || !policy.functions.has(name))) {
+      sendSessionProblem(response, 404, ['not-found', 'Not found'])
+      return
+    }
 
     const isApi = ['/api', '/registry', '/_rstack'].some(prefix => rawPath === prefix || rawPath.startsWith(prefix + '/'))
     if (!isApi && method === 'GET') {
@@ -673,28 +758,38 @@ export async function startPreviewGateway({
         return
       }
     }
-    // A source-pair call meets the session service's own checks, in its order.
-    const paired = sourcePairCall(method, rawPath)
-    if (paired) {
-      await sendSourcePair(request, response, paired.product, paired.shape, paired.path, search.join('?'))
-      return
-    }
     if (headers['registry-client'] !== 'page'
-      || (headers.origin !== undefined && headers.origin !== origin)
+      || foreignOrigin
       || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
-      || (method !== 'GET' && headers.origin !== origin)) {
+      || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== origin)) {
+      if (functionPrefix) {
+        response.setHeader(functionCallHeaders.id, newCallId())
+        sendSessionProblem(response, 403)
+        return
+      }
       throw new RequestError(403, 'Open the service page to make this request')
     }
-    // The gateway adds the source credential and profile itself.
+    // Source credentials belong to the private review door.
     if (sourceHeaders.some(name => Object.hasOwn(headers, name))) {
       throw new RequestError(403, 'A page cannot send a source credential')
     }
-    if (applicationOrigin && functionAuthorization && method === 'POST' && rawPath.startsWith('/api/functions/') && !url.search) {
-      const name = rawPath.slice('/api/functions/'.length)
-      if (policy.functions.has(name)) {
-        await relay(request, response, applicationOrigin + '/functions/' + name, functionAuthorization, true)
+    // A function takes any method, on its own path or below it, with a query.
+    if (functionPrefix) {
+      // Every answer to the call names it, its refusals and failures included,
+      // as the session service names each function call it decides on, so a
+      // page can report the call.
+      const callId = newCallId()
+      response.setHeader(functionCallHeaders.id, callId)
+      // A function the plan names actors for admits only those, as the session
+      // service admits only the page caller roles a function declares, and
+      // refuses the others before it mints a pass.
+      const admitted = policy.functionActors.get(name)
+      if (admitted !== undefined && !admitted.has(signedIn)) {
+        sendSessionProblem(response, 403)
         return
       }
+      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search)
+      return
     }
     const [, prefix, id, ...rest] = rawPath.split('/')
     const product = prefix === 'registry' ? products.get(id) : undefined
@@ -719,21 +814,17 @@ export async function startPreviewGateway({
   }
 
   const server = createServer({
-    requestTimeout: timeout,
+    requestTimeout: transportTimeout,
     headersTimeout: timeout,
     connectionsCheckingInterval: 1000,
   }, (request, response) => {
     route(request, response).catch((error) => {
-      if (error instanceof SourcePairError) {
-        sendSessionProblem(response, error.status)
-        return
-      }
       if (!(error instanceof RequestError)) console.error('The preview could not complete a request.')
       sendError(response, error instanceof RequestError ? error.status : 502,
         error instanceof RequestError ? error.message : 'Preview service unavailable')
     })
   })
-  server.setTimeout(timeout, socket => socket.destroy())
+  server.setTimeout(transportTimeout, socket => socket.destroy())
   await new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(port, '127.0.0.1', resolve)

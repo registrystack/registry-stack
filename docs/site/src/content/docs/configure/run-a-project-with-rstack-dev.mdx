@@ -44,17 +44,16 @@ licence. The business example creates a synthetic Record in its own database.
 Use the run ID from the same output in `status` and `stop`.
 The `--clean` flag permanently removes that example's managed development data.
 
-Write the inventory in `service.yaml` and select the test actor, initial page, BReg routes,
-and functions in `dev.yaml` under `preview`. Key `audiences` by project ID and set
-`issuer: run`. The preview accepts one BReg project with a UI and optional TypeScript functions.
+Write the inventory and its functions in `service.yaml`, and select the test actor, initial page
+and BReg routes in `dev.yaml` under `preview`. Key `audiences` by project ID and set
+`issuer: run`. The preview builds one UI with optional TypeScript functions.
 Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
-Each `functions/<id>/index.ts` exports its handler through the generated server binding.
+Each `functions/<id>/index.ts` exports its handler through `defineFunction` from `@registrystack/client/functions`.
 Start again after changing a page or function to build from the updated source.
 
-If your page only calls declared BReg routes, omit `functions` from `service.yaml`
-and set `functions: []` under `preview` in `dev.yaml`. You can omit the
-`functions/` directory. The gateway serves the page and relays the declared BReg routes.
+If your page only calls declared BReg routes, omit `functions` from `service.yaml`, and you can
+omit the `functions/` directory. The gateway serves the page and relays the declared BReg routes.
 
 Use `rstack service check FILE` to check the inventory and
 `rstack service plan FILE --format json` to inspect resolved paths.
@@ -82,17 +81,25 @@ name order. One origin per actor is a development substitution for one origin wi
 sign-in: the terminal prints it on a `Substitution` line, and the JSON report lists it under
 `substitutions`.
 Casework and the Coordinator are reachable only through `actors`, by their service product ID
-under `/registry/`, and the Coordinator path takes no query. An actors preview reaches one
-Casework project and one Coordinator project at most.
-Every actor has a BReg grant, so functions in `preview.functions` are callable from every actor's origin,
-and runs under that actor's own BReg credential.
+under `/registry/`, and the Coordinator path takes no query. Direct page routes reach one
+Casework project and one Coordinator project at most. Functions can reach several named Coordinator
+projects through their declared references.
+An actor may call a function with a page caller when the actor's person holds one of its page
+`roles`. Every actor may call one that names no roles. Each call reaches the function's declared
+products with that actor's own credentials.
+Preview sign-ins represent individual development people. Run `rstack service session-functions --check` with your deployment files to see `rstack.service.function-role-shares-sign-in` when a sign-in kind admits roles beyond the function's page roles.
+
+{/* Evidence: crates/registry-rstack-dev/src/preview.rs serve_functions;
+    crates/registry-rstack/src/session_functions.rs session_functions_block. */}
+
 One built page serves every actor, so it asks its own origin which actor it serves:
 `GET /_rstack/actor` answers `{"actor": NAME}`. It carries no credential and selects nothing,
 and it answers only the page: a request without `Registry-Client: page`, or with a foreign
 `Origin` or a cross-site `Sec-Fetch-Site`, gets 403.
-The generated client names no Proposal author in an actors preview, because each actor's
-origin pins its own BReg profile. A register with Proposals therefore needs the single-actor
-form, and the build refuses it in an actors preview.
+For a register with Proposals, give an actor a BReg Proposal start route and a profile that can start Proposals.
+The generated client takes its author profiles from the actors with those routes.
+The gateway still checks the actor's declared routes and pins that actor's BReg profile.
+
 A path may hold one `{recordId}`, `{record_id}`, `{taskId}`, `{runId}` or `{requestId}` segment, each
 matching only a UUID, and one `{revision}` segment, matching only a Record revision number, for
 any product. The name documents the path and does not restrict where it may appear.
@@ -101,31 +108,30 @@ page's own `Origin`.
 A page never sends `Registry-Source-Authorization` or `Registry-Source-Profile`: the gateway refuses
 either header with 403.
 
-A plan can bind the Casework project as a context provider with `bindings.caseworkContextProvider`
-(see [Native review handoff](#native-review-handoff)).
-Its reviewers then read current source data with their own BReg credential.
-The gateway then treats each Casework review route that takes that credential as the session
-service does in a deployment.
-It adds the actor's BReg credential as `Registry-Source-Authorization` and the actor's BReg profile
-as `Registry-Source-Profile`, beside the actor's Casework credential.
-It does not pin `accessProfile` on those routes, so the page may name one.
-It accepts only the query names Casework defines for the route.
-A route that takes a body needs `application/json` of at most 256 KiB. Any other route, a claim or a draft deletion included, takes no body.
-It passes back a JSON answer, or an empty one, with its content type, `ETag`, `Retry-After`,
-`Content-Language` and `Registry-Posture` headers, and one well-formed `traceparent`.
-It reads both credential files before reading any body byte, and again just before sending.
-A credential file it cannot read gets 503, or 408 once the deadline has passed.
-One 9-second deadline runs from the call's arrival. If it passes before the call is sent, the gateway
-answers 408 and sends nothing. If Casework has not answered by then, it answers 504.
-Each of these answers is the session service's marked problem.
-The gateway has no concurrency limits on these calls, unlike the session service.
-A Casework project without that binding is submitted-only. The gateway sends its routes with the
-actor's Casework credential alone and pins the actor's profile, so its lists keep working.
+To let reviewers read current source data, configure [the native review handoff](#native-review-handoff).
+Give the human reviewers a Casework grant and the same BReg access profile for source reads.
+The runner configures Casework in session mode and starts a separate loopback review door for the run.
+Casework presents the actor's Casework credential at that door.
+The door checks the credential against the run and sends the allowed BReg read with that actor's BReg credential.
+Other local processes can reach the loopback listener, which requires a run-issued bearer and returns a marked `401` for an unrecognised bearer.
+The development door makes three substitutions for a deployed Session review door.
+
+- It rereads the run's Casework credential file for each actor on each call, retaining credentials already used until they expire. Deployed Session checks its live session grants.
+- It requires a BReg credential for the matching actor and checks the read against the configured profile. Deployed Session also checks that the Casework module admits the sign-in kind and that the kind has a profile.
+- It records a development log line for each swap. Deployed Session waits for a journal entry and refuses the swap if that write fails.
+
+The gateway forwards page calls to Casework with the actor's Casework credential and pins the actor's Casework access profile.
+A project that only uses submitted context needs no review door.
+
+{/* Evidence: crates/registry-rstack-dev/src/products.rs PreviewReviewDoor;
+    crates/registry-rstack-dev/src/bindings.rs render_preview_review;
+    clients/typescript/preview/run.mjs;
+    clients/typescript/preview/review-door.mjs;
+    products/platform/scripts/service-preview-current-source.mjs currentSourceReview. */}
 
 ```yaml
 preview:
   page: /
-  functions: [assess-permit]
   actors:
     applicant:
       breg:
@@ -139,36 +145,446 @@ preview:
         post: ["/v1/review-tasks/{taskId}/decisions"]
 ```
 
-A Coordinator `service-function` connection calls a preview function directly.
-The run reserves a loopback port and writes an owner-only host key.
-Coordinator presents that key as its bearer. The host validates it, removes it
-from the Web Request headers, and passes the authenticated caller kind to the
-binding inside the process.
-Use the third argument to your `defineFunction` handler to read `page` or
-`coordinator`. The binding removes `Authorization`, `Cookie` and
-`Proxy-Authorization` from the handler's request. The page actor's client carries that actor's credential.
-These protections apply to the binding's handler arguments. A custom handler
-that bypasses `defineFunction` receives the page actor's bearer, and the raw
-Node request can still contain the run host key.
-The Coordinator caller's client has no credential and refuses registry operations
-before network dispatch. If the handler lets that error escape, the binding
-returns HTTP 403 with code `preview.coordinator-registry-authority-denied`.
-Let the operation's response schema accept that status and JSON body, and
-handle the refusal in its interpretation Transform.
+### Call a function from the page
 
-List functions in `preview.functions` to make them callable by both the page
-and Coordinator. Use `preview.coordinatorFunctions` for functions that only
-Coordinator may call. Each selection names a function declared in `service.yaml`.
-Each name can appear in one list. Use `functions: []` when you only need
-Coordinator functions. The gateway omits Coordinator-only routes from the page,
-and the function host refuses a gateway handoff for those routes.
+The page creates a call with `functions.attempt` from `generated/routes.ts`.
+
+```ts
+import { functions } from "../../generated/routes.js"
+
+const renew = functions.attempt("renew")
+const answer = await renew({ body: { licenceId } })
+```
+
+Keep the function that `functions.attempt` returns. Use it for one logical request per method and URL at a time.
+To send different writes in parallel, use `functions.invoke` with a separate `idempotencyKey` for each write.
+
+After an uncertain outcome, call the same `renew` again with the original payload.
+It keeps its `Idempotency-Key` until that request succeeds. Other methods and URLs use separate keys.
+The client compares a fingerprint of the prepared bytes and content type. For multipart forms,
+the fingerprint covers the ordered fields, file names, media types and file contents.
+Changing the order of an object's members can change the bytes. Retry the original payload
+or explicitly send a new request.
+Pass `abandonUnresolved: true` only when the person chooses to send a new request under a fresh key.
+If you call `renew` again and get a known refusal, `outcomeUnknown: false` describes only that call.
+The client still holds the earlier key.
+The page keeps keys in memory. Reloading it starts fresh.
+
+The invoker sends `Registry-Client: page` and same-origin credentials. You can pass a `method`
+(default `POST`), a `path` below the function, `query` parameters, a `body`, extra `headers` and
+an abort `signal`. The invoker sets the authorization-related request headers itself. An answer
+holds `ok`, `status`, `data`, `callId` and `outcomeUnknown`. A problem answer also holds `problem`. The call ID is
+empty before the service assigns one. Use it as a reference when you report an answer.
+
+The invoker retries once with the same key after 503 `function.not-started` or Session's
+`session.busy` with `Retry-After`, when the response confirms the call did not start.
+It waits up to two seconds and retries only when time remains.
+It also retries a network interruption on `GET` or `HEAD` once with the same key if no outcome marker arrived.
+Only a successful replay settles an uncertain first send.
+When an answer says the sign-in expired, the invoker checks
+`GET /session/me`. It sets `signedOut: true` only if that check also returns 401.
+
+A preview with page functions names `preview.actor` or `preview.actors`. The gateway sends the
+handler the verified development person's subject, issuer and actor name. `ctx.caller.person.claims`
+is empty in a preview. The handler cannot read the page's session cookie or the person's product
+credentials. Its `ctx.asCaller` clients reach the products declared for that function using the
+person's pinned profiles. Casework uses the review door for current source reads under the caller's identity.
+
+The deadline starts when the gateway receives the call. It uses `limits.timeoutSeconds`, which
+defaults to 10 seconds. The gateway can hold up to 16 ongoing page function calls per actor.
+Further calls receive 503 `session.busy` with `Retry-After: 1` until a slot is free.
+The answer's `Registry-Call-Id` identifies the call and its trace.
+
+Each function's `functions/NAME/index.ts` default-exports the result of `defineFunction` from
+`@registrystack/client/functions`. The first argument is the function's name, which is also its folder name:
+
+```ts
+import { defineFunction } from '@registrystack/client/functions'
+
+export default defineFunction('renew', async (request, ctx) => {
+  if (ctx.caller.kind !== 'person') return new Response(null, { status: 403 })
+  const { licences } = ctx.asCaller
+  // Read and change the person's licence with the licences client.
+  return Response.json({ renewed: true })
+})
+```
+
+The handler receives `(request, ctx)`:
+
+- `request`: the call at its public URL under `/api/functions/NAME`, with any method, query and a
+  body up to the function's `limits.bodyBytes`. It has none of the `Authorization`, `Cookie`, `Proxy-Authorization`,
+  `Registry-*`, `X-Envoy-*` and connection headers. Every other header reaches it.
+- `ctx.asCaller`: for a function a page calls, a typed client for each product it declares, acting
+  as the person who called. A Coordinator call has no person, so using one throws.
+- `ctx.caller`: `{ kind: 'person', via: 'page', person }` for a page call, or
+  `{ kind: 'service', via, role, clientId }` for a machine or Coordinator call. `clientId` names
+  the verified machine caller. Treat the `via` values as an open set.
+- `ctx.secrets`: the function's own secrets by name, and no other function's.
+- `ctx.connections`: the function's declared private connections, keyed by name.
+- `ctx.deadline` and `ctx.timeLeft()`: the deadline as a `Date`, and the milliseconds left.
+- `ctx.idempotencyKey(label, ...parts)`: a stable key for a write, derived from the incoming
+  `Idempotency-Key`, function name, label, parts and the verified caller's identity. For a person
+  the identity uses the issuer and subject. For a service it uses the caller's `via`, client ID
+  and role.
+- `ctx.signal`: aborts shortly before the deadline, by 10% of the function's timeout and at most
+  250 milliseconds. Every client call stops then too.
+- `ctx.afterResponse(promise)`: work that continues after the answer, until it settles or the
+  deadline passes.
+- `ctx.callId` and `ctx.basePath`: the call ID, and `/api/functions/NAME`.
+- `ctx.version`: the first 12 characters of the bundle digest.
+- `ctx.log.debug`, `info`, `warn` and `error`: each writes every line of a message to standard
+  error, with its level, the function name and the call ID.
+
+For a keyed product write, the binding derives a stable key from the operation and its position among
+writes to that operation in the call. Use an explicit `ctx.idempotencyKey` with a stable label
+when a branch or loop can change that order. Pass `idempotencyKey: 'random'` to request a fresh
+key for one write. A page call with no incoming key uses its call ID, and the function logs
+that retries of the call are not deduplicated by a caller-supplied key.
+For writes outside the generated clients, derive a stable key with `ctx.idempotencyKey`.
+Make the system that applies the write use that key to detect repeats.
+
+The binding passes on the function's own answer headers and cookies. It removes any `Registry-*`
+and connection header, adds the call's `Registry-Call-Id`, and adds
+`Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff` unless the function set
+them. The gateway removes any `Set-Cookie` that names one of the session service's cookies, so a
+function cannot sign a browser in or out. A function may set a cookie of its own. Scope it with
+`Path=/api/functions/NAME`, `HttpOnly`, `Secure` and `SameSite`, and never start its name with
+`registry-`. The page's cookies reach the function handler. Both the gateway and the binding
+remove Session-owned cookies, including names with mixed case. Machine calls do not pass cookies.
+
+#### Report a known outcome
+
+Throw `FunctionProblem` with the HTTP status, code and detail you want the caller to see.
+For a validation error after [reading a private connection](#use-a-private-connection),
+set `outcomeUnknown: false` in the problem's extras. The binding applies these rules:
+
+- If you only read a connection, the binding uses your `false`.
+- If a product or other HTTP write has no confirmed outcome, the binding reports `true`.
+- If work registered with `ctx.afterResponse` is still pending, the binding reports `true`.
+- If writes have known answers and no work is pending, the binding uses your `false`.
+
+Await outbound calls before declaring that nothing was written because the binding marks the answer while a tracked request is still in flight.
+
+The binding adds the call ID as `traceId`. It maps a refused, busy or unavailable product
+call to a function problem. An unexpected handler error becomes `function.failed`.
+In production, automatic exception reports omit exception details. In `rstack dev`, the binding
+shows the error and stack after removing known secret values and credential patterns.
+
+A call that runs out of time receives `function.timeout`. Machine and Coordinator callers
+receive 503 with `Retry-After` for timeout, upstream failure and busy problems. For binding
+problems, `outcomeUnknown` is true after a counted write, while an observed request is still in flight,
+or when the handler registered work with `ctx.afterResponse`.
+For a plain error, the binding sets `Registry-Function-Outcome: unknown` when it observes possible effects.
+These include a product write without a confirmed refusal, a connection read or a tracked outbound request still in flight.
+They also include an unknown marker on an outbound reply or work registered with `ctx.afterResponse`, even after that work completes.
+The page client keeps the key for that outcome.
+The binding also sets this header on function problems whose `outcomeUnknown` is true.
+The page client settles a 3xx answer without following it. The result has `redirect: true` and status
+zero if the browser hides the status. A workflow step has no use for a redirect, so Coordinator
+holds a 3xx as uncertain under the same command.
+The binding tracks its generated product calls and counts other outbound HTTP methods besides GET and HEAD as writes.
+When the Node.js fetch, Undici, HTTP or HTTPS diagnostics report another outbound request,
+the binding counts it for every handler running at that point.
+If the binding cannot tell which method a fetch will use, it counts it as a write.
+The binding keeps an unknown outcome reported by an outbound answer on any HTTP method.
+It cannot count traffic sent directly over sockets or through other transports.
+Await your writes before you answer because the binding cannot count requests still queued in a separately imported HTTP client.
+A global Undici dispatcher interceptor can see generated requests, so do not copy their headers onto other requests.
+The binding latches the outcome when the handler returns and finalises it once after bounded body handling, before it sends the answer.
+That final outcome controls both the marker and whether a 429 becomes a 503.
+A confirmed product refusal keeps its status and body without that marker if the binding found no other effects.
+The binding returns 503 with an unknown outcome if it detects a write starting during error-body production.
+It also returns 503 if it cannot read the body within the byte limit and deadline.
+
+For other answers, if the handler sets `Content-Length` above `limits.bodyBytes`, the binding answers 500
+`function.answer-too-large`.
+
+The `rstack dev` gateway reads a function's whole answer before it sends it to the page, up to
+4 MiB once decoded from `gzip`, `deflate`, `br` or `zstd`. Past that it answers 500 with
+`function.answer-too-large`. An answer whose content coding does not decode gets 500 with
+`function.failed`. Both problems carry the call ID as `traceId`, and `outcomeUnknown` is true.
+
+Every answer to a page's function call carries the call's `Registry-Call-Id`, the ID in
+the function's log lines for that call. Refusals, the busy answer and the gateway's own timeout and failure answers carry it too.
+An answer the gateway gives before it routes the call to a function carries none. Examples are a
+refused entry check or an unknown function.
+
+### Use a private connection
+
+In `service.yaml`, declare the connection's kind under `connections` and list its name on
+each function that uses it. Names start with a lowercase letter and can contain up to 30
+lowercase letters, digits and hyphens in total.
+
+```yaml
+connections:
+  ledger:
+    kind: postgres
+  mainframe:
+    kind: tcp
+functions:
+  assess-permit:
+    connections: [ledger, mainframe]
+```
+
+The deployment supplies the destinations and database credentials. In this example,
+`ctx.connections.ledger` is the PostgreSQL URL and `ctx.connections.mainframe` gives the
+TCP relay's `host` and `port`. Use your own database driver or TCP client.
+
+The binding gives each handler only the connections its function lists. Functions in one service
+share a process and a network. Treat PostgreSQL URLs as secrets.
+A failure after your handler reads any entry in `ctx.connections` reports an unknown outcome
+because the handler may have written through that connection.
+See [Report a known outcome](#report-a-known-outcome) for when you can report a validation error
+with `outcomeUnknown: false`.
+The binding scrubs known connection and secret values from problems to prevent accidental
+disclosure, and your handler can still send values it holds.
+
+{/* Evidence: clients/typescript/generate-service.ts generatePreviewFunctionBinding, configuredConnections, diagnosticScrubber;
+    clients/typescript/functions/index.ts HostCall, HostConnection;
+    clients/typescript/tests/generate-preview.test.ts. */}
+
+### Test a function
+
+Import `fakeContext` and `expectRetrySafe` from `@registrystack/client/functions/testing`.
+Give `fakeContext(name, overrides)` the product methods your test expects to call. A call
+to a method without a stub fails. Pass your handler and a request to `expectRetrySafe`
+to run the handler twice with the same call key and compare its answers.
+
+### Declare who may call a function
+
+Declare each function in `service.yaml` under `functions`, a map from the function's ID to its
+declaration. The ID is also its folder, `functions/ID/index.ts`. A service with functions names
+its publication manifest in `service.manifest` and itself in `service.publicService`.
+
+```yaml
+service:
+  manifest: manifest.yaml
+  publicService: review-a-permit
+connections:
+  ledger:
+    kind: postgres
+functions:
+  assess-permit:
+    asCaller: [permits]
+    callers:
+      page:
+        roles: [officer]
+    secrets: [scoring-key]
+    connections: [ledger]
+    limits:
+      timeoutSeconds: 20
+  digest-application:
+    callers:
+      coordinator: {}
+```
+
+- `asCaller`: the service products the function reaches as the person who calls it. Each one
+  becomes a client on `ctx.asCaller`.
+- `asService`: a service `role` and the `products` the function reaches as the service, under
+  that role's access profile. The role needs `actorKind: service` and an access profile for the
+  kind of each product. A function that declares `asService` must name its `callers`.
+- `secrets`: the secret names the function receives in `ctx.secrets`. A name has 1 to 63
+  characters: a lowercase letter, then lowercase letters, digits and `-`.
+  The `connection-` prefix is reserved for connection credentials.
+- `connections` under a function lists the names it receives from the service's top-level
+  `connections` map.
+- `outbound`: the host names the function calls outside the service, such as `api.example.org`,
+  without scheme, port or path. It records the function's reach. Nothing enforces it yet.
+- `callers.page`: people may call the function from a page. With `roles`, only people who hold
+  one of those human roles may. Without `roles`, any signed-in person of the service may.
+- `callers.machine`: with no roles listed, only the service's generated caller client may call
+  the function. When roles are listed, only clients holding one of those roles may call it.
+- `callers.coordinator: {}`: every Coordinator project of the service may call the function.
+- `limits`: the bounds of one call, in the table below.
+
+`asCaller` needs a person among the callers. A function that only machines or Coordinator call
+has nobody to act as, so it reaches products with `asService` instead.
+
+A function without `callers` and without `asService` has a page caller with no `roles`, so any
+signed-in person of the service may call it. The check warns about such a function, and about
+`callers.page` without `roles`. A function may declare neither `asCaller` nor `asService`. It
+can still use its declared secrets and connections and make outbound calls. Omit a list when it
+has no items.
+
+Declare each connection as a name mapped to `{kind: postgres}` or `{kind: tcp}`.
+Use a DNS label of 1 to 30 characters. Start with a lowercase letter and end with a lowercase
+letter or digit. Use only lowercase letters, digits and hyphens. The deployment supplies the
+destination address and any credentials.
+`rstack service check` refuses an undeclared name and warns about a connection that no function
+lists. Functions in a service share a process and network. Each function's list controls which
+connections it receives in `ctx.connections`. The `functionAccess` section of
+`rstack service plan FILE --format json` shows those names alongside the function's products and
+secrets. Keep `store` and connection `migrations` out of the declaration.
+
+{/* Evidence: crates/registry-platform-config/src/service_compiler.rs resolve_connections, resolve_functions;
+    crates/registry-platform-config/src/service_compiler/tests.rs fd11_connections_are_projected_and_unused_names_warn, fd11_connections_are_resolved_and_reserved_fields_refused. */}
+
+| Limit | Default | Allowed |
+| --- | --- | --- |
+| `limits.timeoutSeconds` | 10 | 1 to 60 with a page caller, 1 to 900 otherwise |
+| `limits.bodyBytes` | 1048576 (1 MiB) | 1 to 8388608 (8 MiB) |
+| `limits.concurrency.perCaller` | 8 | 1 to 64, and not above `total` |
+| `limits.concurrency.total` | 32 | 1 to 256 |
+
+`rstack dev` applies the limits from each function's manifest entry. A request past
+`bodyBytes` receives 413 `function.body-too-large`. A call above either concurrency limit
+receives 503 `function.not-started` with `Retry-After: 1`. The binding buffers each request
+before calling the handler, so request payloads can occupy up to `bodyBytes` times
+`concurrency.total` bytes per function. An answer declaring a `Content-Length` above
+`bodyBytes` receives 500 `function.answer-too-large`. The gateway applies its separate
+4 MiB cap to the collected answer after decoding.
+
+{/* Evidence: clients/typescript/preview/run.mjs manifestFunctionLimits, clients/typescript/preview/host.mjs startFunctionHost, clients/typescript/preview/gateway.mjs relayFunction. */}
+
+Name each product in `asCaller` and `asService.products` as the service's generated client
+does. The member on `ctx.asCaller` follows the same name:
+
+| The service declares | Write | Member |
+| --- | --- | --- |
+| A BReg project, such as `civil-register` | The project ID, `civil-register` | Its camelCase, `civilRegister` |
+| Casework, Documents, Messaging or Scheduling | `casework`, `documents`, `messaging` or `scheduling` | The same name |
+| Render or the Adapter project | `render` or `adapter` | The same name |
+| One Coordinator or Evidence project | `coordinator` or `evidence` | The same name |
+| Several Coordinator or Evidence projects, such as `permit-flow` | The project ID, `permit-flow` | Its camelCase, `permitFlow` |
+
+A function cannot call Discovery.
+
+The keys `callers.webhook`, `schedule`, `store`, `limits.stream`, `limits.rounds` and
+`limits.serviceCallsPerMinute` are reserved. Each is refused with
+`rstack.service.function-not-available`.
+
+`rstack service check` reports every finding at once, each with a JSON pointer, a message and a
+next step:
+
+| Code | Refuses |
+| --- | --- |
+| `rstack.service.function-list-form` | `functions` written as a list. The next step shows the same IDs as a map. |
+| `rstack.service.function-file-missing` | A function without `functions/ID/index.ts`. |
+| `rstack.service.function-unknown-product` | A product that is not a product of the service. |
+| `rstack.service.function-product-spelling` | A product kind where the service names the project by its ID, or a name two products share. The message names the projects. |
+| `rstack.service.function-product-not-callable` | A product a function cannot call in this release. |
+| `rstack.service.function-unknown-role` | A role that is not a role of the service. |
+| `rstack.service.function-role-kind` | A service role under `callers.page`, or a human role under `callers.machine` or `asService`. |
+| `rstack.service.function-role-no-access-profile` | An `asService` product whose kind the role has no access profile for. |
+| `rstack.service.function-empty-list` | An empty list. |
+| `rstack.service.function-callers-required` | A function with `asService` that names no `callers`, or a `callers` that names no caller. |
+| `rstack.service.function-as-caller-without-person` | `asCaller` on a function that only machines or Coordinator call. |
+| `rstack.service.function-no-coordinator` | `callers.coordinator` in a service without a Coordinator project. |
+| `rstack.service.function-limit-range` | A `timeoutSeconds` above 60 for a function with a page caller, or `perCaller` above `total`. |
+| `rstack.service.function-service-id` | Functions in a service file without a `service` section. |
+| `rstack.service.function-secret-name` | A secret name out of its form. |
+| `rstack.service.function-outbound-host` | An `outbound` entry that is not a lowercase host name. |
+| `rstack.service.function-not-available` | A reserved key. |
+
+The warning `rstack.service.function-any-signed-in-person` names a function that any signed-in
+person may call from a page. `rstack service check` prints it and still passes. With
+`--deny-warnings`, the check fails on it.
+
+The preview serves page, machine and Coordinator calls on the same origin. A page call still
+requires an admitted synthetic actor. A machine call reaches `/api/machine/functions/<id>` with
+a functions-audience bearer token and an `Idempotency-Key` for methods other than GET and HEAD.
+A Coordinator project reaches only functions that declare `callers.coordinator: {}`. The handler
+receives the run ID, step and attempt in `ctx.run` for a verified Coordinator call.
+Preview creates an owner-only signing key for each admitted Coordinator project in the run state
+directory and removes it when the run ends. Developers have no key to configure.
+
+From a running preview's project directory, call a function without a caller file:
+
+```bash
+rstack function call register-business --as reader --body request.json
+```
+
+Omit `--as` to use the default machine caller for a function whose machine caller names no
+roles. Use `--as` with a service role listed by the function. The command prints its generated idempotency
+key to stderr when you omit `--key`. Pass that key with `--key` to repeat the same call.
+The response body is written to stdout.
+
+A function with `asService` gets typed clients on `ctx.asService`. Each client uses the
+declared service role for its product. The first use during a page function call counts against
+that person's limit of 120 calls per minute with a burst of 30. Further uses within the same
+call share that slot. When this limit is reached, the function answers `function.rate-limited`
+with `Retry-After`. The status is 429 before any write was dispatched, and 503 with
+`outcomeUnknown: true` once a write was dispatched.
+
+The removed `dev.yaml` keys `preview.functions` and `preview.coordinatorFunctions` are refused.
+Declare those callers under `functions.<id>.callers` in `service.yaml`.
+
+Use `preview.actors` when a function needs a product other than the primary BReg. Give
+the actor a role with a grant for that product. The function uses the name it declared in
+`asCaller`. You only need a page route for requests the page sends directly to a product.
+
+{/* Evidence: crates/registry-rstack-dev/src/preview.rs authorization, clients/typescript/preview/gateway.mjs actorGatewayOptions. */}
+
+In `dev.yaml`, `preview.secrets` maps each secret name a served function declares to a
+`secret:file/<file>` reference. Put the value in an owner-only file under `fixture/`
+beside `dev.yaml`. The run copies it into an owner-only run file and puts the value in
+`ctx.secrets` for each function that declares it. When you leave out a declared value, the
+run reports `Function <function> declares secret <name>, which has no development value.`
+
+{/* Evidence: crates/registry-rstack-dev/src/preview.rs check_secrets, crates/registry-rstack-dev/src/products.rs add_preview_function_secrets, clients/typescript/preview/config.mjs readFunctionSecrets. */}
+
+For each declared PostgreSQL connection, `rstack dev` starts a separate loopback PostgreSQL
+container. It derives the database and role names from the service ID and connection name.
+The runner stores the role credential in an owner-only `connection-<name>` file in the run folder.
+The preview builds the URL in memory and includes the run's TLS trust file.
+The runner removes the database and its data when the run stops.
+
+The run reports direct function connections as a development substitution. The preview runs the function in a local process on your network and reaches each destination directly.
+The function can also make other outbound calls that your network allows.
+
+For each declared TCP connection, set a destination in the top-level `connections` map in
+`dev.yaml`. For example, a service that declares the TCP connection `mainframe` can reach
+a fixture on the local machine:
+
+```yaml
+connections:
+  mainframe:
+    host: localhost
+    port: 3270
+```
+
+`rstack dev check` names the missing connection and the key to set when you omit a TCP
+mapping. PostgreSQL connections need no development mapping.
+
+{/* Evidence: crates/registry-rstack-dev/src/connections.rs check_mappings, postgres_names;
+    crates/registry-rstack-dev/src/docker.rs start_function_postgres;
+    crates/registry-rstack-dev/src/lib.rs worker;
+    clients/typescript/preview/config.mjs readFunctionConnections. */}
 
 The function runs with the function host process's permissions. Its code can read
 the run host key and the actor credential files. The run key admits Coordinator
-to every selected preview function.
+to every function with a machine or Coordinator caller.
 The reserved port is released a moment before the function listener
 binds it, as the other reserved ports are, so another local process could take it in that
 window and receive the key.
+
+### Generate Session's functions block
+
+Run the command after generating the deployment identity with
+`rstack identity generate thunderid`. Use the same `service.yaml` for the
+identity generation and for this command.
+
+```bash
+rstack service session-functions --service service.yaml --session session.yaml \
+  --identity generated/identity-receipt.json
+```
+
+Copy the printed `functions` block into the Session runtime file. The command
+only prints YAML. Once you have added the block, run the same command with
+`--check`. It exits 1 and names the first differing field if the file has
+drifted. Regenerate the identity receipt after changing the service declaration
+or rotating a service identity key.
+
+A product reference uses the sole Session module of its product kind when
+there is only one. When several modules have that kind, name the Session
+module after the project ID. The sign-in kinds for a page caller must use the
+deployment's Session app client IDs. For machine or Coordinator callers,
+configure a dedicated loopback `machineCheckListener` and set the same port
+under `gateway.service.machineCheckPort`. The command checks those settings.
+The YAML includes references to service identity keys. Mount those key files
+under Session's declared file secret provider.
+
+### Export the preview bundle
 
 To serve the compiled page and functions outside `rstack dev`, export the bundle into a new
 directory. The command checks and builds the preview as `start` does, starts no service, and
@@ -179,30 +595,43 @@ rstack dev export-preview . --output ../preview-bundle
 ```
 
 The bundle holds the preview's `manifest.json`, each compiled function under `functions/`, and
-every file of the manifest's `staticOutput` directory. The report gives the bundle digest and
+every file of the manifest's `staticOutput` directory. The manifest names the service in
+`serviceId`, from `service.publicService`. It lists each function as an item: its `id`, its
+module as `entry` (`functions/ID.mjs`), the `secrets` and `connections` it declares, and its
+`timeoutSeconds`, `bodyBytes` and `concurrency`. The top-level `connections` map includes
+every service connection declaration. The export refuses a manifest without a valid `serviceId`, so a
+service that exports its preview names `service.publicService`.
+
+The report gives the bundle digest and
 the manifest's `declarationDigest` of the checked `service.yaml`. The bundle digest is the
 lowercase hex SHA-256 of a compact UTF-8 JSON array with one `["path","sha256"]` pair per file:
 the path relative to the bundle with `/` separators, and the file's lowercase hex SHA-256. The
 pairs are sorted by the bytes of the path. Two exports of the same source give the same bytes,
 wherever the project and the state directory are, so a deployment can pin the bundle digest. The
 [business registration reference host](https://github.com/registrystack/registry-stack/tree/main/deploy/examples/business-registration)
-serves an exported bundle under that pin.
-The reference host serves only the example registration function, and `rstack dev` runs the declared `defineFunction` handlers you select.
+serves an exported bundle under that pin. It runs every function the manifest names through
+that function's own `defineFunction` handler, with the same contract as `rstack dev`. Its
+README lists the few answers that differ on purpose.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     crates/registry-rstack-dev/src/preview.rs;
     crates/registry-rstack-dev/src/preview_export.rs;
-    deploy/examples/business-registration/host.mjs, bundleDigest, registrationBinding;
+    deploy/examples/business-registration/host.mjs, bundleDigest, startHost;
     crates/registry-platform-config/src/service_roles.rs, roles_from_document();
+    crates/registry-platform-config/src/service_compiler.rs;
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/gateway.mjs;
-    clients/typescript/preview/source-pair.mjs;
+    clients/typescript/preview/review-door.mjs;
     clients/typescript/preview/run.mjs, defineFunction;
-    clients/typescript/preview/tests/source-pair.test.mjs;
     clients/typescript/preview/host.mjs, functionHostAuthorizer, startFunctionHost;
+    clients/typescript/preview/call-pass.mjs, createCallPasses, startCallListener, pageCaller, callerHeader;
+    clients/typescript/preview/config.mjs, functionPerson, manifestFunctionLimits, functionProducts, machineFunctions;
+    clients/typescript/preview/tests/function-call.test.mjs;
     clients/typescript/preview/run.mjs;
-    clients/typescript/generate-service.ts, generatePreviewFunctionBinding;
+    clients/typescript/generate-service.ts, generatePreviewFunctionBinding, generatePreviewRoutes;
+    clients/typescript/core.ts, createFunctionInvoker, UnresolvedFunctionAttemptError, functionBodyFingerprint, runPageAttempt, sessionFailure, onceMoreWhenBusy;
+    clients/typescript/tests/function-invoker.test.ts;
     clients/typescript/tests/generate-preview.test.ts;
     products/platform/examples/service-previews/README.md;
     products/platform/scripts/test-service-previews.mjs. */}
@@ -520,11 +949,20 @@ To adapt a plan to your own project, change these parts and leave the structure 
 - `products` maps each product kind to its project directory, the same shape as `service.yaml`.
   BReg, Coordinator and Evidence name their projects under `projects`
   (`products.breg.projects.breg.path`); `casework`, `messaging`, `scheduling`, `documents`,
-  `adapter`, `render` and `discovery` take one `path`. Use one project of each kind. The run
-  starts BReg before Casework. An application needs BReg. A directory has one inventory: when
-  a sibling `service.yaml` declares `products`, leave them out of `dev.yaml`.
+  `adapter`, `render` and `discovery` take one `path`. With a sibling `service.yaml`, a run can
+  start multiple BReg, Coordinator or Evidence projects. Each has its own runtime, audience,
+  storage and issued credentials. Use one project for each other kind. The run starts BReg
+  before Casework. An application needs BReg. When a sibling `service.yaml` declares `products`,
+  leave them out of `dev.yaml`.
 - `audiences` gives each project its token audience, keyed by its project ID (the member name
   under `projects`, or the product kind for a single `path`).
+  For repeated kinds, use each project ID under the roles' `accessProfiles` and give each
+  project a distinct audience. A function names each project in `asCaller` and uses its
+  generated member, for example `ctx.asCaller.civilRegister`. To preview these functions,
+  use `preview.actors`. The page's generated BReg client uses the first BReg project in ID
+  order. Kind-based Stack journey steps and product bindings require a single project of the
+  kind they address. Supply an empty `journeys: []` list for a run that exercises the repeated
+  projects through functions alone.
 - `personAudience` is optional. It names one audience, an absolute URI, that products a person
   calls from a page will share. Only BReg can be a member, by setting its entry in `audiences`
   to the same value. It may be a member whether or not it checks task grants, because it is the one member
@@ -1334,7 +1772,7 @@ The application's maintained configuration command must verify that each role is
 Missing roles, mismatches, and unsupported native client capability refuse configuration.
 Omission preserves the previous run-input bytes and grant mode.
 
-Every paired Casework context provider binding receives `humanSourceAuthentication.audience` from the already declared BReg resource.
+For product-only runs and declared applications, the paired Casework context provider receives `humanSourceAuthentication.audience` from the BReg resource.
 This enables independent verification of the separate source bearer; it does not change packages, issuer and key trust, principal, scope, or source authorisation.
 Both browser tokens and CLI tokens keep one audience and only that product's own grant.
 Review and save the authored source and declaration through normal tooling before using a new generated host configuration; post-generation JSON injection is unsupported.

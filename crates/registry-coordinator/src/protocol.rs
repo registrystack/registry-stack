@@ -205,6 +205,14 @@ pub struct CallRequest {
     pub operation_contract: Option<crate::breg_action::ActionContract>,
 }
 
+/// Metadata of one dispatch of a frozen service function request.
+pub struct FunctionAttempt<'a> {
+    pub run_id: uuid::Uuid,
+    pub step: &'a str,
+    pub number: i16,
+    pub deadline: tokio::time::Instant,
+}
+
 /// One package-declared business refusal from a validated product response.
 ///
 /// The code is deliberately absent from `Debug`; callers must opt in to reading
@@ -422,6 +430,16 @@ pub trait AdapterSet: Send + Sync {
         _final_attempt: bool,
     ) -> CallOutcome {
         self.call_prepared(request, prepared).await
+    }
+
+    /// Dispatch a function with the worker's current lease metadata.
+    async fn call_function_attempt(
+        &self,
+        request: &CallRequest,
+        _attempt: &FunctionAttempt<'_>,
+        final_attempt: bool,
+    ) -> CallOutcome {
+        self.call_attempt(request, None, final_attempt).await
     }
 
     /// Any `accepted` receipt comes from protected durable state, never operator

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Service function dispatch sends the run ID, step, attempt number and
+  remaining attempt time to the machine door in `registry-run-*` headers.
+  Bind the OAuth connection to the service's functions resource and the
+  addressed function's scope.
+
 - BREAKING: Coordinator authoring uses `id.registrystack.org/formats/coordinator/project/v1`
   in `workflow.yaml`, `id.registrystack.org/formats/coordinator/runtime/v1` in
   `runtime.yaml`, and `id.registrystack.org/formats/coordinator/fixture/v1` in each

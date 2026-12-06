@@ -5,10 +5,13 @@ mikefarah yq v4, and asserts on individual workloads. Run through
 chart-contract.sh, which passes HELM_BIN and checks that both tools exist.
 """
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -1069,6 +1072,170 @@ def relay_routes(config):
     return routes
 
 
+class FunctionsConnectionsTest(ChartTest):
+    MANIFEST = CHART.parents[1] / "examples/business-registration/tests/connections-manifest.json"
+    MAPPINGS = {
+        "ledger": {"host": "10.205.14.21", "port": 5432, "database": "ledger",
+                   "secretName": "ledger-credentials"},
+        "unused-tcp": {"host": "10.205.14.20", "port": 80},
+    }
+
+    def arguments(self, mappings):
+        return ["--set-file", f"functions.manifest={self.MANIFEST}",
+                "--set-json", f"functions.connections={json.dumps(mappings)}"]
+
+    def test_connection_mapping_refusals(self):
+        cases = [
+            ({"ledger": self.MAPPINGS["ledger"]}, "functions.connections.unused-tcp", "missing"),
+            (dict(self.MAPPINGS, extra=self.MAPPINGS["unused-tcp"]), "functions.connections.extra", "undeclared"),
+            (dict(self.MAPPINGS, ledger=dict(self.MAPPINGS["ledger"], migrations="no")), "migrations", ""),
+            (dict(self.MAPPINGS, ledger={"host": "10.205.14.21", "port": 5432}), "functions.connections.ledger", "database"),
+            (dict(self.MAPPINGS, **{"unused-tcp": dict(self.MAPPINGS["unused-tcp"], secretName="extra")}),
+             "functions.connections.unused-tcp", "secretName"),
+            (dict(self.MAPPINGS, **{"unused-tcp": dict(self.MAPPINGS["unused-tcp"], host="169.254.169.254")}),
+             "functions.connections.unused-tcp.host", ""),
+        ]
+        for mappings, path, message in cases:
+            with self.subTest(path=path, message=message):
+                result = helm_template(self.arguments(mappings), values=(ONE_HOST,))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(path, result.stderr)
+                self.assertIn(message, result.stderr)
+
+    def test_reserved_destination_literals(self):
+        literals = json.loads(self.MANIFEST.with_name("connection-literals.json").read_text())
+        for host in literals["refused"]:
+            with self.subTest(host=host):
+                result = helm_template(self.arguments(dict(self.MAPPINGS, **{
+                    "unused-tcp": dict(self.MAPPINGS["unused-tcp"], host=host),
+                })), values=(ONE_HOST,))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("functions.connections.unused-tcp.host", result.stderr)
+        for host in literals["allowed"]:
+            with self.subTest(host=host):
+                result = helm_template(self.arguments(dict(self.MAPPINGS, **{
+                    "unused-tcp": dict(self.MAPPINGS["unused-tcp"], host=host),
+                })), values=(ONE_HOST,))
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_mapping_names_end_in_a_letter_or_digit(self):
+        for name, valid in (("a", True), ("a" + "-" * 28 + "9", True), ("a" + "-" * 29, False)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                manifest = Path(tmp) / "manifest.json"
+                manifest.write_text(json.dumps({"functions": [], "connections": {name: {"kind": "tcp"}}}))
+                result = helm_template([
+                    "--set-file", f"functions.manifest={manifest}",
+                    "--set-json", f"functions.connections={json.dumps({name: self.MAPPINGS['unused-tcp']})}",
+                ], values=(ONE_HOST,))
+                if valid:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("functions/connections", result.stderr)
+
+    def addresses(self, docs):
+        app = named(docs, "Deployment", "pilot-registry-stack-application")
+        config_name = next(volume["configMap"]["name"] for volume in pod_spec(app)["volumes"]
+                           if volume["name"] == "connections")
+        config = named(docs, "ConfigMap", config_name)
+        return config_name, {name: json.loads(value) for name, value in config["data"].items()}
+
+    def test_retargeting_never_selects_the_old_relay(self):
+        old = render_one_host(self.arguments(self.MAPPINGS))
+        new = render_one_host(self.arguments(dict(self.MAPPINGS, ledger=dict(
+            self.MAPPINGS["ledger"], host="10.205.14.22",
+        ))))
+        old_config, old_addresses = self.addresses(old)
+        new_config, new_addresses = self.addresses(new)
+        old_name = old_addresses["ledger.json"]["host"]
+        new_name = new_addresses["ledger.json"]["host"]
+        self.assertNotEqual(new_name, old_name)
+        self.assertNotEqual(new_config, old_config)
+        self.assertEqual(new_addresses["unused-tcp.json"], old_addresses["unused-tcp.json"])
+        old_labels = pod_labels(named(old, "Deployment", old_name))
+        new_labels = pod_labels(named(new, "Deployment", new_name))
+        service = named(new, "Service", new_name)
+        selector = service["spec"]["selector"]
+        self.assertEqual(selector, new_labels)
+        self.assertFalse(all(old_labels.get(key) == value for key, value in selector.items()))
+        app_policy = named(new, "NetworkPolicy", "pilot-registry-stack-application")["spec"]
+        self.assertFalse(any(rule_may_admit(rule, old_labels, direction="egress")
+                             for rule in app_policy["egress"]))
+        self.assertTrue(any(rule_may_admit(rule, new_labels, direction="egress")
+                            for rule in app_policy["egress"]))
+
+    def test_dns_relay_has_one_target_and_denies_metadata_ranges(self):
+        mappings = dict(self.MAPPINGS, **{
+            "unused-tcp": {"host": "mainframe.example.test", "port": 3270},
+        })
+        docs = render_one_host(self.arguments(mappings))
+        name = self.addresses(docs)[1]["unused-tcp.json"]["host"]
+        spec = named(docs, "NetworkPolicy", name)["spec"]
+        exclusions = {peer["ipBlock"]["cidr"]: peer["ipBlock"]["except"] for peer in spec["egress"][1]["to"]}
+        self.assertIn("169.254.0.0/16", exclusions["0.0.0.0/0"])
+        self.assertIn("168.63.129.16/32", exclusions["0.0.0.0/0"])
+        self.assertIn("fd00:ec2::/32", exclusions["::/0"])
+        self.assertIn("::fffe:0:0/95", exclusions["::/0"])
+        self.assertIn("::/96", exclusions["::/0"])
+        self.assertIn("::ffff:0:0:0/96", exclusions["::/0"])
+        self.assertEqual(spec["egress"][1]["ports"], [{"protocol": "TCP", "port": 3270}])
+        relay = container(named(docs, "Deployment", name), "relay")
+        config = relay_config(relay)
+        cluster, = config["static_resources"]["clusters"]
+        self.assertEqual(cluster["type"], "STRICT_DNS")
+        self.assertEqual(relay_routes(config), {("0.0.0.0", 15432): ("mainframe.example.test", 3270)})
+
+    def test_relay_per_mapping_and_no_direct_application_egress(self):
+        docs = render_one_host(self.arguments(self.MAPPINGS))
+        host = "pilot-registry-stack-application"
+        app_policy = named(docs, "NetworkPolicy", host)["spec"]
+        _, config = self.addresses(docs)
+        app = named(docs, "Deployment", host)
+        self.assertEqual(set(config), {"ledger.json", "unused-tcp.json"})
+        self.assertEqual(mounts(container(app, "application"))["connections"]["mountPath"],
+                         "/run/connections/functions")
+        credentials = mounts(container(app, "application"))["connection-credentials"]
+        self.assertEqual(credentials, {"name": "connection-credentials", "mountPath": "/run/secrets/functions",
+                                       "subPath": "private", "readOnly": True})
+        self.assertFalse({"connection-credentials", "connection-credential-source"}
+                         & mounts(container(app, "relay")).keys())
+        self.assertNotIn("connection-credential-source", mounts(container(app, "application")))
+        staging, = init_containers(app)
+        self.assertEqual(staging["name"], "stage-connection-credentials")
+        self.assertEqual(staging["securityContext"]["runAsUser"], pod_spec(app)["securityContext"]["runAsUser"])
+        self.assertTrue(mounts(staging)["connection-credential-source"]["readOnly"])
+        self.assertIn('chmod 0400 "$target"', staging["args"][0])
+        volumes = {volume["name"]: volume for volume in pod_spec(app)["volumes"]}
+        self.assertEqual(volumes["connection-credentials"]["emptyDir"], {"medium": "Memory"})
+        projection = volumes["connection-credential-source"]["projected"]
+        self.assertEqual(projection["sources"], [{"secret": {"name": "ledger-credentials",
+                         "items": [{"key": "credentials.json", "path": "connection-ledger"}]}}])
+        for name, mapping in self.MAPPINGS.items():
+            with self.subTest(name=name):
+                relay_name = config[f"{name}.json"]["host"]
+                relay = named(docs, "Deployment", relay_name)
+                service = named(docs, "Service", relay_name)
+                policy = named(docs, "NetworkPolicy", relay_name)["spec"]
+                address = config[f"{name}.json"]
+                self.assertEqual(address["host"], relay_name)
+                self.assertEqual(service["spec"]["ports"][0]["port"], address["port"])
+                self.assertEqual(service["spec"]["selector"], pod_labels(relay))
+                self.assertEqual(service["spec"]["clusterIP"], "None")
+                self.assertEqual(policy["podSelector"]["matchLabels"], pod_labels(relay))
+                self.assertEqual(relay_routes(relay_config(container(relay, "relay"))), {
+                    ("0.0.0.0", address["port"]): (mapping["host"], mapping["port"]),
+                })
+                self.assertEqual(policy["egress"], [{
+                    "to": [{"ipBlock": {"cidr": mapping["host"] + "/32"}}],
+                    "ports": [{"protocol": "TCP", "port": mapping["port"]}],
+                }])
+                self.assertIn({
+                    "to": [{"podSelector": {"matchLabels": pod_labels(relay)}}],
+                    "ports": [{"protocol": "TCP", "port": address["port"]}],
+                }, app_policy["egress"])
+        self.assertFalse(any("ipBlock" in peer for rule in app_policy["egress"] for peer in rule["to"]))
+
+
 class OneHostTest(ChartTest):
     """Session, its gateway and the page and function host on the chart."""
 
@@ -1152,7 +1319,7 @@ class OneHostTest(ChartTest):
                          runtime + ["check", "--posture", "production", "--deny-warnings"])
         self.assertEqual(inits["verify-gateway"]["args"], runtime + [
             "gateway", "envoy", "--posture", "production",
-            "--verify-assembled", "/etc/registry-gateway/envoy.json"])
+            "--verify-assembled", "/etc/registry-gateway/envoy.json", "--functions-door-port", "8130"])
         for name in ("check-runtime", "verify-gateway"):
             self.assertEqual(writable(inits[name]), set(), name)
             self.assertNotIn("secret-private", mounts(inits[name]), name)
@@ -1198,7 +1365,8 @@ class OneHostTest(ChartTest):
         service = named(self.docs, "Service", self.SESSION)
         self.assertEqual(service["spec"]["type"], "ClusterIP")
         self.assertEqual(service["spec"]["ports"],
-                         [{"name": "http", "port": 8080, "targetPort": "http", "protocol": "TCP"}])
+                         [{"name": "http", "port": 8080, "targetPort": "http", "protocol": "TCP"},
+                          {"name": "functions-door", "port": 8130, "targetPort": 8130, "protocol": "TCP"}])
         ingress = named(self.docs, "Ingress", self.SESSION)
         self.assertEqual(ingress["spec"]["tls"], [{"hosts": ["apply.registry.example"], "secretName": "apply-tls"}])
 
@@ -1208,8 +1376,13 @@ class OneHostTest(ChartTest):
         self.assertEqual((context["runAsUser"], context["runAsGroup"]), (1000, 1000))
         host = container(app, "application")
         self.assertEqual(host["image"], "registry.example/business-registration-host@sha256:" + "6" * 64)
-        self.assertEqual(env(host), {"BUSINESS_BUNDLE": "/run/bundle",
-                                     "BUSINESS_BUNDLE_SHA256": "7" * 64})
+        self.assertEqual(env(host), {"REGISTRY_FUNCTIONS_BUNDLE": "/run/bundle",
+                                     "REGISTRY_FUNCTIONS_BUNDLE_SHA256": "7" * 64,
+                                     "REGISTRY_FUNCTIONS_MANIFEST_SHA256": hashlib.sha256(
+                                         b'{"connections":{},"functions":[]}').hexdigest(),
+                                     "REGISTRY_FUNCTIONS_LISTEN": "127.0.0.1:8300",
+                                     "REGISTRY_FUNCTIONS_PRODUCTS_URL": "127.0.0.1:8130",
+                                     "REGISTRY_FUNCTIONS_PUBLIC_ORIGIN": "https://apply.registry.example"})
         self.assertEqual({k: v["mountPath"] for k, v in mounts(host).items()}, {"bundle": "/run/bundle"})
         self.assertTrue(mounts(host)["bundle"]["readOnly"])
         self.assertEqual(claims(app), {"bundle": "business-bundle"})
@@ -1218,7 +1391,7 @@ class OneHostTest(ChartTest):
         self.assertEqual(relay_routes(relay_config(container(app, "relay"))), {
             ("0.0.0.0", 9200): ("127.0.0.1", 8200),
             ("0.0.0.0", 9300): ("127.0.0.1", 8300),
-            ("127.0.0.1", 8100): (self.BREG + self.SVC, 8080),
+            ("127.0.0.1", 8130): (self.SESSION + self.SVC, 8130),
         })
         probe = host["readinessProbe"]["httpGet"]
         self.assertEqual((probe["path"], probe["port"]), ("/", 9200))
@@ -1239,6 +1412,9 @@ class OneHostTest(ChartTest):
         self.assertEqual(session["ingress"], [{
             "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "ingress-system"}}}],
             "ports": [{"protocol": "TCP", "port": 8080}],
+        }, {
+            "from": [{"podSelector": self.selector("application")}],
+            "ports": [{"protocol": "TCP", "port": 8130}],
         }])
         self.assertEqual(session["egress"], [
             dns,
@@ -1254,11 +1430,11 @@ class OneHostTest(ChartTest):
         ])
         self.assertEqual(application["egress"], [
             dns,
-            {"to": [{"podSelector": self.selector("breg")}], "ports": [{"protocol": "TCP", "port": 8080}]},
+            {"to": [{"podSelector": self.selector("session")}], "ports": [{"protocol": "TCP", "port": 8130}]},
         ])
         breg = named(self.docs, "NetworkPolicy", self.BREG)["spec"]
         self.assertEqual(breg["ingress"], [{
-            "from": [{"podSelector": self.selector("session")}, {"podSelector": self.selector("application")}],
+            "from": [{"podSelector": self.selector("session")}],
             "ports": [{"protocol": "TCP", "port": 8080}],
         }])
 
@@ -1282,9 +1458,28 @@ class OneHostTest(ChartTest):
         self.assert_refused(["--set", "application.serve=false"], "session.upstreams", "pages",
                             values=(ONE_HOST,))
 
-    def test_application_needs_breg_served(self):
-        self.assert_refused(["--set", "breg.serve=false", "--set", "session.serve=false"],
-                            "application", "breg", values=(ONE_HOST,))
+    def test_functions_door_port_cannot_be_reused_on_session_loopback(self):
+        changes = [
+            ("session.gateway.listenPort=8130", "session.gateway.listenPort"),
+            ("session.checkPort=8130", "session.checkPort"),
+            ("session.upstreams[0].listenPort=8130", "session.upstreams"),
+        ]
+        for change, location in changes:
+            with self.subTest(change=change):
+                # --set-json preserves all the fields of the upstream fixture.
+                if change.startswith("session.upstreams"):
+                    upstreams = [{"cluster": "registry", "listenPort": 8130, "target": "breg"}]
+                    args = ["--set-json", "session.upstreams=" + json.dumps(upstreams)]
+                else:
+                    args = ["--set", change]
+                result = helm_template(args, values=(ONE_HOST,))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(location, result.stderr)
+                self.assertIn("functions door port (8130)", result.stderr)
+
+    def test_application_needs_session_served(self):
+        self.assert_refused(["--set", "session.serve=false"],
+                            "application", "Session", values=(ONE_HOST,))
 
     def test_schema_refuses_incomplete_one_host_values(self):
         for args, fragment in (
@@ -1301,6 +1496,53 @@ class OneHostTest(ChartTest):
             with self.subTest(args=args):
                 self.assert_refused(args, fragment, values=(ONE_HOST,))
 
+    def test_cluster_run_probes_policy_from_an_unadmitted_pod(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        self.assertIn('reaches "$session_ip" 8130', script)
+        self.assertIn('run session-door-probe', script)
+        self.assertIn('sh -ec', script)
+        self.assertIn('probe "$session_ip" 8130 8131\n', script)
+        self.assertIn('for port in "$@"; do', script)
+        self.assertNotIn("for port in 8121 8124", script)
+
+    def test_cluster_run_proves_isolation_between_the_application_and_casework_doors(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        self.assertIn("--chart-functions-door --chart-review-door", script)
+        self.assertIn("reviewDoor: {enabled: true}", script)
+        self.assertIn('reaches "$session_ip" 8130', script)
+        self.assertIn('if reaches "$session_ip" 8131', script)
+        self.assertIn('casework_reaches "$session_ip" 8131 ||', script)
+        self.assertIn('if casework_reaches "$session_ip" 8130', script)
+
+    def test_cluster_run_proves_named_function_connections(self):
+        cluster = CHART / "tests" / "cluster"
+        script = (cluster / "run-one-host.sh").read_text()
+        browser = (cluster / "browser.mjs").read_text()
+        self.assertIn('node "$here/prepare-connections.mjs"', script)
+        self.assertIn('create secret generic chart-connection', script)
+        self.assertIn('ledger: {host: $postgres, port: 5432', script)
+        self.assertIn('issuer: {host: $edge, port: 9443}', script)
+        self.assertIn('if reaches "$postgres_ip" 5432', script)
+        self.assertIn('/api/functions/register-business?connections-proof=1', browser)
+        for result in ('postgresTls', 'wrongIdentityRefused', 'tcpTls'):
+            self.assertIn(result + ': true', browser)
+
+    def test_cluster_run_drives_current_source_context_through_the_review_service(self):
+        cluster = CHART / "tests" / "cluster"
+        script = (cluster / "run-one-host.sh").read_text()
+        self.assertIn('node "$here/prepare-review.mjs"', script)
+        self.assertIn('caseworkctl" provider pair', script)
+        self.assertIn('"$release-registry-stack-session:8131"', script)
+        self.assertIn('record.action === "source-swap"', script)
+        self.assertIn('unauthenticatedRead: 403', script)
+        self.assertIn('review.body.context.projection.display', (cluster / "browser.mjs").read_text())
+
+    def test_cluster_issuer_generation_uses_the_artifact_casework_cli(self):
+        script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
+        before_generation, generation = script.split('"$artifacts/rstack" identity generate thunderid', 1)
+        self.assertIn('--casework-project "$REFERENCE_CONFIG/casework/project"', generation)
+        self.assertIn('export RSTACK_CASEWORKCTL_BIN="$artifacts/caseworkctl"\n', before_generation)
+
     def test_cluster_run_merges_the_issuer_deployment_with_the_recipe_step(self):
         """The cluster run writes ThunderID's deployment file as the Compose recipe does."""
         script = (CHART / "tests" / "cluster" / "run-one-host.sh").read_text()
@@ -1311,70 +1553,391 @@ class OneHostTest(ChartTest):
         self.assertNotIn("...base.server", script)
 
 
-class CaseworkSenderSlotTest(ChartTest):
-    """The values slot for Session's direct calls to Casework's TLS ingress."""
+# Session's check listeners: cookie, machine, pass and review. Each binds
+# loopback in the Session Pod and answers only the gateway beside it.
+CHECK_PORTS = frozenset({8121, 8123, 8124, 8125})
+# The gateway's internal door for the function host, a port of the Session Pod.
+FUNCTIONS_DOOR = 8130
+LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 
-    SESSION = "pilot-registry-stack-session"
-    VALUES = (ONE_HOST, CASEWORK_SENDER)
-    INGRESS_PEER = {
-        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
-        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}},
-    }
+
+def all_containers(workload):
+    return containers(workload) + init_containers(workload)
+
+
+def container_ports(workload):
+    """Every declared container port of a workload as (name, number)."""
+    return [(p.get("name"), p["containerPort"])
+            for c in all_containers(workload) for p in c.get("ports", [])]
+
+
+def service_target_ports(service, docs):
+    """The Pod port numbers one Service port list can reach, by service port."""
+    named_ports = {}
+    for workload in workloads(docs):
+        for name, number in container_ports(workload):
+            if name:
+                named_ports.setdefault(name, set()).add(number)
+    result = {}
+    for port in service["spec"]["ports"]:
+        target = port.get("targetPort", port["port"])
+        result[port["port"]] = named_ports.get(target, set()) if isinstance(target, str) else {target}
+    return result
+
+
+def selector_admits(selector, labels):
+    """Whether a label selector can select an object with these labels."""
+    if selector.get("matchExpressions"):
+        return True
+    return all(labels.get(k) == v for k, v in selector.get("matchLabels", {}).items())
+
+
+def peer_may_select(peer, labels, namespace=NAMESPACE):
+    """Whether a NetworkPolicy peer can select a Pod of the release namespace."""
+    if "ipBlock" in peer:
+        return False
+    if "namespaceSelector" in peer and not selector_admits(
+            peer["namespaceSelector"], {"kubernetes.io/metadata.name": namespace}):
+        return False
+    return "podSelector" not in peer or selector_admits(peer["podSelector"], labels)
+
+
+def rule_peers(rule, direction):
+    return rule.get("from" if direction == "ingress" else "to") or []
+
+
+def rule_may_admit(rule, labels, direction="ingress"):
+    peers = rule_peers(rule, direction)
+    return not peers or any(peer_may_select(peer, labels) for peer in peers)
+
+
+def rule_port_numbers(rule):
+    """The ports a rule names, or None when it admits every port."""
+    ports = rule.get("ports") or []
+    if not ports:
+        return None
+    numbers = set()
+    for entry in ports:
+        port = entry.get("port")
+        if port is None or isinstance(port, str):
+            return None
+        numbers.update(range(port, entry.get("endPort", port) + 1))
+    return numbers
+
+
+def relay_configs(docs):
+    """Each inline Envoy configuration in a rendered Deployment."""
+    for workload in of_kind(docs, "Deployment"):
+        for c in all_containers(workload):
+            if "--config-yaml" in c.get("args", []):
+                yield f"{workload['metadata']['name']}/{c['name']}", relay_config(c)
+
+
+def cluster_addresses(config):
+    result = {}
+    for cluster in config["static_resources"].get("clusters", []):
+        for group in cluster.get("load_assignment", {}).get("endpoints", []):
+            for endpoint in group.get("lb_endpoints", []):
+                address = endpoint["endpoint"]["address"]["socket_address"]
+                result.setdefault(cluster["name"], []).append(
+                    (address["address"], address["port_value"]))
+    return result
+
+
+def listener_targets(listener):
+    """Each (route match or None, cluster name) a listener forwards to."""
+    for chain in listener.get("filter_chains", []):
+        for f in chain.get("filters", []):
+            typed = f.get("typed_config", {})
+            if "cluster" in typed:
+                yield None, typed["cluster"]
+            for host in typed.get("route_config", {}).get("virtual_hosts", []):
+                for route in host.get("routes", []):
+                    cluster = route.get("route", {}).get("cluster")
+                    if cluster:
+                        yield route.get("match"), cluster
+
+
+class OneHostDoorTest(ChartTest):
+    """Session's check listeners stay private, and the function host reaches
+    products only through the gateway's internal door on the Session Pod."""
+
+    SESSION = OneHostTest.SESSION
+    APPLICATION = OneHostTest.APPLICATION
+    BREG = OneHostTest.BREG
+    SVC = OneHostTest.SVC
+    HEALTH_ROUTES = ({"path": "/readyz"}, {"path": "/healthz"})
 
     @classmethod
     def setUpClass(cls):
-        cls.docs = render(values=cls.VALUES)
+        cls.docs = render_one_host()
+        cls.renders = {
+            "one host": cls.docs,
+            "one host with Casework review door": render(("--set", "session.reviewDoor.enabled=true"), values=(FIXTURE, ONE_HOST)),
+            "complete": render(),
+            "workflow": render(values=(FIXTURE, WORKFLOW)),
+        }
 
-    def sender_egress(self, docs):
-        policy = named(docs, "NetworkPolicy", self.SESSION)
-        return [rule for rule in policy["spec"]["egress"] if rule["to"] == [self.INGRESS_PEER]]
+    def labels(self, name):
+        return pod_labels(named(self.docs, "Deployment", name))
 
-    def test_lint_and_invariants(self):
-        command = [HELM, "lint", str(CHART)]
-        for path in self.VALUES:
-            command += ["--values", str(path)]
-        result = run(command)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_invariants(self.docs, "casework sender slot")
+    def policy(self, name):
+        return named(self.docs, "NetworkPolicy", name)["spec"]
 
-    def test_slot_is_off_by_default(self):
-        docs = render(values=(ONE_HOST,))
-        session = named(docs, "Deployment", self.SESSION)
-        self.assertFalse(any(key.startswith("registrystack.org/casework-sender")
-                             for key in session["metadata"].get("annotations", {})))
-        self.assertEqual(self.sender_egress(docs), [])
+    def is_application_peer(self, peer):
+        """A peer that selects exactly the application Pods of this release."""
+        if set(peer) != {"podSelector"}:
+            return False
+        labels = peer["podSelector"].get("matchLabels", {})
+        return (not peer["podSelector"].get("matchExpressions")
+                and labels.get("app.kubernetes.io/component") == "application"
+                and labels.get("app.kubernetes.io/instance") == RELEASE)
 
-    def test_enabled_slot_admits_the_ingress_and_records_the_peer(self):
-        self.assertEqual(self.sender_egress(self.docs),
-                         [{"to": [self.INGRESS_PEER], "ports": [{"protocol": "TCP", "port": 8443}]}])
-        annotations = named(self.docs, "Deployment", self.SESSION)["metadata"]["annotations"]
-        self.assertEqual(annotations["registrystack.org/casework-sender-peer"], "https://casework.registry.example")
-        self.assertEqual(annotations["registrystack.org/casework-sender-ca"],
-                         "/run/session-secrets/casework-ingress-ca.pem")
+    def is_session_peer(self, peer):
+        if set(peer) != {"podSelector"}:
+            return False
+        labels = peer["podSelector"].get("matchLabels", {})
+        return (labels.get("app.kubernetes.io/component") == "session"
+                and labels.get("app.kubernetes.io/instance") == RELEASE)
 
-    def test_casework_pod_gains_nothing(self):
-        docs = render(values=(FIXTURE, ONE_HOST, CASEWORK_SENDER))
-        casework = named(docs, "Deployment", "pilot-registry-stack-casework")
-        self.assertEqual([c["name"] for c in containers(casework)], ["casework"])
-        self.assertEqual([p["port"] for p in named(docs, "Service", "pilot-registry-stack-casework")["spec"]["ports"]],
-                         [8100])
+    # C1: the check listeners are reachable only on the Session Pod's loopback.
 
-    def test_session_memory_holds_the_sender_headroom(self):
-        session = named(render(values=(ONE_HOST,)), "Deployment", self.SESSION)
-        resources = container(session, "session")["resources"]
-        self.assertEqual(resources["requests"]["memory"], "256Mi")
-        self.assertEqual(resources["limits"]["memory"], "512Mi")
+    def test_check_ports_are_no_service_port(self):
+        for label, docs in self.renders.items():
+            for service in of_kind(docs, "Service"):
+                for port, targets in service_target_ports(service, docs).items():
+                    with self.subTest(render=label, service=service["metadata"]["name"], port=port):
+                        self.assertNotIn(port, CHECK_PORTS)
+                        self.assertEqual(targets & CHECK_PORTS, set())
 
-    def test_refusals(self):
-        cases = [
-            (["--set-string", "session.caseworkSender.peer="], "caseworkSender"),
-            (["--set-string", "session.caseworkSender.peer=http://casework.registry.example"], "caseworkSender"),
-            (["--set-string", "session.caseworkSender.caBundleKey="], "caseworkSender"),
-            (["--set-json", "session.caseworkSender.egress=[]"], "caseworkSender"),
-        ]
-        for args, fragment in cases:
+    def test_check_ports_are_no_container_port(self):
+        for label, docs in self.renders.items():
+            for workload in workloads(docs):
+                with self.subTest(render=label, workload=workload["metadata"]["name"]):
+                    self.assertEqual({n for _, n in container_ports(workload)} & CHECK_PORTS, set())
+
+    def test_no_network_policy_admits_a_check_port(self):
+        for label, docs in self.renders.items():
+            for policy in of_kind(docs, "NetworkPolicy"):
+                for rule in policy["spec"].get("ingress", []):
+                    with self.subTest(render=label, policy=policy["metadata"]["name"], rule=rule):
+                        self.assertEqual((rule_port_numbers(rule) or set()) & CHECK_PORTS, set())
+
+    def test_no_relay_carries_a_pod_address_to_a_check_listener(self):
+        """Only the health listener's /readyz and /healthz reach a check port."""
+        for label, docs in self.renders.items():
+            for where, config in relay_configs(docs):
+                clusters = cluster_addresses(config)
+                for listener in config["static_resources"].get("listeners", []):
+                    address = listener["address"]["socket_address"]
+                    if address["address"] in LOOPBACK:
+                        continue
+                    with self.subTest(render=label, relay=where, listener=listener.get("name")):
+                        self.assertNotIn(address["port_value"], CHECK_PORTS)
+                        for match, cluster in listener_targets(listener):
+                            if listener.get("name") == "health" and match in self.HEALTH_ROUTES:
+                                continue
+                            for host, port in clusters.get(cluster, []):
+                                self.assertFalse(
+                                    host in LOOPBACK and port in CHECK_PORTS,
+                                    f"{match} routes to check listener {host}:{port}")
+
+    # C2: the functions door admits only the application Pod, which reaches
+    # nothing else.
+
+    def test_functions_door_requires_session_network_policy(self):
+        self.assert_refused(
+            ("--set", "session.networkPolicy.enabled=false"),
+            "session.networkPolicy.enabled", values=(ONE_HOST,))
+
+    def test_functions_door_requires_the_application_network_policy(self):
+        self.assert_refused(("--set", "application.networkPolicy.enabled=false"),
+                            "application.networkPolicy.enabled", values=(ONE_HOST,))
+
+    def test_session_service_carries_the_functions_door(self):
+        service = named(self.docs, "Service", self.SESSION)
+        door = [port for port, targets in service_target_ports(service, self.docs).items()
+                if FUNCTIONS_DOOR in targets]
+        self.assertEqual(len(door), 1, f"no Session Service port reaches {FUNCTIONS_DOOR}")
+        ingress = named(self.docs, "Ingress", self.SESSION)
+        names = {p["name"] for p in service["spec"]["ports"] if p["port"] in door}
+        for backend in find_keys(ingress, "service"):
+            port = backend.get("port", {})
+            self.assertNotIn(port.get("number"), door)
+            self.assertNotIn(port.get("name"), names)
+
+    def test_session_policy_admits_the_functions_door_only_from_the_application(self):
+        rules = [rule for rule in self.policy(self.SESSION)["ingress"]
+                 if (ports := rule_port_numbers(rule)) is None or FUNCTIONS_DOOR in ports]
+        self.assertTrue(rules, f"no Session ingress rule admits port {FUNCTIONS_DOOR}")
+        for rule in rules:
+            with self.subTest(rule=rule):
+                self.assertEqual(rule_port_numbers(rule), {FUNCTIONS_DOOR})
+                self.assertTrue(rule_peers(rule, "ingress"))
+                for peer in rule_peers(rule, "ingress"):
+                    self.assertTrue(self.is_application_peer(peer), peer)
+
+    def test_session_policy_admits_the_application_to_no_other_port(self):
+        application = self.labels(self.APPLICATION)
+        for rule in self.policy(self.SESSION)["ingress"]:
+            if rule_may_admit(rule, application):
+                with self.subTest(rule=rule):
+                    self.assertEqual(rule_port_numbers(rule), {FUNCTIONS_DOOR})
+
+    def test_application_egress_is_dns_and_the_functions_door(self):
+        door = []
+        for rule in self.policy(self.APPLICATION)["egress"]:
+            with self.subTest(rule=rule):
+                peers = rule_peers(rule, "egress")
+                self.assertTrue(peers, "an egress rule with no peer reaches everything")
+                if all(self.is_session_peer(peer) for peer in peers):
+                    self.assertEqual(rule_port_numbers(rule), {FUNCTIONS_DOOR})
+                    door.append(rule)
+                else:
+                    self.assertEqual(rule_port_numbers(rule), {53}, "only DNS besides the door")
+                    for peer in peers:
+                        self.assertIn("namespaceSelector", peer)
+                        self.assertFalse(peer_may_select(peer, self.labels(self.BREG)), peer)
+        self.assertEqual(len(door), 1, f"no egress rule to the Session Pod on {FUNCTIONS_DOOR}")
+
+    def test_breg_admits_no_application_traffic(self):
+        application = self.labels(self.APPLICATION)
+        for rule in self.policy(self.BREG)["ingress"]:
+            with self.subTest(rule=rule):
+                self.assertFalse(rule_may_admit(rule, application))
+
+    def test_application_reaches_products_only_through_the_functions_door(self):
+        app = named(self.docs, "Deployment", self.APPLICATION)
+        for c in all_containers(app):
+            for value in env(c).values():
+                self.assertNotIn(self.BREG, value or "", c["name"])
+        service = named(self.docs, "Service", self.SESSION)
+        door = {(self.SESSION + self.SVC, port)
+                for port, targets in service_target_ports(service, self.docs).items()
+                if FUNCTIONS_DOOR in targets}
+        for where, config in relay_configs([app]):
+            for cluster, addresses in cluster_addresses(config).items():
+                for address in addresses:
+                    if address[0] in LOOPBACK:
+                        continue
+                    with self.subTest(relay=where, cluster=cluster):
+                        self.assertIn(address, door, "the relay's only way out is the door")
+
+
+class CaseworkReviewDoorTest(ChartTest):
+    VALUES = (FIXTURE, ONE_HOST)
+    ENABLE_REVIEW = ("--set", "session.reviewDoor.enabled=true")
+    SESSION = OneHostTest.SESSION
+    CASEWORK = "pilot-registry-stack-casework"
+    REVIEW_DOOR = 8131
+
+    def test_review_door_is_off_by_default(self):
+        docs = render(values=self.VALUES)
+        ports = named(docs, "Service", self.SESSION)["spec"]["ports"]
+        self.assertNotIn(self.REVIEW_DOOR, [port["port"] for port in ports])
+
+    def test_casework_uses_the_fixture_issuer_and_database_aliases(self):
+        aliases = [{"ip": "192.0.2.5", "hostnames": ["identity.example.test"]},
+                   {"ip": "192.0.2.6", "hostnames": ["postgres"]}]
+        docs = render(self.ENABLE_REVIEW + ("--set-json", "casework.hostAliases=" + json.dumps(aliases)),
+                      values=self.VALUES)
+        spec = named(docs, "Deployment", self.CASEWORK)["spec"]["template"]["spec"]
+        self.assertEqual(spec["hostAliases"], aliases)
+
+    def test_review_door_is_private_to_casework(self):
+        docs = render(self.ENABLE_REVIEW, values=self.VALUES)
+        self.assert_invariants(docs, "Casework review door")
+        session = named(docs, "Service", self.SESSION)
+        ports = service_target_ports(session, docs)
+        self.assertEqual(ports[self.REVIEW_DOOR], {self.REVIEW_DOOR})
+        labels = pod_labels(named(docs, "Deployment", self.CASEWORK))
+        ingress = named(docs, "NetworkPolicy", self.SESSION)["spec"]["ingress"]
+        rules = [rule for rule in ingress if rule_may_admit(rule, labels)]
+        self.assertEqual([rule_port_numbers(rule) for rule in rules], [{self.REVIEW_DOOR}])
+        self.assertEqual([rule for rule in ingress if self.REVIEW_DOOR in rule_port_numbers(rule)], rules)
+        peer, = rule_peers(rules[0], "ingress")
+        self.assertEqual(set(peer), {"podSelector"})
+        self.assertEqual(peer["podSelector"]["matchLabels"]["app.kubernetes.io/component"], "casework")
+        self.assertEqual(peer["podSelector"]["matchLabels"]["app.kubernetes.io/instance"], RELEASE)
+        casework = named(docs, "NetworkPolicy", self.CASEWORK)["spec"]
+        session_labels = pod_labels(named(docs, "Deployment", self.SESSION))
+        session_egress = [rule for rule in casework["egress"]
+                          if rule_may_admit(rule, session_labels, direction="egress")]
+        self.assertEqual([rule_port_numbers(rule) for rule in session_egress if 53 not in rule_port_numbers(rule)],
+                         [{self.REVIEW_DOOR}])
+        public = named(docs, "Ingress", self.SESSION)
+        for backend in find_keys(public, "service"):
+            self.assertNotIn(backend.get("port", {}), ({"number": self.REVIEW_DOOR}, {"name": "review-door"}))
+
+    def test_review_door_keeps_runtime_check_and_gateway_verification(self):
+        docs = render(self.ENABLE_REVIEW, values=self.VALUES)
+        session = named(docs, "Deployment", self.SESSION)["spec"]["template"]["spec"]
+        casework = named(docs, "Deployment", self.CASEWORK)["spec"]["template"]["spec"]
+        self.assertFalse(session.get("hostNetwork", False))
+        self.assertFalse(casework.get("hostNetwork", False))
+        init = {container["name"]: container["args"] for container in session["initContainers"]}
+        self.assertEqual(init["check-runtime"][-4:], ["check", "--posture", "production", "--deny-warnings"])
+        self.assertIn("--verify-assembled", init["verify-gateway"])
+
+    def test_gateway_verifier_checks_the_service_ports_for_both_doors(self):
+        for args, sections in (((), {"functions-door": 8130}),
+                               (self.ENABLE_REVIEW, {"functions-door": 8130, "review-door": 8131})):
             with self.subTest(args=args):
-                self.assert_refused(args, fragment, values=self.VALUES)
+                docs = render(args, values=self.VALUES)
+                service = named(docs, "Service", self.SESSION)
+                deployment = named(docs, "Deployment", self.SESSION)
+                verify = next(item["args"] for item in init_containers(deployment)
+                              if item["name"] == "verify-gateway")
+                for name, port in sections.items():
+                    target = next(item["targetPort"] for item in service["spec"]["ports"] if item["name"] == name)
+                    self.assertEqual(target, port)
+                    flag = "--" + name + "-port"
+                    self.assertIn(flag, verify)
+                    self.assertEqual(verify[verify.index(flag) + 1], str(target))
+                if "review-door" not in sections:
+                    self.assertNotIn("--review-door-port", verify)
+
+    def test_review_door_accepts_only_the_two_expected_door_warnings(self):
+        docs = render(self.ENABLE_REVIEW, values=self.VALUES)
+        session = named(docs, "Deployment", self.SESSION)
+        init = {item["name"]: item for item in init_containers(session)}
+        check = init["check-runtime"]
+        self.assertIn("--deny-warnings", check["args"])
+        self.assertTrue(mounts(check)["runtime-private"]["readOnly"])
+        staging = init["stage-runtime-inputs"]["args"][0]
+        match = re.search(r"/work/runtime/private/check-acceptances\.yaml <<'YAML'\n(.*?)\nYAML\n",
+                          staging, re.DOTALL)
+        self.assertIsNotNone(match, staging)
+        converted = subprocess.run([YQ, "-o=json"], input=match[1], text=True, capture_output=True, check=True)
+        acceptance = json.loads(converted.stdout)
+        self.assertEqual(acceptance["kind"], "PlatformCheckAcceptances")
+        self.assertEqual(
+            {(item["code"], item["scope"]["file"], item["scope"]["path"])
+             for item in acceptance["acceptances"]},
+            {("platform.session-runtime.internal-door-unspecified", "runtime.yaml", "/gateway/internalDoors/functions"),
+             ("platform.session-runtime.review-door-unspecified", "runtime.yaml", "/gateway/internalDoors/review")},
+        )
+        for item in acceptance["acceptances"]:
+            self.assertIn("NetworkPolicy", item["reason"])
+
+    def test_review_door_refuses_a_reused_listener(self):
+        cases = (
+            ("--set", "session.gateway.listenPort=8131"),
+            ("--set-json", 'session.upstreams=[{"cluster":"registry","listenPort":8131,"target":"breg"}]'),
+        )
+        for args in cases:
+            with self.subTest(args=args):
+                self.assert_refused(self.ENABLE_REVIEW + args, "review door port (8131)", values=self.VALUES)
+
+    def test_review_door_refuses_missing_policies_or_casework(self):
+        for setting in ("session.networkPolicy.enabled", "casework.networkPolicy.enabled", "casework.serve"):
+            with self.subTest(setting=setting):
+                self.assert_refused(self.ENABLE_REVIEW + ("--set", f"{setting}=false"),
+                                    setting, values=self.VALUES)
+
+    def test_chart_refuses_the_sender_slot(self):
+        self.assert_refused((), "session.caseworkSender", "sourceReads",
+                            values=(*self.VALUES, CASEWORK_SENDER))
 
 
 class WorkflowModulesTest(ChartTest):
@@ -1658,6 +2221,7 @@ class OperatorCommandTest(OperatorValues):
         self.active = None  # The package digest the BReg ledger reports as active.
         self.jobs = {}  # Job name to operation kind, in creation order.
         self.applied = []  # The (BReg, Session, host) serve flags of each release apply.
+        self.review_ports = []
         self.checkpoints = []  # Upgrade checkpoints the operator created.
 
     def helm(self, args, data):
@@ -1672,6 +2236,13 @@ class OperatorCommandTest(OperatorValues):
                 self.applied.append(tuple(
                     self.release.get(module, {}).get("serve") for module in ("breg", "session", "application")
                 ))
+                review_port_query = (
+                    'select(.kind == "Service" and .metadata.labels."app.kubernetes.io/component" == "session")'
+                    ' | .spec.ports[] | select(.name == "review-door") | .port'
+                )
+                ports = run([YQ, '-o=json', '-I=0', review_port_query], input=rendered.stdout)
+                self.assertEqual(ports.returncode, 0, ports.stderr)
+                self.review_ports.append(ports.stdout.strip())
             return rendered
         if command == "list":
             return json.dumps([{"name": RELEASE, "status": "deployed"}] if self.release else [])
@@ -1853,6 +2424,18 @@ class OperatorCommandTest(OperatorValues):
         self.run_command("install")
         self.assertEqual(list(self.jobs.values()), ["plan", "status", "doctor"])
         self.assertEqual(self.applied, [(True, False, False), (True, True, True)])
+
+    def test_review_door_tracks_install_stop_and_reopen(self):
+        self.target["session"]["reviewDoor"] = {"enabled": True}
+        self.target["casework"] = json.loads(run([YQ, "-o=json", ".casework", str(FIXTURE)], check=True).stdout)
+        self.args.values.write_text(json.dumps(self.target))
+        self.run_command("install", "--operator-reference", "CHANGE-1")
+        self.assertEqual(self.review_ports, ["", "", "8131"])
+        self.run_command("stop")
+        self.assertEqual(self.review_ports[-2:], ["", ""])
+        self.assertEqual(self.release["session"]["reviewDoor"], {"enabled": True})
+        self.run_command("install")
+        self.assertEqual(self.review_ports[-2:], ["", "8131"])
 
 
 class tempfile_values:

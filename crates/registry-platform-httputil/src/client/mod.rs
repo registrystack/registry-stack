@@ -12,6 +12,7 @@ mod exchange_authorization;
 mod exchange_config;
 mod outbound;
 mod private_key_jwt;
+mod private_relay;
 mod retry;
 mod token;
 mod token_endpoint;
@@ -35,6 +36,7 @@ pub use private_key_jwt::{
     MAXIMUM_ASSERTION_LIFETIME_SECONDS, MAXIMUM_REQUESTED_SCOPES, MAXIMUM_REQUESTED_SCOPE_BYTES,
     MAXIMUM_SCOPE_PARAMETER_BYTES,
 };
+pub use private_relay::{PrivateServiceRelay, PrivateServiceRelayError};
 pub use retry::{
     classify_keyed_attempt, retry_keyed_mutation, KeyedMutationAttempt, RetryAfter,
     DEFAULT_MUTATION_RETRIES, MAXIMUM_MUTATION_RETRIES, MAXIMUM_MUTATION_RETRY_AFTER_SECONDS,
@@ -107,6 +109,11 @@ impl ServiceBaseUrl {
         if !selected.admits_url(&url) || !selected.admits_credentials() {
             return Err(ServiceBaseUrlError::UnprotectedTransport);
         }
+        Self::check_path(&url)?;
+        Ok(Self(url))
+    }
+
+    fn check_path(url: &Url) -> Result<(), ServiceBaseUrlError> {
         if let Some(mut segments) = url.path_segments().map(Iterator::peekable) {
             while let Some(segment) = segments.next() {
                 if segment.is_empty() && segments.peek().is_some() {
@@ -114,7 +121,7 @@ impl ServiceBaseUrl {
                 }
             }
         }
-        Ok(Self(url))
+        Ok(())
     }
 
     fn check_authority(url: &Url) -> Result<(), ServiceBaseUrlError> {

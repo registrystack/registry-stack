@@ -116,7 +116,7 @@ project=reviewed-notice-$(openssl rand -hex 6)
 export REFERENCE_CONFIG="$scratch/input"
 # Compose interpolates the base file before the overlay drops its function
 # host, so its business inputs carry placeholders that nothing reads.
-export BUSINESS_BUNDLE=/nonexistent/unused BUSINESS_BUNDLE_SHA256=unused REFERENCE_HOST_CLIENT=/nonexistent/unused
+export REGISTRY_FUNCTIONS_BUNDLE=/nonexistent/unused REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused
 unset COMPOSE_PROFILES
 if "$candidate"; then
   export REFERENCE_HOST=/nonexistent/unused CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"
@@ -247,7 +247,7 @@ chmod 0755 "$REFERENCE_CONFIG/trust"
 
 phase 'stage private inputs'
 node "$recipe/reviewed-notice/prepare-inputs.mjs" "$REFERENCE_CONFIG" "$yaml" "$service"
-install -d "$REFERENCE_CONFIG"/{gateway,gateway-checked,relay,session/audit} \
+install -d "$REFERENCE_CONFIG"/{gateway,gateway-checked,relay,products-relay,functions,doors/functions,session/audit} \
   "$REFERENCE_CONFIG"/{breg,casework,coordinator,messaging}/audit
 
 phase 'package the service projects'

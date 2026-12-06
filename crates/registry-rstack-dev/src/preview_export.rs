@@ -61,6 +61,34 @@ pub(super) fn export_bundle(built: &Path, output: &Path) -> Result<Exported> {
     })
 }
 
+/// Digest the same manifest, function modules and static files the export writes.
+pub(super) fn bundle_digest(built: &Path) -> Result<String> {
+    let manifest = read_file(&built.join(MANIFEST), MAXIMUM_MANIFEST_BYTES)?;
+    let (_, mut paths) = bundle_paths(built, &manifest)?;
+    paths.sort();
+    let pairs = paths
+        .into_iter()
+        .map(|path| {
+            let mut digest = Sha256::new();
+            if path == MANIFEST {
+                digest.update(&manifest);
+            } else {
+                let mut file = open_file(&built.join(&path))?;
+                let mut buffer = [0; 64 * 1024];
+                loop {
+                    let count = file.read(&mut buffer)?;
+                    if count == 0 {
+                        break;
+                    }
+                    digest.update(&buffer[..count]);
+                }
+            }
+            Ok((path, hex(&digest.finalize())))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(hex(&Sha256::digest(serde_json::to_vec(&pairs)?)))
+}
+
 /// Refuses an output path that already exists, as a file, a directory or a
 /// link, or whose parent directory does not exist, before anything is built.
 pub(super) fn require_new_output(output: &Path) -> Result<()> {
@@ -92,7 +120,8 @@ fn already_exists(output: &Path) -> String {
 
 /// The manifest's declaration digest and the relative path of every file the
 /// bundle holds: the manifest, each compiled function and every file below
-/// the manifest's `staticOutput`.
+/// the manifest's `staticOutput`. Each function is an item whose `entry` is
+/// its module, `functions/<id>.mjs`, and the manifest names the service.
 fn bundle_paths(built: &Path, manifest: &[u8]) -> Result<(String, Vec<String>)> {
     let manifest: serde_json::Value =
         serde_json::from_slice(manifest).context("the preview manifest is not JSON")?;
@@ -100,6 +129,12 @@ fn bundle_paths(built: &Path, manifest: &[u8]) -> Result<(String, Vec<String>)> 
         .as_str()
         .context("the preview manifest has no declarationDigest")?
         .to_owned();
+    manifest["serviceId"]
+        .as_str()
+        .and_then(|id| LocalId::new(id).ok())
+        .context(
+            "the preview manifest has no valid serviceId; name the service in service.publicService and build again",
+        )?;
     let functions = manifest["functions"]
         .as_array()
         .context("the preview manifest must declare functions as an array")?;
@@ -109,11 +144,15 @@ fn bundle_paths(built: &Path, manifest: &[u8]) -> Result<(String, Vec<String>)> 
         .context("the preview manifest's staticOutput must be a relative path inside the build")?;
     let mut paths = vec![MANIFEST.to_owned()];
     for function in functions {
-        let name = function
+        let entry = function["id"]
             .as_str()
-            .and_then(|name| LocalId::new(name).ok())
-            .context("the preview manifest names an invalid compiled function")?;
-        paths.push(format!("functions/{}.mjs", name.as_str()));
+            .and_then(|id| LocalId::new(id).ok())
+            .map(|id| format!("functions/{}.mjs", id.as_str()))
+            .filter(|entry| function["entry"].as_str() == Some(entry.as_str()))
+            .context(
+                "the preview manifest lists an invalid compiled function: each item needs an id and its entry functions/<id>.mjs",
+            )?;
+        paths.push(entry);
     }
     static_files(built, Path::new(static_output), &mut paths)?;
     Ok((declaration_digest, paths))
@@ -261,7 +300,7 @@ mod tests {
 
     /// The reference host pins the same digest for the same fixture in
     /// deploy/examples/business-registration/tests/host.test.mjs.
-    const FIXTURE_DIGEST: &str = "4156a7e44cde4dbb78af14ee722dffcdfd9388f7b70400bdd124ad935f44e2a4";
+    const FIXTURE_DIGEST: &str = "1a3c16d6fdb0a5e0a6be792168d651fd1fa2239785974e7ea7aea93fa7895f22";
 
     fn fixture() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -270,8 +309,21 @@ mod tests {
             .unwrap()
     }
 
-    /// A built preview directory: the fixture bundle plus the run-only files
-    /// and staged sources the build also leaves there.
+    /// The manifest item of a function that declares no secret or limit.
+    fn item(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "entry": format!("functions/{id}.mjs"),
+            "secrets": [],
+            "timeoutSeconds": 10,
+            "bodyBytes": 1_048_576,
+            "concurrency": {"perCaller": 8, "total": 32},
+        })
+    }
+
+    /// A built preview directory: the fixture bundle, whose manifest lists
+    /// each function as an item, plus the run-only files and staged sources
+    /// the build also leaves there.
     fn built_preview(root: &Path) -> PathBuf {
         let built = root.join("application-preview");
         copy_tree(&fixture(), &built);
@@ -297,6 +349,7 @@ mod tests {
             r#"{
   "version": "registry-preview test",
   "declarationDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+  "serviceId": "renew-licence",
   "product": {"id":"licenses","member":"licenses","audience":"urn:example:licenses","profile":"holder"},
   "routeProducts": [],
   "preview": {"page":"/","breg":{},"functions":[]},
@@ -421,7 +474,7 @@ mod tests {
 
         assert_eq!(
             exported.digest,
-            "52e4b8b65027937769916cd627da2131db4051f752119825f2dd148985171465"
+            "b26f4ce46cab7c270ee5c029fbcd1b05e9867fd2a08e8c23c4fbd63627f2ef32"
         );
         assert_eq!(exported.declaration_digest, "1".repeat(64));
         let files = [MANIFEST, "project/web/dist/index.html"];
@@ -450,12 +503,20 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let built = built_page_only_preview(scratch.path());
         let output = scratch.path().join("bundle");
+        let mut misnamed = item("register-business");
+        misnamed["entry"] = serde_json::json!("functions/other.mjs");
+        let mut without_entry = item("register-business");
+        without_entry.as_object_mut().unwrap().remove("entry");
         for inventory in [
             None,
             Some(serde_json::Value::Null),
             Some(serde_json::json!({})),
             Some(serde_json::json!("register-business")),
             Some(serde_json::json!([7])),
+            // A function is an item, never a bare name.
+            Some(serde_json::json!(["register-business"])),
+            Some(serde_json::json!([misnamed])),
+            Some(serde_json::json!([without_entry])),
         ] {
             manifest(&built, |value| match &inventory {
                 None => {
@@ -573,8 +634,20 @@ mod tests {
                 "function",
             ),
             (
+                json_edit(
+                    "functions",
+                    serde_json::json!([{"id": "../escape", "entry": "functions/../escape.mjs"}]),
+                ),
+                "function",
+            ),
+            (
                 json_edit("declarationDigest", serde_json::json!(7)),
                 "declarationDigest",
+            ),
+            (json_edit("serviceId", serde_json::Value::Null), "serviceId"),
+            (
+                json_edit("serviceId", serde_json::json!("Register Business")),
+                "serviceId",
             ),
         ] {
             let scratch = tempfile::tempdir().unwrap();
@@ -601,7 +674,8 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let built = built_preview(scratch.path());
         manifest(&built, |manifest| {
-            manifest["functions"] = serde_json::json!(["register-business", "register-business"]);
+            manifest["functions"] =
+                serde_json::json!([item("register-business"), item("register-business")]);
         });
         let output = scratch.path().join("bundle");
         assert!(refusal(&built, &output).contains("functions/register-business.mjs"));

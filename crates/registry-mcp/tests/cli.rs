@@ -101,6 +101,32 @@ fn offline_example_check_does_not_resolve_referenced_credentials() {
     }
 }
 #[test]
+fn legacy_audit_basename_refusals_are_positioned_and_value_free() {
+    let template = std::fs::read_to_string(example()).unwrap();
+    let directory = private_fixture_directory().unwrap();
+    for (basename, reason) in [
+        ("legacy audit canary.jsonl", "ASCII letters"),
+        ("legacy-audit-canary.seq", "sequence companion"),
+    ] {
+        let text = template.replace(
+            "  destination: stdout",
+            &format!("  destination: file\n  path: '/var/lib/{basename}'"),
+        );
+        let path = stage_runtime(directory.path().join("runtime.yaml"), text.as_bytes());
+        let report = registry_mcp::config::RuntimeConfig::check(&path, false);
+        let finding = report
+            .diagnostics()
+            .iter()
+            .find(|finding| finding.code == "platform.mcp-runtime.audit-invalid")
+            .expect("audit refusal");
+        assert_eq!(finding.path, "/audit/path");
+        assert!(finding.message.contains(reason), "{}", finding.message);
+        assert!(finding.suggested_action.contains("Choose"));
+        assert!(!report.render_human().contains("canary"));
+    }
+}
+
+#[test]
 fn unreadable_configuration_is_an_operational_failure_with_exit_three() {
     let directory = private_fixture_directory().unwrap();
     let path = directory

@@ -51,6 +51,8 @@ impl CaseworkService {
             if !policies.is_empty()
                 && policies.iter().all(|policy| {
                     matches!(policy.context, ReviewContextPolicy::CurrentSource { .. })
+                        && (delegated.is_some()
+                            || self.session_source_profile_for(&policy.context).is_none())
                 })
             {
                 return Err(
@@ -134,7 +136,13 @@ impl CaseworkService {
                         true,
                     )
                     .await?;
-                observations.display(&records[&request_id], source_profile, true, true)?;
+                let anchor_record = &records[&request_id];
+                let profile = self.review_display_profile(
+                    &anchor_record.policy.context,
+                    source_profile,
+                    delegated.is_some(),
+                );
+                observations.display(anchor_record, profile, true, true)?;
                 let current = self.store.review_task(actor, anchor).await?;
                 if staffing_position(&current) != *key
                     || current.queue != task.queue
@@ -234,18 +242,22 @@ impl CaseworkService {
                 let record = records
                     .get(&task.request_id)
                     .ok_or(ReviewRuntimeError::Corrupt)?;
-                let display_reference =
-                    match observations.display(record, source_profile, true, false) {
-                        Ok(reference) => reference,
-                        Err(ReviewRuntimeError::SourceProfileRequired) => {
-                            skipped_without_source_profile = true;
-                            continue;
-                        }
-                        Err(ReviewRuntimeError::Forbidden(_) | ReviewRuntimeError::NotFound) => {
-                            continue
-                        }
-                        Err(error) => return Err(error),
-                    };
+                let profile = self.review_display_profile(
+                    &record.policy.context,
+                    source_profile,
+                    delegated.is_some(),
+                );
+                let display_reference = match observations.display(record, profile, true, false) {
+                    Ok(reference) => reference,
+                    Err(ReviewRuntimeError::SourceProfileRequired) => {
+                        skipped_without_source_profile = true;
+                        continue;
+                    }
+                    Err(ReviewRuntimeError::Forbidden(_) | ReviewRuntimeError::NotFound) => {
+                        continue
+                    }
+                    Err(error) => return Err(error),
+                };
                 let Some(mut row) = current.remove(&task.task_id) else {
                     continue;
                 };

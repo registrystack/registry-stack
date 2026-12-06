@@ -30,6 +30,7 @@ schema = [
 ]
 
 [dependencies]
+registry-thunderid-tooling = { workspace = true, features = ["function-call"] }
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true

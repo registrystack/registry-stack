@@ -2671,6 +2671,7 @@ class RegistryReleaseTest(TestCase):
                 "adapter-live-postgres",
                 "adapter-openbao",
                 "coordinator-postgres",
+                "session-gateway",
                 "config-conformance",
             },
             set(rust_result["needs"]),

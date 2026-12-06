@@ -2,7 +2,8 @@ use crate::PeerPolicy;
 use std::{fmt, sync::Arc, time::Duration};
 
 use registry_platform_httputil::client::{
-    ServiceBaseUrl, TokenProvider, DEFAULT_MUTATION_RETRIES, MAXIMUM_MUTATION_RETRIES,
+    PrivateServiceRelay, ServiceBaseUrl, TokenProvider, DEFAULT_MUTATION_RETRIES,
+    MAXIMUM_MUTATION_RETRIES,
 };
 use url::Url;
 use zeroize::Zeroizing;
@@ -24,6 +25,14 @@ pub struct BaseRegistryClientConfig {
     pub(crate) user_agent: Option<String>,
     pub(crate) trusted_root_certificates: Option<Zeroizing<Vec<u8>>>,
     pub(crate) maximum_mutation_retries: u8,
+    pub(crate) detect_gateway_answers: bool,
+    pub(crate) private_relay: Option<PrivateRelayConfig>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PrivateRelayConfig {
+    pub(crate) relay: PrivateServiceRelay,
+    pub(crate) report_dns_refusal: fn(&str),
 }
 
 impl BaseRegistryClientConfig {
@@ -43,7 +52,24 @@ impl BaseRegistryClientConfig {
             user_agent: None,
             trusted_root_certificates: None,
             maximum_mutation_retries: DEFAULT_MUTATION_RETRIES,
+            detect_gateway_answers: false,
+            private_relay: None,
         }
+    }
+
+    /// Use a relay that the operator has restricted to trusted callers.
+    #[must_use]
+    pub fn new_for_private_relay(
+        relay: PrivateServiceRelay,
+        peer_policy: PeerPolicy,
+        report_dns_refusal: fn(&str),
+    ) -> Self {
+        let mut config = Self::new(relay.base_url().as_url().clone(), peer_policy);
+        config.private_relay = Some(PrivateRelayConfig {
+            relay,
+            report_dns_refusal,
+        });
+        config
     }
 
     #[must_use]
@@ -93,17 +119,28 @@ impl BaseRegistryClientConfig {
         self
     }
 
+    /// Recognize refusal responses from a trusted Registry Stack gateway
+    /// before interpreting them as engine Problems. Enable this only when
+    /// the gateway strips its answer marker from upstream responses.
+    #[must_use]
+    pub fn with_gateway_answer_detection(mut self) -> Self {
+        self.detect_gateway_answers = true;
+        self
+    }
+
     #[must_use]
     pub fn base_url(&self) -> &Url {
         &self.base_url
     }
 
     pub(crate) fn validate(&self) -> Result<(), BaseRegistryClientError> {
-        ServiceBaseUrl::new(self.base_url.clone()).map_err(|_| {
-            BaseRegistryClientError::configuration(
-                "the service base URL must be an HTTPS URL, or loopback HTTP, with no credentials, query, or fragment",
-            )
-        })?;
+        if self.private_relay.is_none() {
+            ServiceBaseUrl::new(self.base_url.clone()).map_err(|_| {
+                BaseRegistryClientError::configuration(
+                    "the service base URL must be an HTTPS URL, or loopback HTTP, with no credentials, query, or fragment",
+                )
+            })?;
+        }
         if self.attempt_timeout.is_zero() || self.connect_timeout.is_zero() {
             return Err(BaseRegistryClientError::configuration(
                 "attempt and connection timeouts must be greater than zero",

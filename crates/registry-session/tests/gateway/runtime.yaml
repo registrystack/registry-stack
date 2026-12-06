@@ -44,14 +44,14 @@ modules:
       prefixRewrite: /
       timeoutSeconds: 120
   - id: functions
-    prefix: /api/functions/
+    prefix: /api/extension/
     audience: https://functions.example/api
     upstream:
       cluster: functions
       prefixRewrite: /functions/v1/
       timeoutSeconds: 60
   - id: renew
-    prefix: /api/functions/renew
+    prefix: /api/extension/renew
     audience: https://functions.example/api
     upstream:
       cluster: functions

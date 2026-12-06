@@ -16,6 +16,17 @@ pub const ANSWER_MARKER_HEADER: &str = "registry-session-answer";
 /// The value of [`ANSWER_MARKER_HEADER`].
 pub const ANSWER_MARKER_VALUE: &str = "1";
 
+/// The status the check and pass listeners give in place of a 5xx answer of
+/// their own. Envoy's HTTP check client takes any 5xx from the check as a
+/// failed check and drops the answer, so the answer leaves with this status
+/// and [`SESSION_STATUS_HEADER`], and the generated local reply mapper gives
+/// it its own status back. Neither listener answers it for any other reason.
+pub const CARRIER_STATUS: u16 = 424;
+
+/// The header that holds the real status of an answer the check or pass
+/// listener gives with [`CARRIER_STATUS`].
+pub const SESSION_STATUS_HEADER: &str = "registry-session-status";
+
 /// The request header a page sets on its calls to a module.
 pub const CLIENT_HEADER: &str = "registry-client";
 
@@ -31,6 +42,86 @@ pub const SOURCE_PROFILE_HEADER: &str = "registry-source-profile";
 
 /// Source bearer header stripped at the Session gateway.
 pub const SOURCE_AUTHORIZATION_HEADER: &str = "registry-source-authorization";
+
+/// The prefix every call header shares. The gateway removes every request
+/// header with it before the check, and every answer header with it, so only
+/// the check sets one and no answer carries one back.
+pub const CALL_HEADER_PREFIX: &str = "registry-call-";
+
+/// The call pass a function's host presents to the internal listener.
+pub const CALL_PASS_HEADER: &str = "registry-call-pass";
+
+/// The call's id, as the function's host was told it.
+pub const CALL_ID_HEADER: &str = "registry-call-id";
+
+/// The time the call has left, in milliseconds, a decimal integer. The
+/// receiver converts it on its own clock.
+pub const CALL_TIMEOUT_HEADER: &str = "registry-call-timeout";
+
+/// Who called the function: base64url, without padding, of the JSON of the
+/// caller, `{"kind": "person", "via": "page", "person": {"subject",
+/// "issuer", "signInKind", "claims"}}` for a page's call.
+pub const CALL_CALLER_HEADER: &str = "registry-call-caller";
+
+pub const RUN_HEADERS: [&str; 4] = [
+    "registry-run-id",
+    "registry-run-step",
+    "registry-run-attempt",
+    "registry-run-timeout",
+];
+pub const CALL_RUN_HEADERS: [&str; 3] = [
+    "registry-call-run-id",
+    "registry-call-run-step",
+    "registry-call-run-attempt",
+];
+pub(crate) const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
+pub(crate) const MACHINE_REMOVES: &str =
+    "authorization,cookie,registry-run-id,registry-run-step,registry-run-attempt,registry-run-timeout";
+
+/// The W3C trace context the check sets on a function call and on a pass
+/// swap, with the call id as its trace id. It replaces any the caller sent.
+pub const TRACEPARENT_HEADER: &str = "traceparent";
+
+/// Which of the function's declared authorities a swap acts under:
+/// `caller` or `service`. Sent by the function's binding to the pass door.
+pub const FUNCTION_AUTHORITY_HEADER: &str = "registry-function-authority";
+
+/// The digest of the service declaration the function's bundle was built
+/// from, 64 hex. Sent by the binding on each swap.
+pub const DECLARATION_DIGEST_HEADER: &str = "registry-declaration-digest";
+
+/// The digest the function's host computed over its bundle, 64 hex. Sent by
+/// the binding on each swap and on release, for the record only.
+pub const BUNDLE_DIGEST_HEADER: &str = "registry-bundle-digest";
+
+/// The status the function answered, sent by the binding on release.
+pub const FUNCTION_STATUS_HEADER: &str = "registry-function-status";
+
+/// The binding's response marker for a handler failure after a possible write.
+pub(crate) const FUNCTION_OUTCOME_HEADER: &str = "registry-function-outcome";
+
+/// The request headers the internal listener forwards to the pass door: the
+/// pass, what the binding sends, and the cookie and source selector, which
+/// the door reads only to refuse them.
+pub const PASS_CHECK_REQUEST_HEADERS: [&str; 7] = [
+    "authorization",
+    FUNCTION_AUTHORITY_HEADER,
+    DECLARATION_DIGEST_HEADER,
+    BUNDLE_DIGEST_HEADER,
+    FUNCTION_STATUS_HEADER,
+    "cookie",
+    SOURCE_PROFILE_HEADER,
+];
+
+/// The headers the check sets on a function call, in the order the gateway
+/// allows them upstream.
+pub const CALL_HEADERS: [&str; 5] = [
+    CALL_PASS_HEADER,
+    CALL_ID_HEADER,
+    CALL_TIMEOUT_HEADER,
+    CALL_CALLER_HEADER,
+    TRACEPARENT_HEADER,
+];
 
 /// The request headers the gateway forwards to the check: the session cookie
 /// the cross-site inputs and the source profile selector.
@@ -60,14 +151,16 @@ pub enum ProblemKind {
     NotFound,
     MethodNotAllowed,
     Internal,
-    UpstreamUnavailable,
-    UpstreamTimeout,
-    RequestTimeout,
+    CallEnded,
+    Restarted,
+    DeclarationMismatch,
+    CoordinatorRunHeaders,
+    CoordinatorTimeout,
 }
 
 impl ProblemKind {
     /// Every kind, for tests that cover each one.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Refused,
         Self::Expired,
         Self::Unavailable,
@@ -77,47 +170,47 @@ impl ProblemKind {
         Self::NotFound,
         Self::MethodNotAllowed,
         Self::Internal,
-        Self::UpstreamUnavailable,
-        Self::UpstreamTimeout,
-        Self::RequestTimeout,
+        Self::CallEnded,
+        Self::Restarted,
+        Self::DeclarationMismatch,
+        Self::CoordinatorRunHeaders,
+        Self::CoordinatorTimeout,
     ];
 
     /// The HTTP status used by the service for this problem, for the catalog.
     #[must_use]
     pub const fn http_status(self) -> u16 {
         match self {
-            Self::Refused => 403,
+            Self::Refused | Self::CallEnded => 403,
+            Self::DeclarationMismatch => 409,
             Self::Expired => 401,
-            Self::Unavailable | Self::Busy => 503,
-            Self::ReturnRefused => 400,
+            Self::Unavailable | Self::Busy | Self::Restarted => 503,
+            Self::ReturnRefused | Self::CoordinatorRunHeaders => 400,
             Self::RateLimited => 429,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
             Self::Internal => 500,
-            Self::UpstreamUnavailable => 502,
-            Self::UpstreamTimeout => 504,
-            Self::RequestTimeout => 408,
+            Self::CoordinatorTimeout => 504,
         }
     }
 
     /// Every HTTP status the service answers this problem with, for the
-    /// catalog: the sender also answers `session.refused` with 400 for a
-    /// malformed request, 413 for a body over its bound and 415 for a body
-    /// that is not declared JSON.
+    /// catalog. Machine checks also use `session.refused` for a missing
+    /// idempotency key or a refused bearer.
     #[must_use]
     pub const fn http_statuses(self) -> &'static [u16] {
         match self {
-            Self::Refused => &[403, 400, 413, 415],
+            Self::Refused => &[403, 400, 401],
             Self::Expired => &[401],
-            Self::Unavailable | Self::Busy => &[503],
-            Self::ReturnRefused => &[400],
+            Self::CallEnded => &[403],
+            Self::DeclarationMismatch => &[409],
+            Self::Unavailable | Self::Busy | Self::Restarted => &[503],
+            Self::ReturnRefused | Self::CoordinatorRunHeaders => &[400],
             Self::RateLimited => &[429],
             Self::NotFound => &[404],
             Self::MethodNotAllowed => &[405],
             Self::Internal => &[500],
-            Self::UpstreamUnavailable => &[502],
-            Self::UpstreamTimeout => &[504],
-            Self::RequestTimeout => &[408],
+            Self::CoordinatorTimeout => &[504],
         }
     }
 
@@ -137,13 +230,23 @@ impl ProblemKind {
             Self::NotFound => "The requested session route does not exist.",
             Self::MethodNotAllowed => "The session route does not accept this HTTP method.",
             Self::Internal => "The session service cannot complete the request.",
-            Self::UpstreamUnavailable => {
-                "The session service could not get a usable answer from the product it sends the call to."
+            Self::CallEnded => {
+                "The call pass is unknown, was given back, or is past its deadline. The call is \
+                 over."
             }
-            Self::UpstreamTimeout => {
-                "The product the session service sends the call to did not answer in time."
+            Self::Restarted => {
+                "The call pass is from before the session service restarted. Retry the call after \
+                 the seconds Retry-After gives."
             }
-            Self::RequestTimeout => "The request body did not arrive in time.",
+            Self::CoordinatorRunHeaders => {
+                "Coordinator must send one valid registry-run-id, registry-run-step, registry-run-attempt and registry-run-timeout header."
+            }
+            Self::CoordinatorTimeout => "The function call has no time left to start.",
+            Self::DeclarationMismatch => {
+                "The function was built from another declaration of the service than the session \
+                 service holds. Deploy the function and the session service's configuration from \
+                 one build."
+            }
         }
     }
 
@@ -160,9 +263,11 @@ impl ProblemKind {
             Self::NotFound => "not-found",
             Self::MethodNotAllowed => "method-not-allowed",
             Self::Internal => "internal",
-            Self::UpstreamUnavailable => "upstream-unavailable",
-            Self::UpstreamTimeout => "upstream-timeout",
-            Self::RequestTimeout => "request-timeout",
+            Self::CallEnded => "call-ended",
+            Self::Restarted => "restarted",
+            Self::DeclarationMismatch => "declaration-mismatch",
+            Self::CoordinatorRunHeaders => "coordinator-run-headers",
+            Self::CoordinatorTimeout => "coordinator-timeout",
         }
     }
 
@@ -191,29 +296,192 @@ impl ProblemKind {
             Self::NotFound => "Not found",
             Self::MethodNotAllowed => "Method not allowed",
             Self::Internal => "Something went wrong",
-            Self::UpstreamUnavailable => "Upstream unavailable",
-            Self::UpstreamTimeout => "Upstream timeout",
-            Self::RequestTimeout => "Request timeout",
+            Self::CallEnded => "Call ended",
+            Self::Restarted => "Session service restarted",
+            Self::DeclarationMismatch => "Declaration mismatch",
+            Self::CoordinatorRunHeaders => "Invalid Coordinator run headers",
+            Self::CoordinatorTimeout => "Function call timed out",
         }
     }
 }
 
+/// The prefix of every function problem's `type` URI: Session's, with
+/// `function` in place of `session`.
+pub const FUNCTION_PROBLEM_TYPE_PREFIX: &str =
+    "https://id.registrystack.org/problems/registry-platform/function/";
+
+/// The platform-defined function problems, including answers produced by the
+/// TypeScript binding and host. Handlers may also return their own problems.
+pub const FUNCTION_PROBLEMS: &[(&str, &str, &[u16], &str)] = &[
+    (
+        "sign-in-expired",
+        "Sign-in expired",
+        &[401],
+        "The person's session ended. Sign in again.",
+    ),
+    (
+        FunctionProblem::UpstreamFailed.suffix(),
+        FunctionProblem::UpstreamFailed.title(),
+        &[502, 503, 504],
+        "The function host or a product call failed or timed out.",
+    ),
+    (
+        "busy",
+        "Function busy",
+        &[503],
+        "The session service or a product is temporarily unavailable.",
+    ),
+    (
+        "precondition-failed",
+        "Product precondition failed",
+        &[412],
+        "The product refused the call because a precondition failed.",
+    ),
+    (
+        "product-refused",
+        "Product refused",
+        &[403, 404, 409, 422],
+        "The product refused the call.",
+    ),
+    (
+        "timeout",
+        "Function timed out",
+        &[503, 504],
+        "The call's deadline passed.",
+    ),
+    (
+        "rate-limited",
+        "Function rate limited",
+        &[429, 503],
+        "The person's service-authority call limit was reached.",
+    ),
+    (
+        "body-too-large",
+        "Request body too large",
+        &[413],
+        "The request body exceeds the function's limit.",
+    ),
+    (
+        "answer-too-large",
+        "Function answer too large",
+        &[500],
+        "The function's answer exceeds its size limit.",
+    ),
+    (
+        FunctionProblem::NotStarted.suffix(),
+        FunctionProblem::NotStarted.title(),
+        &[503],
+        "The function host could not start the call.",
+    ),
+    (
+        "failed",
+        "Function failed",
+        &[500],
+        "The function could not complete the call.",
+    ),
+];
+
+/// The function problems the gateway answers itself, on a function route,
+/// when the function's host is down. The binding answers the others. They
+/// are not the service's own answers, so they carry no answer marker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FunctionProblem {
+    /// The call never reached the host: nothing it would do was done.
+    NotStarted,
+    /// The call failed after it was sent to the host: it may have acted.
+    UpstreamFailed,
+}
+
+impl FunctionProblem {
+    /// The suffix of the code and of the `type` URI.
+    #[must_use]
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::NotStarted => "not-started",
+            Self::UpstreamFailed => "upstream-failed",
+        }
+    }
+
+    /// The problem's `code` member.
+    #[must_use]
+    pub fn code(self) -> String {
+        format!("function.{}", self.suffix())
+    }
+
+    /// The problem's `type` URI.
+    #[must_use]
+    pub fn type_uri(self) -> String {
+        format!("{FUNCTION_PROBLEM_TYPE_PREFIX}{}", self.suffix())
+    }
+
+    /// The HTTP status of the answer.
+    #[must_use]
+    pub const fn http_status(self) -> u16 {
+        match self {
+            Self::NotStarted => 503,
+            Self::UpstreamFailed => 502,
+        }
+    }
+
+    /// The problem's `title` member.
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::NotStarted => "Function not started",
+            Self::UpstreamFailed => "Function failed",
+        }
+    }
+
+    /// The problem's `detail` member.
+    #[must_use]
+    pub const fn detail(self) -> &'static str {
+        match self {
+            Self::NotStarted => {
+                "The function's host could not be reached, so the call did not start. Retry \
+                 after the seconds Retry-After gives."
+            }
+            Self::UpstreamFailed => {
+                "The connection to the function's host failed after the call was sent. The \
+                 call may have acted."
+            }
+        }
+    }
+
+    /// The problem's `outcomeUnknown` member: whether the call may have
+    /// acted.
+    #[must_use]
+    pub const fn outcome_unknown(self) -> bool {
+        matches!(self, Self::UpstreamFailed)
+    }
+}
+
 /// A no-store problem answer for `kind` with the answer marker. Nothing from
-/// the request is echoed. A busy answer says to retry after one second.
+/// the request is echoed. A busy answer, and one to a pass from before a
+/// restart, say to retry after one second.
 #[must_use]
 pub fn problem(kind: ProblemKind, status: axum::http::StatusCode) -> axum::response::Response {
+    problem_detail(kind, status, None)
+}
+
+pub(crate) fn problem_detail(
+    kind: ProblemKind,
+    status: axum::http::StatusCode,
+    detail: Option<&str>,
+) -> axum::response::Response {
     use axum::http::{header, HeaderName, HeaderValue};
-    let mut response =
-        registry_platform_httpsec::Problem::new(&kind.type_uri(), kind.title(), status)
-            .with_extra("code", serde_json::Value::from(kind.code()))
-            .into_response();
+    let mut body = registry_platform_httpsec::Problem::new(&kind.type_uri(), kind.title(), status)
+        .with_extra("code", serde_json::Value::from(kind.code()));
+    if let Some(detail) = detail {
+        body = body.detail(detail);
+    }
+    let mut response = body.into_response();
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(
         HeaderName::from_static(ANSWER_MARKER_HEADER),
         HeaderValue::from_static(ANSWER_MARKER_VALUE),
     );
-    if kind == ProblemKind::Busy {
+    if matches!(kind, ProblemKind::Busy | ProblemKind::Restarted) {
         headers.insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
     }
     response
@@ -257,13 +525,19 @@ mod tests {
             (ProblemKind::NotFound, "not-found", 404),
             (ProblemKind::MethodNotAllowed, "method-not-allowed", 405),
             (ProblemKind::Internal, "internal", 500),
+            (ProblemKind::CallEnded, "call-ended", 403),
+            (ProblemKind::Restarted, "restarted", 503),
             (
-                ProblemKind::UpstreamUnavailable,
-                "upstream-unavailable",
-                502,
+                ProblemKind::DeclarationMismatch,
+                "declaration-mismatch",
+                409,
             ),
-            (ProblemKind::UpstreamTimeout, "upstream-timeout", 504),
-            (ProblemKind::RequestTimeout, "request-timeout", 408),
+            (
+                ProblemKind::CoordinatorRunHeaders,
+                "coordinator-run-headers",
+                400,
+            ),
+            (ProblemKind::CoordinatorTimeout, "coordinator-timeout", 504),
         ] {
             assert_eq!(kind.code(), format!("session.{suffix}"));
             assert_eq!(kind.type_uri(), format!("{PROBLEM_TYPE_PREFIX}{suffix}"));
@@ -294,19 +568,20 @@ mod tests {
             assert!(kind.type_uri().starts_with(PROBLEM_TYPE_PREFIX));
             assert!(seen.insert(kind.type_uri()), "one URI per code");
         }
-        assert_eq!(seen.len(), 12);
+        assert_eq!(seen.len(), 14);
     }
 
-    /// A busy answer says when to try again; no other answer does.
+    /// A busy answer, and a pass from before a restart, say when to try
+    /// again; no other answer does.
     #[test]
-    fn only_a_busy_answer_carries_retry_after() {
+    fn only_busy_and_restarted_answers_carry_retry_after() {
         for kind in ProblemKind::ALL {
             let response = problem(kind, StatusCode::SERVICE_UNAVAILABLE);
             let retry = response
                 .headers()
                 .get(axum::http::header::RETRY_AFTER)
                 .map(|value| value.to_str().expect("ascii"));
-            if kind == ProblemKind::Busy {
+            if matches!(kind, ProblemKind::Busy | ProblemKind::Restarted) {
                 assert_eq!(retry, Some("1"));
             } else {
                 assert_eq!(retry, None, "{kind:?}");

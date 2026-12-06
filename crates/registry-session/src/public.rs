@@ -22,7 +22,7 @@ use crate::grants::{Grants, Redeemer};
 use crate::journal::{Action, Journal, Outcome};
 use crate::pages;
 use crate::signin;
-use crate::store::Store;
+use crate::store::{SessionKey, Store};
 use crate::wire::{problem, ProblemKind};
 
 /// The one key of the global sign-in limit.
@@ -154,10 +154,10 @@ pub(crate) fn html(status: StatusCode, body: String) -> Response {
 /// `GET /session/me`: the session behind the cookie, without renewing it.
 async fn me<G: Grants + Redeemer>(State(app): State<Arc<App<G>>>, headers: HeaderMap) -> Response {
     let cookie = session_cookie(&headers, SESSION_COOKIE);
-    let found = cookie.and_then(|cookie| {
-        let live = app.store.live(cookie)?;
-        let claims = app.store.claims(cookie)?;
-        let person = app.store.person(cookie)?;
+    let found = cookie.map(SessionKey::of_cookie).and_then(|key| {
+        let live = app.store.live(&key)?;
+        let claims = app.store.claims(&key)?;
+        let person = app.store.person(&key)?;
         Some((live.kind, claims, person))
     });
     let Some((kind, claims, (issuer, subject))) = found else {
@@ -211,8 +211,8 @@ async fn sign_out<G: Grants + Redeemer>(
     if !same_origin(&headers, &app.config.origin()) {
         return problem(ProblemKind::Refused, StatusCode::FORBIDDEN);
     }
-    let ended =
-        session_cookie(&headers, SESSION_COOKIE).and_then(|cookie| app.store.remove(cookie));
+    let ended = session_cookie(&headers, SESSION_COOKIE)
+        .and_then(|cookie| app.store.remove(&SessionKey::of_cookie(cookie)));
     let mut response = match ended {
         Some(session) => {
             let person = app

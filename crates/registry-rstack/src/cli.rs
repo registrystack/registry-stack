@@ -24,6 +24,11 @@ use std::sync::{
     Arc,
 };
 
+#[path = "function_call.rs"]
+mod function_call;
+#[path = "session_functions.rs"]
+mod session_functions;
+
 const PRODUCTS: [&str; 10] = [
     "breg",
     "casework",
@@ -174,6 +179,11 @@ enum Command {
         #[command(subcommand)]
         command: IdentityCommand,
     },
+    /// Call a deployed service function as its machine caller.
+    Function {
+        #[command(subcommand)]
+        command: function_call::FunctionCommand,
+    },
     /// Run and inspect a local Registry Stack development environment.
     #[command(
         long_about = "Run and inspect a local Registry Stack development environment.\n\nFor a walk-through from a project checkout to a running registry and review service, see `https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/`"
@@ -207,9 +217,32 @@ enum ServiceCommand {
         /// Allow references to sibling projects within this directory.
         #[arg(long)]
         workspace_root: Option<PathBuf>,
-        /// Exit 1 for an unaccepted warning. Service validation currently reports errors only.
+        /// Exit 1 for an unaccepted warning.
         #[arg(long = "deny-warnings")]
-        _deny_warnings: bool,
+        deny_warnings: bool,
+    },
+    /// Check a deployment's function connection mappings offline.
+    CheckConnections {
+        /// Operator connections.yaml file.
+        file: PathBuf,
+        /// Exit 1 for an unaccepted warning.
+        #[arg(long)]
+        deny_warnings: bool,
+    },
+    /// Generate or check the functions block of a Session runtime file.
+    SessionFunctions {
+        /// Checked service declaration and its local projects.
+        #[arg(long)]
+        service: PathBuf,
+        /// Session runtime configuration containing modules and sign-ins.
+        #[arg(long)]
+        session: PathBuf,
+        /// Generated identity-receipt.json from this deployment.
+        #[arg(long)]
+        identity: PathBuf,
+        /// Check the existing functions block without writing YAML.
+        #[arg(long)]
+        check: bool,
     },
     /// Resolve project paths and prepare development and client generator inputs.
     Plan {
@@ -401,9 +434,9 @@ enum IdentityCommand {
         #[command(subcommand)]
         target: IdentityTarget,
     },
-    /// Check an identity facts document or deployment file offline.
+    /// Check identity facts, deployment configuration, or a generated receipt offline.
     Check {
-        /// Identity facts document or identity deployment file.
+        /// Identity facts, deployment configuration, or generated receipt.
         file: PathBuf,
         /// Product facts file to check a deployment against; repeat per product.
         #[arg(long = "facts", value_name = "FILE")]
@@ -443,6 +476,15 @@ struct ThunderidArguments {
     /// Refuse before writing when the selected issuer does not match this URL.
     #[arg(long, value_name = "HTTPS_URL", value_parser = expected_identity_issuer)]
     expected_issuer: Option<String>,
+    /// Reuse function keys from the previous complete identity bundle.
+    #[arg(long, value_name = "DIR")]
+    reuse_keys_from: Option<PathBuf>,
+    /// Publish a new function signing key alongside this client's existing public keys.
+    #[arg(long, value_name = "CLIENT", requires = "reuse_keys_from")]
+    rotate_function_key: Option<String>,
+    /// Remove a retired public key from this client, after its callers have switched.
+    #[arg(long, value_names = ["CLIENT", "KID"], num_args = 2, action = ArgAction::Set, requires = "reuse_keys_from", conflicts_with = "rotate_function_key")]
+    retire_function_key: Vec<String>,
     /// Base Registry Engine project directory.
     #[arg(long, value_name = "DIR", requires = "breg_runtime_config")]
     breg_project: Option<PathBuf>,
@@ -675,6 +717,7 @@ impl From<Failure> for CliFailure {
         match failure {
             Failure::Domain(message) => CliFailure::domain(message),
             Failure::Operational(message) => CliFailure::operational(message),
+            Failure::Reported(code) => CliFailure::reported(code),
         }
     }
 }
@@ -892,6 +935,7 @@ struct CliFailure {
     code: i32,
     message: String,
     reported: bool,
+    no_dev_host: bool,
 }
 
 impl CliFailure {
@@ -900,6 +944,7 @@ impl CliFailure {
             code: 1,
             message,
             reported: false,
+            no_dev_host: false,
         }
     }
 
@@ -908,6 +953,7 @@ impl CliFailure {
             code: 3,
             message,
             reported: false,
+            no_dev_host: false,
         }
     }
 
@@ -916,6 +962,7 @@ impl CliFailure {
             code,
             message: String::new(),
             reported: true,
+            no_dev_host: false,
         }
     }
 }
@@ -926,6 +973,7 @@ impl From<String> for CliFailure {
             code: 2,
             message,
             reported: false,
+            no_dev_host: false,
         }
     }
 }
@@ -1154,10 +1202,19 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
         },
         Some(Command::Service {
             command:
+                ServiceCommand::SessionFunctions {
+                    service,
+                    session,
+                    identity,
+                    check,
+                },
+        }) => session_functions::run(service, session, identity, *check, format)?,
+        Some(Command::Service {
+            command:
                 ServiceCommand::Check {
                     file,
                     workspace_root,
-                    ..
+                    deny_warnings,
                 },
         }) => match service_plan::plan(
             file,
@@ -1166,12 +1223,39 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 ..Default::default()
             },
         ) {
-            Ok(_) => match format {
-                ReportFormat::Human => reportln!("Checked service declaration {}", file.display()),
-                ReportFormat::Json => reportln!("{}", json!({"ok": true, "diagnostics": []})),
-            },
+            Ok(plan) => {
+                let warnings = Report::new(plan.warnings);
+                if *deny_warnings
+                    && registry_platform_config::has_denied_warnings(warnings.diagnostics())
+                {
+                    return refuse_service(warnings, format);
+                }
+                match format {
+                    ReportFormat::Human => {
+                        if !warnings.diagnostics().is_empty() {
+                            write!(io::stderr().lock(), "{}", warnings.render_human()).map_err(
+                                |error| {
+                                    CliFailure::operational(format!("cannot write report: {error}"))
+                                },
+                            )?;
+                        }
+                        reportln!("Checked service declaration {}", file.display());
+                    }
+                    ReportFormat::Json => reportln!(
+                        "{}",
+                        json!({"ok": true, "diagnostics": warnings.to_json_value()})
+                    ),
+                }
+            }
             Err(report) => return refuse_service(report, format),
         },
+        Some(Command::Service {
+            command:
+                ServiceCommand::CheckConnections {
+                    file,
+                    deny_warnings,
+                },
+        }) => check_connections(file, *deny_warnings, format)?,
         Some(Command::Service {
             command:
                 ServiceCommand::Plan {
@@ -1237,6 +1321,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
         Some(Command::Client {
             command: ClientCommand::Generate(arguments),
         }) => generate_client(&cli, arguments, format)?,
+        Some(Command::Function { command }) => command.run(&cli)?,
         Some(Command::Identity { command }) => match command {
             IdentityCommand::Generate {
                 target: IdentityTarget::Thunderid(arguments),
@@ -1250,9 +1335,15 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     output: arguments.output.clone(),
                     inputs,
                     expected_issuer: arguments.expected_issuer.clone(),
+                    reuse_keys_from: arguments.reuse_keys_from.clone(),
+                    rotate_function_key: arguments.rotate_function_key.clone(),
+                    retire_function_key: arguments.retire_function_key.clone(),
                 };
-                let summary =
-                    identity::generate_thunderid(&options, &|product| driven_tool(&cli, product))?;
+                let summary = identity::generate_thunderid(
+                    &options,
+                    &|product| driven_tool(&cli, product),
+                    |facts| hosted_identity(&cli, &options, facts),
+                )?;
                 match format {
                     ReportFormat::Human => {
                         reportln!(
@@ -1307,6 +1398,64 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
         }
     }
     Ok(())
+}
+
+fn check_connections(
+    file: &std::path::Path,
+    deny_warnings: bool,
+    format: ReportFormat,
+) -> Result<(), CliFailure> {
+    use registry_platform_config::connections::{
+        read_connections, ConnectionsCheckReport, CHECK_REPORT_API_VERSION, CHECK_REPORT_KIND,
+    };
+
+    let report = read_connections(file);
+    let diagnostics = report.diagnostics();
+    let (exit, status) = if diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.code == registry_platform_config::UNAVAILABLE_CODE)
+    {
+        (3, "operational-failure")
+    } else if report.has_errors()
+        || (deny_warnings && registry_platform_config::has_denied_warnings(diagnostics))
+    {
+        (1, "domain-refusal")
+    } else {
+        (0, "complete")
+    };
+    match format {
+        ReportFormat::Human if diagnostics.is_empty() => {
+            reportln!("Checked connection mappings {}", file.display());
+            reportln!("{}", report.summary());
+        }
+        ReportFormat::Human => {
+            write!(io::stderr().lock(), "{}", report.render_human()).map_err(|error| {
+                CliFailure::operational(format!("cannot write report: {error}"))
+            })?;
+        }
+        ReportFormat::Json => {
+            let report = ConnectionsCheckReport {
+                ok: exit == 0,
+                command: "service-check-connections",
+                status,
+                api_version: CHECK_REPORT_API_VERSION,
+                kind: CHECK_REPORT_KIND,
+                version: registry_platform_buildinfo::DISPLAY_VERSION,
+                diagnostics,
+            };
+            reportln!(
+                "{}",
+                serde_json::to_string(&report).map_err(|_| CliFailure::operational(
+                    "cannot write connection check report".into()
+                ))?
+            );
+        }
+    }
+    if exit == 0 {
+        Ok(())
+    } else {
+        Err(CliFailure::reported(exit))
+    }
 }
 
 fn refuse_service(report: Report, format: ReportFormat) -> Result<(), CliFailure> {
@@ -2175,18 +2324,24 @@ fn no_dev_host(managed: bool) -> CliFailure {
         .collect::<Vec<_>>()
         .join(" or ");
     if managed {
-        return CliFailure::domain(format!(
-            "no installed component can run rstack dev; run {installs}"
-        ));
+        return CliFailure {
+            no_dev_host: true,
+            ..CliFailure::domain(format!(
+                "no installed component can run rstack dev; run {installs}"
+            ))
+        };
     }
     let overrides = DEV_HOSTS
         .iter()
         .map(|host| host.tool_variable)
         .collect::<Vec<_>>()
         .join(" or ");
-    CliFailure::domain(format!(
-        "without a managed installation, run {installs}, or set an existing source binary override: {overrides}"
-    ))
+    CliFailure {
+        no_dev_host: true,
+        ..CliFailure::domain(format!(
+            "without a managed installation, run {installs}, or set an existing source binary override: {overrides}"
+        ))
+    }
 }
 
 /// `rstack help dev`: the development commands' help, offline.
@@ -2313,6 +2468,159 @@ fn conflicting_dev_overrides(
         .collect()
 }
 
+fn hosted_identity(
+    cli: &Cli,
+    options: &GenerateOptions,
+    facts: &[PathBuf],
+) -> Result<registry_thunderid_tooling::identity_generate::Summary, Failure> {
+    let as_failure = |error: CliFailure| {
+        if error.code == 1 {
+            Failure::Domain(error.message)
+        } else {
+            Failure::Operational(error.message)
+        }
+    };
+    let (host, lease) = resolve_dev_host(cli, &DevNeeds::any_host()).map_err(as_failure)?;
+    if let Some(lease) = &lease {
+        inherit_invocation_lease(lease).map_err(as_failure)?;
+    }
+    let mut command = identity::tool_command(std::path::Path::new(host.get_program()));
+    command
+        .args([DEV_RUNNER_COMMAND, "hosted-function-identity"])
+        .arg("--deployment")
+        .arg(&options.deployment)
+        .arg("--output")
+        .arg(&options.output)
+        .stderr(std::process::Stdio::inherit());
+    for path in facts {
+        command.arg("--facts").arg(path);
+    }
+    if let Some(issuer) = &options.expected_issuer {
+        command.arg("--expected-issuer").arg(issuer);
+    }
+    if let Some(previous) = &options.reuse_keys_from {
+        command.arg("--reuse-keys-from").arg(previous);
+    }
+    if let Some(client) = &options.rotate_function_key {
+        command.arg("--rotate-function-key").arg(client);
+    }
+    if !options.retire_function_key.is_empty() {
+        command
+            .arg("--retire-function-key")
+            .args(&options.retire_function_key);
+    }
+    let result = command.output().map_err(|error| {
+        Failure::Operational(format!("cannot run the function identity host: {error}"))
+    })?;
+    if !result.status.success() {
+        return Err(Failure::Reported(result.status.code().unwrap_or(3)));
+    }
+    serde_json::from_slice(&result.stdout).map_err(|_| {
+        Failure::Operational("the function identity host did not return a summary".to_owned())
+    })
+}
+
+fn resolve_dev_host(
+    cli: &Cli,
+    needs: &DevNeeds,
+) -> Result<(ProcessCommand, Option<InvocationLease>), CliFailure> {
+    let selected = selected_state(cli)?;
+    let required_products = needs.required_products();
+    let required_variables = needs.variables(required_products);
+    let resolved = if let Some((lease, selection, manifest)) = selected {
+        let installed = |component: &str| selection.components.iter().any(|name| name == component);
+        let host_path = |host: &DevHost| {
+            lease
+                .path()
+                .join("components")
+                .join(host.component)
+                .join(host.tool)
+                .join(host.tool)
+        };
+        let (host, executable) = if let Some(&first) = required_products.first() {
+            for product in required_products {
+                if !installed(product.component) {
+                    return Err(CliFailure::domain(format!(
+                        "component {component} is missing; run rstack install {component}",
+                        component = product.component
+                    )));
+                }
+            }
+            let executable = host_path(first);
+            if !executable.is_file() {
+                return Err(CliFailure::operational(format!(
+                    "selected {} component lacks its {} binary",
+                    first.component, first.tool
+                )));
+            }
+            (first, executable)
+        } else {
+            DEV_HOSTS
+                .iter()
+                .filter(|host| installed(host.component))
+                .find_map(|host| {
+                    let executable = host_path(host);
+                    executable.is_file().then_some((host, executable))
+                })
+                .ok_or_else(|| no_dev_host(true))?
+        };
+        let mut command = ProcessCommand::new(executable);
+        set_selected_generation_environment(&mut command, lease.path(), &selection, &manifest)?;
+        let missing: Vec<_> = required_variables
+            .into_iter()
+            .filter(|variable| {
+                !command
+                    .get_envs()
+                    .any(|(name, value)| name == std::ffi::OsStr::new(variable) && value.is_some())
+            })
+            .collect();
+        if !missing.is_empty() {
+            return Err(CliFailure::operational(format!(
+                "selected release lacks development binaries for {}",
+                missing.join(", ")
+            )));
+        }
+        let conflicts = conflicting_dev_overrides(&command, needs.override_variables(host));
+        if !conflicts.is_empty() {
+            return Err(CliFailure::domain(format!(
+                "binary overrides conflict with selected release {}. To use the managed release, unset {}. For a source-only run, select an empty --install-root.",
+                manifest.release.tag,
+                conflicts.join(" ")
+            )));
+        }
+        (command, Some(lease))
+    } else {
+        let missing: Vec<_> = required_variables
+            .into_iter()
+            .filter(|variable| source_dev_binary(variable).is_none())
+            .collect();
+        if !missing.is_empty() {
+            return Err(CliFailure::domain(format!(
+                "without a managed installation, run rstack install {}, or set existing source binary overrides: {}",
+                required_products
+                    .iter()
+                    .filter(|product| missing.iter().any(|variable| {
+                        *variable == product.tool_variable || *variable == product.runtime_variable
+                    }))
+                    .map(|product| product.component)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                missing.join(", ")
+            )));
+        }
+        let host = match required_products.first() {
+            Some(first) => source_dev_binary(first.tool_variable),
+            None => DEV_HOSTS
+                .iter()
+                .find_map(|host| source_dev_binary(host.tool_variable)),
+        }
+        .ok_or_else(|| no_dev_host(false))?;
+        (ProcessCommand::new(host), None)
+    };
+
+    Ok(resolved)
+}
+
 fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<(), CliFailure> {
     admit_dev(action, format)?;
     let option = |name: &str, value: &std::ffi::OsStr| {
@@ -2420,99 +2728,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
         options.push(OsString::from("--json"));
     }
 
-    let selected = selected_state(cli)?;
-    let required_products = needs.required_products();
-    let required_variables = needs.variables(required_products);
-    let (mut command, lease) = if let Some((lease, selection, manifest)) = selected {
-        let installed = |component: &str| selection.components.iter().any(|name| name == component);
-        let host_path = |host: &DevHost| {
-            lease
-                .path()
-                .join("components")
-                .join(host.component)
-                .join(host.tool)
-                .join(host.tool)
-        };
-        let (host, executable) = if let Some(&first) = required_products.first() {
-            for product in required_products {
-                if !installed(product.component) {
-                    return Err(CliFailure::domain(format!(
-                        "component {component} is missing; run rstack install {component}",
-                        component = product.component
-                    )));
-                }
-            }
-            let executable = host_path(first);
-            if !executable.is_file() {
-                return Err(CliFailure::operational(format!(
-                    "selected {} component lacks its {} binary",
-                    first.component, first.tool
-                )));
-            }
-            (first, executable)
-        } else {
-            DEV_HOSTS
-                .iter()
-                .filter(|host| installed(host.component))
-                .find_map(|host| {
-                    let executable = host_path(host);
-                    executable.is_file().then_some((host, executable))
-                })
-                .ok_or_else(|| no_dev_host(true))?
-        };
-        let mut command = ProcessCommand::new(executable);
-        set_selected_generation_environment(&mut command, lease.path(), &selection, &manifest)?;
-        let missing: Vec<_> = required_variables
-            .into_iter()
-            .filter(|variable| {
-                !command
-                    .get_envs()
-                    .any(|(name, value)| name == std::ffi::OsStr::new(variable) && value.is_some())
-            })
-            .collect();
-        if !missing.is_empty() {
-            return Err(CliFailure::operational(format!(
-                "selected release lacks development binaries for {}",
-                missing.join(", ")
-            )));
-        }
-        let conflicts = conflicting_dev_overrides(&command, needs.override_variables(host));
-        if !conflicts.is_empty() {
-            return Err(CliFailure::domain(format!(
-                "binary overrides conflict with selected release {}. To use the managed release, unset {}. For a source-only run, select an empty --install-root.",
-                manifest.release.tag,
-                conflicts.join(" ")
-            )));
-        }
-        (command, Some(lease))
-    } else {
-        let missing: Vec<_> = required_variables
-            .into_iter()
-            .filter(|variable| source_dev_binary(variable).is_none())
-            .collect();
-        if !missing.is_empty() {
-            return Err(CliFailure::domain(format!(
-                "without a managed installation, run rstack install {}, or set existing source binary overrides: {}",
-                required_products
-                    .iter()
-                    .filter(|product| missing.iter().any(|variable| {
-                        *variable == product.tool_variable || *variable == product.runtime_variable
-                    }))
-                    .map(|product| product.component)
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                missing.join(", ")
-            )));
-        }
-        let host = match required_products.first() {
-            Some(first) => source_dev_binary(first.tool_variable),
-            None => DEV_HOSTS
-                .iter()
-                .find_map(|host| source_dev_binary(host.tool_variable)),
-        }
-        .ok_or_else(|| no_dev_host(false))?;
-        (ProcessCommand::new(host), None)
-    };
+    let (mut command, lease) = resolve_dev_host(cli, &needs)?;
 
     command
         .env(POSTURE_ENV, DEVELOPMENT)

@@ -56,13 +56,13 @@
         },
         "checkPort": {"$ref": "#/definitions/loopbackPort"},
         "caseworkSender": {
+          "description": "Removed. Configure sourceReads and session.reviewDoor instead."
+        },
+        "reviewDoor": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": {"type": "boolean"},
-            "peer": {"type": "string", "pattern": "^$|^https://[a-z0-9.-]+(:[0-9]{1,5})?(/.*)?$", "maxLength": 2048},
-            "caBundleKey": {"$ref": "#/definitions/optionalSecretKey"},
-            "egress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
+            "enabled": {"type": "boolean"}
           }
         },
         "gateway": {
@@ -113,10 +113,43 @@
         "affinity": {"type": "object"}
       }
     },
+    "functions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "manifest": {"type": "string", "maxLength": 1048576},
+        "connections": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["host", "port"],
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "anyOf": [
+                    {"format": "ipv4"},
+                    {"format": "ipv6", "pattern": "^[0-9a-f:]+$"},
+                    {"pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$"}
+                  ]
+                },
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "database": {"type": "string", "minLength": 1, "maxLength": 63},
+                "secretName": {"allOf": [{"$ref": "#/definitions/dnsName"}, {"minLength": 1}]}
+              }
+            }
+          }
+        }
+      }
+    },
     "application": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "publicOrigin": {"type": "string", "pattern": "^$|^https?://[^/?#]+$"},
         "enabled": {"type": "boolean"},
         "serve": {"type": "boolean"},
         "image": {"$ref": "#/definitions/digestImageWithPolicy"},
@@ -306,6 +339,7 @@
           }
         },
         "networkPolicy": {"$ref": "#/definitions/caseworkNetworkPolicy"},
+        "hostAliases": {"$ref": "#/definitions/hostAliases"},
         "nodeSelector": {"$ref": "#/definitions/stringMap"},
         "tolerations": {"type": "array", "items": {"type": "object"}},
         "affinity": {"type": "object"}
@@ -629,17 +663,6 @@
       }
     },
     {
-      "if": {"properties": {"session": {"properties": {"caseworkSender": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}}, "required": ["caseworkSender"]}}},
-      "then": {"properties": {"session": {"properties": {"caseworkSender": {
-        "required": ["peer", "caBundleKey", "egress"],
-        "properties": {
-          "peer": {"minLength": 1},
-          "caBundleKey": {"minLength": 1},
-          "egress": {"minItems": 1}
-        }
-      }}}}}
-    },
-    {
       "if": {"properties": {"application": {"properties": {"serve": {"const": true}}}}},
       "then": {"properties": {"application": {"properties": {"enabled": {"const": true}}}}}
     },
@@ -809,7 +832,9 @@
     },
     "requiredApplication": {
       "type": "object",
+      "required": ["publicOrigin"],
       "properties": {
+        "publicOrigin": {"minLength": 1},
         "image": {
           "required": ["repository", "digest"],
           "properties": {

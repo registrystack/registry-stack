@@ -28,6 +28,7 @@ use std::{
 use super::{private_directory, write_private, POLL};
 
 pub(super) const DIRECTORY: &str = "guards";
+pub(super) const REVIEW_LISTENER_ENV: &str = "RSTACK_PREVIEW_REVIEW_FD";
 const START_WAIT: Duration = Duration::from_secs(5);
 const LAUNCHING: &[u8] = b"launching\n";
 const COMPLETE: &[u8] = b"complete\n";
@@ -104,6 +105,7 @@ fn workload_command(
     if let Some(workdir) = workdir {
         command.current_dir(workdir);
     }
+    command.process_group(0).stdin(Stdio::null());
     for assignment in environment {
         let text = assignment
             .to_str()
@@ -122,9 +124,16 @@ fn workload_command(
             name != "RSTACK_DEV_DATABASE_URL",
             "administrator environment cannot reach a guarded workload"
         );
+        if name == REVIEW_LISTENER_ENV {
+            ensure!(value == "0", "invalid review listener descriptor");
+            // The guard's stdin is its controller pipe. Its stdout carries
+            // the listener, which the workload adopts from its own stdin.
+            command
+                .stdin(Stdio::from(rustix::io::dup(io::stdout())?))
+                .stdout(Stdio::from(rustix::io::dup(io::stderr())?));
+        }
         command.env(name, value);
     }
-    command.process_group(0).stdin(Stdio::null());
     Ok(command)
 }
 

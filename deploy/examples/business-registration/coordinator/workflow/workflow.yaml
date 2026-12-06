@@ -4,10 +4,72 @@ kind: CoordinatorProject
 project:
   id: reference-coordinator
   version: '1'
+types:
+  function-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status:
+        type: integer
+        minimum: 200
+        maximum: 499
+      # The proof reads the function’s status and message.
+      body:
+        oneOf:
+          - type: object
+          - type: 'null'
+  function-answer:
+    type: object
+    additionalProperties: false
+    required: [status, message]
+    properties:
+      status:
+        type: integer
+      message:
+        type: string
+  function-answer-outcome:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [state, result]
+        properties:
+          state:
+            type: string
+            const: accepted
+          result:
+            typeRef: function-answer
+      - type: object
+        additionalProperties: false
+        required: [state]
+        properties:
+          state:
+            type: string
+            const: uncertain
+transforms:
+  function-answer:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: function_answer
+    inputs:
+      command:
+        operationInput: call-function
+      response:
+        operationOutput: call-function
+    output:
+      typeRef: function-answer-outcome
 operations:
   read-issuer:
     uses: external.get/v1
     connection: identity-metadata
+  # The proof function through Session’s public machine door.
+  call-function:
+    uses: service.invoke-function/v1
+    connection: function-host
+    serviceFunction: coordinator-check
+    responseSchema:
+      typeRef: function-response
+    interpret: function-answer
 workflow:
   input:
     type: object
@@ -23,6 +85,14 @@ workflow:
         type: fields
         fields:
           path: {type: literal, value: .well-known/openid-configuration}
+      next: call
+    call:
+      type: call
+      operation: call-function
+      input:
+        type: fields
+        fields:
+          caller: {type: literal, value: reference-coordinator}
       next: checked
     checked:
       type: finish
@@ -31,10 +101,14 @@ workflow:
         type: fields
         fields:
           issuer: {type: step, step: read, path: /body/issuer}
+          functionStatus: {type: step, step: call, path: /status}
+          functionMessage: {type: step, step: call, path: /message}
   outcomes:
     issuer-checked:
       type: object
       additionalProperties: false
-      required: [issuer]
+      required: [issuer, functionStatus, functionMessage]
       properties:
         issuer: {type: string}
+        functionStatus: {type: integer}
+        functionMessage: {type: string}

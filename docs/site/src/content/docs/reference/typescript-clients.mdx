@@ -165,17 +165,38 @@ Use `--workspace-root` to resolve declarations that refer to sibling projects in
 
 [Starting a browser service preview](../../configure/run-a-project-with-rstack-dev/#preview-a-browser-service)
 generates three entry points in the owned build directory. Import `createRegistryClient`
-from `generated/service.ts` and `functionPaths` from `generated/routes.ts` in your
-page. Function paths are relative to the preview origin. A function entry imports
-`defineFunction` from `generated/server.ts`. Its callback receives the request and a typed
-client bound to that request's caller and the private BReg address. The callback receives a
-copy of the request without the `Authorization`, `Cookie` and `Proxy-Authorization` headers;
-the typed client carries the caller's credential. Keep the server entry in the function's
-import graph.
+from `generated/service.ts` and `functions` from `generated/routes.ts` in your page.
+`functions.invoke(name, options)` calls a function on the page's own origin, as the page client
+calls its products. It gives each call that may write a new idempotency key and keeps that key
+on its one retry of a busy answer. Its answer and its `RegistryError` carry the call's `callId`,
+which the page can show as a reference. An answer that names no call, such as a refused entry
+check, leaves it undefined. `functionPaths` holds the same paths, relative to the preview origin.
+
+A function's entry imports `defineFunction` from `generated/server.ts` and exports
+`defineFunction(name, handler)` as its default. The name is the function's ID in `service.yaml`
+and its folder name. The type of `name` admits only the functions the service declares. Keep
+the server entry in the function's import graph.
+
+`defineFunction` returns the function's module, which holds its `name`. The module's
+`handle(request, host)` serves one call as the platform sent it. Its `notStarted(request)` gives
+the 503 `function.not-started` answer for a call the host will not start.
+The handler receives two arguments.
+
+- `request`: the call at its public URL, without its credentials, cookies and the platform's
+  `Registry-*` headers.
+- `ctx`: the caller, the function's own secrets, the deadline with `timeLeft()` and an abort
+  signal, `afterResponse`, the call ID, `log`, `basePath` and `version`. A function a page calls
+  also gets `ctx.asCaller`: one typed client for each product it declares, which sends the call's
+  pass to the platform's internal door, never a credential.
+
+[Preview a browser service](../../configure/run-a-project-with-rstack-dev/#call-a-function-from-the-page)
+describes the invoker's options and errors, the pass and each `ctx` field.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     clients/typescript/generate-project.ts;
-    clients/typescript/generate-service.ts;
+    clients/typescript/generate-service.ts, generatePreviewFunctionBinding, generatePreviewRoutes;
+    clients/typescript/core.ts, createFunctionInvoker;
+    clients/typescript/tests/function-invoker.test.ts;
     clients/typescript/preview/host.mjs;
     clients/typescript/tests/generate-preview.test.ts. */}
 
@@ -300,6 +321,7 @@ The block also covers equivalent IPv4-mapped, NAT64 and IPv4-compatible IPv6 spe
   A [byte transfer](#byte-transfers) uses it as an idle deadline.
 - `maxResponseBytes` defaults to 8 MiB.
   A call can set its own cap. See [byte transfers](#byte-transfers) for transfer limits.
+  The client-wide cap also bounds marked problem bodies unless the call sets a larger cap.
 - `fetch` selects the Fetch function. The default is `globalThis.fetch`.
 
 The base URL must not carry credentials, a query, a fragment, or a `.` or `..` segment, plain or percent-encoded.
@@ -408,7 +430,7 @@ For protected calls in a page:
 
 - The client sends no `Authorization` header.
 - A call that sets `Registry-Source-Authorization` or `Registry-Source-Profile`, in any case, throws a `TypeError` before anything is sent.
-  The session part adds both. The server entry sends them.
+  A direct server client may supply those headers for a pair-mode provider.
 - Fetch sends cookies with `credentials: 'same-origin'`, so they go to the page's own origin only.
   The server entry sends `'omit'` instead.
 - The client sends one fixed header, `Registry-Client: page`, on every call.
@@ -430,26 +452,8 @@ For protected calls in a page:
   A small cap does not hide an expiry.
 - These session and configuration failures have `outcomeUnknown: false`.
   A bare 403 still means the person is not allowed.
-- The session part sends some calls itself, such as the [review task commands](#review-tasks-in-a-staff-page) that need the reviewer's second token.
-  When it cannot complete one, it answers with its own marked problem, with the same header and a `type` under `https://id.registrystack.org/problems/registry-platform/session/`:
-
-  | Code | Status | Meaning | A write's outcome |
-  | --- | --- | --- | --- |
-  | `session.busy` | 503, with `Retry-After` | Too many calls at once | Not sent on |
-  | `session.request-timeout` | 408 | The request body did not arrive in time, or the time ran out before the call was sent | Not sent on |
-  | `session.upstream-unavailable` | 502 | The product could not be reached or gave an answer the session part refuses | Unknown |
-  | `session.upstream-timeout` | 504 | The product did not answer in time | Unknown |
-
-  The client reports each as `kind: 'unreachable'` and `reason: 'busy'`, keeps the problem, and sets `retryAfterSeconds` from `Retry-After`.
-  `describeError` says the service is busy or unavailable.
-- A read answered with a `Retry-After` is tried once more after that delay, at most 2 seconds later.
-  The wait and the second attempt count against the same `timeoutMs` as the first, and the read is not tried again when its wait would use up the time left, or ended after it.
-  The call's `signal` ends the wait.
-- A write is not tried again by the client.
-  Retry it under the same `idempotencyKey`, which the task helpers keep.
-- An unmarked 502, 503 or 504 is a product failure, as before.
-- The session part gives up on such a call after 9 seconds by default, below the client's 10-second `timeoutMs`.
-  If the operator raises that deadline, raise `timeoutMs` above it.
+- A marked 503 `session.busy` means Session refused a function admission for capacity. The client reports `reason: 'busy'` and `outcomeUnknown: false`.
+- A busy read can retry once after `Retry-After` if the wait fits within its timeout and is at most 2 seconds. The caller's signal can end the wait.
 
 In a page and on a server:
 
@@ -459,9 +463,9 @@ In a page and on a server:
 
 Operations authenticated by a signature never send cookies.
 
-{/* Evidence: clients/typescript/core.ts registryClientHeader, ClientOptions, isSessionProblem, Transport, describeError;
+{/* Evidence: clients/typescript/core.ts registryClientHeader, ClientOptions, sessionFailure, Transport, describeError;
     clients/typescript/tests/page.test.ts; clients/typescript/tests/service.test.ts;
-    clients/typescript/tests/session-sender.test.ts;
+    clients/typescript/tests/function-invoker.test.ts;
     products/platform/scripts/check-no-cross-origin.sh; products/platform/scripts/check-client-assumptions.py. */}
 
 ## Review tasks in a staff page
@@ -469,12 +473,13 @@ Operations authenticated by a signature never send cookies.
 `registry.casework.reviews` gives a staff page the review queue: the reviewer's list, the next task, holdings, own decisions, the supervisor's list, one task and its context, claim, release, delegate, assign, decide, ask, and the private decision draft.
 The page holds no token.
 The commands never send `Authorization`, `Registry-Source-Authorization` or `Registry-Source-Profile`, and no option sets them.
-The session part adds the reviewer's tokens and source profile when it forwards the call to Casework.
-Every route below except `release` takes that source credential.
-In an `rstack dev` actors preview of a Casework project bound as a context provider, the gateway does the same on those routes.
-It adds the actor's Casework credential, BReg credential and BReg profile, and leaves the access profile to the page.
-It passes back an empty answer, or one declared as JSON or problem JSON.
-It forwards `traceparent` only when Casework sends exactly one well-formed value.
+Configure deployed Casework in session mode for live source reads.
+Casework receives the reviewer's Casework bearer and presents it to the private review door.
+Session swaps that bearer for the reviewer's BReg token and checks the configured source profile.
+See [Configure Casework source reads](../../configure/session/#configure-casework-source-reads).
+
+In an `rstack dev` actors preview, Casework uses the run's loopback review door for current source reads.
+The door checks the actor's Casework credential and sends the read with that actor's BReg credential.
 
 ```ts
 const reviews = registry.casework.reviews
@@ -532,6 +537,7 @@ Every other failure throws one class, `RegistryError`.
 | `outcomeUnknown` | `true` when a mutation was sent and its result could not be established. |
 | `retryAfterSeconds` | Set for a validated Messaging `429`, and for a session part's busy answer, that carries a delay of 1 to 86,400 seconds. |
 | `idempotencyKey` | The key the call used or would have sent, for an operation that sends one. |
+| `callId` | A failed function call's ID, from its `Registry-Call-Id` answer header, for the page to show as a reference. |
 | `raw` | A copy of the response body. It can reflect request data. |
 
 Declared empty Casework 404 and 410 refusals throw a `RegistryError` with `kind: 'refused'` and the HTTP `status`.

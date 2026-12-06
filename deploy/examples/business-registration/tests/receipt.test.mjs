@@ -10,7 +10,43 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserAuthorizationReceiptRows, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceHeader, createBrowserHeaderRecorder, startBrowserEdge } from './browser-edge.mjs'
+import { registerBusiness } from './browser-registration.mjs'
 import { assertReceipt } from './receipt.mjs'
+
+test('the registration smoke confirms HTTP 200 and reads the Record ID from the rendered page', async t => {
+  const origin = 'https://127.0.0.1'
+  const recordId = '12345678-1234-4123-8123-123456789abc'
+  const input = { legalName: 'Example business', registrationNumber: 'EXAMPLE-001' }
+  const status = t.mock.fn(() => 200)
+  const waitFor = t.mock.fn(async () => {})
+  const fill = t.mock.fn(async () => {})
+  const click = t.mock.fn(async () => {})
+  const json = t.mock.fn(async () => { throw new Error('Chromium response body unavailable') })
+  const page = {
+    locator: selector => selector === '#record-id' ? { textContent: async () => recordId } : { fill },
+    getByRole: role => role === 'button' ? { click } : { waitFor },
+    waitForResponse: async matches => {
+      const response = (path, method) => ({
+        url: () => origin + path, request: () => ({ method: () => method }), status, json,
+      })
+      assert.equal(matches(response('/api/functions/register-business', 'GET')), false)
+      assert.equal(matches(response('/session/me', 'POST')), false)
+      const posted = response('/api/functions/register-business', 'POST')
+      assert.equal(matches(posted), true)
+      return posted
+    },
+  }
+
+  assert.deepEqual(await registerBusiness(page, origin, input), { status: 200, recordId })
+  assert.deepEqual(fill.mock.calls.map(({ arguments: args }) => args), [[input.legalName], [input.registrationNumber]])
+  assert.equal(click.mock.callCount(), 1)
+  assert.equal(waitFor.mock.callCount(), 1)
+  assert.equal(json.mock.callCount(), 0)
+
+  status.mock.mockImplementation(() => 503)
+  await assert.rejects(registerBusiness(page, origin, input), { name: 'AssertionError' })
+  assert.equal(waitFor.mock.callCount(), 1)
+})
 
 const edgeRow = (id, fields = {}) => ({
   id, headerNames: [], route: 'other', method: 'other',
@@ -49,6 +85,48 @@ const casework = {
   noBrowserAuthorizationHeader: true,
   browserAuthorization,
 }
+
+test('the browser proof reads the registered record from the page if DevTools lost the response body', async () => {
+  const origin = 'https://app.example.test'
+  const recordId = '7d8bf719-b74f-49f8-8f43-a347f96dc360'
+  const fields = {}
+  let clicked = false
+  let rendered = false
+  const page = {
+    locator: selector => ({
+      fill: async value => { fields[selector] = value },
+      textContent: async () => {
+        assert.equal(selector, '#record-id')
+        assert.ok(rendered)
+        return recordId
+      },
+    }),
+    waitForResponse: async matches => {
+      assert.ok(matches({
+        url: () => origin + '/api/functions/register-business', request: () => ({ method: () => 'POST' }),
+      }))
+      return {
+        status: () => 200,
+        json: async () => { throw new Error('No resource with given identifier found') },
+      }
+    },
+    getByRole: (role, { name }) => {
+      if (role === 'button') {
+        assert.equal(name, 'Register business')
+        return { click: async () => { clicked = true } }
+      }
+      assert.deepEqual([role, name], ['heading', 'Business registered'])
+      return { waitFor: async () => { assert.ok(clicked); rendered = true } }
+    },
+  }
+  const input = { legalName: 'Synthetic business for registrar', registrationNumber: 'LOGOUT-test' }
+  const registered = await registerBusiness(page, origin, input)
+  assert.deepEqual(registered, { status: 200, recordId })
+  assert.deepEqual(fields, {
+    '#legal-name': input.legalName,
+    '#registration-number': input.registrationNumber,
+  })
+})
 
 test('baseline receipt pins the two registrar sessions and logout', () => {
   assertReceipt('breg', baseline)

@@ -18,6 +18,14 @@
       "types": "./dist/core.d.ts",
       "default": "./dist/core.js"
     },
+    "./functions": {
+      "types": "./dist/functions/index.d.ts",
+      "default": "./dist/functions/index.js"
+    },
+    "./functions/testing": {
+      "types": "./dist/functions/testing.d.ts",
+      "default": "./dist/functions/testing.js"
+    },
     "./schema": {
       "types": "./dist/schema.d.ts",
       "default": "./dist/schema.js"
@@ -68,7 +76,8 @@
     "@types/node": "24.10.1",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
-    "playwright-core": "1.63.0"
+    "playwright-core": "1.63.0",
+    "undici": "8.14.1"
   },
   "engines": {
     "node": ">=24"

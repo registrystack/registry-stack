@@ -17,6 +17,41 @@ fn examples() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/platform/examples/identity")
 }
 
+#[test]
+fn identity_generation_for_machine_functions_uses_the_selected_product_host() {
+    let workspace = Workspace::new();
+    let host = workspace.stub("bregctl", VERSION);
+    let service = workspace.path("deployment/service.yaml");
+    let mut text = fs::read_to_string(&service).unwrap();
+    text.push_str("\nservice: {publicService: permits, manifest: manifest.yaml}\nfunctions:\n  nightly: {callers: {machine: {}}}\n");
+    fs::write(service, text).unwrap();
+    let deployment = workspace.deployment();
+    let mut text = fs::read_to_string(&deployment).unwrap();
+    text.push_str("\npublicOrigin: https://service.example.test\n");
+    fs::write(deployment, text).unwrap();
+    let mut script = fs::read_to_string(&host).unwrap();
+    script.insert_str(
+        script.find("set -euo pipefail\n").unwrap() + "set -euo pipefail\n".len(),
+        r#"
+if [[ "$1" == rstack-dev ]]; then
+    [[ -z "${RSTACK_TEST_SECRET:-}" ]]
+    [[ "$2" == hosted-function-identity && "$3" == --deployment && -f "$4" ]]
+    [[ "$5" == --output && "$7" == --facts && -s "$8" ]]
+    printf '%s\n' 'function identity host refused the fixture' >&2
+    exit 1
+fi
+"#,
+    );
+    fs::write(&host, script).unwrap();
+    let output = workspace.generate("generated", Some(&host));
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        output.stderr,
+        b"function identity host refused the fixture\n"
+    );
+    assert!(!workspace.path("generated").exists());
+}
+
 /// A scratch directory with a private temp area, the example deployment and
 /// its key file, and room for stubs and output.
 struct Workspace {

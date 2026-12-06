@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict'
+import { fork } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { request } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { test } from 'node:test'
+import { bundleDigest } from '../host.mjs'
+
+const executable = fileURLToPath(new URL('../host.mjs', import.meta.url))
+const entry = 'functions/check.mjs'
+
+for (const fault of ['throw', 'reject']) {
+  test(`an unhandled ${fault} drains the host and exits nonzero`, { timeout: 10_000 }, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'life-'))
+    const socketPath = root + '.sock'
+    t.after(() => Promise.all([rm(root, { recursive: true }), rm(socketPath, { force: true })]))
+    await mkdir(join(root, 'functions'))
+    await mkdir(join(root, 'web'))
+    await writeFile(join(root, 'web/index.html'), 'page')
+    await writeFile(join(root, 'manifest.json'), JSON.stringify({
+      declarationDigest: 'a'.repeat(64), serviceId: 'lifecycle-proof', preview: { page: '/' }, staticOutput: 'web',
+      functions: [{
+        id: 'check', entry, secrets: [], timeoutSeconds: 5, bodyBytes: 1024, concurrency: { perCaller: 2, total: 2 },
+      }],
+    }))
+    await writeFile(join(root, entry), `
+      import process from 'node:process'
+      const held = Promise.withResolvers()
+      process.on('message', instruction => {
+        if (instruction === 'release') held.resolve()
+        if (instruction === 'throw') setImmediate(() => { throw new Error('private fault text') })
+        if (instruction === 'reject') Promise.reject(new Error('private fault text'))
+      })
+      export default {
+        name: 'check',
+        async handle(request) {
+          if (await request.text() === 'hold') {
+            process.send('entered')
+            await held.promise
+          }
+          return new Response('finished')
+        },
+        notStarted() {
+          return Response.json({ code: 'function.not-started' }, { status: 503, headers: { 'retry-after': '1' } })
+        },
+      }
+    `)
+    const child = fork(executable, [], {
+      silent: true, execArgv: [],
+      env: {
+        TMPDIR: tmpdir(), REGISTRY_FUNCTIONS_BUNDLE: root, REGISTRY_FUNCTIONS_BUNDLE_SHA256: await bundleDigest(root),
+        REGISTRY_FUNCTIONS_PUBLIC_ORIGIN: 'https://apply.example.test',
+        REGISTRY_FUNCTIONS_PRODUCTS_URL: '127.0.0.1:8130', REGISTRY_FUNCTIONS_LISTEN: 'unix:' + socketPath,
+      },
+    })
+    t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL') })
+    const exit = once(child, 'exit')
+    const errors = []
+    const lines = createInterface({ input: child.stderr })
+    lines.on('line', line => errors.push(line))
+    const call = body => new Promise((resolve, reject) => {
+      const sent = request({ socketPath, path: '/api/functions/check', method: 'POST' }, async reply => {
+        try {
+          const chunks = []
+          for await (const chunk of reply) chunks.push(chunk)
+          resolve([reply.statusCode, reply.headers['retry-after'], Buffer.concat(chunks).toString()])
+        } catch (error) {
+          reject(error)
+        }
+      })
+      sent.on('error', reject)
+      sent.end(body)
+    })
+    for (let attempt = 0;; attempt += 1) {
+      try {
+        assert.deepEqual(await call('ready'), [200, undefined, 'finished'])
+        break
+      } catch (error) {
+        if (error.code !== 'ENOENT' || attempt === 100) throw error
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+    }
+    const entered = once(child, 'message')
+    const inFlight = call('hold').catch(error => error)
+    assert.equal((await entered)[0], 'entered')
+    const faultReport = once(lines, 'line')
+    child.send(fault)
+    await faultReport
+    assert.deepEqual(await call('refuse'), [503, '1', '{"code":"function.not-started"}'])
+    child.send('release')
+    assert.deepEqual(await inFlight, [200, undefined, 'finished'])
+    assert.deepEqual(await exit, [1, null])
+    assert.ok(errors.every(line => !line.includes('private fault text')))
+  })
+}

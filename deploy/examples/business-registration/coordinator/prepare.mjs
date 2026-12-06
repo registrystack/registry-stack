@@ -35,5 +35,8 @@ for (const [area, secrets] of Object.entries({
   await write(runtime, area, 'runtime.yaml')
   for (const [name, value] of Object.entries(secrets)) await write(value, area, 'secrets', name)
 }
+const machineKey = await readFile(path('machine-client.jwk'))
+await write(machineKey, 'runtime', 'secrets', 'machine-client.jwk')
+await write(machineKey, 'admin', 'secrets', 'machine-client.jwk')
 for (const area of ['audit', 'proof']) await mkdir(path(area), { mode: 0o700 })
 await write(privateKey.export({ type: 'pkcs8', format: 'pem' }), 'proof', 'signing-key.pem')

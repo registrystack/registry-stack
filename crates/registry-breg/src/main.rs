@@ -7,7 +7,9 @@ use registry_breg::startup::{
     map_runtime_config_error, operational_log_level, select_operational_log_level, serve,
     OperationalEvent, OperationalLogLevel, StartupError, StartupInputs,
 };
+use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
 use tracing_subscriber::filter::Targets;
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::prelude::*;
 
 #[tokio::main]
@@ -126,10 +128,15 @@ fn initialize_logging(level: OperationalLogLevel) {
     initialize_logging_filter(filter);
 }
 
-fn initialize_logging_filter(level: tracing_subscriber::filter::LevelFilter) {
-    let filter = Targets::new()
+fn operational_targets(level: tracing_subscriber::filter::LevelFilter) -> Targets {
+    Targets::new()
         .with_target("registry_breg", level)
-        .with_target("registry_platform_config::posture", level);
+        .with_target("registry_platform_config::posture", level)
+        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
+}
+
+fn initialize_logging_filter(level: tracing_subscriber::filter::LevelFilter) {
+    let filter = operational_targets(level);
     tracing_subscriber::registry()
         .with(filter)
         .with(
@@ -137,7 +144,21 @@ fn initialize_logging_filter(level: tracing_subscriber::filter::LevelFilter) {
                 .json()
                 .with_target(false)
                 .with_current_span(false)
-                .with_span_list(false),
+                .with_span_list(false)
+                .with_writer(
+                    std::io::stderr
+                        .with_filter(|meta| meta.target() == AUDIT_WRITER_LOG_TARGET)
+                        .or_else(std::io::stdout),
+                ),
         )
         .init();
+}
+
+#[cfg(test)]
+mod audit_logging_tests {
+    #[test]
+    fn the_default_filter_reports_audit_warnings() {
+        let filter = super::operational_targets(tracing_subscriber::filter::LevelFilter::INFO);
+        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
+    }
 }

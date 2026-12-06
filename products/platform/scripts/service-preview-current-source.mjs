@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from 'node:assert/strict'
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const products = fileURLToPath(new URL('../../', import.meta.url))
+
+// Compose the canonical product fixtures in scratch. The facility keeps its
+// registration seed and the Casework project keeps its current-source policy.
+export async function stageCurrentSourcePreview(project) {
+  await cp(join(products, 'breg/examples/facility'), join(project, 'facility'), { recursive: true })
+  await cp(join(products, 'casework/examples/canonical-review'), join(project, 'review'), { recursive: true })
+  const policy = join(project, 'review/casework.yaml')
+  await writeFile(policy, (await readFile(policy, 'utf8'))
+    .replace('deploymentRef: facility-registry', 'deploymentRef: facility-proposal-context'))
+  const facilityPlan = await readFile(join(project, 'facility/dev.yaml'), 'utf8')
+  const facilityService = await readFile(join(project, 'facility/service.yaml'), 'utf8')
+  const roles = facilityService.slice(facilityService.indexOf('\nroles:'))
+  await writeFile(join(project, 'manifest.yaml'), 'public_services:\n  - id: review-facility\n    title: Review a facility proposal\n')
+  await writeFile(join(project, 'service.yaml'), `apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service:
+  manifest: manifest.yaml
+  publicService: review-facility
+products:
+  breg:
+    projects:
+      breg:
+        path: facility
+  casework:
+    path: review
+ui:
+  project: web
+  output: dist
+functions:
+  review-context:
+    asCaller: [casework]
+    callers:
+      page:
+        roles: [staff]
+` + roles + `  staff:
+    actorKind: human
+    accessProfiles:
+      casework: [staff]
+  administrator:
+    actorKind: human
+    accessProfiles:
+      casework: [administrator]
+  requester:
+    actorKind: service
+    accessProfiles:
+      casework: [requester]
+  context-status:
+    actorKind: service
+    accessProfiles:
+      breg: [casework-review-status]
+`)
+  await writeFile(join(project, 'dev.yaml'), facilityPlan
+    .replace('issuer: https://identity.facility.example.test\nproducts:\n  breg:\n    projects:\n      breg:\n        path: .', 'issuer: run')
+    .replace('  breg: "urn:example:facility-registry"\n', '  breg: "urn:example:facility-registry"\n  casework: "urn:example:facility-review"\n')
+    .replace('roles: [proposal-reviewer]', 'roles: [proposal-reviewer, staff]')
+    .replace('journeyFile: dev-journeys.yaml\n', '') + `  function-reviewer:
+    subject: synthetic-function-reviewer
+    client: function-reviewer
+    roles: [proposal-reviewer, staff]
+    claims:
+      breg:
+        jurisdiction: zone-a
+    purposes:
+      breg: facility-review
+  administrator:
+    subject: synthetic-administrator
+    client: administrator
+    roles: [administrator]
+  requester:
+    subject: facility-registry-review-producer
+    client: requester
+    roles: [requester]
+  context-status:
+    subject: context-status
+    client: casework-service
+    roles: [context-status]
+    purposes:
+      breg: facility-review
+journeyFile: dev-journeys.yaml
+bindings:
+  bregReviewAuthority:
+    id: casework
+    producer: facility-registry
+    identity: requester
+    runIssuerBinding:
+      producer:
+        expectedIssuer: https://identity.example.test
+        expectedProfile: requester
+        expectedSubject: facility-registry-review-producer
+      initiator:
+        expectedIssuer: https://identity.example.test
+        trust: run-test-people
+  caseworkContextProvider:
+    id: facility-proposal-context
+    identity: context-status
+    action: correct-address
+preview:
+  page: /
+  actors:
+    author:
+      breg:
+        get: ["/v1/proposals/{recordId}"]
+        post: [/v1/actions/correct-address/proposals]
+    reviewer:
+      casework:
+        get: [/v1/review-tasks, "/v1/review-tasks/{taskId}/context"]
+        post: ["/v1/review-tasks/{taskId}/claim", "/v1/review-tasks/{taskId}/decisions"]
+    function-reviewer: {}
+`)
+  const functionRoot = join(project, 'functions/review-context')
+  await mkdir(functionRoot)
+  await writeFile(join(functionRoot, 'index.ts'), `import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction('review-context', async (request, ctx) => {
+  const { taskId } = await request.json() as { taskId: string }
+  const answer = await ctx.asCaller.casework.call('getReviewTaskContext', {
+    path: { taskId },
+    query: { accessProfile: 'staff' },
+  })
+  return Response.json(answer.data)
+})
+`)
+  const seed = await readFile(join(project, 'facility/dev-journeys.yaml'), 'utf8')
+  await writeFile(join(project, 'dev-journeys.yaml'), seed + `      - id: start-correction
+        product: breg
+        as: author
+        method: POST
+        path: /v1/actions/correct-address/proposals
+        headers:
+          Idempotency-Key: start-correction
+        body:
+          input:
+            facilityId: "{{facility}}"
+            addressLine: 39 Example Road
+            city: Example city
+            postalCode: "10200"
+        expect:
+          status: 201
+        capture:
+          proposal:
+            type: pointer
+            pointer: /id
+          draftEtag:
+            type: header
+            header: etag
+      - id: submit-correction
+        product: breg
+        as: author
+        method: POST
+        path: "/v1/proposals/{{proposal}}/submit"
+        headers:
+          If-Match: "{{draftEtag}}"
+          Idempotency-Key: submit-correction
+        body: {}
+        expect:
+          status: 200
+  - id: staff-the-queue
+    steps:
+      - id: bootstrap
+        product: casework
+        as: administrator
+        method: POST
+        path: /v1/directory/bootstrap
+        headers:
+          If-Match: '"0"'
+          Idempotency-Key: staff-facility-reviewers
+        body:
+          teamId: facility-reviewers
+          staff:
+            - issuer: "{{run.issuer}}"
+              subject: synthetic-reviewer
+            - issuer: "{{run.issuer}}"
+              subject: synthetic-function-reviewer
+          supervisors: []
+          queueId: facility-addresses
+        expect:
+          status: 200
+  - id: read-current-source
+    steps:
+      - id: wait-for-task
+        product: casework
+        as: reviewer
+        method: GET
+        path: /v1/review-tasks?queue=facility-addresses
+        expect:
+          status: 200
+        poll:
+          maximumWaitMilliseconds: 30000
+          pollIntervalMilliseconds: 250
+        capture:
+          task:
+            type: pointer
+            pointer: /items/0/taskId
+      - id: read-context
+        product: casework
+        as: reviewer
+        method: GET
+        path: "/v1/review-tasks/{{task}}/context"
+        expect:
+          status: 200
+          json:
+            /context/projection/display/currentAddressLine: 1 Example Road
+`)
+  await writeFile(join(project, 'web/public/index.html'),
+    '<!doctype html><html lang="en"><title>Facility proposal review</title><script type="module" src="app.js"></script></html>\n')
+  await writeFile(join(project, 'web/src/page.ts'), 'export {}\n')
+}
+
+export async function currentSourceReview(browser, _url, _journey, report) {
+  const nativeReview = report.scenarios.find(journey => journey.id === 'read-current-source')
+  assert.deepEqual(nativeReview?.steps.map(({ id, status, result }) => ({ id, status, result })), [
+    { id: 'wait-for-task', status: 200, result: 'passed' },
+    { id: 'read-context', status: 200, result: 'passed' },
+  ])
+  assert.ok(report.scenarios.every(journey => journey.result === 'passed'), 'The facility seed and review staffing must pass.')
+  const reviewer = new URL(report.previewActors.reviewer)
+  const author = new URL(report.previewActors.author)
+  const runtime = await readFile(join(dirname(report.logs), 'casework-runtime.yaml'), 'utf8')
+  const readUrl = runtime.match(/readUrl: ['"]?(http:\/\/127\.0\.0\.1:\d+\/source\/)/u)?.[1]
+  assert.ok(readUrl, 'Casework must use the run-private source listener.')
+  assert.match(runtime, /humanSourceReads:\n(?: {6,}[^\n]*\n)* {6,}mode: session/u)
+  assert.notEqual(new URL(readUrl).origin, reviewer.origin)
+  const publicSource = await fetch(new URL('/source/v1/registry?accessProfile=proposal-reviewer', reviewer), {
+    headers: { origin: reviewer.origin, 'registry-client': 'page' },
+  })
+  assert.equal(publicSource.status, 404)
+  await publicSource.body?.cancel()
+  const privateSource = await fetch(readUrl + 'v1/registry?accessProfile=proposal-reviewer', {
+    headers: { authorization: 'Bearer unindexed' },
+  })
+  assert.equal(privateSource.status, 401)
+  assert.equal((await privateSource.json()).code, 'session.expired')
+  const page = await browser.newPage()
+  try {
+    await page.goto(reviewer.href)
+    const read = (path, method = 'GET', options = {}) => page.evaluate(async ({ path, method, options }) => {
+      const headers = new Headers({ 'registry-client': 'page', accept: 'application/json' })
+      if (options.body !== undefined) headers.set('content-type', 'application/json')
+      if (options.revision !== undefined) {
+        headers.set('if-match', '"' + options.revision + '"')
+        headers.set('idempotency-key', crypto.randomUUID())
+      }
+      const answer = await fetch(path, { method, headers, body: JSON.stringify(options.body) })
+      return { status: answer.status, body: await answer.json().catch(() => null) }
+    }, { path, method, options })
+    const poll = async (path, select) => {
+      const deadline = performance.now() + 30_000
+      do {
+        const answer = await read(path)
+        assert.equal(answer.status, 200, path)
+        const result = select(answer.body)
+        if (result) return result
+        await new Promise(resolve => setTimeout(resolve, 250))
+      } while (performance.now() < deadline)
+      assert.fail('Timed out waiting for ' + path)
+    }
+    const tasks = '/registry/casework/v1/review-tasks'
+    const task = await poll(tasks + '?queue=facility-addresses', value => value.items[0])
+    const taskPath = tasks + '/' + task.taskId
+    const functionReviewer = report.previewActors['function-reviewer']
+    assert.ok(functionReviewer, 'The run needs an actor who reaches Casework only through a function.')
+    await page.goto(functionReviewer)
+    assert.equal((await read(taskPath + '/context')).status, 404)
+    const functionContext = await read('/api/functions/review-context', 'POST', { body: { taskId: task.taskId } })
+    assert.equal(functionContext.status, 200)
+    assert.equal(functionContext.body.context.projection.display.currentAddressLine, '1 Example Road')
+    await page.goto(reviewer.href)
+    const context = await read(taskPath + '/context')
+    assert.equal(context.status, 200)
+    assert.equal(context.body.context.projection.display.currentAddressLine, '1 Example Road')
+    const claimed = await read(taskPath + '/claim', 'POST', { revision: task.revision })
+    assert.equal(claimed.status, 200)
+    const decided = await read(taskPath + '/decisions', 'POST', {
+      revision: claimed.body.revision,
+      body: { decision: { type: 'approve', outcome: 'approved' } },
+    })
+    assert.equal(decided.status, 204)
+    await page.goto(author.href)
+    await poll('/registry/breg/v1/proposals/' + task.subject.id, value => value.decision?.status === 'approved')
+    const reviewLog = await readFile(join(report.logs, 'application-runtime.log'), 'utf8')
+    assert.match(reviewLog, /Preview review source-swap for reviewer \/v1\/proposals\/\{id\}\/review-context\./u)
+    assert.match(reviewLog, /Preview review source-swap for function-reviewer \/v1\/proposals\/\{id\}\/review-context\./u)
+    return { context: 'current-source', functionContext: 'current-source', decision: 'approved', privateListener: new URL(readUrl).origin }
+  } finally {
+    await page.close()
+  }
+}

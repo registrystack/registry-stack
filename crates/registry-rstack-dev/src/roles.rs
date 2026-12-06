@@ -174,6 +174,8 @@ pub(super) fn resolve(
         products,
         person_audience,
         people,
+        function_identities: _,
+        connections,
         journey_file,
         bindings,
         automatic_review,
@@ -181,8 +183,8 @@ pub(super) fn resolve(
         application,
         preview,
     } = authored;
-    let (service_roles, service_digest) = if people.is_empty() {
-        (None, None)
+    let (service_roles, service_digest, compiled) = if people.is_empty() && preview.is_none() {
+        (None, None, None)
     } else {
         let service = super::plan::resolve_file_inside(
             root,
@@ -203,9 +205,22 @@ pub(super) fn resolve(
             )
         })?;
         let roles = decode_role_document(&service.to_string_lossy(), &bytes)?;
+        let compiled = preview
+            .as_ref()
+            .map(|_| {
+                registry_platform_config::service_compiler::plan(
+                    &service,
+                    registry_platform_config::service_compiler::Options {
+                        workspace_root: Some(root),
+                        ..Default::default()
+                    },
+                )
+            })
+            .transpose()?;
         (
             Some(roles),
             Some(registry_platform_config::sha256_uri(&bytes)),
+            compiled,
         )
     };
     let empty_roles = ServiceRoles::new();
@@ -221,7 +236,61 @@ pub(super) fn resolve(
             )
         })?;
     }
-    let facts = if people.is_empty() {
+    let mut served_identities: BTreeMap<
+        String,
+        registry_platform_config::service_roles::ServiceRole,
+    > = BTreeMap::new();
+    if let Some(service) = &compiled {
+        for identity in service
+            .compiled_functions
+            .iter()
+            .filter_map(|function| function.as_service.as_ref())
+        {
+            let role_id = identity.role.as_str();
+            let Some(role) = roles.get(role_id) else {
+                continue;
+            };
+            let selected = served_identities
+                .entry(role_id.to_owned())
+                .or_insert_with(|| {
+                    let mut selected = role.clone();
+                    selected.access_profiles.clear();
+                    selected
+                });
+            for reference in &identity.products {
+                let kind = reference.kind.as_str();
+                let entry = products.iter().find(|entry| {
+                    entry.product.name() == kind && entry.id.as_ref().is_none_or(|id| Some(id) == reference.project.as_ref())
+                }).ok_or_else(|| refusal(document, "/preview", "A function's service identity names a product absent from the development plan."))?;
+                let profiles = role.access_profiles.get(entry.key()).or_else(|| role.access_profiles.get(kind))
+                    .ok_or_else(|| refusal(document, "/preview", "A function's service identity is missing the addressed project's role profile."))?;
+                selected
+                    .access_profiles
+                    .insert(entry.key().to_owned(), profiles.clone());
+            }
+        }
+    }
+    let mut clients: BTreeSet<String> = people
+        .values()
+        .map(|person| person.client.clone())
+        .collect();
+    let service_id = compiled.as_ref().and_then(|service| service.service_id());
+    for role in served_identities.keys() {
+        let client = format!(
+            "{}-functions-{role}",
+            service_id.expect("functions name a service")
+        );
+        if registry_platform_yaml::LocalId::new(client.as_str()).is_err() || !clients.insert(client)
+        {
+            return Err(refusal(
+                document,
+                "/preview",
+                "The function service role's generated client ID is too long or already in use.",
+            )
+            .into());
+        }
+    }
+    let facts = if people.is_empty() && served_identities.is_empty() {
         BTreeMap::new()
     } else {
         super::dev_facts::load(
@@ -229,10 +298,7 @@ pub(super) fn resolve(
             &issuer,
             external_jwks_uri.as_deref(),
             &products,
-            &people
-                .values()
-                .map(|person| person.client.clone())
-                .collect(),
+            &clients,
             bindings
                 .coordinator_review_producer
                 .as_ref()
@@ -258,10 +324,49 @@ pub(super) fn resolve(
     let mut resolved = BTreeMap::new();
     for (name, person) in people {
         let field = format!("/people/{}/roles", escape_pointer_segment(&name));
-        let person = resolve_person(person, roles, &facts, external_jwks_uri.is_none())
-            .map_err(|message| refusal(document, &field, &message))?;
+        let person = resolve_person(
+            person,
+            roles,
+            &facts,
+            &products,
+            external_jwks_uri.is_none(),
+        )
+        .map_err(|message| refusal(document, &field, &message))?;
         resolved.insert(name, person);
     }
+    let function_identities = served_identities
+        .into_iter()
+        .map(|(id, role)| {
+            let client = format!(
+                "{}-functions-{id}",
+                service_id.expect("functions name a service")
+            );
+            let person = AuthoredPerson {
+                subject: client.clone(),
+                client,
+                display_name: None,
+                roles: vec![id.clone()],
+                claims: BTreeMap::new(),
+                purposes: BTreeMap::new(),
+                token_fixtures: BTreeMap::new(),
+            };
+            let identity = resolve_person(
+                person,
+                &BTreeMap::from([(id.clone(), role)]),
+                &facts,
+                &products,
+                true,
+            )
+            .map_err(|message| {
+                refusal(
+                    document,
+                    "/preview",
+                    &format!("Function service role {id}: {message}"),
+                )
+            })?;
+            Ok::<_, Report>((id, identity))
+        })
+        .collect::<Result<_, _>>()?;
     let plan = Plan {
         issuer,
         external_jwks_uri,
@@ -270,6 +375,8 @@ pub(super) fn resolve(
         products,
         person_audience,
         people: resolved,
+        function_identities,
+        connections,
         journey_file,
         bindings,
         automatic_review,
@@ -285,6 +392,7 @@ fn resolve_person(
     mut person: AuthoredPerson,
     roles: &ServiceRoles,
     facts: &BTreeMap<String, super::dev_facts::DevFacts>,
+    products: &[super::plan::ProductPlan],
     synthetic: bool,
 ) -> Result<TestPerson, String> {
     let assignment = assign_roles(roles, &person.roles).map_err(|error| error.to_string())?;
@@ -292,12 +400,19 @@ fn resolve_person(
         return Err("Token fixtures require the synthetic development issuer.".to_owned());
     }
     let mut grants = BTreeMap::new();
+    let mut project_grants = BTreeMap::new();
+    let mut assigned_kinds = BTreeSet::new();
     for (name, profiles) in assignment.profiles {
-        let product = Product::from_name(name).ok_or("A role names an unsupported product.")?;
+        let entry = products
+            .iter()
+            .find(|entry| entry.key() == name)
+            .ok_or("A role names no exact development project.")?;
+        let product = entry.product;
+        assigned_kinds.insert(product);
         let source = facts
             .get(name)
             .ok_or("A role's product has no identity facts.")?;
-        let mut claims = person.claims.remove(&product).unwrap_or_default();
+        let mut claims = person.claims.get(&product).cloned().unwrap_or_default();
         let mut product_roles: ServiceRoles = person
             .roles
             .iter()
@@ -356,13 +471,23 @@ fn resolve_person(
             }
         }
         let role_ids: Vec<_> = product_roles.keys().cloned().collect();
-        let purpose = person.purposes.remove(&product);
+        let purpose = person.purposes.get(&product).cloned();
+        // The owner reports the product kind in its facts. Project aliases
+        // have already been resolved to exactly one owner's facts above.
+        let mut named_facts;
+        let facts = if entry.id.is_some() {
+            named_facts = source.facts.clone();
+            named_facts.product = name.to_owned();
+            &named_facts
+        } else {
+            &source.facts
+        };
         let authority = derive_roles_with_purposes(
             &product_roles,
             &role_ids,
             &person.client,
             &claims,
-            |_| Some(&source.facts),
+            |_| Some(facts),
             |_| purpose.as_deref(),
         )
         .map_err(|error| error.to_string())?;
@@ -393,6 +518,9 @@ fn resolve_person(
             None => return Err("Choose one purpose supplied by the assigned profiles.".to_owned()),
         };
         if let Some(fixture) = person.token_fixtures.remove(&product) {
+            if entry.id.is_some() {
+                return Err("A kind-based token fixture cannot select a named project.".to_owned());
+            }
             if fixture.omit_claims.iter().any(|claim| {
                 principal_claims.iter().any(|principal| *principal == claim)
                     || (product == Product::Evidence
@@ -422,17 +550,24 @@ fn resolve_person(
                 .claims
                 .insert("registry_purpose".to_owned(), json!(purpose));
         }
-        grants.insert(
-            product,
-            Grant {
-                profile: primary,
-                additional_profiles: authority.profiles.into_iter().skip(1).collect(),
-                scopes: authority.scopes,
-                claims: authority.claims.into_iter().collect(),
-            },
-        );
+        let grant = Grant {
+            profile: primary,
+            additional_profiles: authority.profiles.into_iter().skip(1).collect(),
+            scopes: authority.scopes,
+            claims: authority.claims.into_iter().collect(),
+        };
+        if let Some(id) = &entry.id {
+            project_grants.insert(id.clone(), grant);
+        } else {
+            grants.insert(product, grant);
+        }
     }
-    if !person.claims.is_empty() || !person.purposes.is_empty() || !person.token_fixtures.is_empty()
+    if person
+        .claims
+        .keys()
+        .chain(person.purposes.keys())
+        .any(|kind| !assigned_kinds.contains(kind))
+        || !person.token_fixtures.is_empty()
     {
         return Err("Holder claim values, purposes and token fixtures require an assigned profile for the product.".to_owned());
     }
@@ -441,6 +576,7 @@ fn resolve_person(
         display_name: person.display_name,
         client: person.client,
         grants,
+        project_grants,
     })
 }
 

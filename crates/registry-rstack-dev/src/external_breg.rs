@@ -223,7 +223,10 @@ pub(super) struct Hook {
     pub key_ref: SecretReference,
 }
 
-fn private_fixture(root: &Path, reference: &SecretReference) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn private_fixture(
+    root: &Path,
+    reference: &SecretReference,
+) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(
         reference.provider() == SecretProvider::File,
         "external fixture credentials require a secret:file reference"

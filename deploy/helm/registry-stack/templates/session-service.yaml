@@ -1,3 +1,17 @@
+{{- if hasKey .Values.session "caseworkSender" }}
+{{- fail "Remove session.caseworkSender. Configure sourceReads in the Session runtime file and set session.reviewDoor.enabled=true." }}
+{{- end }}
+{{- if and .Values.session.serve .Values.session.reviewDoor.enabled }}
+{{- if not .Values.session.enabled }}
+{{- fail "Set session.enabled=true to serve the review door." }}
+{{- end }}
+{{- if not (and .Values.casework.enabled .Values.casework.serve) }}
+{{- fail "Set casework.enabled=true and casework.serve=true to use the review door." }}
+{{- end }}
+{{- if not (and .Values.session.networkPolicy.enabled .Values.casework.networkPolicy.enabled) }}
+{{- fail "Set session.networkPolicy.enabled=true and casework.networkPolicy.enabled=true to restrict the review door." }}
+{{- end }}
+{{- end }}
 {{- if and .Values.session.enabled .Values.session.serve }}
 apiVersion: v1
 kind: Service
@@ -20,4 +34,28 @@ spec:
       port: {{ .Values.session.service.port }}
       targetPort: http
       protocol: TCP
+    {{- if and .Values.application.enabled .Values.application.serve }}
+    {{- if not .Values.session.networkPolicy.enabled }}
+    {{- fail "Set session.networkPolicy.enabled=true to restrict access to the functions door." }}
+    {{- end }}
+    {{- if not .Values.application.networkPolicy.enabled }}
+    {{- fail "Set application.networkPolicy.enabled=true to restrict application egress to the functions door." }}
+    {{- end }}
+    {{- if eq (int .Values.session.service.port) 8130 }}
+    {{- fail "session.service.port must differ from the functions door port (8130)." }}
+    {{- end }}
+    - name: functions-door
+      port: 8130
+      targetPort: 8130
+      protocol: TCP
+    {{- end }}
+    {{- if .Values.session.reviewDoor.enabled }}
+    {{- if eq (int .Values.session.service.port) 8131 }}
+    {{- fail "session.service.port must differ from the review door port (8131)." }}
+    {{- end }}
+    - name: review-door
+      port: 8131
+      targetPort: 8131
+      protocol: TCP
+    {{- end }}
 {{- end }}

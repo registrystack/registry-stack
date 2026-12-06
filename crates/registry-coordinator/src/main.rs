@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
+use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::prelude::*;
+
+fn operational_targets() -> Targets {
+    Targets::new()
+        .with_target("registry_coordinator", LevelFilter::INFO)
+        .with_target("registry_platform_config::posture", LevelFilter::INFO)
+        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
+}
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
@@ -8,16 +16,11 @@ async fn main() -> std::process::ExitCode {
     registry_coordinator::service::run().await
 }
 
-/// JSON lines on standard error at a fixed `info` level, from the Coordinator
-/// crate only, so a dependency's own logging never reaches the operational
-/// stream.
+/// JSON lines on standard error for Coordinator operations and platform
+/// startup and audit writer notices.
 fn initialize_logging() {
     tracing_subscriber::registry()
-        .with(
-            Targets::new()
-                .with_target("registry_coordinator", LevelFilter::INFO)
-                .with_target("registry_platform_config::posture", LevelFilter::INFO),
-        )
+        .with(operational_targets())
         .with(
             tracing_subscriber::fmt::layer()
                 .json()
@@ -27,4 +30,13 @@ fn initialize_logging() {
                 .with_writer(std::io::stderr),
         )
         .init();
+}
+
+#[cfg(test)]
+mod audit_logging_tests {
+    #[test]
+    fn the_default_filter_reports_audit_warnings() {
+        let filter = super::operational_targets();
+        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
+    }
 }

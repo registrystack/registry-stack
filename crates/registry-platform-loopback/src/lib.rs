@@ -89,8 +89,8 @@ pub enum TransportClass {
 /// True for RFC 1918, RFC 6598 (carrier-grade NAT) and IPv6 unique local
 /// addresses. An IPv4-mapped IPv6 address is judged as the IPv4 address it maps.
 ///
-/// Eligible does not mean admitted. Two cloud metadata addresses lie inside
-/// private space (`100.100.100.200` and `fd00:ec2::254`) and are eligible here.
+/// Eligible does not mean admitted. Some cloud metadata addresses lie inside
+/// private space and are eligible here.
 /// A caller refuses a cloud metadata address ([`cloud_metadata_address`]) and
 /// every always-denied address
 /// before it asks this question, and decodes NAT64 forms itself.
@@ -105,20 +105,27 @@ pub fn private_address_eligible(ip: IpAddr) -> bool {
     }
 }
 
-/// The cloud instance-metadata addresses: `169.254.169.254` (AWS, GCP, Azure),
-/// `100.100.100.200` (Alibaba Cloud) and `fd00:ec2::254` (AWS IPv6). An
-/// IPv4-mapped IPv6 address is judged as the IPv4 address it maps. This is the
-/// one list of them: every outbound guard calls it.
+/// Whether the address is a known cloud instance-metadata endpoint.
+/// An IPv4-mapped IPv6 address is judged as the IPv4 address it maps.
+/// Outbound guards share this list.
 #[must_use]
 pub fn cloud_metadata_address(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => metadata_ipv4(ip),
         IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
             Some(mapped) => metadata_ipv4(mapped),
-            None => ip == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254),
+            None => METADATA_IPV6_ADDRESSES.contains(&ip),
         },
     }
 }
+
+const METADATA_IPV6_ADDRESSES: [Ipv6Addr; 3] = [
+    Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254),
+    // Google Compute Engine: https://docs.cloud.google.com/compute/docs/metadata/overview#metadata_server_endpoints
+    Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254),
+    // Oracle Cloud Infrastructure: https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/gettingmetadata.htm
+    Ipv6Addr::new(0xfd00, 0x00c1, 0, 0, 0, 0, 0xa9fe, 0xa9fe),
+];
 
 fn metadata_ipv4(ip: Ipv4Addr) -> bool {
     ip == Ipv4Addr::new(169, 254, 169, 254) || ip == Ipv4Addr::new(100, 100, 100, 200)
@@ -383,6 +390,8 @@ mod tests {
             "fc00::1",
             "fd00:1::5",
             "fd00:ec2::254",
+            "fd20:ce::254",
+            "fd00:c1::a9fe:a9fe",
             "::ffff:10.20.3.4",
         ] {
             assert!(private_address_eligible(ip.parse().unwrap()), "{ip}");
@@ -613,6 +622,8 @@ mod tests {
             "169.254.169.254",
             "100.100.100.200",
             "fd00:ec2::254",
+            "fd20:ce::254",
+            "fd00:c1::a9fe:a9fe",
             "::ffff:169.254.169.254",
             "::ffff:100.100.100.200",
         ] {
@@ -624,6 +635,8 @@ mod tests {
             "169.254.0.1",
             "fd00:ec2::255",
             "fd00:ec2::253",
+            "fd20:ce::255",
+            "fd00:c1::a9fe:a9ff",
             "::ffff:10.0.0.1",
             "10.0.0.1",
             "::",

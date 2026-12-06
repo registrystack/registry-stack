@@ -652,15 +652,32 @@ pub async fn serve_from_path(
     declared: DeclaredPosture,
 ) -> Result<(), RuntimeError> {
     let path = path.as_ref();
-    let loaded =
-        RuntimeConfig::load(path, declared).map_err(
-            |error| match crate::config::startup_report(path, &error, declared) {
-                Some(report) => RuntimeError::ConfigurationRefused(report),
-                None => RuntimeError::Config(error),
-            },
-        )?;
+    let configuration_refusal = |error| match crate::config::startup_report(path, &error, declared)
+    {
+        Some(report) => RuntimeError::ConfigurationRefused(report),
+        None => RuntimeError::Config(error),
+    };
+    let loaded = RuntimeConfig::load(path, declared).map_err(configuration_refusal)?;
     loaded.posture.log_startup();
     let config = loaded.config;
+    for (deployment, binding) in &config.context_providers {
+        let field = format!("contextProviders.{deployment}.humanSourceReads.readUrl");
+        binding
+            .check_read_url_at_startup(&field)
+            .await
+            .map_err(
+                |refusal| crate::RuntimeConfigError::InvalidContextProvider {
+                    path: field,
+                    pointer: format!(
+                        "/contextProviders/{}{}",
+                        escape_pointer_segment(deployment),
+                        refusal.member
+                    ),
+                    reason: refusal.reason,
+                },
+            )
+            .map_err(configuration_refusal)?;
+    }
     let package = config.load_package()?;
     let package_digest = package.digest().to_owned();
     tracing::info!(package_digest = %package_digest, "verified Casework package");

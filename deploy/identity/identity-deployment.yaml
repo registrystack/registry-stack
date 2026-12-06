@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/platform/identity-deployment/identity-deployment.v1.schema.json
 apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
 kind: PlatformIdentityDeployment
+publicOrigin: https://app.registry-qualification.test
 organizationUnit:
   handle: registry-qualification
   name: Registry qualification

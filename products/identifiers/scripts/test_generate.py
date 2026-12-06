@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -13,6 +14,29 @@ SPEC = importlib.util.spec_from_file_location("identifier_catalog_generate", SCR
 assert SPEC is not None and SPEC.loader is not None
 generate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(generate)
+
+
+class FunctionProblemCatalogTest(unittest.TestCase):
+    def test_catalog_covers_function_binding_problem_codes(self) -> None:
+        client = generate.REPO_ROOT / "clients/typescript"
+        sources = "\n".join(
+            (client / name).read_text(encoding="utf-8")
+            for name in ("core.ts", "generate-service.ts")
+        )
+        codes = set(re.findall(r"""['"](function\.[a-z][a-z0-9-]*)['"]""", sources))
+        # The generated binding's problem helper takes the code suffix separately.
+        suffixes = re.findall(
+            r"""\bproblem\(\s*\d+\s*,\s*['"]([a-z][a-z0-9-]*)['"]""", sources
+        )
+        self.assertTrue(suffixes, "No function binding problem calls found")
+        codes.update(f"function.{suffix}" for suffix in suffixes)
+        entries = generate.read_json(generate.GENERATED_CATALOG)["entries"]
+        active = {
+            entry["problem"]["code"]
+            for entry in entries
+            if entry["kind"] == "problem" and entry["status"] == "active"
+        }
+        self.assertEqual(sorted(codes - active), [])
 
 
 class DiscoverySchemaSourcesTest(unittest.TestCase):
@@ -627,6 +651,35 @@ class CatalogGeneratorTest(unittest.TestCase):
 
 class RepositoryCatalogSourceTest(unittest.TestCase):
     """The repository's own catalog source, read as it is committed."""
+
+    def test_function_caller_and_identity_receipt_schemas_are_catalogued(self) -> None:
+        repo_root = SCRIPT.parents[3]
+        source = generate.load_source_config(
+            repo_root / "products/identifiers/contracts/catalog-source.json"
+        )
+        entries = {
+            entry["uri"]: entry
+            for entry in generate.schema_entries(
+                repo_root,
+                source["schemaSources"],
+                generate.repository_files(repo_root),
+                source["referenceExclusions"],
+            )
+        }
+        for path, version in (
+            ("products/platform/generated/function-caller.v1alpha1.schema.json", "v1alpha1"),
+            ("products/platform/schemas/identity-receipt.schema.json", "v1"),
+        ):
+            with self.subTest(path=path):
+                identifier = generate.read_schema_header(repo_root / path)["$id"]
+                self.assertIn(identifier, entries)
+                self.assertEqual(entries[identifier]["artifact"]["path"], path)
+                self.assertEqual(
+                    entries[identifier]["source"]["path"],
+                    "crates/registry-thunderid-tooling/src/schema.rs",
+                )
+                self.assertEqual(entries[identifier]["owner"], "platform")
+                self.assertEqual(entries[identifier]["compatibilityLine"], version)
 
     def test_adapter_schemas_have_an_active_catalog_owner(self) -> None:
         repo_root = SCRIPT.parents[3]

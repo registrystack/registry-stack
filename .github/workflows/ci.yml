@@ -61,6 +61,7 @@ env:
     adapter_contracts
     adapter_openbao
     coordinator
+    session_gateway
     release_tool
     release_source_proof
     docs
@@ -140,6 +141,7 @@ jobs:
       adapter_contracts: ${{ steps.filter.outputs.adapter_contracts }}
       adapter_openbao: ${{ steps.filter.outputs.adapter_openbao }}
       coordinator: ${{ steps.filter.outputs.coordinator }}
+      session_gateway: ${{ steps.filter.outputs.session_gateway }}
       release_tool: ${{ steps.filter.outputs.release_tool }}
       release_source_proof: ${{ steps.filter.outputs.release_source_proof }}
       docs: ${{ steps.filter.outputs.docs }}
@@ -317,7 +319,7 @@ jobs:
 
   deployment:
     name: Deployment checks
-    needs: changes
+    needs: [changes, ci-binaries]
     if: needs.changes.outputs.deployment == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -327,15 +329,41 @@ jobs:
         with:
           submodules: false
 
+      - name: Download the shared CI-profile binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}
+
+      - name: Unpack the shared CI-profile binaries
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ci-binaries"
+          tar -C "$RUNNER_TEMP/ci-binaries" -xf "$RUNNER_TEMP/ci-binaries.tar" ./registry-session
+
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24.11.0
 
+      - name: Lint the source proof scripts
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y shellcheck shfmt
+          scripts=(
+            deploy/examples/business-registration/tests/run-reviewed-source.sh
+            deploy/helm/registry-stack/tests/cluster/run-one-host.sh
+          )
+          shellcheck "${scripts[@]}"
+          shfmt -i 2 -d "${scripts[@]}"
+
       - name: Test deployment contracts
         shell: bash
         run: |
           set -euo pipefail
+          export REGISTRY_SESSION_BIN="$RUNNER_TEMP/ci-binaries/registry-session"
+          [[ -x "$REGISTRY_SESSION_BIN" ]]
           # The chart contract reads rendered manifests with mikefarah yq v4,
           # which the GitHub Ubuntu runner image provides.
           if ! command -v yq >/dev/null || [[ "$(yq --version)" != *"mikefarah"* ]]; then
@@ -1914,6 +1942,51 @@ jobs:
           COORDINATOR_SCHEDULING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_scheduling
         run: products/coordinator/scripts/test-postgres.sh
 
+  session-gateway:
+    name: Registry Session gateway filters
+    needs: [changes, rust-policy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.session_gateway == 'true' }}
+    runs-on: ubuntu-24.04
+    # The session crate's ignored tests: the generated cookie strip and head
+    # filter under a real Lua interpreter, and the generated configuration
+    # under the pinned Envoy validator and proxy.
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install Lua 5.4
+        # The tests look for lua5.4 first, the name Ubuntu's package installs.
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use the Ubuntu archive if the runner's Azure mirror cannot resolve.
+          if [[ -f /etc/apt/apt-mirrors.txt ]] && ! timeout 10 getent ahosts azure.archive.ubuntu.com >/dev/null; then
+            mirror="$(bash .github/scripts/select-ubuntu-archive.sh)"
+            printf '%s\n' "$mirror" | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          fi
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends lua5.4
+          lua5.4 -v
+
+      # The digest crates/registry-session/tests/binary.rs names. The tests run
+      # it with --pull=never, so the image must be here first.
+      - name: Pull the pinned Envoy image
+        run: docker pull envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed
+
+      - name: Registry Session tests, ignored Lua and Envoy tests included
+        run: cargo test --locked -p registry-session --all-features -- --include-ignored
+
   messaging-smtp:
     name: Messaging SMTP provider
     needs: [changes, rust-policy]
@@ -2626,6 +2699,9 @@ jobs:
       - name: Check the rstack dev plan and scenario schemas
         run: products/platform/scripts/check-dev-schemas.sh
 
+      - name: Check the deployment connection schemas
+        run: cargo test --locked -p registry-platform-config --features schema --lib generated_connections_schemas_match
+
       - name: Check BReg citizen service runtime schemas
         run: cargo test --locked -p registry-breg-mcp -p registry-breg-review --features registry-breg-mcp/schema,registry-breg-review/schema --lib schema::tests
 
@@ -2729,6 +2805,7 @@ jobs:
       - adapter-live-postgres
       - adapter-openbao
       - coordinator-postgres
+      - session-gateway
       - config-conformance
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -4442,6 +4519,9 @@ jobs:
       - name: Check types
         run: npm --prefix clients/typescript run check:types
 
+      - name: Build
+        run: npm --prefix clients/typescript run build
+
       - name: Test
         run: npm --prefix clients/typescript test
 
@@ -4452,9 +4532,6 @@ jobs:
 
       - name: Test under Deno
         run: npm --prefix clients/typescript run test:deno
-
-      - name: Build
-        run: npm --prefix clients/typescript run build
 
       - name: Build the preview launcher and product tools
         if: needs.changes.outputs.service_previews == 'true'
@@ -4605,12 +4682,12 @@ jobs:
     # workflows. The workflow profile runs the reviewed-notice service
     # (BReg, Casework, Coordinator and Messaging) and drives no browser.
     # The source profile runs Casework reading BReg live through Session's
-    # sender, and drives no browser either.
+    # review door, and drives no browser either.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        profile: [breg, casework, workflow, source]
+        profile: [breg, casework, coordinator, workflow, source]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4645,8 +4722,17 @@ jobs:
           npm --prefix "$client" run build
           node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
 
+      - name: Verify the function egress proxy
+        if: matrix.profile == 'breg'
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          npm --prefix "$recipe" ci --ignore-scripts --no-audit --no-fund
+          bash "$recipe/tests/test-egress.sh"
+
       - name: Run the reference host and verify its browser receipt
-        if: matrix.profile == 'breg' || matrix.profile == 'casework'
+        if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'
         timeout-minutes: 15
         env:
           REFERENCE_PROFILE: ${{ matrix.profile }}
@@ -4657,9 +4743,14 @@ jobs:
           REFERENCE_YAML_MODULE="$client/node_modules/yaml/dist/index.js" \
             node --test "$recipe/tests/receipt.test.mjs" "$recipe/tests/routes.test.mjs" \
             "$recipe/tests/relays.test.mjs" "$recipe/tests/prepare-inputs.test.mjs" \
-            "$recipe/tests/operator-steps.test.mjs"
-          REFERENCE_ESBUILD_PACKAGE="$client/node_modules/esbuild" \
-            node --test "$recipe/tests/build-host-client.test.mjs"
+            "$recipe/tests/operator-steps.test.mjs" "$recipe/tests/coordinator.test.mjs" \
+            "$recipe/tests/door-probe.test.mjs"
+          # Service functions on the reference host, and their parity with rstack dev.
+          REFERENCE_CLIENT_PACKAGE="$client" \
+            python3 -B -m unittest discover -s "$recipe/tests" -p test_host_node.py
+          # The function host's namespace in every composition, rendered by Compose.
+          REFERENCE_COMPOSE_REQUIRED=1 \
+            python3 -B -m unittest discover -s "$recipe/tests" -p test_function_host_network.py
           bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
             "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
             "$RUNNER_TEMP/reference-host-receipt.json"
@@ -4684,7 +4775,7 @@ jobs:
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
           yaml_module="$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js"
           REFERENCE_YAML_MODULE="$yaml_module" node --test "$recipe/tests/reviewed-source-inputs.test.mjs" \
-            "$recipe/tests/token-scan.test.mjs" "$recipe/tests/source-pairs.test.mjs"
+            "$recipe/tests/token-scan.test.mjs"
           bash "$recipe/tests/run-reviewed-source.sh" "$RUNNER_TEMP/ci-binaries" "$yaml_module" \
             "$RUNNER_TEMP/reference-host-receipt.json"
 
@@ -4789,6 +4880,7 @@ jobs:
       - adapter-live-postgres
       - adapter-openbao
       - coordinator-postgres
+      - session-gateway
       - config-conformance
       - release-tool
       - release-source-proof
@@ -4862,6 +4954,7 @@ jobs:
               "breg-evidence-composition": "breg_evidence_composition",
               "acceptance-journeys": "acceptance_journeys",
               "adapter-openbao": "adapter_openbao",
+              "session-gateway": "session_gateway",
               "deployment": "deployment",
               "reference-host-smoke": "reference_host_smoke",
               "chart-cluster": "chart_cluster",

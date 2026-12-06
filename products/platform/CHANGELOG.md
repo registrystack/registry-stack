@@ -2,11 +2,309 @@
 
 ## Unreleased
 
+- BREAKING: Configured audit journal basenames are limited to 193 bytes.
+  The limit leaves room for operator companion streams and their recovery files.
+  Basenames use ASCII letters, digits, dots, underscores, and hyphens.
+  They cannot start with a hyphen or two dots,
+  contain `.torn-stage-`, start with `.audit-torn-`, or end with a reserved
+  companion suffix such as `.torn`, `.lock`, `.seq`, `.seq.tmp`, or an
+  eight-digit segment suffix. The reserved-name checks ignore ASCII case.
+  Reopen a stream with the exact spelling of its active path. Recovery
+  repairs an extra staging hard link to the stream's canonical archive and
+  reports other staging files by name and size for operator inspection.
+  To migrate a refused name, choose an unused compliant basename. Stop audit
+  writers, operator commands and shippers, and keep a rollback copy. Move the
+  active file, numbered segments, `.seq` and any `.torn` archive together.
+  Repeat for operator companion streams and their separate sequence files.
+  Keep and inspect ambiguous staging files. Update readers and shippers before
+  resuming. See [Migrate an audit journal basename](../../crates/registry-platform-audit/README.md#migrate-an-audit-journal-basename).
+
+- BREAKING: Configure deployed Casework in session mode for live source reads.
+  Set `sourceReads` on the Session module. Casework receives the reviewer's
+  Casework bearer and presents it to the private review door. Session
+  validates the live session and supplies the reviewer's BReg token for
+  the configured profile. The `rstack dev` actors preview configures current-source
+  Casework in session mode and starts a run-private loopback review door.
+  Casework presents the actor's Casework credential and the door uses the
+  same actor's BReg credential on the three profile-bound source reads.
+  Session rejects `sourcePair`, `senderListener` and `gateway.service.senderPort`.
+  The chart rejects `session.caseworkSender`.
+  The sender problems `session.request-timeout`, `session.upstream-unavailable`
+  and `session.upstream-timeout` have been removed.
+
+- The TypeScript package's `functions` entry uses the service's generated
+  handler types and exposes only the secret names that function declares.
+
+- TypeScript function tests can use `fakeContext` for explicit product stubs
+  and `expectRetrySafe` to compare answers to the same keyed call.
+
+- TypeScript functions can throw `FunctionProblem`. The binding maps Session
+  and product failures to function problems. Its retry status and uncertainty
+  reflect the caller kind and calls the function dispatched.
+
+- Pages can use `functions.attempt(name)` to keep the same key across uncertain
+  answers. The invoker retries calls the host did not start, and confirms a
+  signed-out session with `GET /session/me`.
+
+- TypeScript functions derive stable idempotency keys from the caller and
+  incoming call key. A keyed product write uses its operation and call order
+  by default. Functions can name a write with `ctx.idempotencyKey` or request
+  a fresh key for one write.
+
+- Session admits declared machine and Coordinator callers on a dedicated
+  function route. It verifies the function audience, scope, client and token
+  claims, then audits the admission before giving the host a call pass.
+  Machine writes require an idempotency key.
+- Session swaps function passes for the declared service identity's token
+  for each destination audience. It audits service swaps before returning
+  the token and limits a person's page calls once per call that uses
+  service authority.
+- The functions and review listeners refuse loopback binds. They accept a
+  Unix socket or a private network address. The gateway strips all case
+  variants of the reserved Session cookies.
+
+- Generate and check Session's functions block with
+  `rstack service session-functions`. It uses the checked service declaration,
+  the deployment's Session modules and sign-ins, and the identity receipt.
+  Regenerate older receipts for services with functions to include their
+  caller bindings. `rstack identity check` now validates identity receipts.
+
+- A running service preview issues functions-audience tokens for CLI and
+  Coordinator callers and gives functions their declared `asService` clients.
+  The machine door applies the declared caller roles and requires an
+  idempotency key for writes. `rstack function call` prints the key it
+  generates when `--key` is omitted.
+- TypeScript functions receive the verified machine `clientId`. The binding
+  carries `Retry-After` on a service identity rate limit and reports whether
+  an earlier write may have landed.
+
+- Session can use `sourceReads` on a Casework module. A private gateway
+  listener checks the person's Casework bearer against live sessions, then
+  forwards an allow-listed review read to the configured BReg cluster.
+  Each indexed-bearer decision is audited before the door answers.
+- Session audits refusals on live function passes even when the request
+  reaches the wrong path or carries a cookie or source-profile header.
+- Session requires tokens for a configured Casework source audience to carry
+  exactly that audience at sign-in and renewal.
+
+- Preserve hosted function signing keys across identity generations with
+  `--reuse-keys-from`. Rotate with `--rotate-function-key` and retire a
+  previous public key with `--retire-function-key`.
+- Generated function caller files declare their secret providers and exact
+  client assertion audience. The default caller and Session role keys are
+  written to separate directories. Regenerate caller files and set the
+  declared file root when deploying them to another host.
+- The default function caller receives scopes for machine functions
+  declared without roles. Machine functions that list roles admit clients
+  holding one of those roles.
+
+- Hosted identity generation reads `publicOrigin` and client
+  `coordinatorProject` bindings from `identity-deployment.yaml`. It renders the
+  functions audience and scoped machine clients, creates a signing key for
+  each function service role, and writes the default caller's
+  `function-caller.yaml` beside its private key.
+- The issuer projects `registry_actor_kind: service` on every client with a
+  functions grant, including Coordinator clients in a deployment whose
+  product facts omit the claim.
+- `rstack function call` sends a machine request using a generated caller
+  file selected by `--caller` or `RSTACK_FUNCTION_CALLER`. It prints the
+  function response body and maps the HTTP result to the launcher exit codes.
+
+- TypeScript function handlers receive valid future caller `via` tokens unchanged.
+  The generated person and service types allow comparisons with new tokens.
+
+- The local preview enforces each function's declared request size, timeout,
+  and concurrency limits from the bundle manifest. Overlapping calls above
+  either concurrency limit receive `function.not-started` with `Retry-After: 1`.
+  TypeScript function bindings reject requests larger than `bodyBytes` and
+  answers that declare a larger `Content-Length`. The local gateway separately
+  limits collected answers to 4 MiB after decoding, and answers
+  `function.timeout` when an upload or answer reaches the call deadline.
+
+- Functions in an actors preview can reach Adapter, Documents, Evidence,
+  Messaging, Render and Scheduling through the synthetic actor's product
+  grant. Coordinator and Evidence use the service's authored function
+  reference on the pass door. The preview checks each declared secret has
+  an owner-only development value before starting the function host.
+  TypeScript function bindings generate a typed client for each declared
+  product. Adapter and Render clients are server-only. The preview refuses
+  plans where an admitted actor lacks a grant to a product the function uses.
+
+- BREAKING: `adapter` and `render` are reserved generated client member names.
+  Rename a BReg, Coordinator or Evidence project whose generated client member
+  uses either name.
+
+- `rstack dev` runs several BReg, Coordinator or Evidence projects from one
+  service, with isolated storage, audiences, and product credentials. A
+  function addresses each project by its declared reference.
+
+- BREAKING: `functions` in `service.yaml` is a mapping of function IDs to
+  their declarations. The list form is refused with
+  `rstack.service.function-list-form`, which shows the mapping. A declaration
+  names `asCaller`, the service products the function reaches as the person
+  who calls it, and `callers`: `page`, with optional human `roles`,
+  `machine`, with optional service `roles`, and `coordinator: {}`, which
+  admits every Coordinator project of the service. Without `callers`, any
+  signed-in person may call the function from a page, and the service file
+  warns with `rstack.service.function-any-signed-in-person`, as it does for
+  `page` without `roles`. A function names a BReg project by its project ID,
+  the service's one Coordinator or Evidence project as `coordinator` or
+  `evidence` and each of several by its project ID, and any other product by
+  its kind. A kind written where the service names its projects is refused
+  with `rstack.service.function-product-spelling`, which names them.
+  Coordinator and Evidence project IDs cannot produce reserved client members,
+  except for a project named after its own kind. Distinct BReg, Coordinator,
+  and Evidence project IDs must produce distinct camel-case client members.
+  `asCaller` needs a person among the callers: a function only machines or
+  Coordinator call is refused with
+  `rstack.service.function-as-caller-without-person`. It may also name
+  `asService`, a service `role` and the `products` the function reaches as
+  the service. The role needs an access profile for each product's kind, and
+  a function with `asService` must declare its callers. `secrets` lists the
+  secret names it receives, each 1 to 63 lower-case letters, digits and
+  hyphens, starting with a letter. `outbound` lists the host names it calls
+  outside the service, and nothing enforces it yet. `limits.timeoutSeconds`
+  bounds one call: 10 seconds by default, at most 60 with a page caller and
+  900 otherwise. `limits.bodyBytes`, 1 MiB by default and at most 8 MiB, and
+  `limits.concurrency`, 8 calls at once per caller and 32 in all by default,
+  are checked in the service plan and applied by `rstack dev`. A service with functions
+  must name its `service.publicService`. Every product and role resolves in
+  the same file, an empty list is refused, and `rstack service plan` reports
+  every finding at once under a `rstack.service.function-*` code.
+  `rstack service check` prints the warnings, and refuses them with
+  `--deny-warnings`. For a browser preview, `rstack dev check` and
+  `rstack dev start` also report these warnings from `service.yaml`.
+  `rstack dev check --deny-warnings` refuses them.
+  `callers.webhook`, `schedule`, `store`,
+  `limits.stream`, `limits.rounds` and `limits.serviceCallsPerMinute` are
+  reserved and refused with `rstack.service.function-not-available`. A
+  function may not call Discovery.
+- BREAKING: `preview.functions` and `preview.coordinatorFunctions` are
+  removed from `dev.yaml`. The preview serves every function with a page,
+  machine or Coordinator caller. A function with a page caller is the
+  page's, and only the actors holding one of its page roles may call it.
+  Coordinator may call only a function with a machine or Coordinator caller,
+  and plays every such caller under `rstack dev`. A call stops at the
+  function's declared timeout. `rstack dev` does not serve a function with
+  `asService` yet, and refuses it in `service.yaml`. It also refuses a
+  function that reaches a product the preview does not route, naming the
+  product: Messaging, Scheduling, a second BReg, or Casework and Coordinator
+  outside an actors preview. `preview.secrets` maps each secret name a served
+  function declares to a `secret:file/<file>` reference under `fixture/`.
+  `rstack dev` copies each value into an owner-only run file, which only the
+  functions that declare the secret receive. A declared secret without a
+  value refuses the preview, naming the function and the secret.
+- BREAKING: the preview manifest names the service in `serviceId`, from
+  `service.publicService`, and lists each function as an item instead of a
+  name: its `id`, its module as `entry`, the `secrets` it declares, and its
+  `timeoutSeconds`, `bodyBytes` and `concurrency`. `rstack dev
+  export-preview` refuses a manifest without a valid `serviceId`, so a
+  service that exports its preview names `service.publicService`.
+
+- BREAKING: under `rstack dev`, a function call gets a call pass instead of
+  the person's credential. A function's `index.ts` exports
+  `defineFunction(name, handler)` from `generated/server.ts`, replacing
+  `defineFunction(handler)`. The name is the function's folder name, and the
+  run refuses a module that names another function. `defineFunction`
+  returns the function's module, with `handle(request, host)` and
+  `notStarted(request)`. The handler is `(request, ctx)`. For a function a
+  page calls, `ctx.asCaller` holds one typed client per product it declares,
+  acting as the person. Each client sends its calls with the pass to the
+  preview's internal listener at `/products/<product>/`, which swaps the pass
+  for the person's credential for that product. `ctx` also holds the
+  `caller`, the function's own `secrets` under their declared names, the
+  call's `deadline` as a `Date` with `timeLeft()`, a `signal` that aborts
+  shortly before the deadline, `afterResponse` for work after the answer,
+  the `callId`, `log` with `debug`, `info`, `warn` and `error`, `basePath`
+  and `version`. A pass works only on the internal listener, only for the
+  function's declared products, and until its deadline or until the binding
+  ends the call after the answer and its `afterResponse` work. The listener
+  answers as the session service's pass check does, with a marked
+  `session.call-ended`, `session.restarted` or `session.refused` problem.
+  It refuses a `Cookie` or `Registry-Source-Profile` header and a product
+  path with an empty, `.` or `..` segment, a backslash, or an encoded `/`,
+  `\`, `.` or `%`. Each actor holds at most 16
+  live passes, and the preview answers busy above that. The handler never
+  sees the pass or a credential, nor a `Registry-*` or `X-Envoy-*` header.
+  Function calls take any method, subpaths under `/api/functions/<name>/`
+  and queries. The handler sees that public URL. Request bodies can be as
+  large as the function's `limits.bodyBytes`. A function's answer keeps its own headers and cookies, except the
+  session service's cookies and any `Registry-*` header. It gets the call's
+  `Registry-Call-Id` and, unless it sets its own, `Cache-Control: private,
+  no-store` and `nosniff`. A handler that throws gets 500 `function.failed`,
+  and one that has not answered by the deadline gets 504 `function.timeout`.
+  An answer body that has not ended by the deadline is cut there with an
+  error, so the call still ends on time.
+- Under `rstack dev`, the gateway reads a function's answer up to 4 MiB once
+  decoded. A larger answer gets 500 `function.answer-too-large`, and an
+  answer whose content coding does not decode gets 500 `function.failed`,
+  where both were 502.
+- Under `rstack dev`, the gateway removes every `Registry-Call-*` header a
+  page sends or a function answers, and sets the call's own: the pass, a
+  call ID of 32 lowercase hex characters that is also the trace ID of the
+  call's `traceparent`, `Registry-Call-Timeout` with the milliseconds left,
+  and `Registry-Call-Caller` with the caller as base64url JSON. For a page
+  call that is the person the run signs in as the actor: subject, issuer and
+  sign-in kind, with no claims, from the run's own records and never from a
+  credential. A preview with page functions names its actor.
+- Under `rstack dev`, a call pass has the session service's form, `rsp1_`,
+  the run's boot ID, `_` and 43 base64url characters. The binding ends it
+  with `DELETE /registry-call-pass` on the internal listener, which answers
+  204 for any pass of that form.
+- Under `rstack dev`, each function's call deadline and host timeout follow
+  the function's declared timeout: at most 60 seconds with a page caller and
+  900 seconds otherwise, or 10 seconds when it declares none. A page function
+  the plan restricts to some actors answers any other actor's call with 403
+  before a pass is minted.
+
 - `rstack service plan` reports a native BReg and Casework review pair from the
   projects in `service.yaml`. The report includes the exact context contract.
   The development plan can reuse the authority, Action and provider from that
   pair. Keep its producer selection and local identities in `dev.yaml`.
   Existing development plans with full bindings remain supported.
+- `registry-session` gives a page's call to a service function a call pass
+  instead of a token. A runtime file declares a `functions` block with an
+  optional `serviceId`, `passes` (live passes per session, default 16, per
+  function, default 64, and in total, default 1024) and `entries`, a mapping
+  keyed by each function's id, each with its `prefix` `/api/functions/<id>`,
+  `callers.page.signIns`,
+  `timeoutSeconds` (1 to 60, default 10) and `asCaller`, the
+  `{product, module}` pairs it reaches as the caller. A function needs a
+  loopback `passCheckListener`, `gateway.service.passCheckPort`,
+  `gateway.internalDoors.functions` (`unix:<path>` or `<address>:<port>`)
+  and `gateway.functionHost.address`. No module or page prefix may sit
+  under `/api/functions` or hold `/registry-call-pass`. Every method of a
+  function call must come from the service's own page. The check mints the
+  pass (`rsp1_`, an id drawn at each start and 43 base64url characters,
+  held only as a digest), records the admission, and sets
+  `registry-call-pass`, `registry-call-id` (32 hex), `registry-call-timeout`,
+  `registry-call-caller` and `traceparent` with no token. The host calls a
+  product at `/products/<product>/...` on the gateway's internal door with
+  the pass as its bearer and `registry-function-authority: caller`, and the
+  pass door swaps it for the person's token to that product's module while
+  the session lives, recording each swap. A pass that ended answers
+  `session.call-ended`, one from before a restart `session.restarted`. A
+  call or swap the audit journal cannot record is refused.
+  `DELETE /registry-call-pass` gives a pass back early and answers 204 for
+  any pass. Every answer to a function call, the service's refusals
+  included, carries one `Registry-Call-Id`, and the gateway removes any the
+  host writes.
+- `registry-session gateway envoy` writes `internal-listener.yaml`, a
+  `registry-session-pass` cluster and a `registry-session-functions`
+  cluster when the file declares functions. A function route keeps the
+  public path, waits the function's timeout plus 2 seconds, never retries,
+  adds `nosniff` and carries no bearer.
+  `--verify-assembled` requires the internal listener exactly as generated
+  and refuses anything else that names the pass or function host cluster
+  or reaches the pass check listener or the internal door. The head filter
+  removes every `registry-call-*` header both ways when functions are
+  declared.
+  The checked route inventory lists each function under `functions`, apart
+  from the modules, with its prefix, the sign-in kinds that may call it and
+  the modules it reaches, and its sign-in digest covers them.
+- The generated cookie strip now also removes any `Set-Cookie` that names
+  one of the service's cookies from an upstream's answer. The service's own
+  routes keep setting and clearing them.
 
 - Update Wasmtime LTS to 48.0.11 in the platform executor and BReg handler SDK
   for RUSTSEC-2026-0633 to RUSTSEC-2026-0643 and RUSTSEC-2026-0646 to
@@ -14,106 +312,8 @@
 
 - In `dev.yaml`, a preview actor's product routes take `put` and `delete`
   lists beside `get` and `post`, and a path may hold one `{requestId}`
-  segment, as the preview gateway's Casework source-pair routes need.
+  segment for Casework review requests.
 
-- `registry-session` sends the 25 Casework staff calls that take a source
-  credential itself, so a reviewer page behind it handles no second token.
-  A Casework module's optional `sourcePair` names `sourceAudience`,
-  `sourceProfiles` keyed by sign-in kind, the Casework `peer`, and
-  `caBundleRef` for an `https` peer (the system roots are never used), or
-  `peerTransport: controlled-loopback` for plain HTTP to a numeric loopback
-  address, an explicit production setting
-  (`platform.posture.session-sender-controlled-loopback`). `deadlineSeconds`
-  (default 9), `maximumRequestBytes` (default 262144),
-  `maximumConcurrentSends` (default 32) and
-  `maximumConcurrentSendsPerSession` (default 8) bound each send. The calls
-  arrive on a third private listener, `senderListener`, which the gateway
-  reaches at `gateway.service.senderPort`. Every kind the module admits
-  fetches the source audience at sign-in. On a module with a `sourcePair`,
-  the check refuses (403 `session.refused`) those 25 calls, a `HEAD` on
-  their `GET` paths, and every other identifier spelling Casework reads as
-  one of them (any hex case, 32 hex digits, braced, `urn:uuid:`,
-  percent-encoded segments), so no check response carries the source
-  credential. Task and request identifiers reach the sender only in
-  lower-case hyphenated form. The module's ordinary route must reach the
-  same Casework path as the sender: its `prefixRewrite`, or its prefix when
-  it has none, must equal the peer's base path, or the check reports
-  `platform.session-runtime.source-pair-rewrite-differs`. An offline check
-  defers that comparison while the rewrite, prefix, peer or module audience
-  is still an expression, and makes it once the value resolves.
-- The sender answers `session.busy` with `Retry-After: 1` at once over
-  either send cap, before reading a body. Just before it sends, it reads the
-  session again under the same deadline, renewing a token now due. A
-  session that ended meanwhile answers 401 `session.expired`, and a deadline
-  passed before dispatch, a renewal's wait included, answers 408
-  `session.request-timeout` before any further body byte or session read. Neither
-  sends anything.
-  It passes on one well-formed `traceparent` from Casework's answer and
-  drops a malformed or repeated one. The token-echo backstop also finds a
-  token spelled with JSON string escapes in the body.
-- The sender answers its own failures with three marked problems:
-  `session.request-timeout` (408), `session.upstream-unavailable` (502) and
-  `session.upstream-timeout` (504). `session.refused` also answers 400, 413
-  and 415 on the sender, and `session.busy` carries `Retry-After: 1`. Each
-  send writes one value-free `session sender` log line; an answer that
-  contains a token is refused and logged as `sender.token-echo`.
-- With a `sourcePair`, `registry-session gateway envoy` writes 25 sender
-  routes before the Casework route, a `registry-session-sender` cluster
-  bounded by `maximumConcurrentSends`, local reply mappers that answer a full
-  sender cluster with the sender's own `session.busy`, a sender not reached
-  with `session.unavailable`, a failure after dispatch with a 502
-  `session.upstream-unavailable`, and Envoy's own timeouts on a sender call
-  (a route timeout, 504 `UT`, or a stream ended for time, `SI`, `DT` or
-  `UMSDR`, answered 408 or 504) with a 504
-  `session.upstream-timeout`, and an upstream protocol error (502 `UPE`)
-  with a 502 `session.upstream-unavailable`, each with the sender's
-  `nosniff` and content security policy. The generated routes and mappers
-  do not seal other gateway answers on a sender route, such as the
-  cross-site 403 or a codec 400, which carry no data from Casework. A
-  literal security header the host adds on the route configuration or
-  virtual host may still apply to them once Envoy has matched the route. Sender routes carry an `idle_timeout` equal to
-  their timeout. Also a fifth fragment, `runtime-layer.yaml`, that raises
-  Envoy's `re2.max_program_size.error_level` for the sender routes' path
-  patterns. A host with its own `layered_runtime` appends that layer last.
-  `--verify-assembled` checks the sender routes, and refuses a paired
-  assembly whose last static layer setting that key sets it below the
-  generated value. In every assembly it requires the generated Session
-  clusters and refuses a host route or cluster that reaches a Session
-  listener, another cluster whose endpoint at the check or sender port could
-  be that listener (a DNS name, loopback, the unspecified address, the
-  listener's own address in canonical form, any address when it is bound to
-  all (an IPv4-mapped unspecified bind included), or a `named_port`), a
-  listener address still written as an environment expression (also refused
-  by `--standalone-out`; fragment generation accepts one), `upstream_http_filters`
-  on any router, a host filter's per-route configuration that breaks the
-  rules for the filter itself, any other connection manager that names the check
-  or sender cluster or has a virtual host `matcher`, a request header added
-  above the routes that copies a credential, a host filter in the public
-  manager (or its per-route configuration) that names the check or sender
-  cluster, a change above the generated routes to a header the sender
-  reads, a public manager `stream_idle_timeout`, `request_timeout` or
-  `max_stream_duration` shorter than the sender routes' timeout, CDS, and clusters whose endpoints it cannot read. It also refuses a
-  response header added above the routes, a later local reply mapper or a
-  body format that copies `authorization`, `registry-source-authorization`,
-  `cookie` or `set-cookie`, and, with a `sourcePair`, any change above the
-  routes to the sender's answer headers other than five literal security
-  headers. `content-security-policy` and `x-content-type-options` may be
-  appended or added if absent, never overwritten, and an appended
-  `x-content-type-options` must be `nosniff`. The checked route inventory
-  lists the sender's calls under
-  `senderRoutes`.
-- Tightened: with a `sourcePair`, `--verify-assembled` is closed around the
-  sender routes. Their virtual host, the route configuration, the public
-  connection manager and its router may set only listed members: the
-  generator's own, literal security response headers, and a few protocol,
-  forwarded-for, logging and timeout settings. Any other member is refused.
-  The local reply configuration may hold only the generated mappers (no
-  host mapper, no `body_format`). Anywhere in the file, no typed
-  configuration may be a Lua, Wasm, Go or dynamic-module extension, in any
-  category (HTTP, network and listener filters, access logs, bootstrap
-  extensions, stat sinks, cluster specifiers), wrapped or not, nor an HTTP
-  tap filter or tap transport socket. The generated filters and a per-route
-  `disabled: true` are exempt.
 - Tightened: `--verify-assembled` reads `%CEL(...)%`, `%TYPED_CEL(...)%`
   and `%COALESCE(...)%` (in any letter case) as copying a credential,
   because they reach a header without naming it, and refuses them. It also

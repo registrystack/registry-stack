@@ -7,6 +7,7 @@ import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, requestFrameForDiagnostics, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceFilename, browserEvidenceHeader, maxBrowserEvidenceRows } from './browser-edge.mjs'
+import { registerBusiness } from './browser-registration.mjs'
 import { assertReceipt } from './receipt.mjs'
 
 const [playwright, config, passwords, bundle, profile = 'breg', ...compose] = process.argv.slice(2)
@@ -89,17 +90,7 @@ async function checkAssets(page) {
 async function register(page, name) {
   const legalName = 'Synthetic business for ' + name
   const registrationNumber = 'LOGOUT-' + randomUUID().slice(0, 8)
-  await page.locator('#legal-name').fill(legalName)
-  await page.locator('#registration-number').fill(registrationNumber)
-  const response = page.waitForResponse(item =>
-    item.url() === origin + '/api/functions/register-business' && item.request().method() === 'POST')
-  await page.getByRole('button', { name: 'Register business', exact: true }).click()
-  const submitted = await response
-  assert.equal(submitted.status(), 200)
-  const { recordId } = await submitted.json()
-  assert.match(recordId, /^[0-9a-f-]{36}$/i)
-  await page.getByRole('heading', { name: 'Business registered' }).waitFor()
-  assert.equal(await page.locator('#record-id').textContent(), recordId)
+  const { recordId } = await registerBusiness(page, origin, { legalName, registrationNumber })
   return { recordId, legalName, registrationNumber, registeringOffice: 'central' }
 }
 

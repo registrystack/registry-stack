@@ -35,7 +35,7 @@ serde_norway.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 url.workspace = true
-zeroize = { workspace = true, optional = true }
+zeroize.workspace = true
 
 [dev-dependencies]
 registry-platform-crypto.workspace = true
@@ -48,16 +48,15 @@ registry-platform-authcommon.workspace = true
 tempfile.workspace = true
 
 [features]
-# The development session and task-grant code: it drives a container, makes
-# HTTP requests and signs client assertions. A launcher that only renders and
-# checks identity configuration leaves it off and links no signing library.
+function-call = ["dep:registry-platform-crypto", "dep:registry-platform-httputil", "dep:reqwest", "dep:tokio"]
+# The development session and task-grant code drives a container and makes
+# HTTP requests. A plain launcher enables neither of these features.
 session = [
   "dep:registry-platform-crypto",
   "dep:registry-platform-httputil",
   "dep:registry-platform-oidc",
   "dep:reqwest",
   "dep:tokio",
-  "dep:zeroize",
 ]
 schema = [
   "dep:schemars",

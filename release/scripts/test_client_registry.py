@@ -742,9 +742,8 @@ class WebPackageTest(unittest.TestCase):
 
     def test_preview_release_requires_only_the_shipped_helper_files(self) -> None:
         registry = load_module()
-        version = "0.50.0"
         metadata = {
-            "name": registry.WEB_NPM_NAME, "version": version, "license": "Apache-2.0",
+            "name": registry.WEB_NPM_NAME, "license": "Apache-2.0",
             "types": "./dist/browser.d.ts",
             "bin": {"registry-generate": "./registry-generate.js", "registry-preview": "./preview/cli.mjs"},
         }
@@ -754,28 +753,46 @@ class WebPackageTest(unittest.TestCase):
             "package/registry-generate.js", "package/dist/generate-project.js",
             "package/dist/generate.js", "package/dist/generate-service.js",
         }
-        helper = {
+        original_helpers = {
             f"package/preview/{name}.mjs"
             for name in ("build", "cli", "config", "configure", "gateway", "host", "run")
         }
+        current_helpers = original_helpers | {
+            "package/preview/call-pass.mjs",
+            "package/preview/function-identity.mjs",
+            "package/preview/log.mjs",
+            "package/preview/review-door.mjs",
+        }
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            path = directory / registry.web_npm_tarball(version)
 
-            def write_archive(names: set[str]) -> None:
+            def write_archive(path: Path, version: str, names: set[str]) -> None:
+                manifest = json.dumps({**metadata, "version": version}).encode()
                 with tarfile.open(path, "w:gz") as archive:
                     for name in sorted(names):
-                        payload = json.dumps(metadata).encode() if name == "package/package.json" else b""
+                        payload = manifest if name == "package/package.json" else b""
                         member = tarfile.TarInfo(name)
                         member.size = len(payload)
                         archive.addfile(member, io.BytesIO(payload))
 
-            write_archive(base | helper)
-            self.assertEqual(path, registry.validate_web_npm(directory, version))
-            for invalid in (helper - {"package/preview/run.mjs"}, helper | {"package/preview/tests/test.mjs"}):
-                write_archive(base | invalid)
-                with self.assertRaisesRegex(registry.ClientRegistryError, "invalid web client payload"):
-                    registry.validate_web_npm(directory, version)
+            for version, helpers, missing in (
+                ("0.50.0", original_helpers, "package/preview/run.mjs"),
+                ("0.52.0", original_helpers, "package/preview/run.mjs"),
+                ("0.53.0", current_helpers, "package/preview/log.mjs"),
+            ):
+                path = directory / registry.web_npm_tarball(version)
+                with self.subTest(version=version, payload="complete"):
+                    write_archive(path, version, base | helpers)
+                    self.assertEqual(path, registry.validate_web_npm(directory, version))
+                for invalid in (
+                    helpers - {missing},
+                    helpers | {"package/preview/source-pair.mjs"},
+                    helpers | {"package/preview/tests/test.mjs"},
+                ):
+                    with self.subTest(version=version, missing=helpers - invalid, extra=invalid - helpers):
+                        write_archive(path, version, base | invalid)
+                        with self.assertRaisesRegex(registry.ClientRegistryError, "invalid web client payload"):
+                            registry.validate_web_npm(directory, version)
 
 
 class BindOptionalDependenciesTest(unittest.TestCase):

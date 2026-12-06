@@ -75,11 +75,18 @@ pub(super) fn load(
                 "a development product must be a directory inside the project"
             );
             let tool = product_tool(product)?;
+            let facts_dir = if plan.id.is_some() {
+                let directory = scratch_root.join(plan.resource_name());
+                std::fs::create_dir(&directory)?;
+                directory
+            } else {
+                scratch_root.clone()
+            };
             load_product_facts(
                 &tool,
                 plan,
                 &project,
-                &scratch_root,
+                &facts_dir,
                 issuer,
                 external_jwks_uri,
                 clients,
@@ -102,8 +109,8 @@ pub(super) fn load(
             inspection_failed(product, &field, "inspect the project for development identity facts", error, &terminate)
         })?;
         ensure!(
-            facts.insert(product.name().to_owned(), result).is_none(),
-            "a development product kind is listed more than once"
+            facts.insert(plan.key().to_owned(), result).is_none(),
+            "a development project is listed more than once"
         );
     }
     Ok(facts)
@@ -757,7 +764,7 @@ pub(super) fn validate_holders(root: &Path, plan: &Plan) -> Result<()> {
     for (index, product) in plan.products.iter().enumerate() {
         if product.product == Product::Coordinator {
             let runtime = read_project_document(&root.join(&product.project).join("runtime.yaml"))?;
-            coordinator_profiles_for_run(&runtime, plan).map_err(|error| {
+            coordinator_project_profiles(&runtime, plan, product).map_err(|error| {
                 plan::SemanticRefusal::new(
                     format!("/products/{index}/project"),
                     error.to_string(),
@@ -771,11 +778,24 @@ pub(super) fn validate_holders(root: &Path, plan: &Plan) -> Result<()> {
 
 /// Use the same authored Coordinator permissions in the run that produced its
 /// facts. Limit the configured OAuth client/subject pairs to the run's holders.
+#[cfg(test)]
 pub(super) fn coordinator_profiles_for_run(runtime: &Value, plan: &Plan) -> Result<Value> {
+    coordinator_project_profiles(runtime, plan, plan.product(Product::Coordinator))
+}
+
+pub(super) fn coordinator_project_profiles(
+    runtime: &Value,
+    plan: &Plan,
+    project: &ProductPlan,
+) -> Result<Value> {
     let authored = coordinator_access_profiles(runtime)?;
     let mut profiles = serde_json::Map::<String, Value>::new();
-    for person in plan.people.values() {
-        let Some(grant) = person.grants.get(&Product::Coordinator) else {
+    for person in plan
+        .people
+        .values()
+        .chain(plan.function_identities.values())
+    {
+        let Some(grant) = person.grant_for(project) else {
             continue;
         };
         let profile = authored
@@ -1118,6 +1138,7 @@ mod tests {
             .unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let plan = ProductPlan {
+            id: None,
             product: Product::Messaging,
             project: ".".into(),
             audience: "urn:example:messaging".into(),

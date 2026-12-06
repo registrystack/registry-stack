@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 
 use registry_coordinator::{
     contracts::contract,
-    external_http::{ExternalHttpConfig, ExternalHttpConnection},
+    external_http::{ExternalHttpConfig, ExternalHttpConnection, ServiceFunctionConfig},
     protocol::{CallOutcome, Operation},
 };
 use registry_platform_httputil::client::{BearerToken, StaticToken, TokenError, TokenProvider};
@@ -47,6 +47,114 @@ fn authorization() -> registry_coordinator::runtime::AuthorizationConfig {
         "scopes":["directory.read"]
     }))
     .unwrap()
+}
+
+#[tokio::test]
+async fn function_outcome_is_checked_before_the_http_status() {
+    const KEY: &str = "synthetic-request-key";
+    const OUTCOME: &str = "registry-function-outcome";
+    const UNKNOWN: &[(&str, &str)] = &[(OUTCOME, "unknown")];
+    let refusal = json!({"reason":"not-eligible"});
+    for (status, markers, final_attempt, expected) in [
+        (400, UNKNOWN, false, "retry"),
+        (400, UNKNOWN, true, "hold"),
+        (409, UNKNOWN, false, "retry"),
+        (409, UNKNOWN, true, "hold"),
+        (422, UNKNOWN, false, "retry"),
+        (429, UNKNOWN, false, "retry"),
+        (409, &[], false, "response"),
+        (
+            409,
+            &[(OUTCOME, "not-unknown, unknown-ish")],
+            false,
+            "response",
+        ),
+        (
+            409,
+            &[("Registry-Function-Outcome", "unknown")],
+            false,
+            "retry",
+        ),
+        (409, &[(OUTCOME, "UNKNOWN")], true, "hold"),
+        (
+            409,
+            &[(OUTCOME, "known, \t UnKnOwN \t, other")],
+            false,
+            "retry",
+        ),
+        (
+            409,
+            &[(OUTCOME, "known"), (OUTCOME, "unknown")],
+            false,
+            "retry",
+        ),
+        (503, &[], false, "unavailable"),
+        (503, &[], true, "hold"),
+        (503, UNKNOWN, false, "unavailable"),
+    ] {
+        let server = MockServer::start().await;
+        let mut response = ResponseTemplate::new(status).insert_header("retry-after", "6");
+        if matches!(status, 409 | 422) {
+            response = response.set_body_json(&refusal);
+        }
+        for &(name, value) in markers {
+            response = response.append_header(name, value);
+        }
+        Mock::given(method("POST"))
+            .and(path("/functions/draft"))
+            .and(header("idempotency-key", KEY))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let cfg: ServiceFunctionConfig = serde_json::from_value(json!({
+            "baseUrl":server.uri(), "function":"draft",
+            "hostKeyRef":"secret:file/function-host-key", "responseSchema":{"type":"object"}
+        }))
+        .unwrap();
+        let tokens = Arc::new(StaticToken::new("synthetic-host-key").unwrap());
+        let connection = ExternalHttpConnection::service_function(&cfg, tokens).unwrap();
+        let result = connection.command(&json!({}), KEY, final_attempt).await;
+        assert!(
+            match (expected, &result) {
+                ("retry", CallOutcome::UncertainRetryable { code, retry_after }) =>
+                    code == "external-uncertain" && *retry_after == Some(Duration::from_secs(6)),
+                ("unavailable", CallOutcome::UncertainRetryable { code, retry_after }) =>
+                    code == "external-unavailable" && *retry_after == Some(Duration::from_secs(6)),
+                ("hold", CallOutcome::Uncertain { code }) => code == "external-uncertain",
+                ("response", CallOutcome::Success(reply)) =>
+                    *reply == json!({"status":status,"body":refusal}),
+                _ => false,
+            },
+            "HTTP {status}, markers {markers:?}, final attempt {final_attempt}: expected {expected}"
+        );
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn generic_commands_ignore_the_function_outcome_header() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/orders"))
+        .respond_with(
+            ResponseTemplate::new(409).insert_header("registry-function-outcome", "unknown"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cfg: ExternalHttpConfig = serde_json::from_value(json!({
+        "baseUrl":server.uri(),"paths":["orders"],"commandPath":"orders",
+        "responseSchema":{"type":"object"}
+    }))
+    .unwrap();
+    let result = connection(&cfg)
+        .command(&json!({}), "synthetic-request-key", false)
+        .await;
+    assert!(
+        matches!(result, CallOutcome::Success(reply) if reply == json!({"status":409,"body":null}))
+    );
+    server.verify().await;
 }
 
 #[tokio::test]

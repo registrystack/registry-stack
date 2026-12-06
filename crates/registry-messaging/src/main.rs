@@ -4,6 +4,7 @@
 
 use registry_messaging::dispatch::Transports;
 use registry_messaging::runtime::{command, operational_log_level, run};
+use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::prelude::*;
 
@@ -53,14 +54,19 @@ async fn main() {
     }
 }
 
-/// JSON lines on standard error, from the Messaging crates only, so a
-/// dependency's own logging never reaches the operational stream and a
-/// `stdout` audit destination carries audit entries alone.
-fn initialize_logging(level: LevelFilter) {
-    let filter = Targets::new()
+/// JSON lines on standard error for Messaging operations and platform
+/// startup and audit writer notices. A stdout audit destination carries
+/// audit entries alone.
+fn operational_targets(level: LevelFilter) -> Targets {
+    Targets::new()
         .with_target("registry_messaging", level)
         .with_target("registry_messaging_core", level)
-        .with_target("registry_platform_config::posture", level);
+        .with_target("registry_platform_config::posture", level)
+        .with_target(AUDIT_WRITER_LOG_TARGET, tracing::Level::WARN)
+}
+
+fn initialize_logging(level: LevelFilter) {
+    let filter = operational_targets(level);
     tracing_subscriber::registry()
         .with(filter)
         .with(
@@ -72,4 +78,13 @@ fn initialize_logging(level: LevelFilter) {
                 .with_writer(std::io::stderr),
         )
         .init();
+}
+
+#[cfg(test)]
+mod audit_logging_tests {
+    #[test]
+    fn the_default_filter_reports_audit_warnings() {
+        let filter = super::operational_targets(tracing_subscriber::filter::LevelFilter::INFO);
+        assert!(filter.would_enable("registry_platform_audit::writer", &tracing::Level::WARN));
+    }
 }

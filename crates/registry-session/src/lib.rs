@@ -7,6 +7,7 @@
 //! on every call to a signed-in route, which bearer token to attach: the service
 //! checks, it never proxies.
 
+pub mod call_ends;
 pub mod check;
 pub mod clock;
 pub mod config;
@@ -16,12 +17,14 @@ pub mod issuer;
 pub mod journal;
 pub mod offline;
 pub mod pages;
+pub mod pass;
 mod public;
 pub mod revoker;
+pub mod route_value;
 pub mod runtime;
 #[cfg(feature = "schema")]
 pub mod schema;
-pub mod sender;
+mod service_tokens;
 mod signin;
 pub mod store;
 pub mod wire;
@@ -137,6 +140,22 @@ pub fn command() -> Command {
                                      runtime file generates",
                                 )
                                 .value_parser(value_parser!(PathBuf)),
+                        )
+                        .arg(
+                            Arg::new("functions-door-port")
+                                .long("functions-door-port")
+                                .hide(true)
+                                .requires("verify-assembled")
+                                .conflicts_with("route-inventory-out")
+                                .value_parser(value_parser!(u16)),
+                        )
+                        .arg(
+                            Arg::new("review-door-port")
+                                .long("review-door-port")
+                                .hide(true)
+                                .requires("verify-assembled")
+                                .conflicts_with("route-inventory-out")
+                                .value_parser(value_parser!(u16)),
                         )
                         .arg(
                             Arg::new("route-inventory-out")

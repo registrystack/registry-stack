@@ -100,6 +100,81 @@ formats:
     securityMembers: []
     restrictingMembers: []
 
+  - id: platform/connections
+    product: platform
+    title: Deployment function connections
+    files: [connections.yaml, connections.example.yaml]
+    syntax: yaml
+    audience: operator
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1
+      kind: PlatformConnectionsConfig
+      checkedBy:
+        file: crates/registry-platform-config/src/connections.rs
+        symbol: API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1
+      kind: PlatformConnectionsConfig
+    schema:
+      path: products/platform/generated/connections/connections.schema.json
+      id: https://id.registrystack.org/schemas/platform/connections/connections.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-platform-config --features schema --example connections-schema -- --output products/platform/generated/connections
+      driftCheck: crates/registry-platform-config/src/connections.rs
+    reader:
+      crate: registry-platform-config
+      file: crates/registry-platform-config/src/connections.rs
+      function: read_connections
+      type: ConnectionsConfig
+    check: rstack service check-connections {file}
+    example: products/platform/examples/connections/connections.example.yaml
+    conformance:
+      requiredText: /connections/ledger/host
+      optionalText: none
+      integer: /connections/ledger/port
+      boolean: none
+    securityMembers:
+      - pointer: /connections/*/host
+        whenOmitted: refused
+      - pointer: /connections/*/port
+        whenOmitted: refused
+      - pointer: /connections/*/credentialRef
+        whenOmitted: closed
+    restrictingMembers: []
+
+  - id: platform/connections-check-report
+    product: platform
+    title: Deployment function connections check report
+    files: []
+    syntax: json
+    audience: generated
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/platform/connections-check-report/v1alpha1
+      kind: PlatformConnectionsCheckReport
+      checkedBy:
+        file: crates/registry-platform-config/src/connections.rs
+        symbol: CHECK_REPORT_API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/platform/connections-check-report/v1alpha1
+      kind: PlatformConnectionsCheckReport
+    schema:
+      path: products/platform/generated/connections/connections-check-report.schema.json
+      id: https://id.registrystack.org/schemas/platform/connections-check-report/connections-check-report.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-platform-config --features schema --example connections-schema -- --output products/platform/generated/connections
+      driftCheck: crates/registry-platform-config/src/connections.rs
+    reader: none
+    emittedBy:
+      file: crates/registry-rstack/src/cli.rs
+      symbol: check_connections
+    check: none
+    example: products/platform/examples/connections/check-report.json
+    conformance: none
+    securityMembers: []
+    restrictingMembers: []
+
   - id: platform/mcp-runtime
     product: platform
     title: Configurable MCP gateway runtime configuration
@@ -232,7 +307,7 @@ formats:
         whenOmitted: closed
       - pointer: /checkListener
         whenOmitted: refused
-      - pointer: /senderListener
+      - pointer: /reviewCheckListener
         whenOmitted: closed
       - pointer: /publicOrigin
         whenOmitted: refused
@@ -258,22 +333,6 @@ formats:
         whenOmitted: closed
       - pointer: /modules/*/signIns
         whenOmitted: open
-      - pointer: /modules/*/sourcePair/sourceAudience
-        whenOmitted: refused
-      - pointer: /modules/*/sourcePair/sourceProfiles
-        whenOmitted: refused
-      - pointer: /modules/*/sourcePair/peer
-        whenOmitted: refused
-      - pointer: /modules/*/sourcePair/caBundleRef
-        whenOmitted: refused
-      - pointer: /modules/*/sourcePair/peerTransport
-        whenOmitted: closed
-      - pointer: /modules/*/sourcePair/maximumRequestBytes
-        whenOmitted: closed
-      - pointer: /modules/*/sourcePair/maximumConcurrentSends
-        whenOmitted: closed
-      - pointer: /modules/*/sourcePair/maximumConcurrentSendsPerSession
-        whenOmitted: closed
       - pointer: /pages/*/signIn
         whenOmitted: refused
       - pointer: /signIns/*/clientId
@@ -930,8 +989,6 @@ formats:
         whenOmitted: closed
       - pointer: /preview/actor
         whenOmitted: refused
-      - pointer: /preview/functions
-        whenOmitted: refused
       - pointer: /preview/breg/get
         whenOmitted: closed
       - pointer: /preview/breg/post
@@ -1037,8 +1094,28 @@ formats:
       reference: none
       operand: none
       relativePath: /products/breg/projects/businesses/path
-    securityMembers: []
-    restrictingMembers: []
+    securityMembers:
+      - pointer: /functions/*/callers
+        whenOmitted: open
+      - pointer: /functions/*/callers/page/roles
+        whenOmitted: open
+      - pointer: /functions/*/callers/machine/roles
+        whenOmitted: closed
+      - pointer: /functions/*/callers/coordinator
+        whenOmitted: closed
+      - pointer: /functions/*/asCaller
+        whenOmitted: closed
+      - pointer: /functions/*/asService
+        whenOmitted: closed
+      - pointer: /functions/*/asService/role
+        whenOmitted: refused
+      - pointer: /functions/*/asService/products
+        whenOmitted: refused
+      - pointer: /functions/*/secrets
+        whenOmitted: closed
+      - pointer: /functions/*/connections
+        whenOmitted: closed
+    restrictingMembers: [/functions/*/callers, /functions/*/callers/page/roles, /functions/*/callers/machine/roles, /functions/*/asCaller, /functions/*/asService/products]
   - id: breg/example-scenarios
     product: breg
     title: Example scenarios
@@ -1717,8 +1794,12 @@ formats:
         whenOmitted: closed
       - pointer: /authentication/oidc/delegatedStaffReaders/*/representedHuman
         whenOmitted: refused
+      # Pair mode requires this member. Session mode refuses it.
       - pointer: /contextProviders/*/humanSourceAuthentication
-        whenOmitted: refused
+        whenOmitted: closed
+      # Omission selects pair mode.
+      - pointer: /contextProviders/*/humanSourceReads
+        whenOmitted: closed
       - pointer: /package/expectedDigest
         whenOmitted: open
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers, /authentication/oidc/delegatedStaffReaders/*/representedHuman, /contextProviders/*/humanSourceAuthentication]
@@ -3944,15 +4025,25 @@ formats:
     target:
       apiVersion: id.registrystack.org/formats/platform/identity-receipt/v1
       kind: PlatformIdentityReceipt
-    schema: none
-    reader: none
+    schema:
+      path: products/platform/schemas/identity-receipt.schema.json
+      id: https://id.registrystack.org/schemas/platform/identity-receipt/identity-receipt.v1.schema.json
+      origin: generated
+      generator: cargo run -p registry-thunderid-tooling --features schema --example tooling-schemas -- --output products/platform/schemas
+      driftCheck: crates/registry-thunderid-tooling/src/schema.rs
+      differentialTest: crates/registry-thunderid-tooling/src/schema.rs
+    reader:
+      crate: registry-thunderid-tooling
+      file: crates/registry-thunderid-tooling/src/identity_generate/session_receipt.rs
+      function: read
+      type: SessionIdentityReceipt
     emittedBy:
       file: crates/registry-thunderid-tooling/src/identity_generate.rs
       symbol: generate
-    check: none
+    check: rstack identity check {file}
     example: crates/registry-thunderid-tooling/fixtures/identity/expected/identity-receipt.json
     conformance:
-      requiredText: none
+      requiredText: /inputs/service/digest
       optionalText: none
       integer: none
       boolean: none
@@ -5036,6 +5127,47 @@ formats:
     conformance: none
     securityMembers: []
     restrictingMembers: []
+
+  - id: rstack/function-caller
+    product: rstack
+    title: Hosted service function caller
+    files: [function-caller.yaml]
+    syntax: yaml
+    audience: generated
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/rstack/function-caller/v1alpha1
+      kind: RStackFunctionCaller
+      checkedBy:
+        file: crates/registry-thunderid-tooling/src/function_caller.rs
+        symbol: API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/rstack/function-caller/v1alpha1
+      kind: RStackFunctionCaller
+    schema:
+      path: products/platform/generated/function-caller.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/rstack/function-caller/function-caller.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-thunderid-tooling --features schema --example tooling-schemas -- --function-caller-output products/platform/generated
+      driftCheck: crates/registry-thunderid-tooling/src/schema.rs
+      differentialTest: crates/registry-thunderid-tooling/src/schema.rs
+    reader:
+      crate: registry-thunderid-tooling
+      file: crates/registry-thunderid-tooling/src/function_caller.rs
+      function: read
+      type: FunctionCaller
+    emittedBy:
+      file: crates/registry-thunderid-tooling/src/identity_generate.rs
+      symbol: generate
+    check: rstack identity check {file}
+    example: crates/registry-thunderid-tooling/fixtures/identity/function-caller.yaml
+    conformance:
+      requiredText: /clientId
+      optionalText: none
+      integer: none
+      boolean: none
+    securityMembers: []
+    restrictingMembers: [/baseUrl, /tokenEndpoint, /clientAssertionAudience, /clientId, /audience, /signingKeyRef, /secretProviders, /caFile]
 
 outOfScope:
   - files: products/breg/generated/event-schemas/proposal-lifecycle.schema.json

@@ -1,0 +1,4 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/platform/connections/connections.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/platform/connections/v1alpha1
+kind: PlatformConnectionsConfig
+connections: {}

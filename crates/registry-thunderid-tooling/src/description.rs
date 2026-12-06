@@ -9,6 +9,8 @@
 //! understands, and review must keep it that way.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const MAXIMUM_RESOURCE_SERVERS: usize = 8;
 use std::path::PathBuf;
 
 pub use crate::validate::ASSERTION_ISSUER_CLAIM;
@@ -493,7 +495,9 @@ impl IssuerDescription {
         {
             return refuse("child units are at most 256, with distinct valid handles and names that differ from the deployment unit");
         }
-        if self.resource_servers.is_empty() || self.resource_servers.len() > 8 {
+        if self.resource_servers.is_empty()
+            || self.resource_servers.len() > MAXIMUM_RESOURCE_SERVERS
+        {
             return refuse("the description states 1..=8 resource servers");
         }
         let mut identifiers = BTreeSet::new();

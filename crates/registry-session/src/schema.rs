@@ -13,9 +13,9 @@ use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde_json::{json, Value};
 
 use crate::config::{
-    Authority, ClaimName, ClusterName, FilterName, HostName, ModuleAudience, ModuleProduct,
-    ResourceUri, RewritePrefix, RuntimeConfig, ScopeToken, SourceProfile, RUNTIME_API_VERSION,
-    RUNTIME_KIND,
+    Authority, ClaimName, ClusterName, FilterName, GatewayAddress, HostName, ModuleAudience,
+    ModuleProduct, ResourceUri, RewritePrefix, RuntimeConfig, ScopeToken, SourceProfile,
+    RUNTIME_API_VERSION, RUNTIME_KIND,
 };
 use crate::gateway::{ROUTE_INVENTORY_API_VERSION, ROUTE_INVENTORY_KIND};
 
@@ -50,21 +50,104 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
             }
         },
         {
-            "if": {"required": ["sourcePair"]},
+            "if": {"required": ["sourceReads"]},
             "then": {
                 "required": ["product", "signIns"],
                 "properties": {"product": {"const": "casework"}}
             }
         }
     ]);
-    // A module with a source pair needs the sender listener; without one the
-    // listener is refused.
-    runtime["if"] = json!({
-        "required": ["modules"],
-        "properties": {"modules": {"contains": {"required": ["sourcePair"]}}}
+    runtime["allOf"] = json!([
+        {
+            "if": {"required": ["functions"], "properties": {
+                "functions": {"required": ["machineAudience"]}
+            }},
+            "then": {"required": ["machineCheckListener"], "properties": {
+                "gateway": {"properties": {"service": {"required": ["machineCheckPort"]}}}
+            }},
+            "else": {"not": {"required": ["machineCheckListener"]}, "properties": {
+                "gateway": {"properties": {"service": {"not": {"required": ["machineCheckPort"]}}}}
+            }}
+        },
+        {
+            "if": {
+                "required": ["modules"],
+                "properties": {"modules": {"contains": {"required": ["sourceReads"]}}}
+            },
+            "then": {
+                "required": ["reviewCheckListener"],
+                "properties": {"gateway": {
+                    "required": ["internalDoors"],
+                    "properties": {
+                        "internalDoors": {"required": ["review"]},
+                        "service": {"required": ["reviewCheckPort"]}
+                    }
+                }}
+            },
+            "else": {
+                "not": {"required": ["reviewCheckListener"]},
+                "properties": {"gateway": {"properties": {
+                    "internalDoors": {"not": {"required": ["review"]}},
+                    "service": {"not": {"required": ["reviewCheckPort"]}}
+                }}}
+            }
+        },
+        // A function needs the pass check listener; without one the listener
+        // is refused.
+        {
+            "if": {"required": ["functions"]},
+            "then": {"required": ["passCheckListener"]},
+            "else": {"not": {"required": ["passCheckListener"]}}
+        },
+        // With a function, no module prefix holds /api/functions/.
+        {
+            "if": {"required": ["functions"]},
+            "then": {"properties": {"modules": {"items": {
+                "properties": {"prefix": {"not": {"pattern": "^/api/?$"}}}
+            }}}}
+        },
+        // With a gateway block, a function needs the pass port, the
+        // internal door and the function host; without a function the
+        // gateway names none of them.
+        {
+            "if": {"required": ["functions"]},
+            "then": {
+                "properties": {
+                    "gateway": {
+                        "required": ["internalDoors", "functionHost"],
+                        "properties": {
+                            "service": {"required": ["passCheckPort"]},
+                            "internalDoors": {"required": ["functions"]}
+                        }
+                    }
+                }
+            },
+            "else": {
+                "properties": {
+                    "gateway": {
+                        "not": {"required": ["functionHost"]},
+                        "properties": {
+                            "service": {"not": {"required": ["passCheckPort"]}},
+                            "internalDoors": {"not": {"required": ["functions"]}}
+                        }
+                    }
+                }
+            }
+        }
+    ]);
+    let function =
+        &mut runtime["$defs"]["FunctionsConfig"]["properties"]["entries"]["additionalProperties"];
+    function["allOf"] = json!([{
+        "if": {"properties": {"callers": {"required": ["page"]}}},
+        "then": {"properties": {"timeoutSeconds": {"maximum": 60}}}
+    }]);
+    // A function's prefix is its own path, which has no closing /.
+    function["properties"]["prefix"] = json!({
+        "description": "The path the function is reached at: /api/functions/ followed by its id, without a closing /. It holds that path and the paths below it.",
+        "type": "string",
+        "maxLength": 256,
+        "pattern": "^/api/functions/[^/]+$"
     });
-    runtime["then"] = json!({"required": ["senderListener"]});
-    runtime["else"] = json!({"not": {"required": ["senderListener"]}});
     let mut rendered = serde_json::to_string_pretty(&runtime)?;
     rendered.push('\n');
     let mut inventory = serde_json::to_string_pretty(&route_inventory_schema())?;
@@ -89,7 +172,7 @@ fn route_inventory_schema() -> Value {
         "$id": ROUTE_INVENTORY_SCHEMA_ID,
         "$defs": generator.take_definitions(true),
         "title": "Checked Registry Session route inventory",
-        "description": "Every configured module and page in a verified Envoy assembly, with one selected Base Registry Engine browser binding, and the calls the session service sends itself for a Casework source pair. Routes use the longest matching prefix at a path segment boundary.",
+        "description": "Every configured module, page and service function in a verified Envoy assembly, with one selected Base Registry Engine browser binding. Routes use the longest matching prefix at a path segment boundary. Casework source reads use the gateway's separate review door when configured.",
         "type": "object",
         "additionalProperties": false,
         "required": ["apiVersion", "kind", "publicOrigin", "gatewayDigest", "signInDigest", "selectedModule", "modules", "pages"],
@@ -125,17 +208,17 @@ fn route_inventory_schema() -> Value {
                     }
                 }
             },
-            "senderRoutes": {
-                "description": "Present only with a source pair: each Casework call the session service sends itself, with the source pair, instead of the module's upstream. The path is Casework's template under the module prefix; an identifier is a lower-case hyphenated UUID.",
+            "functions": {
+                "description": "Present only with service functions: each function's route, listed apart from the modules. A page's call to it reaches the function's host with a call pass and no token; the host reaches the listed modules as the caller through the gateway's internal listener.",
                 "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
                 "items": {
                     "type": "object", "additionalProperties": false,
-                    "required": ["module", "operation", "method", "path"],
+                    "required": ["id", "prefix", "signIns", "modules"],
                     "properties": {
-                        "module": id,
-                        "operation": {"type": "string", "pattern": "^[a-z][A-Za-z0-9]{0,63}$"},
-                        "method": {"type": "string", "enum": ["GET", "POST", "PUT", "DELETE"]},
-                        "path": {"type": "string", "maxLength": 512, "pattern": "^(?:/(?:[A-Za-z0-9._:~-]+|\\{[a-z][A-Za-z0-9]{0,63}\\}))+$"}
+                        "id": id,
+                        "prefix": {"type": "string", "maxLength": 256, "pattern": "^/api/functions/[A-Za-z0-9._:~-]+$"},
+                        "signIns": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": id},
+                        "modules": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": id}
                     }
                 }
             }
@@ -177,7 +260,7 @@ pub(crate) fn route_prefix_schema(_generator: &mut SchemaGenerator) -> Schema {
         "type": "string",
         "minLength": 2,
         "maxLength": 256,
-        "pattern": "^/(?!session(?:/|$))(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
+        "pattern": "^/(?!session(?:/|$))(?!api/functions(?:/|$))(?!registry-call-pass$)(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
     })
 }
 
@@ -191,7 +274,7 @@ pub(crate) fn scopes_schema(generator: &mut SchemaGenerator) -> Schema {
     })
 }
 
-/// The source profile of each sign-in kind a source-pair module admits, keyed
+/// The source profile for each sign-in kind the review door admits, keyed
 /// by kind.
 pub(crate) fn source_profiles_schema(generator: &mut SchemaGenerator) -> Schema {
     json_schema!({
@@ -225,11 +308,6 @@ macro_rules! text_schema {
 
 text_schema!(ScopeToken, 512, "^[!#-\\[\\]-~]+$");
 text_schema!(
-    ResourceUri,
-    512,
-    "^[A-Za-z][A-Za-z0-9+.-]*:(?!//[^/?#]*@)(?:[A-Za-z0-9._~:/?\\[\\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*$"
-);
-text_schema!(
     ClaimName,
     64,
     "^(?!(?:iss|aud|exp|nbf|iat|jti|nonce|at_hash|c_hash|s_hash|azp|cnf|sid)$)[A-Za-z0-9_.:-]+$"
@@ -240,6 +318,49 @@ text_schema!(ClusterName, 128, "^[A-Za-z0-9._:-]+$");
 text_schema!(FilterName, 128, "^[A-Za-z0-9._:-]+$");
 text_schema!(SourceProfile, 128, "^[A-Za-z0-9._:-]+$");
 text_schema!(RewritePrefix, 256, "^/(?!.*[%\\\\?#])[!-~]*$");
+
+/// `unix:` and an absolute path of at most 100 visible ASCII characters with
+/// no empty, `.` or `..` segment, or a host and a port: an IPv4 address or
+/// a host name, or an IPv6 address in brackets as RFC 3986 writes it, and a
+/// decimal port from 1 to 65535 without a leading zero. A host name may hold
+/// what reads as an IPv4 address.
+fn gateway_address_pattern() -> String {
+    let h16 = "[0-9A-Fa-f]{1,4}";
+    let octet = "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])";
+    let ls32 = format!("(?:{h16}:{h16}|{octet}(?:\\.{octet}){{3}})");
+    let ipv6 = [
+        format!("(?:{h16}:){{6}}{ls32}"),
+        format!("::(?:{h16}:){{5}}{ls32}"),
+        format!("(?:{h16})?::(?:{h16}:){{4}}{ls32}"),
+        format!("(?:(?:{h16}:){{0,1}}{h16})?::(?:{h16}:){{3}}{ls32}"),
+        format!("(?:(?:{h16}:){{0,2}}{h16})?::(?:{h16}:){{2}}{ls32}"),
+        format!("(?:(?:{h16}:){{0,3}}{h16})?::{h16}:{ls32}"),
+        format!("(?:(?:{h16}:){{0,4}}{h16})?::{ls32}"),
+        format!("(?:(?:{h16}:){{0,5}}{h16})?::{h16}"),
+        format!("(?:(?:{h16}:){{0,6}}{h16})?::"),
+    ]
+    .join("|");
+    let port =
+        "(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])";
+    let unix = "unix:(?=/[!-~]{1,99}$)(?:/(?!\\.\\.?(?:/|$))[!-.0-~]+)+";
+    format!("^(?:{unix}|(?!unix:)(?:\\[(?:{ipv6})\\]|[A-Za-z0-9._-]{{1,253}}):{port})$")
+}
+
+impl JsonSchema for GatewayAddress {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("GatewayAddress")
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "unix: followed by an absolute path, or host:port with an IPv4 address, an IPv6 address in brackets or a host name.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 259,
+            "pattern": gateway_address_pattern(),
+        })
+    }
+}
 
 impl JsonSchema for ModuleAudience {
     fn schema_name() -> Cow<'static, str> {
@@ -446,43 +567,71 @@ mod tests {
     }
 
     #[test]
-    fn a_source_pair_is_judged_alike_by_schema_and_reader() {
+    fn a_function_is_judged_alike_by_schema_and_reader() {
         let validator = validator();
-        let paired = crate::config::source_pair_tests::paired();
-        assert!(reader_accepts(&paired));
-        assert!(validator.is_valid(&as_json(&paired)));
+        let declared = crate::config::functions_tests::with_function();
+        assert!(reader_accepts(&declared));
+        assert!(validator.is_valid(&as_json(&declared)));
         for (from, to, accepted) in [
-            ("product: casework\n", "product: messaging\n", false),
-            ("    signIns: [staff]\n    sourcePair", "    sourcePair", false),
-            ("staff: proposal-reviewer", "staff: 'proposal reviewer'", false),
-            ("staff: proposal-reviewer", "Staff: proposal-reviewer", false),
-            ("sourceAudience: person", "sourceAudience: urn:registry", true),
-            ("sourceAudience: person", "sourceAudience: 'urn:a b'", false),
+            ("passCheckListener: 127.0.0.1:8124\n", "", false),
             (
-                "      caBundleRef: secret:file/casework-ca.pem\n",
-                "      caBundleRef: secret:file/casework-ca.pem\n      deadlineSeconds: 61\n",
-                false,
-            ),
-            (
-                "      caBundleRef: secret:file/casework-ca.pem\n",
-                "      caBundleRef: secret:file/casework-ca.pem\n      maximumRequestBytes: 1048576\n",
+                "          signIns: [citizen]\n",
+                "          signIns: [citizen]\n      timeoutSeconds: 60\n",
                 true,
             ),
             (
-                "      caBundleRef: secret:file/casework-ca.pem\n",
-                "      caBundleRef: secret:file/casework-ca.pem\n      peerTransport: tls\n",
+                "          signIns: [citizen]\n",
+                "          signIns: [citizen]\n      timeoutSeconds: 61\n",
                 false,
             ),
             (
-                "      caBundleRef: secret:file/casework-ca.pem\n",
-                "      caBundleRef: secret:file/casework-ca.pem\n      unknownMember: 1\n",
+                "prefix: /api/functions/renew\n",
+                "prefix: /api/functions/renew/\n",
                 false,
             ),
-            ("caBundleRef: secret:file/casework-ca.pem", "caBundleRef: inline", false),
-            ("senderListener: 10.0.0.5:8122\n", "", false),
+            ("      prefix: /api/functions/renew\n", "", false),
+            (
+                "          signIns: [citizen]\n",
+                "          signIns: []\n",
+                false,
+            ),
+            ("\n    renew:\n", "\n    Renew:\n", false),
+            (
+                "{product: documents, module: documents}]",
+                "{product: documents, module: documents}, {product: documents, module: documents}]",
+                false,
+            ),
+            (
+                "{product: documents, module: documents}",
+                "{product: documents}",
+                false,
+            ),
+            (
+                "{product: documents, module: documents}",
+                "{product: Documents, module: documents}",
+                false,
+            ),
+            ("asCaller:", "modules:", false),
+            (
+                "  entries:\n",
+                "  passes:\n    perSession: 64\n    perFunction: 2\n    total: 8\n  entries:\n",
+                true,
+            ),
+            (
+                "  entries:\n",
+                "  passes:\n    perSession: 65\n  entries:\n",
+                false,
+            ),
+            ("  entries:\n", "  serviceId: permits\n  entries:\n", true),
+            ("  entries:\n", "  serviceId: Permits\n  entries:\n", false),
+            (
+                "  entries:\n    renew:\n",
+                "  entries: {}\nunused:\n    renew:\n",
+                false,
+            ),
         ] {
-            let text = paired.replacen(from, to, 1);
-            assert_ne!(text, paired, "{to}");
+            let text = declared.replacen(from, to, 1);
+            assert_ne!(text, declared, "{to}");
             assert_eq!(reader_accepts(&text), accepted, "reader: {to}");
             assert_eq!(
                 validator.is_valid(&as_json(&text)),
@@ -492,11 +641,161 @@ mod tests {
         }
         let lone = document().replacen(
             "checkListener: 10.0.0.5:8121\n",
-            "checkListener: 10.0.0.5:8121\nsenderListener: 10.0.0.5:8122\n",
+            "checkListener: 10.0.0.5:8121\npassCheckListener: 127.0.0.1:8124\n",
             1,
         );
         assert!(!reader_accepts(&lone));
         assert!(!validator.is_valid(&as_json(&lone)));
+    }
+
+    /// The reserved paths, the function rewrite, and the gateway members a
+    /// function needs.
+    #[test]
+    fn function_routes_are_judged_alike_by_schema_and_reader() {
+        let validator = validator();
+        let alike = |text: &str, accepted: bool, what: &str| {
+            assert_eq!(reader_accepts(text), accepted, "reader: {what}");
+            assert_eq!(
+                validator.is_valid(&as_json(text)),
+                accepted,
+                "schema: {what}"
+            );
+        };
+        let declared = crate::config::functions_tests::with_function();
+        for (from, to, accepted) in [
+            (
+                "prefix: /api/documents/",
+                "prefix: /api/functions/x/",
+                false,
+            ),
+            ("prefix: /api/documents/", "prefix: /api/functions", false),
+            ("prefix: /api/documents/", "prefix: /api/functionsx/", true),
+            ("prefix: /api/documents/", "prefix: /api/", false),
+            ("prefix: /api/documents/", "prefix: /api", false),
+            ("prefix: /apply/", "prefix: /registry-call-pass/", true),
+            ("prefix: /apply/", "prefix: /registry-call-pass", false),
+            ("prefix: /apply/", "prefix: /registry-call-passes/", true),
+            (
+                "          signIns: [citizen]\n",
+                "          signIns: [citizen]\n      upstream: {cluster: host}\n",
+                false,
+            ),
+        ] {
+            let text = declared.replacen(from, to, 1);
+            assert_ne!(text, declared, "{to}");
+            alike(&text, accepted, to);
+        }
+        // Without a function, a module may hold /api/functions/.
+        let text = document().replacen("prefix: /api/documents/", "prefix: /api/", 1);
+        alike(&text, true, "/api/ without a function");
+
+        let gateway = include_str!("../tests/gateway/runtime-functions.yaml");
+        const DOORS: &str =
+            "  internalDoors:\n    functions: unix:/run/registry/doors/functions.sock\n";
+        const HOST: &str = "  functionHost:\n    address: unix:/run/registry/functions/host.sock\n";
+        alike(gateway, true, "the gateway fixture");
+        for (from, to) in [
+            ("    passCheckPort: 8124\n", ""),
+            (DOORS, ""),
+            (DOORS, "  internalDoors: {}\n"),
+            (HOST, ""),
+            (HOST, "  functionHost: {}\n"),
+            (
+                "    address: unix:/run/registry/functions/host.sock\n",
+                "    address: unix:/run/registry/functions/host.sock\n    timeoutSeconds: 20\n",
+            ),
+            (DOORS, "  internalListener: 10.0.0.7:8130\n"),
+            (
+                "      timeoutSeconds: 20\n",
+                "      timeoutSeconds: 20\n      upstream: {cluster: function-host}\n",
+            ),
+        ] {
+            let text = gateway.replacen(from, to, 1);
+            assert_ne!(text, gateway, "{from}");
+            alike(&text, false, to);
+        }
+        let start = gateway.find("functions:\n  serviceId").expect("functions");
+        let end = gateway.find("pages:\n").expect("pages");
+        let without = format!("{}{}", &gateway[..start], &gateway[end..]).replacen(
+            "passCheckListener: 127.0.0.1:8124\n",
+            "",
+            1,
+        );
+        // Without a function, the gateway names no function member.
+        let members = ["    passCheckPort: 8124\n", DOORS, HOST];
+        for kept in members {
+            let text = members
+                .iter()
+                .filter(|member| **member != kept)
+                .fold(without.clone(), |text, member| text.replacen(member, "", 1));
+            alike(&text, false, kept);
+        }
+        let bare = members
+            .iter()
+            .fold(without.clone(), |text, member| text.replacen(member, "", 1));
+        alike(&bare, true, "no function and no function members");
+    }
+
+    /// An address is judged alike by the schema and the reader.
+    #[test]
+    fn a_gateway_address_is_judged_alike_by_schema_and_reader() {
+        let validator = validator();
+        let gateway = include_str!("../tests/gateway/runtime-functions.yaml");
+        let host = "    address: unix:/run/registry/functions/host.sock\n";
+        let long_host = format!("{}:80", "a".repeat(253));
+        let long_name = format!("{}:80", "a".repeat(254));
+        let long_path = format!("unix:/{}", "a".repeat(99));
+        let longer_path = format!("unix:/{}", "a".repeat(100));
+        let cases: Vec<(&str, bool)> = vec![
+            ("unix:/run/registry/functions/host.sock", true),
+            ("unix:/run/registry/functions/./host.sock", false),
+            ("unix:/run/registry/functions/../host.sock", false),
+            ("unix:/run/registry//host.sock", false),
+            ("unix:/run/registry/", false),
+            ("unix:/", false),
+            ("unix:run/host.sock", false),
+            ("unix:80", false),
+            ("unix:/run/ho st.sock", false),
+            ("/run/registry/functions/host.sock", false),
+            (&long_path, true),
+            (&longer_path, false),
+            ("127.0.0.1:8080", true),
+            ("10.0.0.7:65535", true),
+            ("10.0.0.7:65536", false),
+            ("10.0.0.7:0", false),
+            ("10.0.0.7:08080", false),
+            ("10.0.0.7", false),
+            ("function-host:8080", true),
+            ("function_host.internal:8080", true),
+            ("127.000.0.1:8080", true),
+            ("[::1]:8080", true),
+            ("[2001:db8::7]:8080", true),
+            ("[::ffff:10.0.0.7]:8080", true),
+            ("[1:2:3:4:5:6:7:8]:8080", true),
+            ("[1:2:3:4:5:6:7::]:8080", true),
+            ("[::2:3:4:5:6:7:8]:8080", true),
+            ("[1:2:3:4:5:6:7:8:9]:8080", false),
+            ("[1::2::3]:8080", false),
+            ("[:::1]:8080", false),
+            ("[12345::1]:8080", false),
+            ("[::ffff:10.0.0.07]:8080", false),
+            ("[1.2.3.4::]:8080", false),
+            ("[fe80::1%eth0]:8080", false),
+            ("::1:8080", false),
+            ("[::1]", false),
+            (&long_host, true),
+            (&long_name, false),
+        ];
+        for (address, accepted) in cases {
+            let text = gateway.replacen(host, &format!("    address: \"{address}\"\n"), 1);
+            assert_ne!(text, gateway, "{address}");
+            assert_eq!(reader_accepts(&text), accepted, "reader: {address}");
+            assert_eq!(
+                validator.is_valid(&as_json(&text)),
+                accepted,
+                "schema: {address}"
+            );
+        }
     }
 
     #[test]

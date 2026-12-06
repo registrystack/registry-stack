@@ -542,31 +542,24 @@
           "$ref": "#/$defs/Routes",
           "description": "BReg paths exposed to the page of the single `actor`, grouped by method."
         },
-        "coordinatorFunctions": {
-          "default": [],
-          "description": "Declared functions callable only by Coordinator. These names must be distinct from functions.",
-          "items": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "functions": {
-          "description": "Declared functions callable by the page and Coordinator.",
-          "items": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
         "page": {
           "description": "Initial page on the loopback preview origin.",
           "type": "string"
+        },
+        "secrets": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SecretReference"
+          },
+          "description": "Development values of the secrets the served functions declare in service.yaml, keyed by secret name. Each value is a `secret:file/<file>` reference to an owner-only file in `fixture/` beside dev.yaml. Omit when no served function declares a secret.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         }
       },
       "required": [
-        "page",
-        "functions"
+        "page"
       ],
       "type": "object"
     },
@@ -839,6 +832,29 @@
       ],
       "type": "object"
     },
+    "TcpAddress": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "description": "A DNS name or an IP address of the development service.",
+          "maxLength": 253,
+          "minLength": 1,
+          "type": "string"
+        },
+        "port": {
+          "description": "The destination TCP port.",
+          "format": "uint32",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "host",
+        "port"
+      ],
+      "type": "object"
+    },
     "TokenFixture": {
       "additionalProperties": false,
       "properties": {
@@ -931,6 +947,17 @@
       "$ref": "#/$defs/Bindings",
       "default": {},
       "description": "Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`."
+    },
+    "connections": {
+      "additionalProperties": {
+        "$ref": "#/$defs/TcpAddress"
+      },
+      "description": "Addresses for the service's declared TCP connections when running a preview.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId",
+        "pattern": "^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$"
+      },
+      "type": "object"
     },
     "externalBreg": {
       "$ref": "#/$defs/ExternalBreg",

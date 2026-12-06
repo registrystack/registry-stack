@@ -1,74 +1,66 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { declaredFunctionRoutes, functionRouteDifferences } from './routes.mjs'
+import { declaredFunctionRoutes, functionRouteDifferences, staffTokensToFunctionHost } from './routes.mjs'
 
-const declaration = { preview: { functions: ['register-business'] } }
-const narrowed = {
-  modules: [
-    {
-      id: 'businesses', product: 'breg', prefix: '/registry/businesses/',
-      upstream: { cluster: 'registry', prefixRewrite: '/' },
-    },
-    {
-      id: 'functions', product: 'breg', prefix: '/api/functions/register-business',
-      upstream: { cluster: 'functions', prefixRewrite: '/functions/register-business' },
-    },
-  ],
-}
-const withModule = (change) => ({
-  modules: narrowed.modules.map(module => module.id === 'functions' ? change(structuredClone(module)) : module),
-})
+const declaration = { functions: { 'register-business': { callers: { page: { roles: ['registrar'] } } } } }
+const prefix = '/api/functions/register-business'
+const entry = { prefix, callers: { page: { signIns: ['registrar'] } } }
+const withEntry = (value) => ({ functions: { entries: { 'register-business': value } } })
 
 test('each declared function becomes one exact function route', () => {
-  assert.deepEqual(declaredFunctionRoutes(declaration), [
-    { prefix: '/api/functions/register-business', rewrite: '/functions/register-business' },
-  ])
+  assert.deepEqual(declaredFunctionRoutes(declaration), [prefix])
 })
 
 test('the narrowed reference matches its declaration', () => {
-  assert.deepEqual(functionRouteDifferences(narrowed, declaration), [])
+  assert.deepEqual(functionRouteDifferences(withEntry(entry), declaration), [])
 })
 
 test('a whole functions prefix is a difference', () => {
-  const wide = withModule(module => ({
-    ...module, prefix: '/api/functions/', upstream: { ...module.upstream, prefixRewrite: '/functions/' },
-  }))
-  assert.deepEqual(functionRouteDifferences(wide, declaration), [
-    'forwarded but not declared: /api/functions/ -> /functions/',
-    'declared but not forwarded: /api/functions/register-business -> /functions/register-business',
+  assert.deepEqual(functionRouteDifferences(withEntry({ ...entry, prefix: '/api/functions/' }), declaration), [
+    'forwarded but not declared: /api/functions/',
+    'declared but not forwarded: ' + prefix,
   ])
 })
 
 test('an undeclared or missing function route is a difference', () => {
-  const other = withModule(module => ({
-    ...module, prefix: '/api/functions/close-business',
-    upstream: { ...module.upstream, prefixRewrite: '/functions/close-business' },
-  }))
+  const other = withEntry({ ...entry, prefix: '/api/functions/close-business' })
   assert.equal(functionRouteDifferences(other, declaration).length, 2)
-  const none = { modules: narrowed.modules.filter(module => module.id !== 'functions') }
-  assert.deepEqual(functionRouteDifferences(none, declaration), [
-    'declared but not forwarded: /api/functions/register-business -> /functions/register-business',
+  assert.deepEqual(functionRouteDifferences({}, declaration), ['declared but not forwarded: ' + prefix])
+})
+
+test('an ordinary module cannot stand in for a function route', () => {
+  const modules = [{ id: 'functions', prefix, upstream: { cluster: 'functions' } }]
+  assert.deepEqual(functionRouteDifferences({ modules }, declaration), [
+    'function routed as a module: ' + prefix,
+    'declared but not forwarded: ' + prefix,
   ])
 })
 
-test('a rewrite to another function is a difference', () => {
-  const crossed = withModule(module => ({
-    ...module, upstream: { ...module.upstream, prefixRewrite: '/functions/close-business' },
-  }))
-  assert.equal(functionRouteDifferences(crossed, declaration).length, 2)
+test('a function without callers is a page function', () => {
+  assert.deepEqual(declaredFunctionRoutes({ functions: { 'register-business': { products: ['businesses'] } } }), [
+    prefix,
+  ])
+})
+
+test('a function no page calls gets no browser route', () => {
+  const machine = { callers: { machine: { roles: ['coordinator-service'] } } }
+  assert.deepEqual(
+    declaredFunctionRoutes({ functions: { ...declaration.functions, 'digest-application': machine } }),
+    declaredFunctionRoutes(declaration),
+  )
 })
 
 test('the declaration must name its functions', () => {
-  for (const broken of [{}, { preview: {} }, { preview: { functions: [] } }, { preview: { functions: ['Bad Name'] } }]) {
+  const machineOnly = { functions: { digest: { callers: { machine: { roles: ['coordinator-service'] } } } } }
+  for (const broken of [{}, { functions: {} }, { functions: ['register-business'] }, { functions: { 'Bad Name': {} } }, machineOnly]) {
     assert.throws(() => declaredFunctionRoutes(broken), /function/)
   }
-  // Checked routes need one exclusive cluster each, so a second function needs
-  // its own cluster before the reference can forward it.
-  assert.throws(
-    () => declaredFunctionRoutes({ preview: { functions: ['register-business', 'close-business'] } }),
-    /one exclusive cluster/,
+  assert.deepEqual(
+    declaredFunctionRoutes({ functions: { 'register-business': {}, 'close-business': {} } }),
+    [prefix, '/api/functions/close-business'],
   )
 })
 
@@ -81,9 +73,70 @@ test('the reference session forwards exactly the preview declaration', async t =
   const { parse } = await import(pathToFileURL(module))
   const read = async url => parse(await readFile(url, 'utf8'))
   const session = await read(new URL('../session.yaml', import.meta.url))
-  const dev = await read(new URL(
-    '../../../../products/platform/examples/service-previews/business-registration/dev.yaml',
+  const service = await read(new URL(
+    '../../../../products/platform/examples/service-previews/business-registration/service.yaml',
     import.meta.url,
   ))
-  assert.deepEqual(functionRouteDifferences(session, dev), [])
+  assert.deepEqual(functionRouteDifferences(session, service), [])
+  assert.equal(session.gateway.functionHost.address, 'unix:/run/registry/functions/host.sock')
+  const declarationBytes = await readFile(new URL(
+    '../../../../products/platform/examples/service-previews/business-registration/service.yaml', import.meta.url,
+  ))
+  assert.equal(session.functions.declarationDigest, 'sha256:' + createHash('sha256').update(declarationBytes).digest('hex'))
+})
+
+test('the reference readiness probe uses the public function path', async () => {
+  const runner = await readFile(new URL('./run-reference.sh', import.meta.url), 'utf8')
+  assert.match(runner, /socketPath: '\/run\/registry\/functions\/host\.sock', path: '\/api\/functions\/register-business'/u)
+})
+
+// A module on the function host sends it the person's product token, so its sign-ins stay
+// apart from the ones staff and reviewers use.
+const separated = {
+  modules: [
+    { id: 'functions', product: 'breg', signIns: ['registrar'], upstream: { cluster: 'registry-session-functions' } },
+    { id: 'tasks', product: 'casework', signIns: ['reviewer'], upstream: { cluster: 'tasks' } },
+  ],
+  pages: [
+    { prefix: '/apply/', signIn: 'registrar', upstream: { cluster: 'pages' } },
+    { prefix: '/review/', signIn: 'reviewer', upstream: { cluster: 'review-pages' } },
+  ],
+  signIns: {
+    registrar: { clientId: 'business-registrar', scopes: ['registry:business:register'] },
+    reviewer: { clientId: 'casework-reviewer', scopes: ['casework:staff'] },
+  },
+}
+
+test('no module that sends a product token to the function host admits a staff sign-in', () => {
+  const reaches = name => [name + ' sends a product token to the function host and reaches staff work']
+  assert.deepEqual(staffTokensToFunctionHost(separated), [])
+  const changed = change => {
+    const session = structuredClone(separated)
+    change(session)
+    return staffTokensToFunctionHost(session)
+  }
+  assert.deepEqual(changed(session => session.modules[1].signIns.push('registrar')), reaches('registrar'))
+  assert.deepEqual(changed(session => session.modules[0].signIns.push('reviewer')), reaches('reviewer'))
+  assert.deepEqual(changed(session => { session.pages[1].signIn = 'registrar' }), reaches('registrar'))
+  // Any page but the applicant's is a staff page, including one this list does not know.
+  assert.deepEqual(changed(session => session.pages.push({ prefix: '/admin/', signIn: 'registrar' })),
+    reaches('registrar'))
+  // A module on the function cluster counts, whatever product it names.
+  assert.deepEqual(changed(session => session.modules.push(
+    { id: 'more', product: 'other', signIns: ['reviewer'], upstream: { cluster: 'registry-session-functions' } })),
+  reaches('reviewer'))
+  // So does a module on a page cluster: the function host's namespace serves the pages.
+  assert.deepEqual(changed(session => session.modules.push(
+    { id: 'more', product: 'breg', signIns: ['reviewer'], upstream: { cluster: 'review-pages' } })),
+  reaches('reviewer'))
+  // A function route that carries no product token is not a module, so it passes.
+  assert.deepEqual(changed(session => {
+    session.functions = { entries: { review: {
+      prefix: '/api/functions/review', callers: { page: { signIns: ['reviewer'] } },
+    } } }
+  }), [])
+  assert.deepEqual(changed(session => { session.signIns.reviewer.clientId = 'business-registrar' }),
+    ['registrar shares client business-registrar with reviewer'])
+  assert.deepEqual(changed(session => session.signIns.registrar.scopes.push('casework:staff')),
+    ['registrar shares scope casework:staff with reviewer'])
 })

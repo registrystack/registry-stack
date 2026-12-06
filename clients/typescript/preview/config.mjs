@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join } from 'node:path'
+import { isIP } from 'node:net'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import packageMetadata from '../package.json' with { type: 'json' }
@@ -32,6 +33,116 @@ export async function readArtifact() {
 }
 
 export const artifactDirectory = dirname(fileURLToPath(import.meta.url))
+
+// The kind of each product a preview reaches, by service product ID: the
+// BReg product and each routed product.
+export function productKinds(plan) {
+  const kinds = new Map((plan.routeProducts ?? []).map(product => [product.functionReference ?? product.id, product.kind]))
+  kinds.set(plan.product.id, 'breg')
+  return kinds
+}
+
+const plainObject = value => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+// A function's timeout when it declares none, the longest a page caller may
+// wait, and the longest any call may run.
+export const defaultFunctionTimeoutSeconds = 10
+export const maxPageFunctionTimeoutSeconds = 60
+export const maxFunctionTimeoutSeconds = 900
+
+// The functions the preview serves: those a page calls, then those only
+// machines call.
+const servedFunctions = preview => [...preview.functions, ...(preview.coordinatorFunctions ?? [])]
+
+export const defaultFunctionBodyBytes = 1024 * 1024
+export const maxFunctionBodyBytes = 8 * defaultFunctionBodyBytes
+
+// Validate the manifest items at build and run time. These are the only
+// source of the function's limits on either path.
+export function manifestFunctionLimits(preview, items) {
+  const served = servedFunctions(preview)
+  const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max
+  if (!Array.isArray(items) || items.length !== served.length || new Set(items.map(item => item?.id)).size !== served.length
+    || items.some(item => !served.includes(item?.id)
+      || !integer(item.timeoutSeconds, 1, preview.functions.includes(item.id) ? maxPageFunctionTimeoutSeconds : maxFunctionTimeoutSeconds)
+      || !integer(item.bodyBytes, 1, maxFunctionBodyBytes)
+      || !integer(item.concurrency?.perCaller, 1, 64)
+      || !integer(item.concurrency?.total, item.concurrency.perCaller, 256))) {
+    throw new Error('Expected one manifest item with valid timeout, body size and concurrency limits for each preview function.')
+  }
+  return Object.fromEntries(items.map(({ id, timeoutSeconds, bodyBytes, concurrency }) =>
+    [id, { timeoutSeconds, bodyBytes, concurrency }]))
+}
+
+// The served functions Coordinator may call, from the plan's
+// `machineFunctions`: each function that declares a machine caller. A
+// function no page calls is served for a machine caller, so it is always
+// among them. A plan that names none names an empty list.
+export function machineFunctions(plan) {
+  const served = servedFunctions(plan.preview)
+  const declared = plan.machineFunctions ?? []
+  if (!Array.isArray(declared) || new Set(declared).size !== declared.length
+    || declared.some(name => !served.includes(name))
+    || (plan.preview.coordinatorFunctions ?? []).some(name => !declared.includes(name))) {
+    throw new Error('Expected the served functions Coordinator may call, each once and with every function no page calls.')
+  }
+  return [...declared]
+}
+
+// The preview actors each page function admits, by function name: the actors
+// whose roles the function's page caller roles admit, as the plan's preview
+// names them. A function the plan leaves out admits every actor.
+export function functionActors(preview) {
+  const declared = preview.functionActors
+  if (declared === undefined) return new Map()
+  const actors = preview.actors === undefined
+    ? [preview.actor].filter(actor => actor !== undefined)
+    : Object.keys(preview.actors ?? {})
+  if (!plainObject(declared) || Object.entries(declared).some(([name, names]) => !preview.functions.includes(name)
+    || !Array.isArray(names) || new Set(names).size !== names.length || names.some(actor => !actors.includes(actor)))) {
+    throw new Error('Expected the preview actors each page function admits, by function name.')
+  }
+  return new Map(Object.entries(declared).map(([name, names]) => [name, new Set(names)]))
+}
+
+// The product IDs each served function declares in service.yaml, by function
+// name, as the plan's `functionProducts` names them. It names every served
+// function, and a function that reaches no product as the person names an
+// empty list. The build writes the result into the bundle manifest, and the
+// run reads it back through here, so this is the one place that reads the
+// declaration.
+export function functionProducts(plan) {
+  const served = servedFunctions(plan.preview)
+  const declared = plan.functionProducts ?? {}
+  const kinds = productKinds(plan)
+  if (typeof declared !== 'object' || declared === null || Array.isArray(declared)) {
+    throw new Error('Expected the products each preview function declares, by function name.')
+  }
+  for (const [name, products] of Object.entries(declared)) {
+    if (!served.includes(name)) throw new Error('The plan declares products for a function the preview does not serve.')
+    if (!Array.isArray(products) || new Set(products).size !== products.length || products.some(id => !kinds.has(id))) {
+      throw new Error('A preview function declares a product the service does not run, or one twice.')
+    }
+  }
+  if (served.some(name => !Object.hasOwn(declared, name))) {
+    throw new Error('The plan names no products for a function the preview serves.')
+  }
+  return Object.fromEntries(served.map(name => [name, [...declared[name]]]))
+}
+
+export function functionServiceProducts(plan) {
+  const kinds = productKinds(plan)
+  const served = new Set(servedFunctions(plan.preview))
+  const entries = Object.entries(plan.functionServiceProducts ?? {})
+  for (const [name, entry] of entries) {
+    if (!served.has(name) || !plainObject(entry) || !localId.test(entry.role)
+      || !Array.isArray(entry.products) || !entry.products.length || new Set(entry.products).size !== entry.products.length
+      || entry.products.some(id => !kinds.has(id))) {
+      throw new Error('A preview function needs a service role and declared service products.')
+    }
+  }
+  return Object.fromEntries(entries)
+}
 
 export function loopbackOrigin(value) {
   const url = typeof value === 'string' ? URL.parse(value) : null
@@ -68,22 +179,199 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   } else {
     checkActors(artifact, run, actors)
   }
-  if (artifact.preview.functions.length + (artifact.preview.coordinatorFunctions?.length ?? 0) > 0) {
+  if (servedFunctions(artifact.preview).length > 0) {
+    if (run.preview.bundleDigest !== undefined && !/^[0-9a-f]{64}$/u.test(run.preview.bundleDigest)) {
+      throw new Error('Expected the preview bundle digest.')
+    }
     const functionPort = functionHost?.port
     if (!Number.isInteger(functionPort) || functionPort < 1 || functionPort > 65535 || functionPort === port
       || `http://127.0.0.1:${functionPort}` === run.breg.baseUrl
       || typeof functionHost.keyFile !== 'string' || !isAbsolute(functionHost.keyFile)) {
       throw new Error('The preview needs the reserved function host port and owner-only host key file.')
     }
+    const ids = (artifact.routeProducts ?? []).filter(product => product.kind === 'coordinator').map(product => product.id)
+    if ((ids.length > 1 && run.preview.machine === undefined) || functionHost.coordinatorKeyFiles !== undefined) {
+      const keys = functionHost.coordinatorKeyFiles
+      const files = keys !== null && typeof keys === 'object' && !Array.isArray(keys) ? Object.entries(keys) : []
+      if (ids.length < 2 || files.length !== ids.length || files.some(([id, file]) =>
+        !ids.includes(id) || typeof file !== 'string' || !isAbsolute(file) || file === functionHost.keyFile)
+        || new Set(files.map(([, file]) => file)).size !== ids.length) {
+        throw new Error('The preview needs one distinct host key file per Coordinator project.')
+      }
+    }
   } else if (functionHost !== undefined) {
     throw new Error('A preview without functions takes no function host.')
   }
+  if (run.preview.reviewDoor !== undefined) checkReviewDoor(artifact, run)
+  checkFunctionSecrets(artifact, run.preview.functionSecrets)
+  checkFunctionConnections(artifact, run.preview.functionConnections)
+  checkPeople(artifact, run.preview.people)
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
+}
+
+function checkFunctionConnections(artifact, connections = {}) {
+  if (!plainObject(connections)) throw new Error('Expected the preview function connections by name.')
+  const used = new Map()
+  const inventory = artifact.connections === undefined ? {} : artifact.connections
+  if (!plainObject(inventory) || Object.entries(inventory).some(([name, connection]) =>
+    !/^[a-z](?:[a-z0-9-]{0,28}[a-z0-9])?$/u.test(name) || !plainObject(connection)
+    || Object.keys(connection).length !== 1 || !['postgres', 'tcp'].includes(connection.kind))) {
+    throw new Error('Invalid preview manifest connections inventory.')
+  }
+  for (const item of artifact.functions ?? []) {
+    const declared = item.connections === undefined ? [] : item.connections
+    if (!Array.isArray(declared) || new Set(declared.map(entry => entry?.name)).size !== declared.length) {
+      throw new Error('Expected each manifest connection once for function ' + item.id + '.')
+    }
+    for (const entry of declared) {
+      const { name, kind } = entry ?? {}
+      if (typeof name !== 'string' || !Object.hasOwn(inventory, name) || inventory[name].kind !== kind) {
+        throw new Error('Invalid manifest connection for function ' + item.id + '.')
+      }
+      used.set(name, kind)
+    }
+  }
+  for (const [name, kind] of used) {
+    const connection = Object.hasOwn(connections, name) ? connections[name] : undefined
+    if (!plainObject(connection) || connection.kind !== kind) {
+      throw new Error('The preview needs a ' + kind + ' mapping for connection ' + name + '.')
+    }
+    const valid = kind === 'postgres'
+      ? Object.keys(connection).length === 5
+        && typeof connection.database === 'string' && /^[A-Za-z0-9_]{1,63}$/u.test(connection.database)
+        && Number.isInteger(connection.port) && connection.port >= 1 && connection.port <= 65535
+        && typeof connection.caFile === 'string' && isAbsolute(connection.caFile)
+        && typeof connection.credentialFile === 'string' && isAbsolute(connection.credentialFile)
+        && basename(connection.credentialFile) === 'connection-' + name
+      : Object.keys(connection).length === 3 && typeof connection.host === 'string' && connection.host.length <= 253
+        && (isIP(connection.host) !== 0 || connection.host.replace(/\.$/u, '').split('.')
+          .every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(label)))
+        && Number.isInteger(connection.port) && connection.port >= 1 && connection.port <= 65535
+    if (!valid) throw new Error('Invalid preview mapping for connection ' + name + '.')
+  }
+  if (Object.keys(connections).length !== used.size) {
+    throw new Error('The preview received a connection no served function declares.')
+  }
+}
+
+export async function readFunctionConnections(preview, item) {
+  const entries = await Promise.all((item.connections ?? []).map(async ({ name, kind }) => {
+    const connection = preview.functionConnections[name]
+    if (kind === 'tcp') {
+      return [name, Object.freeze({ kind, host: connection.host, port: connection.port })]
+    }
+    const invalid = () => new Error('Cannot read the local PostgreSQL credential for preview connection ' + name + '.')
+    let credential
+    try {
+      credential = await readJson(connection.credentialFile)
+    } catch {
+      throw invalid()
+    }
+    if (!plainObject(credential) || Object.keys(credential).length !== 2
+      || ![credential.user, credential.password].every(value => typeof value === 'string' && value && value.isWellFormed())) {
+      throw invalid()
+    }
+    const { user, password } = credential
+    const { port, database, caFile } = connection
+    const url = 'postgresql://' + encodeURIComponent(user) + ':' + encodeURIComponent(password)
+      + '@127.0.0.1:' + port + '/' + encodeURIComponent(database)
+      + '?sslmode=verify-full&sslrootcert=' + encodeURIComponent(caFile)
+    return [name, Object.freeze({ kind, url })]
+  }))
+  return Object.freeze(Object.fromEntries(entries))
+}
+
+function checkReviewDoor(artifact, run) {
+  const { reviewDoor, actors, functionHost } = run.preview
+  const casework = (artifact.routeProducts ?? []).find(product => product.kind === 'casework')
+  const origin = 'http://127.0.0.1:' + reviewDoor?.port
+  const products = actors?.flatMap(actor => Object.values(actor.products)) ?? []
+  if (!casework || !Number.isInteger(reviewDoor?.port) || reviewDoor.port < 1 || reviewDoor.port > 65535
+    || reviewDoor.port === run.port || reviewDoor.port === functionHost?.port || origin === run.breg.baseUrl
+    || actors?.some(actor => actor.port === reviewDoor.port) || products.some(product => product.baseUrl === origin)
+    || typeof reviewDoor.profile !== 'string' || !localId.test(reviewDoor.profile) || !plainObject(reviewDoor.actors)
+    || !Object.values(reviewDoor.actors).includes(true)
+    || Object.entries(reviewDoor.actors).some(([name, hasSource]) => {
+      const actor = actors?.find(candidate => candidate.name === name)
+      const prefix = 'application-preview-actor-authorization-' + name.length + '-' + name + '-'
+      const actorFile = product => product !== undefined && basename(product.authorizationFile).startsWith(prefix)
+      const breg = actor?.products[artifact.product.id]
+      return !actorFile(actor?.products[casework.id]) || typeof hasSource !== 'boolean'
+        || (hasSource && (!actorFile(breg) || breg.profile !== reviewDoor.profile))
+    })) {
+    throw new Error('The preview review door needs its own loopback address and checked actor credentials.')
+  }
+}
+
+// The person behind each actor, as the run names them: a subject and the
+// issuer. The run knows these from its own sign-in setup, so a function's
+// context names that person and never reads one from a credential.
+function checkPeople(artifact, people) {
+  if (people === undefined) return
+  const actors = artifact.preview.actors === undefined
+    ? [artifact.preview.actor].filter(actor => actor !== undefined)
+    : Object.keys(artifact.preview.actors)
+  const text = value => typeof value === 'string' && value !== ''
+  if (!plainObject(people) || Object.entries(people).some(([actor, person]) => !actors.includes(actor)
+    || !plainObject(person) || Object.keys(person).some(key => key !== 'subject' && key !== 'issuer')
+    || !text(person.subject) || !text(person.issuer))) {
+    throw new Error('Expected preview people as a subject and an issuer for actors the plan names.')
+  }
+}
+
+// The person behind one actor's gateway: the run's subject and issuer for
+// that actor, with the actor as the sign-in kind. Null when the run names no
+// person for the actor.
+export function functionPerson(preview, actor) {
+  if (actor === null || !Object.hasOwn(preview.people ?? {}, actor)) return null
+  const { subject, issuer } = preview.people[actor]
+  return { subject, issuer, signInKind: actor }
+}
+
+// Each function's own secrets, as secret names and the absolute files that
+// hold their values, for functions the preview serves.
+function checkFunctionSecrets(artifact, secrets) {
+  if (secrets === undefined) secrets = {}
+  const served = servedFunctions(artifact.preview)
+  if (typeof secrets !== 'object' || secrets === null || Array.isArray(secrets)) {
+    throw new Error('Expected preview function secrets by function name.')
+  }
+  for (const [name, files] of Object.entries(secrets)) {
+    if (!served.includes(name)) throw new Error('The run names secrets for a function the preview does not serve.')
+    if (typeof files !== 'object' || files === null || Array.isArray(files)
+      || Object.entries(files).some(([key, file]) => !localId.test(key) || typeof file !== 'string' || !isAbsolute(file))) {
+      throw new Error('Expected preview function secrets as secret names and absolute files.')
+    }
+  }
+  for (const { id, secrets: names } of artifact.functions ?? []) {
+    const files = Object.hasOwn(secrets, id) ? secrets[id] : {}
+    for (const name of names) {
+      if (!Object.hasOwn(files, name)) throw new Error('Function ' + id + ' declares secret ' + name + ', which has no development value.')
+    }
+    for (const name of Object.keys(files)) {
+      if (!names.includes(name)) throw new Error('Function ' + id + ' does not declare secret ' + name + '.')
+    }
+  }
+}
+
+function secretFiles(preview) {
+  return Object.values(preview.functionSecrets ?? {}).flatMap(files => Object.values(files))
+}
+
+// One function's secrets, read from the files the run names. A file's value
+// is its text without one final line ending.
+export async function readFunctionSecrets(preview, name) {
+  const files = Object.hasOwn(preview.functionSecrets ?? {}, name) ? preview.functionSecrets[name] : {}
+  const secrets = {}
+  for (const [key, file] of Object.entries(files)) {
+    secrets[key] = (await readFile(file, 'utf8')).replace(/\r?\n$/u, '')
+  }
+  return Object.freeze(secrets)
 }
 
 // Each actor has its own loopback origin, and for each product it may reach
 // the product's origin and audience as checked, the access profile the
-// gateway pins (none for the Coordinator), and its own credential file.
+// gateway pins when the product selects one by query, and its own credential file.
 function checkActors(artifact, run, actors) {
   const names = Object.keys(artifact.preview.actors)
   const products = new Map((artifact.routeProducts ?? []).map(product => [product.id, product]))
@@ -117,7 +405,7 @@ function checkActors(artifact, run, actors) {
         throw new Error("A preview actor reaches a product on the actor's own origin.")
       }
       if (product.audience !== checked.audience
-        || (checked.kind === 'coordinator' ? product.profile !== null : typeof product.profile !== 'string')
+        || (['breg', 'casework', 'scheduling'].includes(checked.kind) ? typeof product.profile !== 'string' : product.profile !== null)
         || typeof product.authorizationFile !== 'string' || !isAbsolute(product.authorizationFile)) {
         throw new Error('A preview actor product differs from the checked plan.')
       }
@@ -133,6 +421,16 @@ async function checkCredentialPath(path, runFile) {
   }
 }
 
+// A function secret is an owner-only regular file in the run directory, as a
+// credential is, and holds up to 64 KiB.
+async function checkSecretPath(path, runFile, label = 'function secret files') {
+  const file = await lstat(path).catch(() => undefined)
+  if (file === undefined || dirname(path) !== dirname(runFile) || !file.isFile() || file.isSymbolicLink()
+    || file.uid !== process.getuid() || (file.mode & 0o077) !== 0 || file.size > 64 * 1024) {
+    throw new Error('The preview needs owner-only ' + label + ' in the run directory.')
+  }
+}
+
 export async function configure({ artifact, deployment, runFile }) {
   const config = await prepareRuntimeConfig({ artifact, deployment, run: await readJson(runFile) })
   if (config.preview.actors === undefined) {
@@ -142,7 +440,32 @@ export async function configure({ artifact, deployment, runFile }) {
       for (const product of Object.values(actor.products)) await checkCredentialPath(product.authorizationFile, runFile)
     }
   }
-  if (config.preview.functionHost) await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
+  const declarations = functionServiceProducts(artifact)
+  const expected = Object.entries(declarations).flatMap(([, entry]) => entry.products.map(id => [entry.role, id]))
+  const credentials = config.preview.functionServiceCredentials ?? {}
+  const actual = Object.entries(credentials).flatMap(([role, products]) => Object.keys(products).map(id => [role, id]))
+  if (new Set(expected.map(pair => JSON.stringify(pair))).size !== actual.length || actual.some(([role, id]) =>
+    !expected.some(([expectedRole, expectedId]) => role === expectedRole && id === expectedId))) {
+    throw new Error('The preview needs a credential for each declared service role and product.')
+  }
+  for (const [role, id] of actual) {
+    const product = credentials[role][id]
+    loopbackOrigin(product.origin)
+    if (product.profile !== null && !localId.test(product.profile)) {
+      throw new Error('Expected a product profile for a function service identity.')
+    }
+    await checkCredentialPath(product.authorizationFile, runFile)
+  }
+  if (config.preview.functionHost) {
+    await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
+    for (const file of Object.values(config.preview.functionHost.coordinatorKeyFiles ?? {})) {
+      await checkCredentialPath(file, runFile)
+    }
+  }
+  for (const file of secretFiles(config.preview)) await checkSecretPath(file, runFile)
+  for (const connection of Object.values(config.preview.functionConnections ?? {})) {
+    if (connection.kind === 'postgres') await checkSecretPath(connection.credentialFile, runFile, 'connection credential files')
+  }
   return config
 }
 

@@ -1208,9 +1208,11 @@ workflow then:
   package sealed from a separate production-posture schema test. The Casework
   browser checks that the same reviewer reads both products with one Session
   sign-in, verifies the two role refusals, and checks for browser Authorization
-  headers. The workflow profile runs the reviewed-notice service and the
-  source profile the reviewed-source service (Casework reading BReg live
-  through the Session sender) from the same attempt's images, with no
+  headers. The workflow profile runs the reviewed-notice service. The source
+  profile runs the reviewed-source service with Casework in session mode.
+  At the review door, Session verifies the reviewer's Casework bearer and
+  returns the matching BReg bearer for the gateway to attach to the source
+  request. Both profiles use the same attempt's images and run without a
   browser. When requested, the Coordinator profile runs `coordinator.test.mjs`
   from the exact staged source and uses the same attempt's sealed
   `coordinatorctl` and private Coordinator image. It runs the BReg browser
@@ -1243,11 +1245,9 @@ python3 release/scripts/candidate_host_inputs.py verify \
 With read access to the private candidate packages, pull the exact
 references from `jq -er '.images[]' "$STAGE/inputs.json"` for
 `linux/amd64`. Then run the staged driver with no GitHub credentials in its
-environment. For `coordinator`, first run the staged fixture test.
-
-```sh
-node --test "$STAGE/source/deploy/examples/business-registration/tests/coordinator.test.mjs"
-```
+environment. For `coordinator`, the driver's runner also runs
+`coordinator.test.mjs` against the staged `yaml` package, so the staged
+workflow check fails rather than skips without it.
 
 ```sh
 bash "$STAGE/source/release/scripts/candidate-host-smoke.sh" \
@@ -1276,8 +1276,12 @@ the staged source. The receipt's `coordinator` object records `workflow_id`,
 authenticated GET projection in `coordinator_runtime`, which records
 `workflow`, `workflowRevision`, `runId`, `state`, `outcome`, `output`,
 `uncertain`, and `restoreReviewRequired`. The expected completion is `finished`
-with outcome `issuer-checked`, the fixture issuer as the only output field,
-and both flags false. The top-level `package_digest` continues to identify the
+with outcome `issuer-checked` and both flags false. Its output has exactly three
+fields: `issuer`, the fixture issuer; `functionStatus`, the integer 403; and
+`functionMessage`, the empty string. `register-business` refuses a caller that
+is not a person with 403 and no body, before any registry call, and the
+workflow records that answer with an empty message, so the receipt shows the
+workflow reached the function host and the function ran. The top-level `package_digest` continues to identify the
 BReg browser package. The receipt records the protected job's checks against
 the attested candidate inputs.
 

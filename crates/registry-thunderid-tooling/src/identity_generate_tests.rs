@@ -196,6 +196,668 @@ fn text(generated: &Generated, path: &str) -> String {
     String::from_utf8(generated.files[path].clone()).expect("utf-8")
 }
 
+fn machine_service_deployment(
+    edit: impl FnOnce(&mut Value, &mut Value, &mut Case),
+    inspect: impl FnOnce(&Path, &Value),
+) -> Result<Summary, ToolingError> {
+    let mut fixture = case();
+    fixture.facts[0].1 = fixture.facts[0].1.replace(
+        "  - case-portal\n",
+        "  - case-portal\n  - permits-functions-requester\n",
+    );
+    fixture.facts[1].1 = fixture.facts[1].1.replace(
+        "assertionIssuers:",
+        "  - id: other-product-read\n    scopes: [evidence:other-read]\nassertionIssuers:",
+    );
+    let facts: Vec<_> = fixture
+        .facts
+        .iter()
+        .map(|(label, text)| Source {
+            label,
+            bytes: text.as_bytes(),
+        })
+        .collect();
+    let (deployment, service) = role_documents(&fixture.deployment, &facts);
+    let mut deployment: Value = serde_json::from_slice(&deployment).unwrap();
+    let mut service: Value = serde_json::from_slice(&service).unwrap();
+    deployment["publicOrigin"] = json!("https://portal.example.test");
+    service["service"] = json!({"manifest": "manifest.yaml", "publicService": "permits"});
+    service["functions"] = json!({
+        "draft-notice": {"callers": {"machine": {"roles": ["clients-1"]}}},
+        "daily-check": {"callers": {"machine": {}}}
+    });
+    edit(&mut deployment, &mut service, &mut fixture);
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path();
+    fs::write(
+        path.join("identity-deployment.yaml"),
+        serde_json::to_vec_pretty(&deployment).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        path.join("service.yaml"),
+        serde_json::to_vec_pretty(&service).unwrap(),
+    )
+    .unwrap();
+    for (name, bytes) in &fixture.jwks {
+        let key = path.join(name);
+        fs::create_dir_all(key.parent().unwrap()).unwrap();
+        fs::write(key, bytes).unwrap();
+    }
+    let facts: Vec<_> = fixture
+        .facts
+        .iter()
+        .map(|(label, text)| {
+            let file = path.join(format!("{label}.yaml"));
+            fs::write(&file, text).unwrap();
+            file
+        })
+        .collect();
+    let output = path.join("output");
+    let summary = generate_on_host(
+        &path.join("identity-deployment.yaml"),
+        &facts,
+        &output,
+        None,
+        FunctionKeyOptions::default(),
+    )?;
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(output.join(RECEIPT_FILE)).unwrap()).unwrap();
+    let expects_default = service["functions"].as_object().unwrap().values().any(|function| {
+        function["callers"]["machine"]
+            .as_object()
+            .is_some_and(|machine| !machine.contains_key("roles"))
+    });
+    if !expects_default {
+        inspect(&output, &receipt);
+        return Ok(summary);
+    }
+    let client = &receipt["clients"]["permits-functions-caller"];
+    assert_eq!(client["kind"], "machine");
+    let caller_path = output.join("secrets/caller/function-caller.yaml");
+    let caller =
+        crate::function_caller::read("function-caller.yaml", &fs::read(caller_path).unwrap())
+            .expect("the generated caller file reads back");
+    assert_eq!(caller.audience, "urn:registry:service:permits:functions");
+    assert_eq!(caller.base_url.as_str(), "https://portal.example.test");
+    let private_path = output
+        .join("secrets/caller")
+        .join(caller.signing_key_ref.name());
+    let private = zeroize::Zeroizing::new(fs::read_to_string(&private_path).unwrap());
+    let key = registry_platform_crypto::PrivateJwk::parse(&private).unwrap();
+    let public_path = output.join(client["publicJwksFile"].as_str().unwrap());
+    let public: Value = serde_json::from_slice(&fs::read(public_path).unwrap()).unwrap();
+    assert_eq!(public, json!({"keys": [key.public()]}));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(private_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    inspect(&output, &receipt);
+    Ok(summary)
+}
+
+#[test]
+fn machine_function_deployment_generates_a_default_caller() {
+    machine_service_deployment(
+        |_, service, _| {
+            service["functions"]["draft-notice"]["callers"]["machine"]["roles"] =
+                json!(["clients-1", "clients-2"]);
+            service["functions"]["send-reminder"] =
+                json!({"callers": {"machine": {"roles": ["clients-2"]}}});
+        },
+        |output, receipt| {
+            let documents = deployment_resources(output);
+            let grants = |id: &str| grants_for(&documents, &receipt["clients"][id]["sub"]);
+            let functions = "urn:registry:service:permits:functions";
+            assert_eq!(receipt["functionBindings"]["machineAudience"], functions);
+            assert_eq!(receipt["clients"]["case-portal"]["roles"], json!(["clients-1"]));
+
+            assert_eq!(
+                grants("permits-functions-caller"),
+                BTreeMap::from([(
+                    functions,
+                    json!(["function:daily-check"])
+                )])
+            );
+            let agent = output.join(format!(
+                "registry-schema/agents/{}.yaml",
+                receipt["clients"]["permits-functions-caller"]["sub"]
+                    .as_str()
+                    .unwrap()
+            ));
+            assert_eq!(
+                parse(&fs::read_to_string(agent).unwrap())["attributes"][ACTOR_KIND],
+                "service"
+            );
+            assert_eq!(
+                grants("case-portal")[functions],
+                json!(["function:draft-notice"])
+            );
+            assert_eq!(
+                grants("field-agent")[functions],
+                json!(["function:draft-notice", "function:send-reminder"])
+            );
+            assert!(!grants("task-agent").contains_key(functions));
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn function_identity_accepts_nonidentity_members_of_service_functions() {
+    machine_service_deployment(
+        |_, service, _| {
+            service["connections"] = json!({"ledger": {"kind": "postgres"}});
+            service["functions"]["portal"] = json!({
+                "callers": {"page": {}}, "asCaller": ["registry"],
+                "secrets": ["notice-key"], "outbound": ["notice.example.test"],
+                "connections": ["ledger"], "limits": {"timeoutSeconds": 20}
+            });
+        },
+        |_, receipt| assert!(receipt["functionBindings"].is_object()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn role_restricted_functions_do_not_create_a_default_caller() {
+    machine_service_deployment(
+        |_, service, _| {
+            service["functions"].as_object_mut().unwrap().remove("daily-check");
+        },
+        |output, receipt| {
+            assert!(receipt["clients"].get("permits-functions-caller").is_none());
+            assert!(!output.join("secrets/caller").exists());
+            let documents = deployment_resources(output);
+            let allowed = &receipt["clients"]["case-portal"]["sub"];
+            assert_eq!(
+                grants_for(&documents, allowed)["urn:registry:service:permits:functions"],
+                json!(["function:draft-notice"])
+            );
+        },
+    ).unwrap();
+}
+
+#[test]
+fn caller_file_and_signer_have_their_own_custody_directory() {
+    machine_service_deployment(
+        |_, service, _| {
+            service["products"] = json!({"breg": {"projects": {"permits": {"path": "registry"}}}});
+            service["roles"]["requester"] =
+                json!({"actorKind": "service", "accessProfiles": {"breg": ["case-read"]}});
+            service["functions"]["draft-notice"]["asService"] =
+                json!({"role": "requester", "products": ["permits"]});
+        },
+        |output, receipt| {
+            let names: BTreeSet<_> = fs::read_dir(output.join("secrets/caller"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            let caller = &receipt["clients"]["permits-functions-caller"];
+            let session = &receipt["clients"]["permits-functions-requester"];
+            let caller_key = caller["signingKeyRef"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("secret:file/")
+                .unwrap();
+            let session_key = session["signingKeyRef"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("secret:file/")
+                .unwrap();
+            assert_eq!(
+                names,
+                BTreeSet::from(["function-caller.yaml".to_owned(), caller_key.to_owned()])
+            );
+            assert!(output.join("secrets/session").join(session_key).is_file());
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn regeneration_keeps_function_key_bytes() {
+    machine_service_deployment(
+        |_, service, _| {
+            service["products"] = json!({"breg": {"projects": {"permits": {"path": "registry"}}}});
+            service["roles"]["requester"] =
+                json!({"actorKind": "service", "accessProfiles": {"breg": ["case-read"]}});
+            service["functions"]["draft-notice"]["asService"] =
+                json!({"role": "requester", "products": ["permits"]});
+        },
+        |output, receipt| {
+            let root = output.parent().unwrap();
+            let reuse = root.join("regenerated");
+            let facts = [root.join("breg.yaml"), root.join("evidence.yaml")];
+            generate_on_host(
+                &root.join("identity-deployment.yaml"),
+                &facts,
+                &reuse,
+                None,
+                FunctionKeyOptions {
+                    previous: Some(output),
+                    change: None,
+                },
+            )
+            .unwrap();
+            for (client, directory) in [
+                ("permits-functions-caller", "secrets/caller"),
+                ("permits-functions-requester", "secrets/session"),
+            ] {
+                let jwks = receipt["clients"][client]["publicJwksFile"]
+                    .as_str()
+                    .unwrap();
+                assert!(
+                    fs::read(output.join(jwks)).unwrap() == fs::read(reuse.join(jwks)).unwrap(),
+                    "regeneration must preserve the exact JWKS"
+                );
+                let key = receipt["clients"][client]["signingKeyRef"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("secret:file/")
+                    .unwrap();
+                assert!(
+                    fs::read(output.join(directory).join(key)).unwrap()
+                        == fs::read(reuse.join(directory).join(key)).unwrap(),
+                    "regeneration must preserve the private key bytes"
+                );
+            }
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn function_key_rotation_overlaps_public_keys_before_retirement() {
+    machine_service_deployment(
+        |_, _, _| {},
+        |initial, receipt| {
+            let root = initial.parent().unwrap();
+            let client = "permits-functions-caller";
+            let public = receipt["clients"][client]["publicJwksFile"]
+                .as_str()
+                .unwrap();
+            let keys_at = |bundle: &Path| -> Value {
+                serde_json::from_slice(&fs::read(bundle.join(public)).unwrap()).unwrap()
+            };
+            let facts = [root.join("breg.yaml"), root.join("evidence.yaml")];
+            let write = |output, previous, change| {
+                generate_on_host(
+                    &root.join("identity-deployment.yaml"),
+                    &facts,
+                    output,
+                    None,
+                    FunctionKeyOptions {
+                        previous: Some(previous),
+                        change,
+                    },
+                )
+            };
+            let original = keys_at(initial);
+            let old = original["keys"][0]["kid"].as_str().unwrap();
+            let refused = root.join("would-remove-last");
+            let error = write(
+                &refused,
+                initial,
+                Some(FunctionKeyChange::Retire { client, kid: old }),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("active or last function key"));
+            assert!(!refused.exists());
+
+            let rotated = root.join("rotated");
+            write(
+                &rotated,
+                initial,
+                Some(FunctionKeyChange::Rotate { client }),
+            )
+            .unwrap();
+            let overlap = keys_at(&rotated);
+            assert_eq!(overlap["keys"].as_array().unwrap().len(), 2);
+            assert_eq!(overlap["keys"][0], original["keys"][0]);
+            assert_ne!(overlap["keys"][0]["kid"], overlap["keys"][1]["kid"]);
+            let caller_at = |bundle: &Path| {
+                crate::function_caller::read(
+                    "function-caller.yaml",
+                    &fs::read(bundle.join("secrets/caller/function-caller.yaml")).unwrap(),
+                )
+                .unwrap()
+            };
+            let new_caller = caller_at(&rotated);
+            assert_ne!(
+                new_caller.signing_key_ref,
+                caller_at(initial).signing_key_ref
+            );
+            let kid_at = |bundle: &Path, caller: &crate::function_caller::FunctionCaller| {
+                let private = zeroize::Zeroizing::new(
+                    fs::read_to_string(
+                        bundle
+                            .join("secrets/caller")
+                            .join(caller.signing_key_ref.name()),
+                    )
+                    .unwrap(),
+                );
+                registry_platform_crypto::PrivateJwk::parse(&private)
+                    .unwrap()
+                    .kid
+                    .take()
+                    .unwrap()
+            };
+            assert_eq!(overlap["keys"][1]["kid"], kid_at(&rotated, &new_caller));
+
+            let retired = root.join("retired");
+            write(
+                &retired,
+                &rotated,
+                Some(FunctionKeyChange::Retire { client, kid: old }),
+            )
+            .unwrap();
+            assert_eq!(keys_at(&retired)["keys"], json!([overlap["keys"][1]]));
+            assert_eq!(
+                caller_at(&retired).signing_key_ref,
+                new_caller.signing_key_ref
+            );
+            assert_eq!(keys_at(initial), original);
+        },
+    )
+    .unwrap();
+}
+
+fn deployment_resources(output: &Path) -> Vec<Value> {
+    fs::read_to_string(output.join("resources/resources.yaml"))
+        .unwrap()
+        .split("---\n")
+        .filter(|doc| !doc.trim().is_empty())
+        .map(parse)
+        .collect()
+}
+
+fn grants_for<'a>(documents: &'a [Value], subject: &Value) -> BTreeMap<&'a str, Value> {
+    let role = of_type(documents, "role")
+        .into_iter()
+        .find(|role| {
+            role["assignments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["id"] == *subject)
+        })
+        .expect("the subject has a rendered permission role");
+    let servers = of_type(documents, "resource_server");
+    role["permissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|grant| {
+            let server = servers
+                .iter()
+                .find(|server| server["id"] == grant["resourceServerId"])
+                .unwrap();
+            (
+                server["identifier"].as_str().unwrap(),
+                grant["permissions"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn two_functions_share_one_service_role_key_with_only_the_product_scope() {
+    machine_service_deployment(
+        |_, service, _| {
+            service["products"] = json!({"breg": {"projects": {"permits": {"path": "registry"}}}});
+            service["roles"]["requester"] = json!({"actorKind": "service", "accessProfiles": {
+                "breg": ["case-read"], "evidence": ["other-product-read"]
+            }});
+            let identity = json!({"role": "requester", "products": ["permits"]});
+            service["functions"]["draft-notice"]["asService"] = identity.clone();
+            service["functions"]["check"] = json!({"callers": {"page": {}}, "asService": identity});
+        },
+        |output, receipt| {
+            let id = &receipt["clients"]["permits-functions-requester"];
+            assert_eq!(id["kind"], "machine");
+            let key_name = id["signingKeyRef"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("secret:file/")
+                .unwrap();
+            let key_path = output.join("secrets/session").join(key_name);
+            let private = zeroize::Zeroizing::new(fs::read_to_string(key_path).unwrap());
+            assert!(registry_platform_crypto::PrivateJwk::parse(&private).is_ok());
+            let documents = deployment_resources(output);
+            assert_eq!(
+                grants_for(&documents, &id["sub"]),
+                BTreeMap::from([("urn:breg:example", json!(["records:get", "records:search"]))])
+            );
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn coordinator_function_deployment_checks_for_a_client_per_project() {
+    let refusal = machine_service_deployment(
+        |_, service, _| {
+            service["products"] =
+                json!({"coordinator": {"projects": {"notices": {"path": "notices"}}}});
+            service["functions"]["draft-notice"]["callers"]["coordinator"] = json!({});
+        },
+        |_, _| {},
+    )
+    .unwrap_err();
+    let report = refusal.report().expect("positioned deployment refusal");
+    assert!(report.diagnostics().iter().any(|diagnostic| diagnostic.code
+        == "identity.deployment.coordinator-client-required"
+        && diagnostic.message.contains("notices")));
+}
+
+#[test]
+fn identity_deployment_reserves_the_default_caller_id_for_named_only_functions() {
+    let refusal = machine_service_deployment(
+        |deployment, service, fixture| {
+            service["functions"]
+                .as_object_mut()
+                .unwrap()
+                .remove("daily-check");
+            deployment["clients"][0]["id"] = json!("permits-functions-caller");
+            fixture.facts[0].1 = fixture.facts[0]
+                .1
+                .replace("  - case-portal\n", "  - permits-functions-caller\n");
+        },
+        |_, _| {},
+    )
+    .expect_err("an authored client cannot claim the default caller id");
+    let diagnostic = refusal
+        .report()
+        .expect("positioned deployment refusal")
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "identity.deployment.function-client-id-collision")
+        .expect("client id collision");
+    assert_eq!(diagnostic.path, "/clients/0/id");
+    assert!(
+        diagnostic.message.contains("permits-functions-caller"),
+        "{diagnostic:?}"
+    );
+    assert_eq!(
+        diagnostic.suggested_action,
+        "Give the authored client a different id. The identity generator owns the default caller client."
+    );
+}
+
+#[test]
+fn function_deployment_refuses_ambiguous_callers_and_unsafe_bindings() {
+    let cases = [
+        "duplicate-coordinator-client",
+        "unknown-coordinator-project",
+        "function-caller-overlap",
+        "function-client-id-collision",
+        "function-audience-collision",
+        "function-client-role",
+        "invalid-public-origin",
+        "public-origin-mismatch",
+        "public-origin-required",
+        "too-many-function-scopes",
+    ];
+    for finding in cases {
+        let refusal = machine_service_deployment(
+            |deployment, service, fixture| {
+                let coordinator = |service: &mut Value| {
+                    service["products"] =
+                        json!({"coordinator": {"projects": {"notices": {"path": "notices"}}}});
+                    service["functions"]["draft-notice"]["callers"]["coordinator"] = json!({});
+                };
+                match finding {
+                    "duplicate-coordinator-client" => {
+                        coordinator(service);
+                        deployment["clients"][0]["coordinatorProject"] = json!("notices");
+                        deployment["clients"][1]["coordinatorProject"] = json!("notices");
+                    }
+                    "unknown-coordinator-project" => {
+                        coordinator(service);
+                        deployment["clients"][1]["coordinatorProject"] = json!("unknown");
+                    }
+                    "function-caller-overlap" => {
+                        coordinator(service);
+                        deployment["clients"][0]["coordinatorProject"] = json!("notices");
+                    }
+                    "function-client-id-collision" => {
+                        deployment["clients"][0]["id"] = json!("permits-functions-caller")
+                    }
+                    "function-audience-collision" => {
+                        fixture.facts[0].1 = fixture.facts[0]
+                            .1
+                            .replace("urn:breg:example", "urn:registry:service:permits:functions")
+                    }
+                    "function-client-role" => {
+                        coordinator(service);
+                        deployment["clients"][2]["coordinatorProject"] = json!("notices");
+                    }
+                    "invalid-public-origin" => {
+                        deployment["publicOrigin"] = json!("https://portal.example.test/path")
+                    }
+                    "public-origin-mismatch" => {
+                        deployment["sessionApps"] = json!([{
+                            "id": "dashboard",
+                            "origin": "https://other.example.test",
+                            "clientSecretRef": "secret:env/DASHBOARD_CLIENT",
+                            "redirectUris": ["https://other.example.test/callback"],
+                            "postLogoutRedirectUris": ["https://other.example.test/"],
+                            "tokenAttributes": ["registry_actor_kind"],
+                            "products": ["breg"],
+                            "roles": ["browserapps-1"]
+                        }])
+                    }
+                    "public-origin-required" => {
+                        deployment.as_object_mut().unwrap().remove("publicOrigin");
+                    }
+                    "too-many-function-scopes" => {
+                        for index in 0..32 {
+                            service["functions"][format!("function-{index}")] =
+                                json!({"callers": {"machine": {}}});
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            },
+            |_, _| {},
+        )
+        .expect_err(finding);
+        let expected = format!("identity.deployment.{finding}");
+        let matches = match &refusal {
+            ToolingError::IdentityRefused { code, .. } => *code == expected,
+            other => other.report().is_some_and(|report| {
+                report
+                    .diagnostics()
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == expected)
+            }),
+        };
+        assert!(matches, "{finding}: {refusal}");
+    }
+}
+
+#[test]
+fn coordinator_only_function_deployment_projects_service_actor_kind() {
+    let mut facts = facts_file::IdentityFacts::new(
+        "coordinator",
+        "https://issuer.example.test",
+        "urn:example:coordinator",
+        facts_file::Admission::Clients(vec!["run-producer".to_owned()]),
+    );
+    facts.access_profiles.push(AccessProfile {
+        id: "start".to_owned(),
+        requester_clients: None,
+        scopes: vec!["coordinator:start".to_owned()],
+        purposes: Vec::new(),
+        exchange: None,
+        selected_by: BTreeMap::new(),
+        actor_kind: None,
+        required_claims: Vec::new(),
+        admitted_actor_kinds: Vec::new(),
+        refused_claims: Vec::new(),
+    });
+    let facts = facts.to_yaml().unwrap();
+    let deployment = br#"{
+      "apiVersion":"id.registrystack.org/formats/platform/identity-deployment/v1",
+      "kind":"PlatformIdentityDeployment",
+      "organizationUnit":{"handle":"default","name":"Registry"},
+      "publicOrigin":"https://portal.example.test",
+      "clients":[{"id":"coordinator-functions","coordinatorProject":"notices",
+                  "publicJwksFile":"coordinator.jwks.json"}]
+    }"#;
+    let service = br#"{
+      "apiVersion":"id.registrystack.org/formats/rstack/service/v1alpha1",
+      "kind":"RStackService",
+      "service":{"publicService":"permits","manifest":"manifest.yaml"},
+      "products":{"coordinator":{"projects":{"notices":{"path":"notices"}}}},
+      "roles":{"producer":{"actorKind":"service","accessProfiles":{"coordinator":["start"]}}},
+      "functions":{
+        "draft-notice":{"callers":{"coordinator":{}}},
+        "send-reminder":{"callers":{"coordinator":{}}},
+        "staff-only":{"callers":{"page":{}}}
+      }
+    }"#;
+    let jwks = BTreeMap::from([(
+        "coordinator.jwks.json".to_owned(),
+        fixture("keys/case-portal.jwks.json").into_bytes(),
+    )]);
+    let generated = generate(&Inputs {
+        deployment: Source {
+            label: "identity-deployment.yaml",
+            bytes: deployment,
+        },
+        service: Source {
+            label: "service.yaml",
+            bytes: service,
+        },
+        facts: &[Source {
+            label: "coordinator-facts.yaml",
+            bytes: facts.as_bytes(),
+        }],
+        public_jwks: &jwks,
+    })
+    .unwrap();
+    let agent = agent_for(&generated, "coordinator-functions");
+    assert_eq!(
+        grants_for(&resources(&generated), &agent["id"]),
+        BTreeMap::from([(
+            "urn:registry:service:permits:functions",
+            json!(["function:draft-notice", "function:send-reminder"])
+        )])
+    );
+    assert_eq!(agent["attributes"][ACTOR_KIND], "service");
+    assert_eq!(
+        agent["inboundAuthConfig"][0]["config"]["token"]["accessToken"]["clientConfig"]
+            ["attributes"],
+        json!([ACTOR_KIND])
+    );
+}
+
 #[test]
 fn a_deployment_renders_every_output_file() {
     let generated = case().run().expect("generates");
@@ -1316,7 +1978,7 @@ fn an_output_that_appears_before_publication_is_refused_and_left_alone() {
     let root = scratch("race");
     let output = root.join("out");
     let files = BTreeMap::from([("a.txt".to_owned(), b"a".to_vec())]);
-    let result = write_private_tree_with(&output, &files, || {
+    let result = write_private_tree_with(&output, &files, &BTreeMap::new(), || {
         fs::create_dir(&output).unwrap();
     });
     assert!(matches!(result, Err(ToolingError::OutputExists)));

@@ -123,13 +123,25 @@ impl ProductRunner<'_> {
     /// authority from the definitions' ceilings. The target is pointed at the
     /// run's listener, issuer and key set, and the package and authority are
     /// built and activated the way a deployment would.
-    pub(super) fn activate_evidence(&mut self, project: &Path, bind: &str) -> Result<PathBuf> {
+    pub(super) fn activate_evidence(
+        &mut self,
+        entry: &plan::ProductPlan,
+        project: &Path,
+        bind: &str,
+    ) -> Result<PathBuf> {
+        let work_root = if entry.id.is_some() {
+            let path = self.root.join(entry.resource_name());
+            private_directory(&path)?;
+            path
+        } else {
+            self.root.to_owned()
+        };
         let plan = &self.input.plan;
-        let work = self.root.join("evidence-project");
+        let work = work_root.join("evidence-project");
         copy_project(project, &work)?;
-        let target_dir = self.root.join("evidence-target");
-        let candidate = self.root.join(CANDIDATE_DIRECTORY);
-        let package_root = self.root.join(PACKAGE_DIRECTORY);
+        let target_dir = work_root.join("evidence-target");
+        let candidate = work_root.join(CANDIDATE_DIRECTORY);
+        let package_root = work_root.join(PACKAGE_DIRECTORY);
         // `target new` prints no JSON report, so it runs without `--format json`.
         self.ensure_active()?;
         let secrets = work.join(".generated").join("secrets");
@@ -146,20 +158,19 @@ impl ProductRunner<'_> {
             &self.input.binaries[&Product::Evidence].tool,
             &new_target,
             self.root,
-            ("evidence", "target"),
+            (&entry.resource_name(), "target"),
             false,
             || self.ensure_active(),
         )?;
-        let jwks = if plan.jwks_uri().is_some() {
-            None
-        } else {
+        if plan.jwks_uri().is_none() && self.jwks.is_none() {
             let listener = self
                 .issuer_listener
                 .take()
                 .context("the run issuer listener is not reserved")?;
-            Some(JwksServer::start(listener, &self.issuer_jwks()?)?)
-        };
-        let jwks_uri = jwks
+            self.jwks = Some(JwksServer::start(listener, &self.issuer_jwks()?)?);
+        }
+        let jwks_uri = self
+            .jwks
             .as_ref()
             .map(JwksServer::uri)
             .or_else(|| plan.jwks_uri().map(str::to_owned))
@@ -170,7 +181,7 @@ impl ProductRunner<'_> {
             (bind, &jwks_uri),
             &secrets,
             &package_root,
-            &plan.product(Product::Evidence).audience,
+            &entry.audience,
         )?;
         for name in missing {
             self.tool(
@@ -216,11 +227,10 @@ impl ProductRunner<'_> {
                 document.as_os_str(),
             ],
             self.root,
-            ("evidence", "activate"),
+            (&entry.resource_name(), "activate"),
             false,
             || self.ensure_active(),
         )?;
-        self.jwks = jwks;
         Ok(config)
     }
 
@@ -332,7 +342,7 @@ impl ProductRunner<'_> {
         target["service"]["publicOrigin"] = json!(format!("http://{bind}"));
         target["package"]["root"] = json!(package);
         target["secretProviders"]["file"]["root"] = json!(secrets);
-        target["audit"]["path"] = json!(self.root.join("evidence-audit.jsonl"));
+        target["audit"]["path"] = json!(package.with_file_name("evidence-audit.jsonl"));
         let mut references = Vec::new();
         collect_file_secrets(&target["connections"], &mut references);
         write_private(target_file, &generated_yaml(&target)?)?;

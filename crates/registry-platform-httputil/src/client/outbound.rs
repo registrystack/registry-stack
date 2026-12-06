@@ -27,6 +27,12 @@ pub struct OutboundOptions<'a> {
 /// caller wraps it in its own error vocabulary, because the two exchanges report
 /// configuration failures to the adopter under different types.
 pub fn build_client(options: OutboundOptions<'_>) -> Result<reqwest::Client, &'static str> {
+    outbound_builder(options)
+        .try_build()
+        .map_err(|error| error.reason())
+}
+
+pub(super) fn outbound_builder(options: OutboundOptions<'_>) -> crate::OutboundClientBuilder {
     let mut builder = crate::OutboundClientBuilder::new()
         .timeout(options.request_timeout)
         .connect_timeout(options.connect_timeout);
@@ -36,7 +42,7 @@ pub fn build_client(options: OutboundOptions<'_>) -> Result<reqwest::Client, &'s
     if let Some(pem) = options.trusted_root_certificates {
         builder = builder.trusted_root_certificates(pem);
     }
-    builder.try_build().map_err(|error| error.reason())
+    builder
 }
 
 /// Whether a host is on the loopback transport class: a loopback address literal

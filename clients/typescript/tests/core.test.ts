@@ -10,6 +10,27 @@ const write: Operation = { ...read, method: 'POST', keyed: true, mutating: true,
 const ok = () => Response.json({ items: [] })
 const baseUrl = 'https://example.org/prefix'
 
+test('function write key selection and quoting fail as input before token acquisition', async () => {
+  const keyed = { ...write, operationId: 'createItem', quotedIdempotencyKey: true }
+  let tokenRequests = 0
+  for (const [operation, writeIdempotencyKey, expected] of [
+    [keyed, () => { throw new TypeError('The function call needs an idempotency key') }, /function call needs/u],
+    [keyed, () => 'invalid\nkey', /Invalid idempotency key/u],
+    [{ ...keyed, operationId: undefined }, () => 'fixture', /needs an operation ID/u],
+  ] as const) {
+    const transport = new Transport({ baseUrl, writeIdempotencyKey,
+      token: () => { tokenRequests++; return 'fixture' }, fetch: async () => assert.fail('Invalid key reached fetch'),
+    })
+    await assert.rejects(transport.call(operation), { name: 'TypeError', message: expected })
+  }
+  assert.equal(tokenRequests, 0)
+  const unavailable = new Transport({ baseUrl, writeIdempotencyKey: () => 'fixture',
+    token: () => { throw new TypeError('fixture token failure') },
+  })
+  await assert.rejects(unavailable.call(keyed), (error: unknown) =>
+    error instanceof RegistryError && error.kind === 'unreachable' && error.reason === 'token')
+})
+
 test('development answers expose their mark and can be refused', async () => {
   for (const [posture, developmentPeer] of [
     [null, false], ['production', false], ['Development', false],

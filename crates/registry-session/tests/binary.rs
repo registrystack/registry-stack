@@ -333,7 +333,7 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
         )
         .replace(
             "pages:\n",
-            "  - id: functions\n    product: breg\n    prefix: /api/functions/\n    audience: person\n    upstream: {cluster: functions, prefixRewrite: /functions/}\npages:\n",
+            "  - id: functions\n    product: breg\n    prefix: /api/extension/\n    audience: person\n    upstream: {cluster: functions, prefixRewrite: /functions/}\npages:\n",
         );
     std::fs::write(&runtime, &runtime_source).expect("runtime");
     let assembly = root.path().join("envoy.json");
@@ -422,7 +422,7 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
         json!([
             {"id": "breg", "product": "breg", "prefix": "/api/registry/",
              "prefixRewrite": "/", "signIns": ["citizen", "reviewer"]},
-            {"id": "functions", "product": "breg", "prefix": "/api/functions/",
+            {"id": "functions", "product": "breg", "prefix": "/api/extension/",
              "prefixRewrite": "/functions/", "signIns": ["citizen", "reviewer"]}
         ])
     );
@@ -457,8 +457,8 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
     assert_eq!(changed["pages"][0]["signIn"], "reviewer");
 
     let restricted_function = runtime_source.replace(
-        "    prefix: /api/functions/\n    audience: person",
-        "    prefix: /api/functions/\n    audience: person\n    signIns: [reviewer]",
+        "    prefix: /api/extension/\n    audience: person",
+        "    prefix: /api/extension/\n    audience: person\n    signIns: [reviewer]",
     );
     assert_ne!(restricted_function, runtime_source);
     std::fs::write(&runtime, restricted_function).expect("changed function admission");
@@ -565,7 +565,7 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
         ("page", runtime_source.replace("/apply/", "/apply;/")),
         (
             "module",
-            runtime_source.replace("/api/functions/", "/api/functions;/"),
+            runtime_source.replace("/api/extension/", "/api/extension;/"),
         ),
     ] {
         assert_ne!(changed, runtime_source);
@@ -617,30 +617,69 @@ fn envoy_validates_the_generated_standalone_configuration() {
     );
 }
 
-#[test]
-#[ignore = "requires Docker and the pinned Envoy image"]
-fn envoy_validates_the_generated_standalone_configuration_with_a_source_pair() {
-    // The longest prefix the loader accepts, made of regex characters, gives
-    // the largest path patterns: the runtime layer must admit them too.
-    let long: String = "x.+*()|[]{}^$".chars().cycle().take(254).collect();
-    let long_prefix = paired_standalone_runtime().replace(
-        "    prefix: /api/casework/\n",
-        &format!("    prefix: \"/{long}/\"\n"),
-    );
-    for text in [paired_standalone_runtime(), long_prefix] {
-        validate_paired_standalone(&text);
-    }
+/// [`standalone_runtime`] with a function the citizen may call from a page,
+/// reaching BReg, its pass listener, the gateway's internal door and the
+/// function host, both on loopback.
+fn functions_standalone_runtime() -> String {
+    standalone_runtime()
+        .replace(
+            "checkListener: 127.0.0.1:8121\n",
+            "checkListener: 127.0.0.1:8121\npassCheckListener: 127.0.0.1:8124\n",
+        )
+        .replace(
+            "checkPort: 8121}\n",
+            "checkPort: 8121, passCheckPort: 8124}\n  \
+             internalDoors: {functions: 10.0.0.9:8130}\n  \
+             functionHost: {address: 127.0.0.1:8300}\n",
+        )
+        .replace(
+            "pages:\n",
+            "functions:\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
+             asCaller: [{product: permits, module: breg}]\n      \
+             callers: {page: {signIns: [citizen]}}\npages:\n",
+        )
 }
 
-fn validate_paired_standalone(text: &str) {
-    let root = tempfile::tempdir().expect("directory");
-    let runtime = root.path().join("runtime.yaml");
-    std::fs::write(&runtime, text).expect("runtime");
-    let config = root.path().join("envoy.json");
+/// [`functions_standalone_runtime`] with the internal door and the function
+/// host on Unix sockets.
+fn functions_unix_standalone_runtime() -> String {
+    functions_standalone_runtime()
+        .replace(
+            "internalDoors: {functions: 10.0.0.9:8130}",
+            "internalDoors: {functions: \"unix:/tmp/registry/doors/functions.sock\"}",
+        )
+        .replace(
+            "functionHost: {address: 127.0.0.1:8300}",
+            "functionHost: {address: \"unix:/tmp/registry/functions/host.sock\"}",
+        )
+}
+
+/// Write the standalone configuration for [`functions_standalone_runtime`]
+/// and return it, parsed.
+fn functions_standalone(root: &std::path::Path) -> (std::path::PathBuf, serde_json::Value) {
+    functions_standalone_from(root, &functions_standalone_runtime())
+}
+
+/// Write the standalone configuration for `runtime_text` and return it,
+/// parsed.
+fn functions_standalone_from(
+    root: &std::path::Path,
+    runtime_text: &str,
+) -> (std::path::PathBuf, serde_json::Value) {
+    let runtime = root.join("runtime.yaml");
+    std::fs::write(&runtime, runtime_text).expect("runtime");
+    let config = root.join("envoy.json");
     let output = runtime_command(&runtime)
         .args(["gateway", "envoy", "--standalone-out"])
         .arg(&config)
-        .args(PAIRED_UPSTREAMS)
+        .args([
+            "--listen",
+            "127.0.0.1:8080",
+            "--upstream",
+            "registry=127.0.0.1:8100",
+            "--upstream",
+            "pages=[::1]:8200",
+        ])
         .output()
         .expect("write complete Envoy configuration");
     assert!(
@@ -648,25 +687,237 @@ fn validate_paired_standalone(text: &str) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let document: serde_json::Value =
+    let document =
         serde_json::from_slice(&std::fs::read(&config).expect("configuration")).expect("JSON");
-    let routes = document
-        .pointer("/static_resources/listeners/0/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes")
+    (config, document)
+}
+
+#[test]
+fn a_standalone_configuration_with_a_function_holds_the_internal_listener() {
+    let root = tempfile::tempdir().expect("directory");
+    let (_, document) = functions_standalone(root.path());
+    let listeners = document
+        .pointer("/static_resources/listeners")
         .and_then(serde_json::Value::as_array)
-        .expect("routes");
+        .expect("listeners");
+    let names: Vec<&str> = listeners
+        .iter()
+        .filter_map(|listener| listener["name"].as_str())
+        .collect();
+    assert_eq!(names, ["registry-session", "registry-session.internal"]);
     assert_eq!(
-        routes
-            .iter()
-            .filter(|route| route["route"]["cluster"] == "registry-session-sender")
-            .count(),
-        25
+        listeners[1]["address"],
+        json!({"socket_address": {"address": "10.0.0.9", "port_value": 8130}})
     );
+    let clusters = document
+        .pointer("/static_resources/clusters")
+        .and_then(serde_json::Value::as_array)
+        .expect("clusters");
+    assert!(clusters
+        .iter()
+        .any(|cluster| cluster["name"] == "registry-session-pass"));
+    let host = clusters
+        .iter()
+        .find(|cluster| cluster["name"] == "registry-session-functions")
+        .expect("the function host cluster");
     assert_eq!(
-        document["layered_runtime"],
-        json!({"layers": [{"name": "registry-session",
-                           "static_layer": {"re2.max_program_size.error_level": 1024}}]})
+        host.pointer("/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address"),
+        Some(&json!({"socket_address": {"address": "127.0.0.1", "port_value": 8300}}))
     );
 
+    // Unix sockets for both, which no TCP socket can take.
+    let root = tempfile::tempdir().expect("directory");
+    let (_, document) =
+        functions_standalone_from(root.path(), &functions_unix_standalone_runtime());
+    assert_eq!(
+        document.pointer("/static_resources/listeners/1/address"),
+        Some(&json!({"pipe": {"path": "/tmp/registry/doors/functions.sock"}}))
+    );
+    let host = document
+        .pointer("/static_resources/clusters")
+        .and_then(serde_json::Value::as_array)
+        .expect("clusters")
+        .iter()
+        .find(|cluster| cluster["name"] == "registry-session-functions")
+        .expect("the function host cluster")
+        .clone();
+    assert_eq!(
+        host.pointer("/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address"),
+        Some(&json!({"pipe": {"path": "/tmp/registry/functions/host.sock"}}))
+    );
+}
+
+#[test]
+fn a_standalone_functions_door_can_bind_in_a_private_container_network() {
+    for (address, exposure) in [
+        ("0.0.0.0", "container-private"),
+        ("10.0.0.9", "private-address"),
+    ] {
+        let root = tempfile::tempdir().expect("directory");
+        let text = functions_standalone_runtime()
+            .replace(
+                "  tlsTermination:",
+                &format!("  networkExposure: {exposure}\n  tlsTermination:"),
+            )
+            .replace(
+                "functions: 10.0.0.9:8130",
+                &format!("functions: {address}:8130"),
+            );
+        let (config, document) = functions_standalone_from(root.path(), &text);
+        assert_eq!(
+            document["static_resources"]["listeners"][1]["address"],
+            json!({"socket_address": {"address": address, "port_value": 8130}})
+        );
+        let (exit, _, stderr) = run_command(
+            runtime_command(&root.path().join("runtime.yaml"))
+                .args(["gateway", "envoy", "--verify-assembled"])
+                .arg(config),
+        );
+        assert_eq!(exit, 0, "{stderr}");
+    }
+}
+
+#[test]
+fn a_standalone_internal_listener_is_private_and_its_own() {
+    let door = |address: &str| {
+        functions_standalone_runtime().replace(
+            "internalDoors: {functions: 10.0.0.9:8130}",
+            &format!("internalDoors: {{functions: \"{address}\"}}"),
+        )
+    };
+    let host = |address: &str| {
+        functions_standalone_runtime().replace(
+            "functionHost: {address: 127.0.0.1:8300}",
+            &format!("functionHost: {{address: \"{address}\"}}"),
+        )
+    };
+    for (text, member) in [
+        (door("127.0.0.1:8130"), "internal-door-loopback"),
+        (door("[::1]:8130"), "internal-door-loopback"),
+        (door("0.0.0.0:8130"), "internalDoors"),
+        (
+            door("0.0.0.0:8130").replace(
+                "  tlsTermination:",
+                "  networkExposure: private-address\n  tlsTermination:",
+            ),
+            "internalDoors",
+        ),
+        (
+            door("192.0.2.3:8130").replace(
+                "  tlsTermination:",
+                "  networkExposure: container-private\n  tlsTermination:",
+            ),
+            "internalDoors",
+        ),
+        (
+            door("0.0.0.0:8100").replace(
+                "  tlsTermination:",
+                "  networkExposure: container-private\n  tlsTermination:",
+            ),
+            "internalDoors",
+        ),
+        (door("127.0.0.1:8080"), "internalDoors"),
+        (door("127.0.0.1:8100"), "internalDoors"),
+        (host("10.0.0.9:8300"), "functionHost"),
+        (host("function-host:8300"), "functionHost"),
+        (host("127.0.0.1:8080"), "functionHost"),
+        (host("127.0.0.1:8100"), "functionHost"),
+    ] {
+        let root = tempfile::tempdir().expect("directory");
+        let runtime = root.path().join("runtime.yaml");
+        std::fs::write(&runtime, &text).expect("runtime");
+        let (exit, _, stderr) = run_command(
+            runtime_command(&runtime)
+                .args(["gateway", "envoy", "--standalone-out"])
+                .arg(root.path().join("envoy.json"))
+                .args([
+                    "--listen",
+                    "127.0.0.1:8080",
+                    "--upstream",
+                    "registry=127.0.0.1:8100",
+                    "--upstream",
+                    "pages=127.0.0.1:8200",
+                ]),
+        );
+        assert_eq!(exit, 1, "{text}: {stderr}");
+        assert!(stderr.contains(member), "{member}: {stderr}");
+    }
+}
+
+#[test]
+fn assembly_verification_refuses_a_loopback_functions_door() {
+    let root = tempfile::tempdir().expect("directory");
+    let (config, _) = functions_standalone(root.path());
+    let runtime = root.path().join("runtime.yaml");
+    std::fs::write(
+        &runtime,
+        functions_standalone_runtime()
+            .replace("functions: 10.0.0.9:8130", "functions: 127.0.0.1:8130"),
+    )
+    .expect("loopback runtime");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--verify-assembled"])
+            .arg(config),
+    );
+    assert_eq!(exit, 1, "{stderr}");
+    assert!(stderr.contains("internal-door-loopback"), "{stderr}");
+}
+
+#[test]
+fn a_checked_assembly_matches_the_pass_socket_to_the_runtime_file() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let text = functions_standalone_runtime()
+        .replace("https://app.example", "https://127.0.0.1:8080")
+        .replace(
+            "passCheckListener: 127.0.0.1:8124",
+            "passCheckListener: 127.0.0.1:8125",
+        );
+    std::fs::write(&runtime, text).expect("runtime");
+    let certificate = root.path().join("cert.pem");
+    let key = root.path().join("key.pem");
+    std::fs::write(&key, "synthetic key placeholder").expect("key placeholder");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--standalone-out"])
+            .arg(root.path().join("envoy.json"))
+            .args([
+                "--listen",
+                "127.0.0.1:8080",
+                "--upstream",
+                "registry=127.0.0.1:8100",
+                "--upstream",
+                "pages=127.0.0.1:8200",
+            ])
+            .arg("--tls-certificate")
+            .arg(&certificate)
+            .arg("--tls-key")
+            .arg(&key),
+    );
+    assert_eq!(exit, 1, "{stderr}");
+    assert!(
+        stderr.contains("gateway-pass-check-port-mismatch"),
+        "{stderr}"
+    );
+}
+
+#[test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+fn envoy_validates_the_generated_standalone_configuration_with_a_function() {
+    for runtime_text in [
+        functions_standalone_runtime(),
+        functions_unix_standalone_runtime(),
+    ] {
+        validate_functions_standalone(&runtime_text);
+    }
+}
+
+/// Validate the standalone configuration for `runtime_text` in the pinned
+/// Envoy.
+fn validate_functions_standalone(runtime_text: &str) {
+    let root = tempfile::tempdir().expect("directory");
+    let (config, _) = functions_standalone_from(root.path(), runtime_text);
     let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
     let mount = format!(
         "type=bind,source={},target=/envoy.json,readonly",
@@ -698,50 +949,1672 @@ fn validate_paired_standalone(text: &str) {
     );
 }
 
-/// The `--listen` and `--upstream` arguments for [`paired_standalone_runtime`].
-const PAIRED_UPSTREAMS: [&str; 8] = [
-    "--listen",
-    "127.0.0.1:8080",
-    "--upstream",
-    "registry=127.0.0.1:8100",
-    "--upstream",
-    "pages=127.0.0.1:8200",
-    "--upstream",
-    "casework=127.0.0.1:8400",
-];
+/// A listener inside the gateway's Envoy that answers every path with a
+/// direct response, standing in for the service or an upstream.
+fn stub_listener(name: &str, port: u16, routes: serde_json::Value) -> serde_json::Value {
+    json!({
+        "name": name,
+        "address": {"socket_address": {"address": "127.0.0.1", "port_value": port}},
+        "filter_chains": [{"filters": [{
+            "name": "envoy.filters.network.http_connection_manager",
+            "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+                "stat_prefix": name,
+                "route_config": {"name": name, "virtual_hosts": [
+                    {"name": name, "domains": ["*"], "routes": routes}
+                ]},
+                "http_filters": [{
+                    "name": "envoy.filters.http.router",
+                    "typed_config": {"@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router"}
+                }],
+            },
+        }]}],
+    })
+}
 
-/// [`standalone_runtime`] with a Casework module that carries a source pair,
-/// its sender listener and the gateway's sender port, on an https loopback
-/// origin so the checked route export accepts it.
-fn paired_standalone_runtime() -> String {
-    standalone_runtime()
-        .replace("https://app.example", "https://127.0.0.1:8080")
-        .replace(
-            "checkListener: 127.0.0.1:8121\n",
-            "checkListener: 127.0.0.1:8121\nsenderListener: 127.0.0.1:8122\n",
-        )
-        .replace(
-            "checkPort: 8121}",
-            "checkPort: 8121, senderPort: 8122}",
-        )
-        .replace(
-            "pages:\n",
-            "  - id: casework\n    product: casework\n    prefix: /api/casework/\n    \
-             audience: https://casework.example/api\n    signIns: [citizen]\n    \
-             upstream: {cluster: casework, prefixRewrite: /}\n    sourcePair:\n      \
-             sourceAudience: person\n      sourceProfiles:\n        citizen: proposal-reviewer\n      \
-             peer: https://casework.internal:8543/\n      caBundleRef: secret:file/casework-ca.pem\n\
-             pages:\n",
-        )
+fn stub_route(prefix: &str, status: u16, headers: &[(&str, &str)]) -> serde_json::Value {
+    stub_answer(prefix, status, headers, "{}")
+}
+
+/// [`stub_route`] with `body` as the answer's body.
+fn stub_answer(
+    prefix: &str,
+    status: u16,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> serde_json::Value {
+    json!({
+        "match": {"prefix": prefix},
+        "direct_response": {"status": status, "body": {"inline_string": body}},
+        "response_headers_to_add": headers
+            .iter()
+            .map(|(key, value)| json!({
+                "header": {"key": key, "value": value},
+                "append_action": "APPEND_IF_EXISTS_OR_ADD",
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Stops the container when the test ends, passed or not.
+struct Container(String);
+
+impl Container {
+    fn pinned_envoy(config: &std::path::Path, networking: &[&str]) -> Self {
+        let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
+        let mount = format!(
+            "type=bind,source={},target=/envoy.json,readonly",
+            config.display()
+        );
+        let output = Command::new("docker")
+            .args(["run", "--detach", "--rm", "--pull=never"])
+            .args(networking)
+            .args([
+                "--mount",
+                &mount,
+                "--entrypoint",
+                "/usr/local/bin/envoy",
+                image,
+                "--config-path",
+                "/envoy.json",
+                "--log-level",
+                "warn",
+            ])
+            .output()
+            .expect("start pinned Envoy");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Self(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    fn published_address(&self, port: &str) -> String {
+        let output = Command::new("docker")
+            .args(["port", &self.0, port])
+            .output()
+            .expect("look up the published port");
+        assert!(output.status.success(), "Envoy did not publish port {port}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        let stopped = Command::new("docker")
+            .args(["stop", "--time", "1", &self.0])
+            .output();
+        if !matches!(&stopped, Ok(output) if output.status.success()) {
+            eprintln!("could not stop container {}: {stopped:?}", self.0);
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn envoy_marks_an_unreachable_function_check_and_removes_the_carrier_header() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = functions_standalone_runtime().replace(
+        "functions: 10.0.0.9:8130",
+        "functions: unix:/tmp/envoy-unused-functions.sock",
+    );
+    let (config, mut document) = functions_standalone_from(root.path(), &runtime);
+    let public = &mut document["static_resources"]["listeners"][0];
+    public["address"]["socket_address"]["address"] = json!("0.0.0.0");
+    let manager = &mut public["filter_chains"][0]["filters"][0]["typed_config"];
+    let mut injected = 0;
+    for mapper in manager["local_reply_config"]["mappers"]
+        .as_array_mut()
+        .expect("mappers")
+    {
+        let check_failed = mapper
+            .pointer("/filter/and_filter/filters")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|filters| {
+                filters
+                    .iter()
+                    .any(|filter| filter["response_flag_filter"]["flags"] == json!(["UAEX"]))
+            });
+        if check_failed
+            && mapper["body_format_override"]["json_format"]["code"] == "session.unavailable"
+        {
+            injected += 1;
+            // An unreachable check cannot send the carrier. Inject a canary
+            // into the local reply to make removal observable on this path.
+            mapper["headers_to_add"]
+                .as_array_mut()
+                .expect("response headers")
+                .push(json!({
+                    "header": {"key": "registry-session-status", "value": "503"},
+                    "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"
+                }));
+        }
+    }
+    assert_eq!(
+        injected, 1,
+        "one unavailable mapper must carry the strip canary"
+    );
+    std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
+    // This container serves no Session listener, including the configured
+    // check endpoint on 8121. Nothing can supply a call id for either reply.
+    let container = Container::pinned_envoy(&config, &["--publish", "127.0.0.1::8080"]);
+    let address = container.published_address("8080/tcp");
+    let url = format!("http://{address}/api/functions/renew");
+    let http = reqwest::Client::new();
+    let mut answer = None;
+    for _ in 0..100 {
+        if let Ok(response) = http.get(&url).header("host", "app.example").send().await {
+            answer = Some(response);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let answer = answer.expect("Envoy answers");
+    assert_eq!(answer.status(), 503);
+    assert_eq!(answer.headers()["content-type"], "application/problem+json");
+    assert_eq!(answer.headers()["registry-session-answer"], "1");
+    assert!(!answer.headers().contains_key("registry-session-status"));
+    assert!(!answer.headers().contains_key("registry-call-id"));
+    let problem: serde_json::Value = answer.json().await.expect("Session problem");
+    assert_eq!(problem["status"], 503);
+    assert_eq!(problem["code"], "session.unavailable");
+
+    let csrf = http
+        .post(&url)
+        .header("host", "app.example")
+        .header("origin", "https://elsewhere.example")
+        .send()
+        .await
+        .expect("Envoy refuses a cross-site POST");
+    assert_eq!(csrf.status(), 403);
+    assert!(!csrf.headers().contains_key("registry-call-id"));
+    assert!(!csrf.headers().contains_key("registry-session-answer"));
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn pinned_envoy_routes_review_reads_through_real_session() {
+    use axum::{extract::Request, http::StatusCode, Router};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let journal = support::AuditSink::default();
+    let harness = Harness::start_with(Options {
+        source_reads: true,
+        audit_sink: Some(journal.clone()),
+        edit: Box::new(|text| {
+            text.replace(
+                "unix:/run/registry/doors/review.sock",
+                "unix:/tmp/registry-review.sock",
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let staff = harness.sign_in("/staff/", "reviewer").await;
+    let check = support::page(
+        harness
+            .http
+            .get(format!(
+                "{}/check/api/casework/v1/review-tasks",
+                harness.check
+            ))
+            .header("cookie", &staff.cookie)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .expect("Casework check"),
+    )
+    .await;
+    assert_eq!(check.status, StatusCode::OK);
+    let casework = check.header("authorization").expect("Casework bearer");
+    assert_eq!(
+        support::audience_of(casework.strip_prefix("Bearer ").expect("bearer")),
+        CASEWORK_AUDIENCE
+    );
+
+    let registry = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("registry socket");
+    let registry_address = registry.local_addr().expect("registry address");
+    let reached = Arc::new(AtomicUsize::new(0));
+    let requests = reached.clone();
+    tokio::spawn(async move {
+        let source = Router::new().fallback(move |request: Request| {
+            let requests = requests.clone();
+            async move {
+                requests.fetch_add(1, Ordering::Relaxed);
+                let headers = request.headers();
+                let correct_audience = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.strip_prefix("Bearer "))
+                    .is_some_and(|bearer| support::audience_of(bearer) == PERSON_AUDIENCE);
+                if correct_audience
+                    && request
+                        .uri()
+                        .path_and_query()
+                        .is_some_and(|path| path.as_str() == "/v1/registry?accessProfile=reviewer")
+                    && !headers.contains_key("cookie")
+                    && !headers.contains_key("registry-source-authorization")
+                {
+                    StatusCode::OK
+                } else {
+                    StatusCode::BAD_GATEWAY
+                }
+            }
+        });
+        axum::serve(registry, source)
+            .await
+            .expect("stub BReg serves");
+    });
+
+    let reserve = || std::net::TcpListener::bind("127.0.0.1:0").expect("local socket");
+    let [public, relay, documents, casework_upstream, pages] = std::array::from_fn(|_| reserve());
+    let listen = public.local_addr().expect("Envoy ingress").to_string();
+    let relay_port = relay.local_addr().expect("review relay").port();
+    let config = harness.directory.path().join("envoy.json");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime_file(&harness))
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "development",
+                "--standalone-out",
+            ])
+            .arg(&config)
+            .args(["--listen", &listen])
+            .args(["--upstream", &format!("registry={registry_address}")])
+            .args([
+                "--upstream",
+                &format!("documents={}", documents.local_addr().expect("documents")),
+            ])
+            .args([
+                "--upstream",
+                &format!(
+                    "casework={}",
+                    casework_upstream.local_addr().expect("casework")
+                ),
+            ])
+            .args([
+                "--upstream",
+                &format!("pages={}", pages.local_addr().expect("pages")),
+            ]),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).expect("assembly")).expect("JSON");
+    let resources = &mut document["static_resources"];
+    // The Docker fixture makes the generated Unix listener reachable from
+    // the test process while serving that listener's exact generated routes.
+    resources["listeners"]
+        .as_array_mut()
+        .expect("listeners")
+        .push(stub_listener(
+            "test-review-relay",
+            relay_port,
+            json!([{
+                "match": {"prefix": "/"}, "route": {"cluster": "test-review-relay"}
+            }]),
+        ));
+    resources["clusters"].as_array_mut().expect("clusters").push(json!({
+        "name": "test-review-relay", "type": "STATIC", "connect_timeout": "1s",
+        "load_assignment": {
+            "cluster_name": "test-review-relay", "endpoints": [{
+                "lb_endpoints": [{"endpoint": {"address": {"pipe": {"path": "/tmp/registry-review.sock"}}}}]
+            }]
+        }
+    }));
+    std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
+    drop(public);
+    drop(relay);
+    let _container = Container::pinned_envoy(&config, &["--network", "host"]);
+    let review = |profile| {
+        harness
+            .http
+            .get(format!(
+                "http://127.0.0.1:{relay_port}/source/v1/registry?accessProfile={profile}"
+            ))
+            .header("authorization", casework)
+            .header("cookie", "example=review")
+            .send()
+    };
+    let mut denied = None;
+    for _ in 0..100 {
+        if let Ok(answer) = review("unassigned").await {
+            denied = Some(answer);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let denied = denied.expect("the review door answers");
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    assert_eq!(denied.headers()["registry-session-answer"], "1");
+    let body: serde_json::Value = denied.json().await.expect("Session problem");
+    assert_eq!(body["code"], "session.refused");
+    assert_eq!(reached.load(Ordering::Relaxed), 0);
+
+    let allowed = review("reviewer").await.expect("allowed review read");
+    assert_eq!(allowed.status(), StatusCode::OK);
+    assert_eq!(reached.load(Ordering::Relaxed), 1);
+    let audit = journal.text();
+    assert_eq!(audit.matches("\"action\":\"source-swap\"").count(), 4);
+    assert!(audit.contains("\"outcome\":\"refused\""));
+    assert!(audit.contains("\"outcome\":\"ok\""));
+}
+
+fn review_standalone_runtime(address: &str) -> String {
+    functions_standalone_runtime()
+        .replace("passCheckListener: 127.0.0.1:8124\n",
+            "passCheckListener: 127.0.0.1:8124\nreviewCheckListener: 127.0.0.1:8125\n")
+        .replace("passCheckPort: 8124}", "passCheckPort: 8124, reviewCheckPort: 8125}")
+        .replace("functions: 10.0.0.9:8130}", &format!("functions: 10.0.0.9:8130, review: \"{address}\"}}"))
+        .replace("functions:\n",
+            "  - id: casework\n    product: casework\n    prefix: /api/casework/\n    audience: https://casework.example/api\n    signIns: [citizen]\n    upstream: {cluster: pages, prefixRewrite: /}\n    sourceReads:\n      sourceAudience: person\n      sourceProfiles: {citizen: reviewer}\n      upstream: registry\nfunctions:\n")
 }
 
 #[test]
-fn gateway_inventory_describes_the_sender_routes() {
+fn runtime_check_accepts_only_the_scoped_advisory_warning() {
     let root = tempfile::tempdir().expect("directory");
     let runtime = root.path().join("runtime.yaml");
-    let source = paired_standalone_runtime();
-    assert!(source.contains("senderPort: 8122") && source.contains("senderListener"));
-    std::fs::write(&runtime, &source).expect("runtime");
+    let acceptances = root.path().join("check-acceptances.yaml");
+    let reason = "A network policy restricts the functions port.";
+    let function_warning = "platform.session-runtime.internal-door-unspecified";
+    let functions_pointer = "/gateway/internalDoors/functions";
+    let runtime_text = review_standalone_runtime("unix:/tmp/registry-review.sock")
+        .replace("functions: 10.0.0.9:8130", "functions: 0.0.0.0:8130")
+        .replace(
+            "  tlsTermination:",
+            "  networkExposure: container-private\n  tlsTermination:",
+        );
+    let accept = |file, path| {
+        std::fs::write(
+            &acceptances,
+            format!(
+                "apiVersion: id.registrystack.org/formats/platform/check-acceptances/v1alpha1\nkind: PlatformCheckAcceptances\nacceptances:\n  - code: {function_warning}\n    scope: {{file: {file}, path: {path}}}\n    reason: {reason}\n"
+            ),
+        )
+        .expect("project acceptances");
+    };
+    let check = |format| {
+        run_command(runtime_command(&runtime).args([
+            "--posture",
+            "production",
+            "check",
+            "--deny-warnings",
+            "--format",
+            format,
+        ]))
+    };
+    std::fs::write(&runtime, &runtime_text).expect("runtime");
+    accept("runtime.yaml", functions_pointer);
+    let (exit, out, err) = check("json");
+    assert_eq!(exit, 0, "{out}{err}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("check report");
+    assert_eq!(report["warnings"], 0);
+    let warning = &report["diagnostics"][0];
+    assert_eq!(warning["code"], function_warning);
+    assert_eq!(
+        warning["scope"],
+        json!({"file": "runtime.yaml", "path": functions_pointer})
+    );
+    assert_eq!(warning["acceptedReason"], reason);
+    let (exit, out, _) = check("human");
+    assert_eq!(exit, 0);
+    assert!(out.contains(reason));
+
+    for (file, path) in [
+        ("runtime.yaml", "/gateway/internalDoors/review"),
+        ("other.yaml", functions_pointer),
+    ] {
+        accept(file, path);
+        let (exit, out, _) = check("json");
+        assert_eq!(exit, 1, "{out}");
+        let report: serde_json::Value = serde_json::from_str(&out).expect("check report");
+        assert_eq!(report["warnings"], 1);
+        assert!(report["diagnostics"][0].get("acceptedReason").is_none());
+    }
+
+    accept("runtime.yaml", functions_pointer);
+    std::fs::write(
+        &runtime,
+        runtime_text.replace("unix:/tmp/registry-review.sock", "0.0.0.0:8131"),
+    )
+    .expect("runtime with a second warning");
+    let (exit, out, _) = check("json");
+    assert_eq!(exit, 1, "{out}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("check report");
+    assert_eq!(report["warnings"], 1);
+    assert!(report["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .iter()
+        .any(|warning| {
+            warning["code"] == "platform.session-runtime.review-door-unspecified"
+                && warning.get("acceptedReason").is_none()
+        }));
+
+    std::fs::write(
+        &runtime,
+        runtime_text.replace("0.0.0.0:8130", "10.0.0.9:8130"),
+    )
+    .expect("runtime without the warning");
+    let (exit, out, _) = check("json");
+    assert_eq!(exit, 0, "{out}");
+    let report: serde_json::Value = serde_json::from_str(&out).expect("check report");
+    assert_eq!(report["diagnostics"], json!([]));
+}
+
+#[test]
+fn standalone_tls_accepts_both_chart_doors_on_the_pod_address() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let assembly = root.path().join("envoy.json");
+    let routes = root.path().join("routes.json");
+    let text = review_standalone_runtime("0.0.0.0:8131")
+        .replace("functions: 10.0.0.9:8130", "functions: 0.0.0.0:8130")
+        .replace(
+            "  tlsTermination:",
+            "  networkExposure: container-private\n  tlsTermination:",
+        )
+        .replace("https://app.example", "https://127.0.0.1:8080")
+        .replace(
+            "upstream: {cluster: pages, prefixRewrite: /}",
+            "upstream: {cluster: casework, prefixRewrite: /}",
+        );
+    std::fs::write(&runtime, text).expect("runtime");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "production",
+                "--standalone-out",
+            ])
+            .arg(&assembly)
+            .args([
+                "--listen",
+                "127.0.0.1:8080",
+                "--upstream",
+                "registry=127.0.0.1:8100",
+                "--upstream",
+                "pages=127.0.0.1:8200",
+                "--upstream",
+                "casework=127.0.0.1:8500",
+                "--tls-certificate",
+                "/run/tls/app.crt",
+                "--tls-key",
+                "/run/tls/app.key",
+            ]),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&assembly).expect("assembly")).expect("JSON");
+    for (index, port) in [(1, 8130), (2, 8131)] {
+        assert_eq!(
+            document["static_resources"]["listeners"][index]["address"],
+            json!({"socket_address": {"address": "0.0.0.0", "port_value": port}})
+        );
+    }
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args([
+                "gateway",
+                "envoy",
+                "--posture",
+                "production",
+                "--verify-assembled",
+            ])
+            .arg(&assembly)
+            .arg("--route-inventory-out")
+            .arg(&routes)
+            .args(["--checked-route", "breg"]),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    for (functions, review, refused) in [
+        ("8130", "8131", None),
+        ("8132", "8131", Some("gateway.internalDoors.functions")),
+        ("8130", "8132", Some("gateway.internalDoors.review")),
+    ] {
+        let (exit, _, stderr) = run_command(
+            runtime_command(&runtime)
+                .args([
+                    "gateway",
+                    "envoy",
+                    "--posture",
+                    "production",
+                    "--verify-assembled",
+                ])
+                .arg(&assembly)
+                .args([
+                    "--functions-door-port",
+                    functions,
+                    "--review-door-port",
+                    review,
+                ]),
+        );
+        if let Some(field) = refused {
+            assert_eq!(exit, 1, "{stderr}");
+            assert!(stderr.contains(field), "{stderr}");
+        } else {
+            assert_eq!(exit, 0, "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn a_standalone_review_door_uses_the_runtime_bind_policy() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let config_path = root.path().join("envoy.json");
+    let verify = || {
+        run_command(
+            runtime_command(&runtime)
+                .args(["gateway", "envoy", "--verify-assembled"])
+                .arg(&config_path),
+        )
+    };
+    for (address, container, diagnostic) in [
+        ("unix:/tmp/registry-review.sock", false, None),
+        ("10.0.0.9:8131", false, None),
+        ("0.0.0.0:8131", true, None),
+        ("127.0.0.1:8131", false, Some("review-door-loopback")),
+        ("0.0.0.0:8131", false, Some("review-door-private")),
+        ("192.0.2.3:8131", true, Some("review-door-private")),
+    ] {
+        let mut text = review_standalone_runtime(address);
+        if container {
+            text = text.replace(
+                "  tlsTermination:",
+                "  networkExposure: container-private\n  tlsTermination:",
+            );
+        }
+        if let Some(code) = diagnostic {
+            std::fs::write(&runtime, &text).expect("runtime");
+            let (exit, _, stderr) = run_command(
+                runtime_command(&runtime)
+                    .args(["gateway", "envoy", "--standalone-out"])
+                    .arg(&config_path)
+                    .args([
+                        "--listen",
+                        "127.0.0.1:8080",
+                        "--upstream",
+                        "registry=127.0.0.1:8100",
+                        "--upstream",
+                        "pages=[::1]:8200",
+                    ]),
+            );
+            assert_eq!(exit, 1, "{address}: {stderr}");
+            assert!(stderr.contains(code), "{address}: {stderr}");
+            assert_eq!(verify().0, 1, "{address}");
+        } else {
+            let (_, document) = functions_standalone_from(root.path(), &text);
+            let expected = address.strip_prefix("unix:").map_or_else(
+                || json!({"socket_address": {"address": address.split(':').next(), "port_value": 8131}}),
+                |path| json!({"pipe": {"path": path}}),
+            );
+            assert_eq!(
+                document["static_resources"]["listeners"][2]["address"],
+                expected
+            );
+            let (exit, _, stderr) = verify();
+            assert_eq!(exit, 0, "{address}: {stderr}");
+        }
+    }
+}
+
+/// The generated gateway, run in the pinned Envoy with the service and the
+/// upstreams stood in by direct responses: every answer to a function call
+/// carries the call id the check gave it, and no other, and a host's call at
+/// `/products/<product>/...` on the internal listener reaches the product's
+/// module with the path its public route gives it.
+#[tokio::test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
+    let parity: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/function-problem-markers.json"))
+            .expect("shared function problem markers");
+    let outcome_header = parity["header"].as_str().expect("function outcome header");
+    let outcome_row = |case: &str| parity["cases"].get(case).expect("function outcome case");
+    let ok_id = "0".repeat(31) + "a";
+    let refused_id = "0".repeat(31) + "b";
+    let forged = "0".repeat(31) + "f";
+    let traceparent = format!("00-{ok_id}-00f067aa0ba902b7-01");
+    let pass_id = "0".repeat(31) + "c";
+    let pass_traceparent = format!("00-{pass_id}-00f067aa0ba902b7-01");
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = review_standalone_runtime("unix:/tmp/registry-review.sock")
+        .replace(
+            "passCheckListener:",
+            "machineCheckListener: 127.0.0.1:8123\npassCheckListener:",
+        )
+        .replace("passCheckPort: 8124,", "passCheckPort: 8124, machineCheckPort: 8123,")
+        .replace(
+            "functions:\n  declarationDigest:",
+            "functions:\n  serviceId: permits\n  machineAudience: urn:registry:service:permits:functions\n  declarationDigest:",
+        )
+        .replace(
+            "callers: {page: {signIns: [citizen]}}",
+            "callers: {page: {signIns: [citizen]}, machine: [{clientId: permits-functions-caller}]}",
+        );
+    let (config, mut document) = functions_standalone_from(root.path(), &runtime);
+    let listeners = document
+        .pointer_mut("/static_resources/listeners")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("listeners");
+    listeners[0]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8080}});
+    listeners[1]["address"] = json!({"socket_address": {"address": "0.0.0.0", "port_value": 8130}});
+    listeners[0]["per_connection_buffer_limit_bytes"] = json!(1024);
+    let ingress = &mut listeners[0]["filter_chains"][0]["filters"][0]["typed_config"];
+    for logger in ingress["access_log"].as_array_mut().expect("ingress logs") {
+        logger["typed_config"]["log_format"]["json_format"]["responseDetails"] =
+            json!("%RESPONSE_CODE_DETAILS%");
+    }
+    // Force these three failures through the generated flag-based mappers.
+    // The other routes still exercise the earlier upstream-ready mapper.
+    let mut upstream_ready_mappers = 0;
+    for mapper in ingress["local_reply_config"]["mappers"]
+        .as_array_mut()
+        .unwrap()
+    {
+        for filter in mapper["filter"]["and_filter"]["filters"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if let Some(expression) = filter
+                .pointer_mut("/extension_filter/typed_config/expression")
+                .filter(|expression| expression.as_str() == Some("has(upstream.local_address)"))
+            {
+                *expression = json!("has(upstream.local_address) && !request.url_path.matches('/(reset|slow|protocol)$')");
+                upstream_ready_mappers += 1;
+            }
+        }
+    }
+    assert_eq!(upstream_ready_mappers, 2, "one mapper per function door");
+    let filters = ingress["http_filters"]
+        .as_array_mut()
+        .expect("ingress filters");
+    let router = filters.len() - 1;
+    // The test filters hold selected request or response bodies so Envoy
+    // can time out before dispatch or exhaust a buffer after dispatch.
+    filters.splice(
+        router..router,
+        [
+            json!({
+                "name": "envoy.filters.http.buffer",
+                "disabled": true,
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer",
+                    "max_request_bytes": 1024,
+                },
+            }),
+            json!({
+                "name": "envoy.filters.http.fault",
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.fault.v3.HTTPFault",
+                    "delay": {"fixed_delay": "5s", "percentage": {"numerator": 100, "denominator": "HUNDRED"}},
+                    "headers": [{"name": ":path", "string_match": {"suffix": "/before"}}],
+                },
+            }),
+            json!({
+                "name": "envoy.filters.http.lua",
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua",
+                    "default_source_code": {
+                        "inline_string": "function envoy_on_response(handle) if handle:headers():get('x-test-overflow') then handle:body() end end",
+                    },
+                },
+            }),
+        ],
+    );
+    // Reach the actual Unix listener from a host that may run Docker in a VM.
+    listeners.push(stub_listener(
+        "test-review-relay",
+        8131,
+        json!([
+            {"match": {"prefix": "/"}, "route": {"cluster": "test-review-socket"}}
+        ]),
+    ));
+    listeners.last_mut().expect("relay")["address"]["socket_address"]["address"] = json!("0.0.0.0");
+    let problem = [
+        ("content-type", "application/problem+json"),
+        ("cache-control", "no-store"),
+        ("registry-session-answer", "1"),
+    ];
+    let mut refusal = problem.to_vec();
+    refusal.push(("registry-call-id", refused_id.as_str()));
+    // What the check would see of a browser's bearer, in a header the
+    // gateway hands back.
+    refusal.push(("location", "%REQ(authorization)%"));
+    // The service's own 503 as its check listener gives it: the carrier
+    // status, with the real one beside it.
+    let mut busy = problem.to_vec();
+    busy.push(("registry-call-id", refused_id.as_str()));
+    busy.push(("retry-after", "1"));
+    busy.push(("registry-session-status", "503"));
+    let session_problem = |code: &str, title: &str| {
+        json!({
+            "type": format!("https://id.registrystack.org/problems/registry-platform/session/{code}"),
+            "title": title,
+            "status": 503,
+            "code": format!("session.{code}"),
+        })
+        .to_string()
+    };
+    listeners.push(stub_listener(
+        "stub-check",
+        8121,
+        json!([
+            stub_route("/check/api/functions/renew/refuse", 401, &refusal),
+            stub_answer(
+                "/check/api/functions/renew/busy",
+                424,
+                &busy,
+                &session_problem("busy", "Busy"),
+            ),
+            // A check that fails: a 5xx it did not carry, which Envoy's
+            // check client drops.
+            stub_route("/check/api/functions/renew/fail", 500, &problem),
+            stub_route("/check/api/functions/missing", 404, &problem),
+            stub_route(
+                "/check/api/functions/renew",
+                200,
+                &[
+                    ("registry-call-pass", "rcp_stub"),
+                    ("registry-call-id", &ok_id),
+                    ("registry-call-caller", "e30"),
+                    ("registry-call-timeout", "10000"),
+                    ("traceparent", &traceparent),
+                    ("x-envoy-auth-headers-to-remove", "authorization"),
+                ],
+            ),
+            stub_route(
+                "/check/api/registry/",
+                200,
+                &[("authorization", "Bearer stub")]
+            ),
+        ]),
+    ));
+    listeners.push(stub_listener(
+        "stub-machine-check",
+        8123,
+        json!([
+            stub_answer(
+                "/machine/api/machine/functions/renew/busy",
+                424,
+                &busy,
+                &session_problem("busy", "Busy"),
+            ),
+            stub_route(
+                "/machine/api/machine/functions/renew",
+                200,
+                &[
+                    ("registry-call-pass", "rcp_stub"),
+                    ("registry-call-id", &ok_id),
+                    ("registry-call-caller", "e30"),
+                    ("registry-call-timeout", "10000"),
+                    ("traceparent", &traceparent),
+                    ("x-envoy-auth-headers-to-remove", "authorization"),
+                ],
+            ),
+        ]),
+    ));
+    let upstream = [
+        ("registry-call-id", forged.as_str()),
+        ("registry-call-pass", "rcp_back"),
+        ("registry-session-answer", "1"),
+        ("set-cookie", "__Host-registry-session=forged; Path=/"),
+        ("set-cookie", "kept=1; Path=/"),
+        ("x-seen-pass", "%REQ(registry-call-pass)%"),
+        ("x-seen-call-id", "%REQ(registry-call-id)%"),
+        ("x-seen-authorization", "%REQ(authorization)%"),
+        ("x-seen-traceparent", "%REQ(traceparent)%"),
+        ("x-seen-caller", "%REQ(registry-call-caller)%"),
+        ("x-seen-timeout", "%REQ(registry-call-timeout)%"),
+        ("x-seen-path", "%REQ(:PATH)%"),
+        ("x-seen-cookie", "%REQ(cookie)%"),
+        ("x-seen-source-profile", "%REQ(registry-source-profile)%"),
+        ("x-seen-access-reason", "%REQ(registry-access-reason)%"),
+        ("x-seen-outcome", "%REQ(registry-function-outcome)%"),
+    ];
+    // The pass door allows every swap but two, so only the internal
+    // listener's own routes decide where a call goes: a pass from before a
+    // restart, carried as the door gives it, and a door that fails.
+    let mut restarted = problem.to_vec();
+    restarted.push(("retry-after", "1"));
+    restarted.push(("registry-session-status", "503"));
+    listeners.push(stub_listener(
+        "stub-pass",
+        8124,
+        json!([
+            stub_answer(
+                "/pass/products/permits/restarted",
+                424,
+                &restarted,
+                &session_problem("restarted", "Session service restarted"),
+            ),
+            stub_route("/pass/products/permits/fail", 500, &problem),
+            stub_route(
+                "/pass/",
+                200,
+                &[
+                    ("authorization", "Bearer swapped"),
+                    ("traceparent", &pass_traceparent),
+                ]
+            )
+        ]),
+    ));
+    let mut unknown_outcome = upstream.to_vec();
+    unknown_outcome.push(("registry-function-outcome", "unknown"));
+    listeners.push(stub_listener(
+        "stub-functions",
+        8300,
+        json!([
+            stub_route("/api/functions/renew/outcome", 409, &unknown_outcome),
+            stub_route("/", 200, &upstream),
+        ]),
+    ));
+    listeners.push(stub_listener(
+        "stub-registry",
+        8100,
+        json!([stub_route("/", 200, &upstream)]),
+    ));
+    let mut accepted_review = stub_route(
+        "/review/source/v1/",
+        200,
+        &[
+            ("authorization", "Bearer review-source"),
+            ("x-envoy-auth-headers-to-remove", "cookie"),
+        ],
+    );
+    accepted_review["match"]["headers"] = json!([{
+        "name": "authorization", "string_match": {"exact": "Bearer casework-stub"}
+    }]);
+    listeners.push(stub_listener(
+        "stub-review",
+        8125,
+        json!([accepted_review, stub_route("/", 401, &problem),]),
+    ));
+    // Function hosts that close the connection, send an invalid response,
+    // answer after a deadline, or overflow an encoder's response buffer.
+    for (name, port, response) in [
+        ("stub-reset", 8301, ""),
+        ("stub-protocol", 8303, "invalid HTTP response\r\n\r\n"),
+    ] {
+        listeners.push(json!({
+            "name": name,
+            "address": {"socket_address": {"address": "127.0.0.1", "port_value": port}},
+            "filter_chains": [{"filters": [{
+                "name": "envoy.filters.network.direct_response",
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.network.direct_response.v3.Config",
+                    "response": {"inline_string": response},
+                },
+            }]}],
+        }));
+    }
+    listeners.push(stub_listener(
+        "stub-overflow",
+        8304,
+        json!([stub_answer(
+            "/",
+            200,
+            &[("x-test-overflow", "1")],
+            &"x".repeat(4096)
+        )]),
+    ));
+    let mut slow = stub_listener("stub-slow", 8302, json!([stub_route("/", 200, &[])]));
+    slow["filter_chains"][0]["filters"][0]["typed_config"]["http_filters"]
+        .as_array_mut()
+        .expect("filters")
+        .insert(
+            0,
+            json!({
+                "name": "envoy.filters.http.fault",
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.fault.v3.HTTPFault",
+                    "delay": {
+                        "fixed_delay": "5s",
+                        "percentage": {"numerator": 100, "denominator": "HUNDRED"},
+                    },
+                },
+            }),
+        );
+    listeners.push(slow);
+    let down = [
+        ("down", 8999, "22s"),
+        ("reset", 8301, "22s"),
+        ("slow", 8302, "1s"),
+        ("protocol", 8303, "22s"),
+        ("idle", 8302, "22s"),
+        ("deadline", 8302, "22s"),
+        ("upstream-duration", 8302, "22s"),
+        ("overflow", 8304, "22s"),
+        ("before", 8302, "22s"),
+    ];
+    let clusters = document
+        .pointer_mut("/static_resources/clusters")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("clusters");
+    let host = clusters
+        .iter()
+        .find(|cluster| cluster["name"] == "registry-session-functions")
+        .expect("the function host cluster")
+        .clone();
+    let mut relay = host.clone();
+    relay["name"] = json!("test-review-socket");
+    relay["type"] = json!("STATIC");
+    relay["load_assignment"]["cluster_name"] = json!("test-review-socket");
+    relay["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"] =
+        json!({"pipe": {"path": "/tmp/registry-review.sock"}});
+    clusters.push(relay);
+    for (name, port, _) in down {
+        let mut cluster = host.clone();
+        cluster["name"] = json!(format!("stub-{name}"));
+        cluster["load_assignment"]["cluster_name"] = json!(format!("stub-{name}"));
+        cluster["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"] =
+            json!({"socket_address": {"address": "127.0.0.1", "port_value": port}});
+        if name == "upstream-duration" {
+            cluster["typed_extension_protocol_options"] = json!({
+                "envoy.extensions.upstreams.http.v3.HttpProtocolOptions": {
+                    "@type": "type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+                    "common_http_protocol_options": {"max_stream_duration": "1s"},
+                    "explicit_http_config": {"http_protocol_options": {}},
+                },
+            });
+        }
+        clusters.push(cluster);
+    }
+    let routes = document
+        .pointer_mut(
+            "/static_resources/listeners/0/filter_chains/0/filters/0/typed_config/route_config/virtual_hosts/0/routes",
+        )
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("routes");
+    for prefix in ["/api/functions/renew", "/api/machine/functions/renew"] {
+        let at = routes
+            .iter()
+            .position(|route| route["match"]["path_separated_prefix"] == prefix)
+            .expect("the function route");
+        let function_route = routes[at].clone();
+        for (name, _, timeout) in down {
+            let mut route = function_route.clone();
+            route["name"] = json!(format!("{prefix}/{name}"));
+            route["match"] = json!({"path_separated_prefix": format!("{prefix}/{name}")});
+            route["route"]["cluster"] = json!(format!("stub-{name}"));
+            route["route"]["timeout"] = json!(timeout);
+            if matches!(name, "idle" | "before") {
+                route["route"]["idle_timeout"] = json!("1s");
+            }
+            match name {
+                "deadline" => {
+                    route["route"]["max_stream_duration"] = json!({"max_stream_duration": "1s"});
+                }
+                // Let the upstream timer win without a downstream duration cap.
+                "upstream-duration" => {
+                    route["route"]["max_stream_duration"] = json!({"max_stream_duration": "0s"});
+                }
+                _ => {}
+            }
+            if name == "before" {
+                route["typed_per_filter_config"]["envoy.filters.http.buffer"] = json!({
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute",
+                    "buffer": {"max_request_bytes": 1024},
+                });
+            }
+            routes.insert(at, route);
+        }
+    }
+    std::fs::write(&config, serde_json::to_vec(&document).expect("JSON")).expect("configuration");
+
+    let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
+    let mount = format!(
+        "type=bind,source={},target=/envoy.json,readonly",
+        config.display()
+    );
+    let output = Command::new("docker")
+        .args([
+            "run",
+            "--detach",
+            "--rm",
+            "--pull=never",
+            "--publish",
+            "127.0.0.1::8080",
+            "--publish",
+            "127.0.0.1::8130",
+            "--publish",
+            "127.0.0.1::8131",
+            "--mount",
+            &mount,
+            "--entrypoint",
+            "/usr/local/bin/envoy",
+            image,
+            "--config-path",
+            "/envoy.json",
+            "--log-level",
+            "warn",
+        ])
+        .output()
+        .expect("start the pinned Envoy");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let container = Container(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    let published = |port: &str| {
+        let output = Command::new("docker")
+            .args(["port", &container.0, port])
+            .output()
+            .expect("published port");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .next()
+            .expect("an address")
+            .trim()
+            .to_owned()
+    };
+    let address = published("8080/tcp");
+    let internal = published("8130/tcp");
+    let review = published("8131/tcp");
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("client");
+    let get = |path: &str| {
+        http.get(format!("http://{address}{path}"))
+            .header("host", "app.example")
+            .header("registry-client", "page")
+            .header(
+                "cookie",
+                "__Host-registry-session=fixture; kept=1; __HOST-REGISTRY-SIGNIN = fixture",
+            )
+            .header("registry-call-pass", "rcp_browser")
+            .header("registry-call-id", forged.as_str())
+            .header("registry-function-outcome", "forged")
+            .header("authorization", "Bearer browser")
+            .header("traceparent", format!("00-{forged}-0000000000000001-01"))
+            .send()
+    };
+    let mut ready = false;
+    for _ in 0..100 {
+        if get("/api/registry/ready").await.is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert!(ready, "the gateway did not start");
+    let header = |response: &reqwest::Response, name: &str| {
+        let values: Vec<String> = response
+            .headers()
+            .get_all(name)
+            .iter()
+            .map(|value| value.to_str().expect("ascii").to_owned())
+            .collect();
+        values
+    };
+
+    // The host's answer leaves with the check's call id only.
+    let answer = get("/api/functions/renew/step").await.expect("answer");
+    assert_eq!(answer.status(), 200);
+    assert_eq!(header(&answer, "registry-call-id"), [ok_id.as_str()]);
+    assert_eq!(header(&answer, "x-seen-call-id"), [ok_id.as_str()]);
+    assert_eq!(header(&answer, "x-seen-pass"), ["rcp_stub"]);
+    // The check's trace context replaces the browser's.
+    assert_eq!(
+        header(&answer, "x-seen-traceparent"),
+        [traceparent.as_str()]
+    );
+    assert_eq!(header(&answer, "x-seen-caller"), ["e30"]);
+    assert_eq!(header(&answer, "x-seen-timeout"), ["10000"]);
+    assert_eq!(
+        header(&answer, "x-seen-authorization"),
+        Vec::<String>::new()
+    );
+    for name in ["registry-call-pass", "registry-session-answer"] {
+        assert_eq!(header(&answer, name), Vec::<String>::new(), "{name}");
+    }
+    // A function may set its own cookies; never one of the service's.
+    assert_eq!(header(&answer, "set-cookie"), ["kept=1; Path=/"]);
+    assert_eq!(header(&answer, "x-seen-cookie"), ["kept=1"]);
+    assert_eq!(header(&answer, "x-content-type-options"), ["nosniff"]);
+
+    // The binding's outcome survives the response path. The request's
+    // value reaches neither the page nor the machine route's upstream.
+    let page_outcome = get("/api/functions/renew/outcome").await.expect("answer");
+    let machine_outcome = http
+        .post(format!(
+            "http://{address}/api/machine/functions/renew/outcome"
+        ))
+        .header("host", "app.example")
+        .header("registry-function-outcome", "forged")
+        .bearer_auth("fixture")
+        .send()
+        .await
+        .expect("machine answer");
+    for reply in [page_outcome, machine_outcome] {
+        assert_eq!(reply.status(), 409);
+        assert!(header(&reply, "x-seen-outcome").is_empty());
+        assert_eq!(header(&reply, "registry-function-outcome"), ["unknown"]);
+    }
+    assert!(header(&answer, "registry-function-outcome").is_empty());
+
+    // The service's refusal reaches the browser marked, with its call id.
+    let refused = get("/api/functions/renew/refuse").await.expect("answer");
+    assert_eq!(refused.status(), 401);
+    assert_eq!(header(&refused, "registry-call-id"), [refused_id.as_str()]);
+    assert_eq!(header(&refused, "registry-session-answer"), ["1"]);
+    assert_eq!(
+        header(&refused, "content-type"),
+        ["application/problem+json"]
+    );
+    assert_eq!(
+        header(&refused, "location"),
+        Vec::<String>::new(),
+        "the check saw a bearer"
+    );
+
+    // The check's own 503, carried as 424, reaches the page as the check
+    // gave it: its status given back, with Retry-After, the call id, the
+    // marker and its problem, and without the carried status.
+    let busy = get("/api/functions/renew/busy").await.expect("answer");
+    assert_eq!(busy.status(), 503);
+    assert_eq!(header(&busy, "registry-session-answer"), ["1"]);
+    assert_eq!(header(&busy, "retry-after"), ["1"]);
+    assert_eq!(header(&busy, "registry-call-id"), [refused_id.as_str()]);
+    assert_eq!(header(&busy, "content-type"), ["application/problem+json"]);
+    assert_eq!(header(&busy, "cache-control"), ["no-store"]);
+    assert_eq!(
+        header(&busy, "registry-session-status"),
+        Vec::<String>::new()
+    );
+    let problem: serde_json::Value = busy.json().await.expect("a problem");
+    assert_eq!(problem["code"], "session.busy");
+    assert_eq!(problem["status"], 503);
+
+    // A check that fails is the gateway's marked session.unavailable,
+    // without Retry-After or a call id.
+    let failed = get("/api/functions/renew/fail").await.expect("answer");
+    assert_eq!(failed.status(), 503);
+    assert_eq!(header(&failed, "registry-session-answer"), ["1"]);
+    assert_eq!(header(&failed, "retry-after"), Vec::<String>::new());
+    assert_eq!(header(&failed, "registry-call-id"), Vec::<String>::new());
+    let problem: serde_json::Value = failed.json().await.expect("a problem");
+    assert_eq!(problem["code"], "session.unavailable");
+
+    // The gateway's own function problems use the same outcome signal as
+    // the other hosts. Both doors carry the check's call id.
+    for (name, case) in [
+        ("down", "notStarted"),
+        ("reset", "upstreamFailure"),
+        ("slow", "deadlineAfterDispatch"),
+        ("protocol", "upstreamFailure"),
+        ("idle", "deadlineAfterDispatch"),
+        ("deadline", "deadlineAfterDispatch"),
+        ("upstream-duration", "deadlineAfterDispatch"),
+        ("overflow", "answerReadFailure"),
+    ] {
+        let row = outcome_row(case);
+        let code = if name == "down" {
+            "function.not-started"
+        } else {
+            "function.upstream-failed"
+        };
+        for machine in [false, true] {
+            let answer = if machine {
+                http.post(format!(
+                    "http://{address}/api/machine/functions/renew/{name}"
+                ))
+                .header("host", "app.example")
+                .bearer_auth("fixture")
+                .send()
+                .await
+            } else {
+                get(&format!("/api/functions/renew/{name}")).await
+            }
+            .expect("a gateway answer");
+            let retry: &[&str] = if machine || name == "down" {
+                &["1"]
+            } else {
+                &[]
+            };
+            let status = if machine || name == "down" { 503 } else { 502 };
+            assert_eq!(answer.status(), status, "{name}");
+            assert_eq!(
+                header(&answer, "registry-call-id"),
+                [ok_id.as_str()],
+                "{name}"
+            );
+            assert!(
+                header(&answer, "registry-session-answer").is_empty(),
+                "{name}"
+            );
+            assert_eq!(
+                header(&answer, "content-type"),
+                ["application/problem+json"],
+                "{name}"
+            );
+            assert_eq!(
+                header(&answer, "cache-control"),
+                ["private, no-store"],
+                "{name}"
+            );
+            assert_eq!(
+                header(&answer, "x-content-type-options"),
+                ["nosniff"],
+                "{name}"
+            );
+            assert_eq!(header(&answer, "retry-after"), retry, "{name}");
+            assert_eq!(
+                header(&answer, outcome_header),
+                row["marker"].as_str().as_slice(),
+                "{name}"
+            );
+            let problem: serde_json::Value = answer.json().await.expect("a problem");
+            assert_eq!(problem["code"], code, "{name}");
+            assert_eq!(problem["status"], status, "{name}");
+            assert_eq!(problem["outcomeUnknown"], row["outcomeUnknown"], "{name}");
+            assert_eq!(problem["traceId"], ok_id.as_str(), "{name}");
+            assert_eq!(
+                problem["type"],
+                format!(
+                    "https://id.registrystack.org/problems/registry-platform/{}",
+                    code.replace('.', "/")
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    let busy = http
+        .post(format!("http://{address}/api/machine/functions/renew/busy"))
+        .header("host", "app.example")
+        .bearer_auth("fixture")
+        .send()
+        .await
+        .expect("machine admission refusal");
+    assert_eq!(busy.status(), 503);
+    assert_eq!(header(&busy, "retry-after"), ["1"]);
+    assert!(header(&busy, outcome_header).is_empty());
+    let problem: serde_json::Value = busy.json().await.expect("a problem");
+    assert_eq!(problem["code"], "session.busy");
+    assert_eq!(problem["status"], 503);
+    assert!(problem.get("outcomeUnknown").is_none());
+
+    // The test fault filter holds a complete request before the router.
+    // Envoy has an idle-timeout flag, but never forwarded the function call.
+    let before_dispatch = outcome_row("deadlineBeforeDispatch");
+    let before_page = get("/api/functions/renew/before")
+        .await
+        .expect("page timeout");
+    let before_machine = http
+        .post(format!(
+            "http://{address}/api/machine/functions/renew/before"
+        ))
+        .header("host", "app.example")
+        .bearer_auth("fixture")
+        .send()
+        .await
+        .expect("machine timeout");
+    for reply in [before_page, before_machine] {
+        assert_eq!(reply.status(), 504);
+        assert_eq!(
+            header(&reply, outcome_header),
+            before_dispatch["marker"].as_str().as_slice()
+        );
+    }
+
+    // Sending a partial body while the host stalls gives Envoy a 408. The
+    // buffering route has the same idle timer and has admitted the call,
+    // but is still holding the request.
+    for (door, status) in [("/api/functions", 502), ("/api/machine/functions", 503)] {
+        for (name, expected, case) in [
+            ("idle", status, "deadlineAfterDispatch"),
+            ("before", 408, "deadlineBeforeDispatch"),
+        ] {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let mut socket = tokio::net::TcpStream::connect(&address)
+                .await
+                .expect("connect to the gateway");
+            socket
+                .write_all(
+                    format!(
+                        "GET {door}/renew/{name} HTTP/1.1\r\nHost: app.example\r\nRegistry-Client: page\r\nAuthorization: Bearer fixture\r\nContent-Length: 128\r\nConnection: close\r\n\r\nx"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("send a partial request");
+            let (status, marker) = tokio::time::timeout(std::time::Duration::from_secs(6), async {
+                let mut lines = BufReader::new(socket).lines();
+                let status = lines.next_line().await.unwrap().expect("status line");
+                let mut marker = None;
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some((_, value)) = line
+                        .split_once(':')
+                        .filter(|(name, _)| name.eq_ignore_ascii_case(outcome_header))
+                    {
+                        marker = Some(value.trim().to_owned());
+                    }
+                }
+                (status, marker)
+            })
+            .await
+            .expect("the gateway enforces its idle deadline");
+            assert_eq!(
+                status.split_ascii_whitespace().nth(1),
+                Some(expected.to_string().as_str()),
+                "{door}/{name}: {status}"
+            );
+            assert_eq!(
+                marker.as_deref(),
+                outcome_row(case)["marker"].as_str(),
+                "{door}/{name}"
+            );
+        }
+    }
+
+    // A path no function holds reaches the check, never the function host
+    // or a page, and its answer passes as the check gave it.
+    let missing = get("/api/functions/missing/step").await.expect("answer");
+    assert_eq!(missing.status(), 404);
+    assert_eq!(header(&missing, "registry-session-answer"), ["1"]);
+    assert_eq!(header(&missing, "registry-call-id"), Vec::<String>::new());
+    assert_eq!(header(&missing, "x-seen-path"), Vec::<String>::new());
+    assert_eq!(
+        header(&missing, "content-type"),
+        ["application/problem+json"]
+    );
+
+    // The host sets no cookie, and its answer is private unless it says
+    // otherwise.
+    assert_eq!(header(&answer, "cache-control"), ["private, no-store"]);
+
+    // A product's answer carries no call id.
+    let product = get("/api/registry/records").await.expect("answer");
+    assert_eq!(product.status(), 200);
+    assert_eq!(header(&product, "x-seen-authorization"), ["Bearer stub"]);
+    assert_eq!(header(&product, "x-seen-call-id"), Vec::<String>::new());
+    // A product's own cookies pass; the service's are removed.
+    assert_eq!(header(&product, "set-cookie"), ["kept=1; Path=/"]);
+    for name in [
+        "registry-call-id",
+        "registry-call-pass",
+        "registry-session-answer",
+    ] {
+        assert_eq!(header(&product, name), Vec::<String>::new(), "{name}");
+    }
+    assert_eq!(header(&product, "x-seen-path"), ["/records"]);
+    assert!(header(&product, "x-seen-outcome").is_empty());
+
+    // On the internal listener a host names the product, and the module
+    // sees the path its public route gives it, with the swapped token.
+    let host = |path: &str| {
+        http.get(format!("http://{internal}{path}"))
+            .header("authorization", "Bearer rsp1_stub")
+            .header("registry-function-authority", "caller")
+            .header("registry-function-outcome", "forged")
+            .send()
+    };
+    let swapped = host("/products/permits/records?q=1").await.expect("answer");
+    assert_eq!(swapped.status(), 200);
+    assert_eq!(header(&swapped, "x-seen-path"), ["/records?q=1"]);
+    assert_eq!(header(&swapped, "x-seen-authorization"), ["Bearer swapped"]);
+    assert!(header(&swapped, "x-seen-outcome").is_empty());
+    // The door's own 503, carried as 424, reaches the host as the door gave
+    // it, and never the product.
+    let restarted = host("/products/permits/restarted").await.expect("answer");
+    assert_eq!(restarted.status(), 503);
+    assert_eq!(header(&restarted, "retry-after"), ["1"]);
+    assert_eq!(header(&restarted, "registry-session-answer"), ["1"]);
+    assert_eq!(
+        header(&restarted, "content-type"),
+        ["application/problem+json"]
+    );
+    assert_eq!(
+        header(&restarted, "registry-session-status"),
+        Vec::<String>::new()
+    );
+    assert_eq!(header(&restarted, "x-seen-path"), Vec::<String>::new());
+    let problem: serde_json::Value = restarted.json().await.expect("a problem");
+    assert_eq!(problem["code"], "session.restarted");
+    assert_eq!(problem["status"], 503);
+    // A door that fails is the gateway's marked session.unavailable.
+    let failed = host("/products/permits/fail").await.expect("answer");
+    assert_eq!(failed.status(), 503);
+    assert_eq!(header(&failed, "registry-session-answer"), ["1"]);
+    assert_eq!(header(&failed, "retry-after"), Vec::<String>::new());
+    assert_eq!(header(&failed, "x-seen-path"), Vec::<String>::new());
+    let problem: serde_json::Value = failed.json().await.expect("a problem");
+    assert_eq!(problem["code"], "session.unavailable");
+    // A module's public path, or a product no function reaches, has no
+    // route there.
+    for path in ["/api/registry/records", "/products/breg/records"] {
+        let answer = host(path).await.expect("answer");
+        assert_eq!(answer.status(), 404, "{path}");
+        assert_eq!(
+            header(&answer, "x-seen-path"),
+            Vec::<String>::new(),
+            "{path}"
+        );
+    }
+
+    let source_path = "/source/v1/registry?accessProfile=reviewer";
+    let through_review = http
+        .get(format!("http://{review}{source_path}"))
+        .header("authorization", "Bearer casework-stub")
+        .header("registry-access-reason", "review")
+        .header("registry-function-outcome", "forged")
+        .header("cookie", "review-test=1")
+        .header("registry-source-profile", "reviewer")
+        .send()
+        .await
+        .expect("the review route answers");
+    assert_eq!(through_review.status(), 200);
+    assert_eq!(
+        header(&through_review, "x-seen-path"),
+        ["/v1/registry?accessProfile=reviewer"]
+    );
+    assert_eq!(
+        header(&through_review, "x-seen-authorization"),
+        ["Bearer review-source"]
+    );
+    assert_eq!(header(&through_review, "x-seen-access-reason"), ["review"]);
+    assert!(header(&through_review, "x-seen-outcome").is_empty());
+    for name in [
+        "x-seen-cookie",
+        "x-seen-source-profile",
+        "registry-session-answer",
+    ] {
+        assert!(
+            header(&through_review, name).iter().all(String::is_empty),
+            "{name}"
+        );
+    }
+    let denied = http
+        .get(format!("http://{review}{source_path}"))
+        .header("authorization", "Bearer unrelated-stub")
+        .send()
+        .await
+        .expect("marked refusal");
+    assert_eq!(denied.status(), 401);
+    assert_eq!(header(&denied, "registry-session-answer"), ["1"]);
+    assert!(header(&denied, "x-seen-path").is_empty());
+    assert_eq!(
+        get(source_path)
+            .await
+            .expect("public gateway answers")
+            .status(),
+        404
+    );
+
+    // The access log: one JSON line per request on the function routes and
+    // the internal door, with the route value and never the query, a
+    // credential or a record id. A product route on the public listener
+    // writes none. Envoy writes a metadata field it does not have as null.
+    let mut lines: Vec<serde_json::Value> = Vec::new();
+    for _ in 0..50 {
+        let output = Command::new("docker")
+            .args(["logs", &container.0])
+            .output()
+            .expect("the gateway's output");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        for secret in ["Bearer", "rcp_", "q=1", "x=1", "registry-call-pass"] {
+            assert!(!stdout.contains(secret), "{secret} in {stdout}");
+        }
+        lines = stdout
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect();
+        if lines
+            .iter()
+            .any(|line| line["door"] == "cookie" && line["route"] == "/missing/step")
+            && lines
+                .iter()
+                .any(|line| line["door"] == "pass" && line["route"] == "/fail")
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let find = |door: &str, route: &str| {
+        lines
+            .iter()
+            .find(|line| line["door"] == door && line["route"] == route)
+            .unwrap_or_else(|| panic!("no line for {door} {route}: {lines:#?}"))
+            .clone()
+    };
+    let allowed = find("cookie", "/renew/step");
+    assert_eq!(allowed["callId"], ok_id.as_str());
+    assert_eq!(allowed["method"], "GET");
+    assert_eq!(allowed["status"], 200);
+    assert!(allowed["checkStatus"].is_null(), "{allowed}");
+    assert!(allowed["module"].is_null(), "{allowed}");
+    for field in ["durationMs", "upstreamMs", "bytesIn", "bytesOut"] {
+        assert!(allowed[field].is_u64(), "{field}: {allowed}");
+    }
+    let time = allowed["time"].as_str().expect("time");
+    assert!(
+        time.len() == 24 && time.ends_with('Z') && time.as_bytes()[10] == b'T',
+        "{time}"
+    );
+    let refused = find("cookie", "/renew/refuse");
+    assert_eq!(refused["callId"], refused_id.as_str());
+    assert_eq!(refused["status"], 401);
+    assert_eq!(refused["checkStatus"], 401);
+    assert_eq!(refused["responseFlags"], "UAEX");
+    // The carried answer is logged with the status it was given back, and
+    // the call id the check gave the refusal.
+    let busy = find("cookie", "/renew/busy");
+    assert_eq!(busy["status"], 503);
+    assert_eq!(busy["checkStatus"], 503);
+    assert_eq!(busy["responseFlags"], "UAEX");
+    assert_eq!(busy["callId"], refused_id.as_str());
+    let failed = find("cookie", "/renew/fail");
+    assert_eq!(failed["status"], 503);
+    assert_eq!(failed["checkStatus"], 503);
+    assert_eq!(failed["responseFlags"], "UAEX");
+    assert!(failed["callId"].is_null(), "{failed}");
+    for (route, status, flags) in [
+        ("/renew/down", 503, "UF"),
+        ("/renew/slow", 502, "UT"),
+        ("/renew/protocol", 502, "UPE"),
+        ("/renew/idle", 502, "SI"),
+    ] {
+        let line = find("cookie", route);
+        assert_eq!(line["callId"], ok_id.as_str(), "{route}");
+        assert_eq!(line["status"], status, "{route}");
+        assert_eq!(line["responseFlags"], flags, "{route}");
+        assert!(line["checkStatus"].is_null(), "{route}");
+    }
+    let reset = find("cookie", "/renew/reset");
+    for door in ["cookie", "machine"] {
+        assert!(
+            lines.iter().any(|line| {
+                line["door"] == door
+                    && line["route"] == "/renew/before"
+                    && line["status"] == 504
+                    && line["responseDetails"] == "stream_idle_timeout"
+            }),
+            "{door} times out before forwarding"
+        );
+    }
+    assert_eq!(reset["status"], 502);
+    eprintln!("a host that closes its connection: {reset}");
+    assert_eq!(reset["responseFlags"], "UC", "{reset}");
+    assert_eq!(
+        find("cookie", "/renew/deadline")["responseDetails"],
+        "max_duration_timeout"
+    );
+    assert_eq!(
+        find("cookie", "/renew/overflow")["responseDetails"],
+        "response_payload_too_large"
+    );
+    let upstream_deadline = find("cookie", "/renew/upstream-duration");
+    assert_eq!(upstream_deadline["responseFlags"], "UMSDR");
+    assert_eq!(
+        upstream_deadline["responseDetails"], "upstream_max_stream_duration_reached",
+        "{upstream_deadline}"
+    );
+    let missing = find("cookie", "/missing/step");
+    assert_eq!(missing["status"], 404);
+    assert_eq!(missing["checkStatus"], 404);
+    assert!(missing["callId"].is_null(), "{missing}");
+    assert!(lines
+        .iter()
+        .all(|line| line["route"] != "/api/registry/records" || line["door"] == "pass"));
+    let pass_lines = |route: &str| {
+        lines
+            .iter()
+            .filter(|line| line["door"] == "pass" && line["route"] == route)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    // The swap for the permits product reaches its breg module; a
+    // product no function reaches has no module.
+    let mut records = pass_lines("/records");
+    records.sort_by_key(|line| line["status"].as_u64());
+    assert_eq!(records.len(), 2, "{records:#?}");
+    let swap = &records[0];
+    assert_eq!(swap["callId"], pass_id.as_str());
+    assert_eq!(swap["module"], "breg");
+    assert_eq!(swap["status"], 200);
+    assert!(swap["checkStatus"].is_null(), "{swap}");
+    let unreached = &records[1];
+    assert_eq!(unreached["status"], 404);
+    assert!(unreached["module"].is_null(), "{unreached}");
+    let public = pass_lines("/api/registry/records");
+    assert_eq!(public.len(), 1, "{public:#?}");
+    assert_eq!(public[0]["status"], 404);
+    assert!(public[0]["module"].is_null());
+    // The door's carried 503 and its failure are both logged as the 503 the
+    // host got, refused by the check.
+    for route in ["/restarted", "/fail"] {
+        let refused = pass_lines(route);
+        assert_eq!(refused.len(), 1, "{refused:#?}");
+        assert_eq!(refused[0]["status"], 503, "{route}");
+        assert_eq!(refused[0]["checkStatus"], 503, "{route}");
+        assert_eq!(refused[0]["responseFlags"], "UAEX", "{route}");
+    }
+    drop(container);
+}
+
+#[test]
+fn gateway_inventory_lists_the_function_routes_apart() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    let checked = |text: String| text.replace("https://app.example", "https://127.0.0.1:8080");
+    std::fs::write(&runtime, checked(functions_standalone_runtime())).expect("runtime");
     let assembly = root.path().join("envoy.json");
     let routes = root.path().join("routes.json");
     let certificate = root.path().join("cert.pem");
@@ -751,7 +2624,14 @@ fn gateway_inventory_describes_the_sender_routes() {
         runtime_command(&runtime)
             .args(["gateway", "envoy", "--standalone-out"])
             .arg(&assembly)
-            .args(PAIRED_UPSTREAMS)
+            .args([
+                "--listen",
+                "127.0.0.1:8080",
+                "--upstream",
+                "registry=127.0.0.1:8100",
+                "--upstream",
+                "pages=127.0.0.1:8200",
+            ])
             .arg("--tls-certificate")
             .arg(&certificate)
             .arg("--tls-key")
@@ -769,18 +2649,16 @@ fn gateway_inventory_describes_the_sender_routes() {
     assert_eq!(exit, 0, "{stderr}");
     let inventory: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&routes).expect("route inventory")).expect("JSON");
-    let sender = inventory["senderRoutes"].as_array().expect("sender routes");
-    assert_eq!(sender.len(), 25);
     assert_eq!(
-        sender[7],
-        json!({"module": "casework", "operation": "listReviewTasks", "method": "GET",
-               "path": "/api/casework/v1/review-tasks"})
+        inventory["functions"],
+        json!([{"id": "renew", "prefix": "/api/functions/renew", "signIns": ["citizen"],
+                "modules": ["breg"]}])
     );
-    assert_eq!(
-        sender[21],
-        json!({"module": "casework", "operation": "saveReviewDecisionDraft", "method": "PUT",
-               "path": "/api/casework/v1/review-tasks/{taskId}/draft"})
-    );
+    let modules = inventory["modules"].as_array().expect("modules");
+    assert!(modules.iter().all(|module| !module["prefix"]
+        .as_str()
+        .expect("prefix")
+        .starts_with("/api/functions")));
     #[cfg(feature = "schema")]
     {
         use registry_session::schema::{schema_documents, ROUTE_INVENTORY_SCHEMA_FILE};
@@ -793,19 +2671,34 @@ fn gateway_inventory_describes_the_sender_routes() {
             .expect("inventory schema compiles");
         assert!(
             validator.is_valid(&inventory),
-            "the inventory with sender routes violates its schema"
+            "the inventory with function routes violates its schema"
         );
+        let mut marked_as_module = inventory.clone();
+        marked_as_module["functions"][0]["prefix"] = json!("/api/registry/");
+        assert!(!validator.is_valid(&marked_as_module));
     }
 
-    // The checked export compares the sender socket with the runtime file.
-    std::fs::write(
-        &runtime,
-        source.replace(
-            "senderListener: 127.0.0.1:8122\n",
-            "senderListener: 127.0.0.1:8123\n",
-        ),
-    )
-    .expect("moved sender listener");
+    // The sign-in digest binds who may call a function: the same modules and
+    // pages without it digest differently.
+    std::fs::write(&runtime, checked(standalone_runtime())).expect("runtime");
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--standalone-out"])
+            .arg(&assembly)
+            .args([
+                "--listen",
+                "127.0.0.1:8080",
+                "--upstream",
+                "registry=127.0.0.1:8100",
+                "--upstream",
+                "pages=127.0.0.1:8200",
+            ])
+            .arg("--tls-certificate")
+            .arg(&certificate)
+            .arg("--tls-key")
+            .arg(&key),
+    );
+    assert_eq!(exit, 0, "{stderr}");
     let (exit, _, stderr) = run_command(
         runtime_command(&runtime)
             .args(["gateway", "envoy", "--verify-assembled"])
@@ -814,62 +2707,68 @@ fn gateway_inventory_describes_the_sender_routes() {
             .arg(&routes)
             .args(["--checked-route", "breg"]),
     );
-    assert_eq!(exit, 1, "{stderr}");
-    assert!(stderr.contains("Session sockets"), "{stderr}");
+    assert_eq!(exit, 0, "{stderr}");
+    let without: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&routes).expect("route inventory")).expect("JSON");
+    assert_eq!(without.get("functions"), None);
+    assert_eq!(without["modules"], inventory["modules"]);
+    assert_eq!(without["pages"], inventory["pages"]);
+    assert_ne!(without["signInDigest"], inventory["signInDigest"]);
 }
 
-/// The standalone gateway sends the sender routes to the very socket the
-/// service binds its sender listener on: the loaded `senderListener`.
+/// A checked assembly takes the internal door and the function host on Unix
+/// sockets, and refuses a function host it cannot pin to loopback.
 #[test]
-fn the_standalone_sender_cluster_is_the_listener_the_service_binds() {
-    use registry_platform_posture::{DeclaredPosture, Posture, PostureSource};
-    use registry_session::config::RuntimeConfig;
-
+fn a_checked_assembly_takes_unix_sockets_for_the_function_members() {
     let root = tempfile::tempdir().expect("directory");
     let runtime = root.path().join("runtime.yaml");
-    std::fs::write(&runtime, paired_standalone_runtime()).expect("runtime");
     let assembly = root.path().join("envoy.json");
+    let certificate = root.path().join("cert.pem");
+    let key = root.path().join("key.pem");
+    std::fs::write(&key, "synthetic key placeholder").expect("key placeholder");
+    let checked = |text: String| text.replace("https://app.example", "https://127.0.0.1:8080");
+    let assemble = || {
+        run_command(
+            runtime_command(&runtime)
+                .args(["gateway", "envoy", "--standalone-out"])
+                .arg(&assembly)
+                .args([
+                    "--listen",
+                    "127.0.0.1:8080",
+                    "--upstream",
+                    "registry=127.0.0.1:8100",
+                    "--upstream",
+                    "pages=127.0.0.1:8200",
+                ])
+                .arg("--tls-certificate")
+                .arg(&certificate)
+                .arg("--tls-key")
+                .arg(&key),
+        )
+    };
+    std::fs::write(&runtime, checked(functions_unix_standalone_runtime())).expect("runtime");
+    let (exit, _, stderr) = assemble();
+    assert_eq!(exit, 0, "{stderr}");
     let (exit, _, stderr) = run_command(
         runtime_command(&runtime)
-            .args(["gateway", "envoy", "--standalone-out"])
+            .args(["gateway", "envoy", "--verify-assembled"])
             .arg(&assembly)
-            .args(PAIRED_UPSTREAMS),
+            .arg("--route-inventory-out")
+            .arg(root.path().join("routes.json"))
+            .args(["--checked-route", "breg"]),
     );
     assert_eq!(exit, 0, "{stderr}");
-    let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&assembly).expect("assembly")).expect("JSON");
-    let cluster = document
-        .pointer("/static_resources/clusters")
-        .and_then(serde_json::Value::as_array)
-        .expect("clusters")
-        .iter()
-        .find(|cluster| cluster["name"] == "registry-session-sender")
-        .expect("the sender cluster");
-    let socket = cluster
-        .pointer("/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address")
-        .expect("the sender endpoint");
-    let routed: std::net::SocketAddr = format!(
-        "{}:{}",
-        socket["address"].as_str().expect("address"),
-        socket["port_value"]
-    )
-    .parse()
-    .expect("a numeric socket");
-
-    let (loaded, _) = RuntimeConfig::load_without_substitution(
+    std::fs::write(
         &runtime,
-        DeclaredPosture {
-            posture: Posture::Development,
-            source: PostureSource::Flag,
-        },
+        checked(functions_standalone_runtime()).replace(
+            "functionHost: {address: 127.0.0.1:8300}",
+            "functionHost: {address: 127.0.0.1:8200}",
+        ),
     )
-    .expect("the runtime file loads");
-    let bound = loaded
-        .config
-        .sender_listener
-        .map(registry_platform_config::ListenerBind::socket_addr)
-        .expect("a sender listener");
-    assert_eq!(routed, bound);
+    .expect("runtime");
+    let (exit, _, stderr) = assemble();
+    assert_eq!(exit, 1, "{stderr}");
+    assert!(stderr.contains("functionHost"), "{stderr}");
 }
 
 fn generate_standalone(runtime: &std::path::Path, config: &std::path::Path) {
@@ -928,6 +2827,149 @@ fn standalone_generation_refuses_missing_or_undeclared_clusters_and_public_binds
         assert!(stderr.contains(expected), "{stderr}");
         assert!(!config.exists());
     }
+}
+
+#[tokio::test]
+async fn serving_reports_interrupted_audit_publication_to_operators() {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::process::{Child, Stdio};
+    use std::time::Duration;
+
+    struct Running(Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            self.0.wait().expect("reap Session");
+        }
+    }
+
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let root = directory
+        .path()
+        .canonicalize()
+        .expect("canonical directory");
+    let [public, check] = std::array::from_fn(|_| {
+        std::net::TcpListener::bind("127.0.0.1:0").expect("reserve a loopback socket")
+    });
+    let public_address = public.local_addr().expect("public socket");
+    let check_address = check.local_addr().expect("check socket");
+    let active = root.join("audit.jsonl");
+    let archive = root.join("audit.jsonl.torn");
+    let staging = root.join(".audit-torn-00000000-0000-4000-8000-000000000001");
+    let unmatched = root.join("audit.jsonl.torn-stage-00000000-0000-4000-8000-000000000002");
+    let tail = b"{\"schema\":\"registry-session-audit/v1\",\"eventId\":";
+    let owner_only = |path: &std::path::Path, bytes: &[u8]| {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .expect("create fixture")
+            .write_all(bytes)
+            .expect("write fixture");
+    };
+    use registry_platform_audit::{AuditDestination, AuditEntry, AuditWriter, FileDestination};
+    let writer = AuditWriter::open_without_posture(AuditDestination::File(
+        FileDestination::new(&active).expect("audit destination"),
+    ))
+    .await
+    .expect("create a journal in the released format");
+    writer
+        .append(AuditEntry::request(
+            "registry-session-audit/v1",
+            "fixture",
+            json!({}),
+        ))
+        .await
+        .expect("write a complete line");
+    drop(writer);
+    let complete = fs::read(&active).expect("complete journal");
+    OpenOptions::new()
+        .append(true)
+        .open(&active)
+        .expect("active file")
+        .write_all(tail)
+        .expect("append torn line");
+    owner_only(&archive, tail);
+    owner_only(&unmatched, b"unmatched tail");
+    fs::hard_link(&archive, &staging).expect("interrupted publication link");
+    owner_only(&root.join("citizen-secret"), b"fixture-client-secret");
+
+    let text = include_str!("../../../products/platform/examples/session/runtime.yaml")
+        .replace("10.0.0.5:8120", &public_address.to_string())
+        .replace("10.0.0.5:8121", &check_address.to_string())
+        .replace("/run/secrets", root.to_str().expect("fixture directory"))
+        .replace(
+            "/var/lib/session/audit.jsonl",
+            active.to_str().expect("audit path"),
+        );
+    let runtime = root.join("runtime.yaml");
+    fs::write(&runtime, text).expect("runtime file");
+    let stderr = root.join("stderr.log");
+    let stdout = root.join("stdout.log");
+    drop((public, check));
+    let _session = Running(
+        runtime_command(&runtime)
+            .env_remove("REGISTRY_SESSION_LOG")
+            .env(
+                "SESSION_AUDIT_KEY",
+                "fixture-key-long-enough-for-a-production-audit-profile",
+            )
+            .stderr(Stdio::from(File::create(&stderr).expect("stderr log")))
+            .stdout(Stdio::from(File::create(&stdout).expect("stdout log")))
+            .spawn()
+            .expect("start Session"),
+    );
+
+    let http = support::browser();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let ready = format!("http://{check_address}/readyz");
+        loop {
+            if http
+                .get(&ready)
+                .send()
+                .await
+                .is_ok_and(|reply| reply.status() == 200)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "Session did not become ready: {}",
+            fs::read_to_string(&stderr).unwrap()
+        )
+    });
+
+    assert!(!staging.exists());
+    assert_eq!(
+        fs::read(&unmatched).expect("preserved stage"),
+        b"unmatched tail"
+    );
+    assert_eq!(fs::metadata(&archive).expect("archive").nlink(), 1);
+    assert_eq!(fs::read(&archive).expect("archive bytes"), tail);
+    assert_eq!(fs::read(&active).expect("active bytes"), complete);
+    let log = fs::read_to_string(&stderr).expect("operational log");
+    let repair = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|line| {
+            line["fields"]["message"]
+                == "reclaimed legacy audit tail staging link to the canonical archive"
+        })
+        .expect("the staging repair reached the operational log");
+    assert_eq!(repair["fields"]["archive_file"].as_str(), archive.to_str());
+    assert_eq!(repair["fields"]["bytes"], tail.len());
+    assert!(log.contains("audit file ended in a torn final line"));
+    assert!(log.contains("preserved audit tail staging file"));
+    assert!(!fs::read_to_string(stdout)
+        .expect("stdout log")
+        .contains("audit tail staging"));
 }
 
 fn standalone_runtime() -> String {

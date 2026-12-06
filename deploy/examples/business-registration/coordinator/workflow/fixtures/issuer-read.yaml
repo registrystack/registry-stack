@@ -10,8 +10,16 @@ replies:
       value:
         status: 200
         body: {issuer: 'https://identity.reference.test:9443'}
+  call:
+    - type: response
+      value:
+        status: 200
+        body: {message: Coordinator admitted by Session.}
 expect:
-  path: [read, checked]
+  path: [read, call, checked]
   state: completed
   outcome: {type: named, value: issuer-checked}
-  output: {issuer: 'https://identity.reference.test:9443'}
+  output:
+    issuer: 'https://identity.reference.test:9443'
+    functionStatus: 200
+    functionMessage: Coordinator admitted by Session.

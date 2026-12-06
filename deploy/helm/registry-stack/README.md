@@ -379,15 +379,29 @@ runtime file and `gateway envoy --verify-assembled` accepts the gateway file.
 | `session.runtimeSecrets.secretName` | Client secrets, audit hash key and optional CA bundle | `/run/session-secrets/*` |
 | `session.gateway.tls.secretName` | Optional gateway certificate and key | `/run/tls/*` |
 | `session.audit.existingClaim` | Retained audit claim | `/var/lib/session` read-write |
+| `application.publicOrigin` | Public origin matching Session | `REGISTRY_FUNCTIONS_PUBLIC_ORIGIN` |
 | `application.bundle.existingClaim` | Frozen preview bundle from `rstack dev export-preview` | `/run/bundle` read-only |
 
 Each `session.upstreams` entry names a gateway cluster, its loopback port and
 a target: `breg`, `casework`, `pages` or `functions`. The target component must
 be served by the same release. `pages` and `functions` both reach the
 application Pod, which runs the host on its own loopback ports 8200 and 8300
-with a relay, and reaches BReg at `127.0.0.1:8100` through the same relay.
+behind a relay. For product calls the host connects to the Session Service's
+functions door on port 8130. Serving the application requires
+`session.networkPolicy.enabled: true` so only the application Pod can reach
+that door.
 `application.bundle.expectedDigest` is the bundle digest the export reported.
 The host refuses any other bundle.
+
+The host serves every function the bundle's manifest names through the
+`defineFunction` binding each compiled function exports, as the [Compose
+reference host](../../examples/business-registration/README.md) does. To serve machine functions, stage the
+Session runtime and generated gateway with the machine check and each
+function's caller policy. Give Coordinator one service-function connection
+per function. Point it at Session's public HTTPS `/api/machine/` base,
+and request the functions resource and that function's `function:<id>`
+scope with Coordinator's own OAuth signing credential. The application's
+listener and network policy are shared by calls that Session has admitted.
 
 Preload both claims before the release serves them. `prepare_local.py`
 prepares only BReg's claims. Provision the `session.audit` claim root as a
@@ -417,19 +431,19 @@ python3 deploy/one_host_config.py --session-bin /path/to/registry-session \
   --source deploy/examples/business-registration/session.yaml \
   --breg-runtime deploy/examples/business-registration/breg-runtime.yaml \
   --identity-deployment deploy/examples/business-registration/identity-deployment.yaml \
-  --public-origin https://apply.example.org \
+  --chart-functions-door --public-origin https://apply.example.org \
   --issuer-origin https://identity.example.org \
   --listen 127.0.0.1:8443 \
   --upstream registry=127.0.0.1:8100 \
   --upstream pages=127.0.0.1:8200 \
-  --upstream functions=127.0.0.1:8300 \
   --output /path/to/one-host
 ```
 
-The script changes only the public origin and the issuer origin, and only
-when you pass them. It checks the result, generates the gateway and verifies
-it, exactly as the Compose recipe does. Without either flag, `session.yaml`
-is the Compose file byte for byte. Pass `--check` instead of `--output` to
+The script applies the origins you pass. With `--chart-functions-door`, it
+binds the gateway's functions door to port 8130 and sends function requests to
+the application relay at `127.0.0.1:8300`. The chart's network policy limits
+port 8130 to the application Pod. The script checks the runtime file,
+generates the gateway and verifies it. Pass `--check` instead of `--output` to
 prove a directory is still current. Put both files in the one ConfigMap
 `session.runtimeConfig` and `session.gateway.config` name, and match
 `--listen` and each `--upstream` to `session.gateway.listenPort` and
@@ -478,53 +492,29 @@ numeric loopback HTTPS public origin, so TLS mode suits a port-forward or a
 TCP pass-through. Behind an ingress controller that terminates TLS, generate
 without TLS and with the public HTTPS origin.
 
-`session.caseworkSender`, off by default, serves the Session sender, which
-sends the Casework staff calls that carry a source credential itself, through
-Casework's own TLS ingress rather than the gateway. Enabling the slot does
-two things only: it adds `egress`, which admits the ingress controller serving
-the peer host (for example the K3s Traefik Pods on port 8443), and it records
-`peer` and the CA path from `caBundleKey` as Deployment annotations. It writes
-nothing into the Session runtime file and generates no gateway. When the peer
-host resolves only outside the cluster, map it to the ingress controller's
-ClusterIP with `session.hostAliases`.
+Set `session.reviewDoor.enabled: true` for a Casework deployment that reads
+live BReg context through Session. The chart then adds port 8131 to the
+Session Service and admits that port only from this release's Casework Pods.
+Both `session.networkPolicy.enabled` and `casework.networkPolicy.enabled`
+must be true. The public Ingress keeps using the Service's HTTP port.
 
-For a paired deployment you also supply, yourself:
+Supply the Session runtime file with `sourceReads` on the Casework module,
+`reviewCheckListener: 127.0.0.1:8125`, `gateway.service.reviewCheckPort: 8125`
+and `gateway.internalDoors.review: 0.0.0.0:8131` under
+`container-private` network exposure. Generate and verify the gateway from
+that runtime file. Pass `--chart-review-door` to `deploy/one_host_config.py` to
+translate a Compose review socket to this port.
 
-- a Session runtime file whose Casework module has a `sourcePair`, with `peer`
-  set to the same https URL as `caseworkSender.peer` and
-  `caBundleRef: secret:file/<caBundleKey>`, the PEM roots stored under that
-  key in `session.runtimeSecrets` (the chart mounts that Secret at
-  `/run/session-secrets`, so declare that path as
-  `secretProviders.file.root`);
-- `senderListener` on the Pod's loopback, for example `127.0.0.1:8122`, and
-  `gateway.service.senderPort` set to the same port, beside the public and
-  check listeners. The chart opens no container port for it, so only the
-  gateway in the Pod reaches it;
-- the standalone gateway generated from that file with `registry-session
-  gateway envoy --standalone-out`, which then carries the sender routes, the
-  sender cluster and the runtime layer they need.
+In the Casework runtime provider, set `humanSourceReads.mode: session`,
+`humanSourceReads.readUrl` to
+`http://<Session Service>.<namespace>.svc.cluster.local:8131/source/`
+and `humanSourceReads.accessProfile` to the matching BReg source profile.
+Keep the provider's BReg `baseUrl` and the corresponding operator-configured
+Casework egress for service-identity reads.
 
-Put both files in the ConfigMaps that `session.runtimeConfig` and
-`session.gateway.config` name, as for an unpaired deployment. The init
-containers check the runtime file with `--deny-warnings` and verify the
-gateway against it in the Pod, so a gateway generated before the
-`sourcePair` was added fails there. Nothing compares the annotations with the
-runtime file: keep `caseworkSender.peer` and `caBundleKey` equal to what the
-file says. `deploy/one_host_config.py` has no handling of its own for a
-`sourcePair` and has not been run on a paired file. A paired chart
-deployment has not been run live.
-
-The sender can hold `maximumConcurrentSends` x (`maximumRequestBytes` +
-4 MiB) in flight: about 136 MiB at the defaults and about 320 MiB at the
-largest values the runtime file accepts. Session's default memory limit of
-512 MiB covers the defaults. Raise `session.resources.limits.memory` if you
-raise the sender's caps towards their maxima.
-
-`session.networkPolicy` admits ingress on port 8080 from the listed peers and
-egress to DNS, to each upstream target, and to `dependencyEgress`, which must
-admit the issuer. The application Pod admits only the Session Pod and reaches
-only BReg. BReg's policy admits the Session and application Pods when they are
-served.
+The Session Pod can reach its named upstreams, and its dependency egress
+must admit the issuer. The application reaches products through the
+functions door.
 
 ## Ingress and network policy
 
@@ -580,12 +570,61 @@ Evidence and extension Pods do not carry it.
 A bounded test environment may lack real TLS names in cluster DNS, and an
 issuer served by the same cluster's ingress is reached at the ingress
 controller's ClusterIP. In those cases, `breg.hostAliases` applies standard
-Pod host aliases to BReg serving and operation Pods. `appKit.hostAliases` and
+Pod host aliases to BReg serving and operation Pods. `casework.hostAliases`
+does the same for Casework. `appKit.hostAliases` and
 `session.hostAliases` apply them to App Kit and Session. The
 [deployment guide](../../README.md) shows the host alias, CA key and egress
 rule an in-cluster issuer needs together.
 Each entry has `ip` and a non-empty `hostnames` list. Both default empty. Use
 normal DNS for production endpoint changes.
+
+## Configure function connections
+
+Set `functions.manifest` to the complete contents of `manifest.json` from
+the same frozen bundle that `application.bundle` mounts. For a direct Helm
+command, use `--set-file functions.manifest=/path/to/bundle/manifest.json`.
+For the Registry Stack operator, include the manifest as a string in your
+values file. The application checks that it starts with the same manifest.
+
+Add one `functions.connections` entry for every name in the manifest's
+`connections` map. Helm rejects missing and undeclared names.
+
+```yaml
+functions:
+  connections:
+    ledger:
+      host: ledger-db.example.test
+      port: 5432
+      database: ledger
+      secretName: ledger-db
+    mainframe:
+      host: 10.20.0.7
+      port: 3270
+```
+
+For a PostgreSQL mapping, create the Secret named by `secretName` in the
+release namespace. Its `credentials.json` key holds a JSON object with
+`user` and `password`. The chart stages each credential in memory. It mounts
+the `0400` file owned by the host user under `/run/secrets/functions` in the
+application container. Restart the application after rotating a credential.
+
+The chart creates a separate relay Pod and headless Service per mapping.
+The application can reach the relays on their listen port. A numeric
+destination gives its relay an egress rule for that address and port.
+When a mapping changes, the chart gives the relay a new endpoint and mounts
+the matching connection file for the application. The new endpoint selects only
+Pods for that mapping revision.
+
+The chart rejects forbidden IPv6 literals at render time. For a DNS
+destination, the relay resolves one configured name and the chart renders
+egress rules for the configured port with exclusions for reserved ranges.
+Enforcement depends on the cluster's network plugin. A live cluster test
+of the exclusions with an IPv6 DNS answer is planned. Use DNS you trust for
+your destinations.
+
+Use the relay endpoint from `ctx.connections` and configure the driver's
+expected certificate name for the upstream server. Keep normal CA and
+hostname verification enabled. The upstream server terminates TLS.
 
 ## Render one BReg operation
 

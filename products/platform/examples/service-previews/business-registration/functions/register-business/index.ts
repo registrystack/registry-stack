@@ -1,13 +1,14 @@
 import { RegistryError } from '@registrystack/client/core'
-import { defineFunction } from '../../generated/server.js'
+import { defineFunction, FunctionProblem } from '../../generated/server.js'
 import { prepare } from './prepare.js'
 import { makeRegistrationHandler } from './register.js'
 
-// The reference host imports only this export. Under rstack dev, the default export below
-// prepares the input the same way and calls BReg through the preview's own client.
-export { prepare }
-
-export default defineFunction(async (request, businesses) => {
+// rstack dev and the reference host both run this default export: it prepares the input and
+// calls BReg through the generated client.
+export default defineFunction('register-business', async (request, ctx) => {
+  // A registrar registers a business, so a caller that is not a person is refused.
+  if (ctx.caller.kind !== 'person') return new Response(null, { status: 403 })
+  const { businesses } = ctx.asCaller
   const handler = makeRegistrationHandler(async ({ input: submitted, idempotencyKey }) => {
     const input = prepare(submitted)
     try {
@@ -19,9 +20,11 @@ export default defineFunction(async (request, businesses) => {
       if (!recordId) throw new Error('BReg returned no registered business.')
       return { recordId }
     } catch (error) {
-      if (error instanceof RegistryError && !error.outcomeUnknown && error.status &&
-          error.status >= 400 && error.status < 500) {
-        return { status: error.status }
+      if (error instanceof RegistryError && error.kind === 'refused' && !error.outcomeUnknown && error.status &&
+          error.status >= 400 && error.status < 500 && error.status !== 401 && error.status !== 429) {
+        throw new FunctionProblem(error.status, 'function.product-refused', 'BReg refused the registration.', {
+          outcomeUnknown: false,
+        })
       }
       throw error
     }

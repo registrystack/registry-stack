@@ -70,6 +70,7 @@ CLIENTS = {
 WEB_NPM_NAME = "@registrystack/client"
 CLIENT_NPM_SPLIT_RELEASE = (0, 49, 0)
 SERVICE_PREVIEW_FIRST_RELEASE = (0, 50, 0)
+SERVICE_PREVIEW_DOORS_FIRST_RELEASE = (0, 53, 0)
 NPM_PLATFORM_NAMES = ("darwin-arm64", "linux-arm64-gnu", "linux-x64-gnu")
 WHEEL_PLATFORMS = (
     "manylinux_2_17_x86_64.manylinux2014_x86_64",
@@ -486,7 +487,8 @@ def validate_web_npm(directory: Path, version: str) -> Path:
         raise ClientRegistryError(f"web npm package is outside the release roster for {version}")
     path = directory / filename
     metadata, names = npm_package_metadata(path)
-    preview = release_version(version) >= SERVICE_PREVIEW_FIRST_RELEASE
+    release = release_version(version)
+    preview = release >= SERVICE_PREVIEW_FIRST_RELEASE
     bins = {"registry-generate": "./registry-generate.js"}
     if preview:
         bins["registry-preview"] = "./preview/cli.mjs"
@@ -506,10 +508,10 @@ def validate_web_npm(directory: Path, version: str) -> Path:
         "package/dist/generate.js", "package/dist/generate-service.js",
     }
     if preview:
-        required.update(
-            f"package/preview/{name}.mjs"
-            for name in ("build", "cli", "config", "configure", "gateway", "host", "run")
-        )
+        helpers = ("build", "cli", "config", "configure", "gateway", "host", "run")
+        if release >= SERVICE_PREVIEW_DOORS_FIRST_RELEASE:
+            helpers += ("call-pass", "function-identity", "log", "review-door")
+        required.update(f"package/preview/{name}.mjs" for name in helpers)
     if not required.issubset(names) or any(
         not name.startswith("package/dist/") or not name.endswith((".js", ".d.ts"))
         for name in names - required

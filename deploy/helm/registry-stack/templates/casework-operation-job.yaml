@@ -30,6 +30,10 @@ spec:
       securityContext:
         {{- include "registry-stack.podSecurityContext" . | nindent 8 }}
       {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}
+      {{- with .Values.casework.hostAliases }}
+      hostAliases:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       initContainers:
         - name: stage-operation-inputs
           image: {{ include "registry-stack.image" .Values.staging.image | quote }}

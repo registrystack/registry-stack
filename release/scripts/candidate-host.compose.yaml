@@ -19,6 +19,6 @@ services:
   application:
     build: !reset null
     image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
-    entrypoint: [node, /app/host.mjs]
+    entrypoint: [/bin/bash, /app/function-node.sh, /app/host.mjs]
     volumes:
       - ${REFERENCE_HOST:?Set the staged reference host directory}:/app:ro

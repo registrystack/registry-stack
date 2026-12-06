@@ -32,13 +32,14 @@ pub const CASEWORK_AUDIENCE: &str = "https://casework.example/api";
 pub const DOCUMENTS_AUDIENCE: &str = "https://documents.example/api";
 pub const CITIZEN_CLIENT: &str = "citizen-app";
 pub const STAFF_CLIENT: &str = "staff-app";
+pub const SERVICE_CLIENT: &str = "permits-functions-lookup";
 
 /// A random value for a test to use as a secret, never printed.
 pub fn random(bytes: usize) -> String {
     registry_platform_crypto::random_base64url(bytes).expect("random")
 }
 
-fn unix_now() -> i64 {
+pub fn unix_now() -> i64 {
     let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock after epoch")
@@ -115,6 +116,8 @@ pub enum Fault {
     MultipleAccessAudiences,
     /// The access token is opaque: it has no readable audience.
     OpaqueAccessToken,
+    ServiceEndpointUnavailable,
+    ServiceTokenWithoutExpiry,
 }
 
 /// A point the fake can hold a request at until a test opens it.
@@ -144,11 +147,15 @@ struct Shared {
     authorize_calls: AtomicU64,
     token_calls: AtomicU64,
     refresh_calls: AtomicU64,
+    service_calls: AtomicU64,
+    service_lifetime: AtomicU64,
+    service_reissues: Mutex<Option<HashMap<String, String>>>,
     revoke_calls: AtomicU64,
     /// The lifetime in seconds of the next access tokens.
     access_lifetime: AtomicU64,
     omit_refresh_token: AtomicBool,
     fault: Mutex<Option<Fault>>,
+    advance_on_jwks: Mutex<PendingClockAdvance>,
     /// Holds the token endpoint before it redeems a code.
     code_gate: Gate,
     /// Holds the token endpoint after it rotated a refresh token and before
@@ -167,6 +174,10 @@ pub struct FakeIssuer {
 }
 
 impl FakeIssuer {
+    pub fn advance_clock_on_next_jwks(&self, clock: Arc<TestClock>, by: std::time::Duration) {
+        *self.shared.advance_on_jwks.lock().expect("lock") = Some((clock, by));
+    }
+
     pub async fn start(redirect_uri: &str, client_secrets: &[(&str, &str)]) -> Self {
         let (key, _) = fixtures::ed25519_pair();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -185,10 +196,14 @@ impl FakeIssuer {
             authorize_calls: AtomicU64::new(0),
             token_calls: AtomicU64::new(0),
             refresh_calls: AtomicU64::new(0),
+            service_calls: AtomicU64::new(0),
+            service_lifetime: AtomicU64::new(600),
+            service_reissues: Mutex::new(None),
             revoke_calls: AtomicU64::new(0),
             access_lifetime: AtomicU64::new(600),
             omit_refresh_token: AtomicBool::new(false),
             fault: Mutex::new(None),
+            advance_on_jwks: Mutex::new(None),
             code_gate: Gate::open(),
             refresh_response_gate: Gate::open(),
             revoke_gate: Gate::open(),
@@ -210,6 +225,15 @@ impl FakeIssuer {
         &self.shared.origin
     }
 
+    pub fn machine_jwt(&self, typ: &str, claims: Value) -> String {
+        registry_platform_testing::sign_ed25519_compact_jwt_with_key(
+            &self.shared.key,
+            typ,
+            "registry-platform-testing-ed25519-1",
+            claims,
+        )
+    }
+
     pub fn authorize_calls(&self) -> u64 {
         self.shared.authorize_calls.load(Ordering::Acquire)
     }
@@ -220,6 +244,24 @@ impl FakeIssuer {
 
     pub fn refresh_calls(&self) -> u64 {
         self.shared.refresh_calls.load(Ordering::Acquire)
+    }
+
+    pub fn service_calls(&self) -> u64 {
+        self.shared.service_calls.load(Ordering::Acquire)
+    }
+
+    pub fn set_service_lifetime(&self, lifetime: u64) {
+        self.shared
+            .service_lifetime
+            .store(lifetime, Ordering::Release);
+    }
+
+    pub fn repeat_service_credentials(&self) {
+        *self
+            .shared
+            .service_reissues
+            .lock()
+            .expect("service reissues") = Some(HashMap::new());
     }
 
     pub fn revoke_calls(&self) -> u64 {
@@ -436,6 +478,9 @@ fn access_token(shared: &Shared, client: &str, subject: &str, resource: &str) ->
     if fault == Some(Fault::DevelopmentAccessToken) {
         claims[POSTURE_CLAIM] = json!(Posture::Development.as_str());
     }
+    if fault == Some(Fault::ServiceTokenWithoutExpiry) {
+        claims.as_object_mut().expect("claims").remove("exp");
+    }
     registry_platform_testing::sign_ed25519_compact_jwt_with_key(
         &shared.key,
         "at+jwt",
@@ -544,6 +589,12 @@ fn issue_refresh(
 async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     shared.token_calls.fetch_add(1, Ordering::AcqRel);
     let form = form(&body);
+    if form
+        .get("grant_type")
+        .is_some_and(|kind| kind == "client_credentials")
+    {
+        return service_token(&shared, &form);
+    }
     let Some(client) = authenticated(&shared, &form) else {
         return json_response(
             StatusCode::UNAUTHORIZED,
@@ -655,6 +706,56 @@ async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     }
 }
 
+fn service_token(shared: &Shared, form: &HashMap<String, String>) -> Response {
+    shared.service_calls.fetch_add(1, Ordering::AcqRel);
+    if *shared.fault.lock().expect("lock") == Some(Fault::ServiceEndpointUnavailable) {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({"error": "temporarily_unavailable", "error_description": "token-endpoint-diagnostic-canary"}),
+        );
+    }
+    let get = |name| form.get(name).map_or("", String::as_str);
+    let client = get("client_id");
+    let audience = get("resource");
+    let key = PrivateJwk::parse(fixtures::ED25519_ROTATED_PRIVATE_JWK)
+        .expect("fixture key")
+        .public();
+    let key = jsonwebtoken::DecodingKey::from_ed_components(key.x.as_deref().expect("public key"))
+        .expect("decoding key");
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::EdDSA);
+    validation.set_audience(&[&shared.origin]);
+    validation.set_issuer(&[SERVICE_CLIENT]);
+    validation.sub = Some(SERVICE_CLIENT.to_owned());
+    if client != SERVICE_CLIENT
+        || get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+        || form.contains_key("client_secret")
+        || !matches!(audience, PERSON_AUDIENCE | CASEWORK_AUDIENCE)
+        || jsonwebtoken::decode::<Value>(get("client_assertion"), &key, &validation).is_err()
+    {
+        return oauth_error("invalid_client");
+    }
+    let credential = match shared
+        .service_reissues
+        .lock()
+        .expect("service reissues")
+        .as_mut()
+    {
+        Some(reissues) => reissues
+            .entry(audience.to_owned())
+            .or_insert_with(|| access_token(shared, client, client, audience))
+            .clone(),
+        None => access_token(shared, client, client, audience),
+    };
+    json_response(
+        StatusCode::OK,
+        &json!({
+            "access_token": credential,
+            "token_type": "Bearer",
+            "expires_in": shared.service_lifetime.load(Ordering::Acquire)
+        }),
+    )
+}
+
 async fn revoke(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     shared.revoke_calls.fetch_add(1, Ordering::AcqRel);
     shared.revoke_gate.pass().await;
@@ -680,6 +781,9 @@ async fn revoke(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
 }
 
 async fn jwks(State(shared): State<Arc<Shared>>) -> Response {
+    if let Some((clock, by)) = shared.advance_on_jwks.lock().expect("lock").take() {
+        clock.advance(by);
+    }
     json_response(
         StatusCode::OK,
         &registry_platform_testing::jwks_from_private_jwk(&shared.key),
@@ -719,12 +823,17 @@ pub fn write_secret(directory: &Path, name: &str, value: &[u8]) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("permissions");
 }
 
+type PendingClockAdvance = Option<(Arc<TestClock>, std::time::Duration)>;
+type NextAuditWrite = Box<dyn FnOnce() + Send>;
+
 /// An audit destination a test controls: it keeps every line the service
 /// writes and refuses every write once its budget of accepted writes is spent.
 #[derive(Clone, Default)]
 pub struct AuditSink {
     lines: Arc<Mutex<Vec<u8>>>,
     budget: Arc<Mutex<Option<u64>>>,
+    next_write: Arc<Mutex<Option<NextAuditWrite>>>,
+    written: Arc<tokio::sync::Notify>,
 }
 
 impl AuditSink {
@@ -733,8 +842,51 @@ impl AuditSink {
         *self.budget.lock().expect("lock") = Some(writes);
     }
 
+    pub fn advance_clock_on_next_write(&self, clock: Arc<TestClock>, by: std::time::Duration) {
+        self.on_next_write(move || clock.advance(by));
+    }
+
+    pub fn on_next_write(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.next_write.lock().expect("lock") = Some(Box::new(hook));
+    }
+
+    pub async fn wait_for(&self, predicate: impl Fn(&str) -> bool) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let notified = self.written.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if predicate(&self.text()) {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("audit record was written");
+    }
+
     pub fn text(&self) -> String {
         String::from_utf8(self.lines.lock().expect("lock").clone()).expect("utf-8")
+    }
+
+    pub fn assert_withheld(&self, action: &str, reason: &str) {
+        let responses: Vec<_> = self
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|entry| entry["phase"] == "response" && entry["record"]["action"] == action)
+            .collect();
+        let [authorized, withheld] = &responses[responses.len().saturating_sub(2)..] else {
+            panic!("expected authorization and withheld audit responses");
+        };
+        assert_eq!(authorized["record"]["outcome"], "ok");
+        assert_eq!(withheld["record"]["outcome"], "refused");
+        assert_eq!(withheld["record"]["reason"], reason);
+        assert_eq!(
+            withheld["record"]["credentialWithheldFor"],
+            authorized["correlation"]
+        );
     }
 }
 
@@ -747,6 +899,10 @@ impl std::io::Write for AuditSink {
             None => {}
         }
         self.lines.lock().expect("lock").extend_from_slice(buffer);
+        if let Some(hook) = self.next_write.lock().expect("lock").take() {
+            hook();
+        }
+        self.written.notify_waiters();
         Ok(buffer.len())
     }
 
@@ -789,9 +945,13 @@ pub struct Options {
     /// The clock every expiry reads. The system clock when absent.
     pub clock: Option<Arc<dyn registry_session::clock::Clock>>,
     pub posture: Posture,
-    /// A plain loopback Casework peer: the Casework module gets a source
-    /// pair sent there, and the service a sender listener. Development only.
-    pub sender_peer: Option<String>,
+    /// A `renew` function the citizen and staff may call, reaching BReg and
+    /// Casework, and the pass listener it needs.
+    pub functions: bool,
+    /// A Casework module with a private source read check.
+    pub source_reads: bool,
+    pub machine: bool,
+    pub service_identity: bool,
 }
 
 impl Default for Options {
@@ -802,7 +962,10 @@ impl Default for Options {
             extra_document: String::new(),
             clock: None,
             posture: Posture::Development,
-            sender_peer: None,
+            functions: false,
+            source_reads: false,
+            machine: false,
+            service_identity: false,
         }
     }
 }
@@ -897,10 +1060,15 @@ pub struct SignedIn {
 pub struct Harness {
     pub issuer: FakeIssuer,
     pub store: Arc<registry_session::store::Store>,
+    /// The function calls' passes, as the service's stop ends them.
+    pub calls: registry_session::call_ends::LiveCalls,
     pub public: String,
     pub check: String,
-    /// The sender listener's base URL, when the options name a peer.
-    pub sender: Option<String>,
+    /// The pass listener's base URL, when the options declare functions.
+    pub pass: Option<String>,
+    /// The review listener's base URL, when source reads are configured.
+    pub review: Option<String>,
+    pub machine: Option<String>,
     pub http: reqwest::Client,
     pub directory: TempDir,
     pub audit_path: PathBuf,
@@ -938,31 +1106,101 @@ audit:\n  hashKeyRef: secret:file/audit-key\n  path: {audit}\n",
     )
 }
 
-/// `text` with a sender listener at `sender` and a source pair on the Casework
-/// module, sent to `peer` over controlled loopback.
-fn with_source_pair(
-    text: &str,
-    check: std::net::SocketAddr,
-    sender: std::net::SocketAddr,
-    peer: &str,
-) -> String {
+/// `text` with a pass listener at `pass` and a `renew` function the citizen
+/// and staff may call from a page, reaching the `permits` product through the
+/// BReg module and the `casework` product through the Casework module.
+fn with_function(text: &str, check: std::net::SocketAddr, pass: std::net::SocketAddr) -> String {
     let check_line = format!("checkListener: \"{check}\"\n");
-    let casework = format!("    audience: {CASEWORK_AUDIENCE}\n    signIns: [staff]\n");
-    assert!(text.contains(&check_line) && text.contains(&casework));
+    assert!(text.contains(&check_line) && text.contains("pages:\n"));
     text.replace(
         &check_line,
-        &format!("{check_line}senderListener: \"{sender}\"\n"),
+        &format!("{check_line}passCheckListener: \"{pass}\"\n"),
     )
     .replace(
-        &casework,
-        &format!(
-            "{casework}    sourcePair:\n      sourceAudience: person\n      sourceProfiles:\n        \
-             staff: proposal-reviewer\n      peer: {peer}\n      peerTransport: controlled-loopback\n"
-        ),
+        "pages:\n",
+        "functions:\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
+         asCaller: [{product: permits, module: breg}, {product: casework, module: casework}]\n      \
+         callers:\n        page:\n          \
+         signIns: [citizen, staff]\npages:\n",
     )
 }
 
+fn with_source_reads(
+    text: &str,
+    public: std::net::SocketAddr,
+    check: std::net::SocketAddr,
+    review: std::net::SocketAddr,
+    pass: Option<std::net::SocketAddr>,
+) -> String {
+    let (pass_port, functions_door, host) = pass.map_or_else(
+        || (String::new(), "", ""),
+        |pass| {
+            (
+                format!(", passCheckPort: {}", pass.port()),
+                ", functions: unix:/run/registry/doors/functions.sock",
+                "  functionHost: {address: unix:/run/registry/functions/host.sock}\n",
+            )
+        },
+    );
+    text.replace("publicOrigin:", &format!("reviewCheckListener: \"{review}\"\npublicOrigin:"))
+        .replace("modules:\n", &format!(
+            "gateway:\n  service: {{host: 127.0.0.1, publicPort: {}, checkPort: {}, reviewCheckPort: {}{pass_port}}}\n  internalDoors: {{review: unix:/run/registry/doors/review.sock{functions_door}}}\n{host}modules:\n",
+            public.port(), check.port(), review.port(),
+        ))
+        .replace("    prefix: /api/registry/\n", "    prefix: /api/registry/\n    upstream: {cluster: registry, prefixRewrite: /}\n")
+        .replace("    prefix: /api/documents/\n", "    prefix: /api/documents/\n    upstream: {cluster: documents}\n")
+        .replace("    prefix: /api/casework/\n", "    prefix: /api/casework/\n    upstream: {cluster: casework}\n")
+        .replace("    signIn: citizen\n", "    signIn: citizen\n    upstream: {cluster: pages}\n")
+        .replace("    signIn: staff\n", "    signIn: staff\n    upstream: {cluster: pages}\n")
+        .replace("    signIns: [staff]\n", "    signIns: [staff]\n    sourceReads:\n      sourceAudience: person\n      sourceProfiles: {staff: reviewer}\n      upstream: registry\n")
+}
+
+fn with_machine(text: &str, address: std::net::SocketAddr) -> String {
+    text.replace("passCheckListener:", &format!("machineCheckListener: \"{address}\"\npassCheckListener:"))
+        .replace("functions:\n", "functions:\n  serviceId: permits\n  machineAudience: urn:registry:service:permits:functions\n")
+        .replace("          signIns: [citizen, staff]\n", "          signIns: [citizen, staff]\n        machine:\n          - {clientId: scheduler-client, role: scheduler}\n        coordinator:\n          - {clientId: coordinator-client}\n")
+        .replace("pages:\n", "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n    page-only:\n      prefix: /api/functions/page-only\n      callers: {page: {signIns: [citizen]}}\npages:\n")
+}
+
 impl Harness {
+    pub fn sign_out_during_next_audit_write(
+        &self,
+        journal: &AuditSink,
+        cookie: &str,
+    ) -> tokio::task::JoinHandle<()> {
+        let (writing, started) = tokio::sync::oneshot::channel();
+        let http = self.http.clone();
+        let origin = self.public.clone();
+        let cookie = cookie.to_owned();
+        let (_, value) = cookie.split_once('=').expect("session cookie");
+        let key = registry_session::store::SessionKey::of_cookie(value);
+        let store = self.store.clone();
+        let runtime = tokio::runtime::Handle::current();
+        journal.on_next_write(move || {
+            writing.send(()).expect("sign-out is waiting");
+            runtime.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while store.still_live(&key).is_some() {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                })
+                .await
+                .expect("sign-out removes the session while the audit is still writing");
+            });
+        });
+        tokio::spawn(async move {
+            started.await.expect("swap is being written");
+            let answer = http
+                .post(format!("{origin}/session/sign-out"))
+                .header("origin", &origin)
+                .header("cookie", cookie)
+                .send()
+                .await
+                .expect("sign-out");
+            assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+        })
+    }
+
     pub async fn start() -> Self {
         Self::start_with(Options::default()).await
     }
@@ -1008,6 +1246,13 @@ impl Harness {
         write_secret(&secrets, "citizen-secret", citizen_secret.as_bytes());
         write_secret(&secrets, "staff-secret", staff_secret.as_bytes());
         write_secret(&secrets, "audit-key", &[0x5a; 32]);
+        if options.service_identity {
+            write_secret(
+                &secrets,
+                "lookup-key",
+                fixtures::ED25519_ROTATED_PRIVATE_JWK.as_bytes(),
+            );
+        }
         let audit_directory = root.join("audit");
         std::fs::create_dir(&audit_directory).expect("audit directory");
         std::fs::set_permissions(&audit_directory, std::fs::Permissions::from_mode(0o700))
@@ -1020,21 +1265,41 @@ impl Harness {
             &secrets,
             &audit_path,
         );
-        let sender_listener = match &options.sender_peer {
-            Some(peer) => {
-                assert_eq!(
-                    posture.posture,
-                    Posture::Development,
-                    "a sender peer is plain loopback"
-                );
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                    .await
-                    .expect("bind");
-                let address = listener.local_addr().expect("address");
-                text = with_source_pair(&text, check_address, address, peer);
-                Some((listener, address))
-            }
-            None => None,
+        let pass_check_listener = if options.functions {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let address = listener.local_addr().expect("address");
+            text = with_function(&text, check_address, address);
+            Some((listener, address))
+        } else {
+            None
+        };
+        let review_check_listener = if options.source_reads {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let address = listener.local_addr().expect("address");
+            text = with_source_reads(
+                &text,
+                public_address,
+                check_address,
+                address,
+                pass_check_listener.as_ref().map(|(_, address)| *address),
+            );
+            Some((listener, address))
+        } else {
+            None
+        };
+        let machine_check_listener = if options.machine {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let address = listener.local_addr().expect("address");
+            text = with_machine(&text, address);
+            Some((listener, address))
+        } else {
+            None
         };
         let mut text = format!("{}{}", (options.edit)(text), options.extra_document);
         let loopback_issuer = (posture.posture == Posture::Production).then(|| {
@@ -1069,6 +1334,7 @@ impl Harness {
             .await
             .expect("service starts");
         let store = service.store.clone();
+        let calls = service.calls.clone();
         tokio::spawn(registry_session::runtime::serve_until(
             public_listener,
             service.public,
@@ -1079,7 +1345,7 @@ impl Harness {
             service.check,
             std::future::pending(),
         ));
-        let sender = match (sender_listener, service.sender) {
+        let pass = match (pass_check_listener, service.pass) {
             (Some((listener, address)), Some(router)) => {
                 tokio::spawn(registry_session::runtime::serve_until(
                     listener,
@@ -1089,14 +1355,41 @@ impl Harness {
                 Some(format!("http://{address}"))
             }
             (None, None) => None,
-            _ => panic!("the sender listener and the sender router go together"),
+            _ => panic!("the pass listener and the pass router go together"),
+        };
+        let review = match (review_check_listener, service.review) {
+            (Some((listener, address)), Some(router)) => {
+                tokio::spawn(registry_session::runtime::serve_until(
+                    listener,
+                    router,
+                    std::future::pending(),
+                ));
+                Some(format!("http://{address}"))
+            }
+            (None, None) => None,
+            _ => panic!("the review listener and the review router go together"),
+        };
+        let machine = match (machine_check_listener, service.machine) {
+            (Some((listener, address)), Some(router)) => {
+                tokio::spawn(registry_session::runtime::serve_until(
+                    listener,
+                    router,
+                    std::future::pending(),
+                ));
+                Some(format!("http://{address}"))
+            }
+            (None, None) => None,
+            _ => panic!("the machine listener and the machine router go together"),
         };
         Self {
             issuer,
             store,
+            calls,
             public,
             check: format!("http://{check_address}"),
-            sender,
+            pass,
+            review,
+            machine,
             http: browser(),
             directory,
             audit_path,

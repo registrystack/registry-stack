@@ -6,6 +6,21 @@ x-coordinator: &coordinator
   security_opt: [no-new-privileges:true]
 
 services:
+  edge:
+    volumes:
+      - ${REFERENCE_CONFIG}/coordinator/edge.yaml:/run/reference/edge.yaml:ro
+      - ${REFERENCE_CONFIG}/machine-edge:/run/machine-edge
+  upstreams:
+    volumes:
+      - ${REFERENCE_CONFIG}/coordinator/upstreams.yaml:/run/reference/upstreams.yaml:ro
+      - ${REFERENCE_CONFIG}/machine-edge:/run/machine-edge:ro
+  session:
+    volumes:
+      - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
+  gateway-check:
+    volumes:
+      - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
+
   coordinator:
     <<: *coordinator
     network_mode: service:upstreams
@@ -32,6 +47,23 @@ services:
       - ${REFERENCE_CONFIG}/coordinator/audit:/var/lib/registry-coordinator
     depends_on:
       postgres: {condition: service_healthy}
+
+  machine-door-proof:
+    image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+    user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+    network_mode: service:upstreams
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    profiles: [setup]
+    entrypoint: [node, /run/reference/machine-door-proof.mjs]
+    environment:
+      NODE_EXTRA_CA_CERTS: /run/trust/https-ca.pem
+    volumes:
+      - ./coordinator/machine-door-proof.mjs:/run/reference/machine-door-proof.mjs:ro
+      - ${REFERENCE_CONFIG}/coordinator/runtime/secrets/machine-client.jwk:/run/proof/coordinator.jwk:ro
+      - ${REFERENCE_CONFIG}/coordinator/default-caller.jwk:/run/proof/default-caller.jwk:ro
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
 
   coordinator-proof:
     image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54

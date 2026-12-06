@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { functionRouteDifferences } from './routes.mjs'
 
-const [profile, root, yamlPath, previewProject] = process.argv.slice(2)
+const [profile, root, yamlPath, previewProject, bundle] = process.argv.slice(2)
 const { parse, stringify } = await import(pathToFileURL(yamlPath))
 const recipe = new URL('../', import.meta.url)
 const read = async file => parse(await readFile(file, 'utf8'))
@@ -103,10 +103,28 @@ await yaml('breg/rehearsal/credentials.yaml', {
 const identity = await read(new URL('identity-deployment.yaml', recipe))
 // Identity generation reads the roles beside identity-deployment.yaml. They
 // come from the preview's own service.yaml, so the issuer cannot drift from it.
-const { apiVersion, kind, roles } = await read(join(previewProject, '..', 'service.yaml'))
+const declaration = await read(join(previewProject, '..', 'service.yaml'))
+const { apiVersion, kind, roles } = declaration
 const service = { apiVersion, kind, roles }
 const session = await read(new URL('session.yaml', recipe))
-const routeDifferences = functionRouteDifferences(session, await read(join(previewProject, '..', 'dev.yaml')))
+if (profile === 'coordinator') {
+  const config = await read(new URL('coordinator/session-functions.yaml', recipe))
+  const manifest = bundle ? await read(join(bundle, 'manifest.json')) : undefined
+  session.machineCheckListener = config.machineCheckListener
+  session.gateway.service.machineCheckPort = 8123
+  session.functions = { ...config.functions, declarationDigest: manifest ? `sha256:${manifest.declarationDigest}` : session.functions.declarationDigest }
+  identity.publicOrigin = app
+  identity.clients = [{
+    id: 'reference-coordinator-functions', coordinatorProject: 'reference-coordinator',
+    publicJwksFile: 'coordinator-client.jwks.json', roles: [],
+  }]
+  const key = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const metadata = { kid: 'reference-coordinator-functions', alg: 'ES256', use: 'sig' }
+  await write('coordinator-client.jwks.json', JSON.stringify({ keys: [{ ...key.publicKey.export({ format: 'jwk' }), ...metadata }] }))
+  await mkdir(join(root, 'coordinator'), { recursive: true })
+  await write('coordinator/machine-client.jwk', JSON.stringify({ ...key.privateKey.export({ format: 'jwk' }), ...metadata }))
+}
+const routeDifferences = functionRouteDifferences(session, declaration)
 if (routeDifferences.length) {
   throw new Error('session.yaml must forward exactly the declared browser functions: ' + routeDifferences.join('; '))
 }
@@ -159,46 +177,64 @@ if (profile === 'casework') {
   })
   await write('session/secrets/admin-client', secretFiles.CASEWORK_ADMIN_CLIENT_SECRET)
 }
-await yaml('service.yaml', service)
+if (profile !== 'casework') {
+  // The identity receipt and bundle must name the same declaration digest.
+  await copyFile(join(previewProject, '..', 'service.yaml'), join(root, 'service.yaml'))
+} else {
+  await yaml('service.yaml', service)
+}
 await yaml('identity-deployment.yaml', identity)
 await yaml('session.yaml', session)
+
+const loopback = port_value => ({ socket_address: { address: '127.0.0.1', port_value } })
+function addRelay(config, name, listen, target) {
+  config.static_resources.listeners.push({
+    name, address: listen,
+    filter_chains: [{ filters: [{
+      name: 'envoy.filters.network.tcp_proxy',
+      typed_config: {
+        '@type': 'type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy',
+        stat_prefix: name, cluster: name,
+      },
+    }] }],
+  })
+  config.static_resources.clusters.push({
+    name, type: 'STATIC', connect_timeout: '2s',
+    load_assignment: { cluster_name: name, endpoints: [{ lb_endpoints: [{ endpoint: { address: target } }] }] },
+  })
+}
+if (profile === 'coordinator') {
+  const edge = await read(new URL('edge.yaml', recipe))
+  const upstreams = await read(new URL('upstreams.yaml', recipe))
+  const path = '/run/machine-edge/public.sock'
+  addRelay(edge, 'machine_public_edge', { pipe: { path, mode: 0o600 } }, loopback(8080))
+  addRelay(upstreams, 'to_machine_public_edge', loopback(8443), { pipe: { path } })
+  await yaml('coordinator/edge.yaml', edge)
+  await yaml('coordinator/upstreams.yaml', upstreams)
+}
 
 if (profile === 'casework') {
   const edge = await read(new URL('edge.yaml', recipe))
   const upstreams = await read(new URL('upstreams.yaml', recipe))
-  const loopback = port_value => ({ socket_address: { address: '127.0.0.1', port_value } })
-  function addRelay(config, name, listen, target) {
-    config.static_resources.listeners.push({
-      name, address: listen,
-      filter_chains: [{ filters: [{
-        name: 'envoy.filters.network.tcp_proxy',
-        typed_config: {
-          '@type': 'type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy',
-          stat_prefix: name, cluster: name,
-        },
-      }] }],
-    })
-    config.static_resources.clusters.push({
-      name, type: 'STATIC', connect_timeout: '2s',
-      load_assignment: { cluster_name: name, endpoints: [{ lb_endpoints: [{ endpoint: { address: target } }] }] },
-    })
-  }
   const functionRelay = await read(new URL('function-relay.yaml', recipe))
   // Session reaches Casework in the products' namespace and the administrator
   // page the function host serves in its own namespace.
   for (const [name, front, target, config] of [
     ['reviewer-tasks', 8500, 8500, upstreams], ['admin-pages', 8501, 8200, functionRelay],
   ]) {
-    const path = '/run/relay/' + name + '.sock'
+    const path = (config === upstreams ? '/run/products-relay/' : '/run/relay/') + name + '.sock'
     addRelay(edge, name, loopback(front), { pipe: { path } })
     addRelay(config, name, { pipe: { path, mode: 0o600 } }, loopback(target))
   }
-  // The seeding client runs beside the function host and files review work at
-  // Casework's private address through its own relay.
-  const seedPath = '/run/relay/function-casework.sock'
-  addRelay(functionRelay, 'to_casework', loopback(8500), { pipe: { path: seedPath } })
-  addRelay(upstreams, 'from_function_casework', { pipe: { path: seedPath, mode: 0o600 } }, loopback(8500))
+  // The seeding client runs in the machine clients' namespace, apart from the
+  // function host, and files review work at Casework's private address
+  // through that namespace's own relay.
+  const backendRelay = { static_resources: { listeners: [], clusters: [] } }
+  const backendPath = '/run/products-relay/backend-casework.sock'
+  addRelay(backendRelay, 'to_casework', loopback(8500), { pipe: { path: backendPath } })
+  addRelay(upstreams, 'from_backend_casework', { pipe: { path: backendPath, mode: 0o600 } }, loopback(8500))
   await yaml('casework/edge.yaml', edge)
   await yaml('casework/upstreams.yaml', upstreams)
   await yaml('casework/function-relay.yaml', functionRelay)
+  await yaml('casework/backend-relay.yaml', backendRelay)
 }

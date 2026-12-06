@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Run the reviewed-source service on a disposable reference host in
 # production posture and drive its journey end to end: Casework reviews a
-# BReg proposal while reading the record live from BReg with the reviewer's
-# own BReg token, which Session's sender adds to the reviewer's calls. Every
-# Registry Stack tool runs as a Linux executable in a container, so the host
+# BReg proposal while reading live context through Session's review door.
+# Every Registry Stack tool runs as a Linux executable in a container, so the host
 # needs only Docker with Compose, Node.js 24, OpenSSL and jq.
 #
 #   run-reviewed-source.sh ARTIFACTS YAML_MODULE RECEIPT
@@ -97,9 +96,9 @@ if "$candidate"; then
     image_id "$name" "$ref" >/dev/null ||
       refuse "The local $name image differs from the candidate digest, platform, or OCI provenance."
     case "$name" in
-      breg) export CANDIDATE_BREG_IMAGE="$ref" ;;
-      registry-session) export CANDIDATE_SESSION_IMAGE="$ref" ;;
-      casework) export CANDIDATE_CASEWORK_IMAGE="$ref" ;;
+    breg) export CANDIDATE_BREG_IMAGE="$ref" ;;
+    registry-session) export CANDIDATE_SESSION_IMAGE="$ref" ;;
+    casework) export CANDIDATE_CASEWORK_IMAGE="$ref" ;;
     esac
   done
   export REFERENCE_SESSION_DIGEST=${CANDIDATE_SESSION_IMAGE##*@}
@@ -115,7 +114,7 @@ project=reviewed-source-$(openssl rand -hex 6)
 export REFERENCE_CONFIG="$scratch/input"
 # Compose interpolates the base file before the overlay drops its function
 # host, so its business inputs carry placeholders that nothing reads.
-export BUSINESS_BUNDLE=/nonexistent/unused BUSINESS_BUNDLE_SHA256=unused REFERENCE_HOST_CLIENT=/nonexistent/unused
+export REGISTRY_FUNCTIONS_BUNDLE=/nonexistent/unused REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused
 unset COMPOSE_PROFILES
 if "$candidate"; then
   export REFERENCE_HOST=/nonexistent/unused CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"
@@ -242,7 +241,7 @@ chmod 0755 "$REFERENCE_CONFIG/trust"
 
 phase 'stage private inputs'
 node "$recipe/reviewed-source/prepare-inputs.mjs" "$REFERENCE_CONFIG" "$yaml" "$service"
-install -d "$REFERENCE_CONFIG"/{gateway,gateway-checked,relay,session/audit} "$REFERENCE_CONFIG"/{breg,casework}/audit
+install -d "$REFERENCE_CONFIG"/{gateway,gateway-checked,relay,products-relay,functions,doors/functions,doors/review,session/audit} "$REFERENCE_CONFIG"/{breg,casework}/audit
 # Casework's project is patched with the issuer's machine subject and the
 # BReg package's context contract, so it is packaged from a copy.
 projects="$scratch/projects"

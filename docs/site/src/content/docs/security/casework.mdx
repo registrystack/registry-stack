@@ -168,9 +168,28 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   private copy of the project and only when its pinned issuer, profile and subject match exact
   guards. The source project and production Casework are unchanged.
   {/* Evidence: crates/registry-cli-api/README.md, Security boundary. */}
-- Separate credentials for the same human: every current-source provider binding requires
+- **Session source reads.** When you select session mode for a provider, Casework
+  verifies the person's Casework token and sends it to the configured gateway read URL.
+  The gateway accepts the three reviewer reads and swaps the token for the live session's BReg token.
+  The session binds the BReg access profile to the person's sign-in kind.
+  BReg applies its own rules before disclosing any context.
+  Casework refuses a separate source bearer on a session-mode review route.
+  Casework uses the provider's configured read profile.
+  Restrict access to the relay because Casework sends the person's token to it.
+  Casework confines every new connection to the configured Unix socket or a loopback or private address.
+  Use a gateway that strips its answer marker from every BReg reply.
+  Casework uses the direct BReg URL and its own service credential for service reads.
+  A marked expiry from the gateway tells the caller to sign in again.
+  See [session source reads](../../reference/casework-configuration/#session-source-reads).
+  {/* Evidence: crates/registry-casework/tests/review_http.rs,
+      session_source_routes_use_one_casework_bearer_and_refuse_the_pair;
+      crates/registry-platform-httputil/src/client/private_relay.rs,
+      a_public_dns_answer_at_connect_refuses_before_sending_to_any_address;
+      crates/registry-casework-breg/src/lib.rs,
+      session_display_uses_only_the_allowed_reads_and_maps_marked_answers. */}
+- Separate credentials for the same human: every pair-mode provider binding requires
   `humanSourceAuthentication.audience`, distinct from every Casework issuer entry's audience, and
-  every human read of a current source requires `Registry-Source-Authorization` alongside
+  every human read in pair mode requires `Registry-Source-Authorization` alongside
   `Registry-Source-Profile` in both development and production postures.
   A human request to a current-source target without `Registry-Source-Authorization` is refused
   before source I/O with 401 `source-authorization.required` on the `credential-missing` check,
@@ -185,10 +204,6 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   A single submitted-context task or request reads no source, so Casework ignores a well-formed
   pair from a staff caller there: it neither verifies nor forwards the source bearer, and the call
   is decided as without the pair, by the primary bearer, profile and ordinary authorisation.
-  Behind the session service with a `sourcePair`, the session service sends the routes that take
-  the pair. It attaches both bearers and the source profile configured for the reviewer's sign-in
-  kind. The browser holds neither token and cannot choose the profile
-  ([Session service security model](../session/#casework-staff-calls)).
   Before looking up the target's policy, Casework refuses malformed source bearers and repeated
   authorisation or source profile headers. It also refuses a source bearer without a valid
   `Registry-Source-Profile` and requests from a requester.
@@ -209,8 +224,7 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   mode is observable to an authenticated staff caller.
   This is accepted: the caller is authenticated staff, ids are random UUIDs, and the response
   reveals the context mode only.
-  Only the verified source bearer reaches BReg; Casework never forwards its own bearer and never
-  falls back to the unattended status credential.
+  Casework sends the verified source bearer to BReg for each pair-mode human read.
   Credentials are redacted, zeroised and dropped with the request, with no cross-call cache or
   durable recovery capture.
   This is two independently authorised credentials for one existing human, not delegation,
@@ -506,7 +520,7 @@ identifiers.
 
 ### `CASEWORK-RES-10`: an empty inbox without source headers discloses one bit
 
-- Condition: a caller lists review tasks in a mixed project without `Registry-Source-Authorization`
+- Condition: a caller lists review tasks in a pair-mode project with mixed context without `Registry-Source-Authorization`
   and `Registry-Source-Profile`, and the page would be empty with no continuation because at least
   one candidate was skipped only for the missing source credential.
   (Sending `Registry-Source-Authorization` without `Registry-Source-Profile` is refused
@@ -538,9 +552,9 @@ audit lines with `posture`, and signed task assertions with `registry_posture`.
 Production peers refuse development responses or assertions when they check
 the corresponding mark. Production Casework refuses development-marked completion responses
 before acknowledging delivery. It also refuses access tokens carrying the development mark.
-It checks the main bearer on every OIDC path and the separate bearer on human source reads.
-The refusal is `401 authentication.refused`. A single-target source read conceals a refused source
-credential with `404 request.not_found`.
+Casework checks the primary bearer on every OIDC path and the separate source bearer in pair mode.
+Casework returns `401 authentication.refused` for a development-marked token.
+On a single-target pair-mode read, Casework conceals a refused source credential with `404 request.not-found`.
 Run the stack in one posture. A stack that signs
 Evidence or Render output with a local key file runs in development.
 Production signing uses Transit.

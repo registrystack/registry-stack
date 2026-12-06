@@ -1,0 +1,46 @@
+{
+  "version": "registry-preview test",
+  "declarationDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "serviceId": "register-business",
+  "product": {
+    "id": "businesses",
+    "member": "businesses",
+    "audience": "urn:example:businesses",
+    "profile": "business-registrar"
+  },
+  "routeProducts": [],
+  "preview": {
+    "page": "/",
+    "functions": [
+      "register-business"
+    ]
+  },
+  "functions": [
+    {
+      "id": "register-business",
+      "entry": "functions/register-business.mjs",
+      "secrets": [],
+      "timeoutSeconds": 10,
+      "bodyBytes": 1048576,
+      "concurrency": {
+        "perCaller": 8,
+        "total": 32
+      },
+      "connections": [
+        {
+          "name": "ledger",
+          "kind": "postgres"
+        }
+      ]
+    }
+  ],
+  "staticOutput": "project/web/dist",
+  "connections": {
+    "ledger": {
+      "kind": "postgres"
+    },
+    "unused-tcp": {
+      "kind": "tcp"
+    }
+  }
+}

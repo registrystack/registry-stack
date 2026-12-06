@@ -200,7 +200,7 @@ pub(crate) fn availability_failure(code: &str) -> Option<&'static str> {
     }
 }
 
-/// A busy answer that may follow an effect keeps its automatic retry only
+/// An answer that may follow an effect keeps its automatic retry only
 /// when Dispatch is sure to schedule it. Dispatch expires a job whose retry
 /// would land at or after its expiry, and an expired job cannot be replayed,
 /// so such an answer holds the command as unknown instead: the operator can
@@ -713,14 +713,24 @@ impl Worker {
                 let adapter_final_attempt = final_attempt
                     && !(request.operation == crate::protocol::Operation::ExternalGet
                         && on_failure.is_some());
-                let result = tokio::time::timeout(
-                    budget,
-                    self.adapters.call_attempt(
-                        request,
-                        command.preparation(),
-                        adapter_final_attempt,
-                    ),
-                )
+                let deadline = tokio::time::Instant::now() + budget;
+                let result = tokio::time::timeout_at(deadline, async {
+                    if request.operation == crate::protocol::Operation::InvokeServiceFunction {
+                        let attempt = crate::protocol::FunctionAttempt {
+                            run_id: job.key.id(),
+                            step: job.key.part(),
+                            number: job.attempt,
+                            deadline,
+                        };
+                        self.adapters
+                            .call_function_attempt(request, &attempt, adapter_final_attempt)
+                            .await
+                    } else {
+                        self.adapters
+                            .call_attempt(request, command.preparation(), adapter_final_attempt)
+                            .await
+                    }
+                })
                 .await;
                 let result = match result {
                     Ok(result) => result,

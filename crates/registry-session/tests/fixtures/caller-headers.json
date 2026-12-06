@@ -1,0 +1,44 @@
+{
+  "person": {
+    "decoded": {
+      "kind": "person",
+      "via": "page",
+      "person": {
+        "subject": "fixture-person",
+        "issuer": "https://id.example",
+        "signInKind": "citizen",
+        "claims": {
+          "name": "Fixture Person"
+        }
+      }
+    },
+    "header": "eyJraW5kIjoicGVyc29uIiwicGVyc29uIjp7ImNsYWltcyI6eyJuYW1lIjoiRml4dHVyZSBQZXJzb24ifSwiaXNzdWVyIjoiaHR0cHM6Ly9pZC5leGFtcGxlIiwic2lnbkluS2luZCI6ImNpdGl6ZW4iLCJzdWJqZWN0IjoiZml4dHVyZS1wZXJzb24ifSwidmlhIjoicGFnZSJ9"
+  },
+  "machineNamed": {
+    "decoded": {
+      "kind": "service",
+      "via": "machine",
+      "role": "scheduler",
+      "clientId": "scheduler-client"
+    },
+    "header": "eyJjbGllbnRJZCI6InNjaGVkdWxlci1jbGllbnQiLCJraW5kIjoic2VydmljZSIsInJvbGUiOiJzY2hlZHVsZXIiLCJ2aWEiOiJtYWNoaW5lIn0"
+  },
+  "machineDefault": {
+    "decoded": {
+      "kind": "service",
+      "via": "machine",
+      "role": null,
+      "clientId": "permits-functions-caller"
+    },
+    "header": "eyJjbGllbnRJZCI6InBlcm1pdHMtZnVuY3Rpb25zLWNhbGxlciIsImtpbmQiOiJzZXJ2aWNlIiwicm9sZSI6bnVsbCwidmlhIjoibWFjaGluZSJ9"
+  },
+  "coordinator": {
+    "decoded": {
+      "kind": "service",
+      "via": "coordinator",
+      "role": null,
+      "clientId": "coordinator-client"
+    },
+    "header": "eyJjbGllbnRJZCI6ImNvb3JkaW5hdG9yLWNsaWVudCIsImtpbmQiOiJzZXJ2aWNlIiwicm9sZSI6bnVsbCwidmlhIjoiY29vcmRpbmF0b3IifQ"
+  }
+}
