@@ -419,3 +419,35 @@ fn explain_lists_every_access_profile_at_the_top_level() {
         ])
     );
 }
+
+#[test]
+fn explicit_bregctl_launch_failure_identifies_the_helper() {
+    let root = repo_root();
+    let scratch = tempfile::tempdir().unwrap();
+    let helper = scratch.path().join("missing bregctl");
+    let output = cli::caseworkctl_command(&["--format", "json", "check"])
+        .arg(root.join(CANONICAL))
+        .arg("--against-breg-package")
+        .arg(scratch.path().join("package"))
+        .arg("--bregctl-bin")
+        .arg(&helper)
+        .env_remove("RSTACK_GENERATION_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stderr.is_empty());
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["command"], "check");
+    assert_eq!(report["status"], "operational-failure");
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "caseworkctl.io-failure");
+    assert_eq!(diagnostic["path"], "--bregctl-bin");
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(message.contains("start bregctl"), "{message}");
+    assert!(message.contains(helper.to_str().unwrap()), "{message}");
+    assert!(message.contains("--bregctl-bin"), "{message}");
+    let action = diagnostic["suggestedAction"].as_str().unwrap();
+    assert!(action.contains("omit --bregctl-bin"), "{action}");
+    assert!(action.contains("managed rstack"), "{action}");
+    assert!(action.contains("matching helper"), "{action}");
+}
