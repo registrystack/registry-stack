@@ -8192,8 +8192,15 @@ fn compile_generated_identifier(source: &FieldGenerationSource) -> CompiledGener
             prefix.clone(),
             scope.iter().cloned().collect(),
         ),
-        FieldGenerationSource::Random { prefix, length } => (
-            CompiledGeneratedIdentifierStrategy::Random { length: *length },
+        FieldGenerationSource::Random {
+            prefix,
+            length,
+            alphabet,
+        } => (
+            CompiledGeneratedIdentifierStrategy::Random {
+                length: *length,
+                alphabet: *alphabet,
+            },
             prefix.clone(),
             Vec::new(),
         ),

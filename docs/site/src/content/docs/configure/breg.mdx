@@ -294,7 +294,7 @@ Add `generate` to a stored `string` field:
 
 `sequence` allocates `APP-0001`, `APP-0002`, and onward within each distinct `jurisdiction`.
 `minimumDigits` pads the number but does not cap the sequence, so the field's `maximumLength` must fit its full range.
-`random` generates `length` characters after the prefix from the fixed alphabet `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, which leaves out characters people commonly misread.
+`random` generates `length` characters after the prefix from the default alphabet `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, which leaves out characters people commonly misread.
 Choose enough length for the expected number of Records.
 BReg retries a collision within a bounded attempt count and refuses the create if the code space cannot supply a free value.
 
@@ -326,15 +326,32 @@ A register that must issue gapless numbers therefore cannot use `sequence` with 
 A `sequence` value is guessable and shows how many values its scope has issued.
 Use `random` for a code that people outside the registry see, such as one printed on a certificate and checked on a public verification page.
 
+For an [Evidence public-check code](../../operate/evidence-audit/#generate-check-codes),
+generate exactly 24 characters from RFC 4648 base32 (`A` to `Z` and `2` to `7`).
+Omit the prefix.
+
+```yaml
+generate:
+  type: random
+  alphabet: base32
+  length: 24
+```
+
+This gives 120 random bits. Packages that use `alphabet: base32` require a BReg version that supports it.
+The default alphabet can generate `8` or `9`. About four in five 24-character default codes contain
+at least one of those digits. Evidence refuses those codes as malformed before lookup.
+If you already printed such a code on a document, issue a new code for it or check the record with
+an authenticated request.
+
 For a new registry, the compiler installs allocation state and the unique constraint with the initial schema.
 Enabling generation on a field in an existing registry requires a reviewed migration.
 Backfill any missing values first; the compiler then seeds reservations and sequence high-water marks from retained rows and checks uniqueness before activation.
 Existing identifiers are preserved.
-Changing or removing an active generation rule is unsupported, so plan the strategy, prefix, length, and scope as part of the issuing scheme.
+Changing or removing an active generation rule is unsupported, so plan the strategy, alphabet, prefix, length, and scope as part of the issuing scheme.
 
 {/* Evidence: crates/registry-breg/src/contract.rs, FieldGenerationSource;
     crates/registry-breg/src/compiler.rs, validate_generated_identifier() and generated_identifier_scope_max_bytes();
-    crates/registry-breg/tests/generated_identifier_compiler.rs, generated_identifiers_compile_storage_authority_and_scoped_uniqueness, generated_identifiers_cannot_be_caller_writable and sequence_scope_fields_cannot_hold_restricted_values_or_references;
+    crates/registry-breg/tests/generated_identifier_compiler.rs, random_identifier_accepts_only_the_optional_base32_alphabet, generated_identifiers_compile_storage_authority_and_scoped_uniqueness, generated_identifiers_cannot_be_caller_writable and sequence_scope_fields_cannot_hold_restricted_values_or_references;
     crates/registry-breg/tests/generated_identifier_migration_plan.rs, generated_identifier_activation_requires_review_and_selects_seed_and_unique_ddl and changing_an_active_generated_identifier_is_unsupported;
     products/breg/acceptance/generated-identifiers/registry.yaml. */}
 
