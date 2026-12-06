@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.54.0
+
+- Registry Session supports external OIDC sign-in and resource-bound product token exchange.
+- Development previews support an Evidence source over the run's BReg, status by project, and a retained issuer address.
+- Function callers receive confirmed no-write outcomes across the reference host, Session and local preview.
+
 ## 0.53.0
 
 - BREAKING: Configured audit journal basenames are limited to 193 bytes.

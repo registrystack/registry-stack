@@ -2,12 +2,12 @@
   "schemaVersion": "registry-stack.sdk-compatibility.v1",
   "sdkPackage": {
     "name": "registry-stack-client",
-    "version": "0.53.0"
+    "version": "0.54.0"
   },
   "namespaces": {
     "discovery": {
-      "testedServerBaseline": "0.53.0",
-      "compatibleServerPatchLine": "0.53.x",
+      "testedServerBaseline": "0.54.0",
+      "compatibleServerPatchLine": "0.54.x",
       "responseCompatibility": {
         "additiveObjectMembers": "ignored-after-duplicate-key-rejection",
         "unknownProblemCodes": "retained-with-problem-type-when-valid",
