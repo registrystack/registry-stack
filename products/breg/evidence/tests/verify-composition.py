@@ -65,6 +65,47 @@ def authored_snapshot(project: Path) -> dict[str, bytes]:
     }
 
 
+def reflow_import_collections(project: Path) -> None:
+    """Give the owned maps multiline flow values with formatter-style trailing commas."""
+    path = project / "evidence.yaml"
+    text = path.read_text()
+    keys = {"lookups", "derivations", "sources"}
+    values = yaml.safe_load(text)
+    members = yaml.compose(text).value
+    for key, node in reversed(members):
+        if key.value not in keys:
+            continue
+        start = key.start_mark.index
+        end = node.end_mark.index
+        value = values[key.value]
+        entries = "".join(
+            f"    {json.dumps(name)}: {json.dumps(entry)},\n"
+            for name, entry in value.items()
+        )
+        # A block node ends at the next key, while a flow node ends at its brace.
+        separator = "" if text[end:end + 1] == "\n" else "\n"
+        text = f"{text[:start]}{key.value}:\n  {{\n{entries}  }}{separator}{text[end:]}"
+    path.write_text(text)
+
+
+def verify_source_edit_roundtrip(project: Path, export: Path, target: Path,
+                                 binary: Path, environment: dict[str, str]) -> None:
+    path = project / "evidence.yaml"
+    before = path.read_text()
+    content = yaml.safe_load(before)
+    reflow_import_collections(project)
+    formatted = path.read_text()
+    assert formatted != before and yaml.safe_load(formatted) == content
+    authored = authored_snapshot(project)
+    run(binary, "check", project, "--posture", "development", environment=environment)
+    for command in ["diff", "update"]:
+        report = json.loads(run(binary, "--format", "json", "source", command, export,
+            "--project", project, "--target", target, "--posture", "development",
+            environment=environment))
+        assert report["noOp"] and not report["conflicts"] and not report["affectedDefinitions"]
+        assert authored_snapshot(project) == authored
+
+
 def check_fixtures(project: Path, binaries: dict[str, Path], environment: dict[str, str],
                    *, target: Path, expected: dict[str, int]) -> dict:
     report = json.loads(run(
@@ -698,6 +739,17 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
     assert len(unrelated["definitionRevisions"]) == 3
     assert all(item["change"] == "unchanged" for item in unrelated["definitionRevisions"])
 
+    # An existing project may have formatter-style flow mappings when the
+    # export changes. Keep the unowned authored suffix across the real update.
+    reflow_import_collections(project)
+    project_path = project / "evidence.yaml"
+    boundary = "\n# Keep this authored comment and its surrounding blank lines.\n\n"
+    formatted = project_path.read_text()
+    authored_prefix = formatted.split("\nlookups:", 1)[0].encode()
+    project_path.write_text(formatted.replace(
+        "\nassertionDefinitions:", boundary + "assertionDefinitions:", 1))
+    authored_suffix = project_path.read_bytes().split(boundary.encode(), 1)[1]
+
     # A consumed identity bound changes only the two definitions sharing that Source.
     next(field for field in fields if field["id"] == "code")["maximumLength"] = 63
     write(model_path, model)
@@ -716,6 +768,13 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
             "urn:example:requirement:record-active:v1": "changed",
             "urn:example:requirement:record-status-pair:v1": "changed",
         }, changes
+
+    updated = project_path.read_bytes()
+    assert updated.startswith(authored_prefix + b"\nlookups:")
+    assert updated.endswith(boundary.encode() + authored_suffix)
+    members = {key.value: node for key, node in yaml.compose(updated).value}
+    assert all(members[key].flow_style is False for key in ("lookups", "derivations", "sources"))
+    verify_source_edit_roundtrip(project, changed_export, target, binaries["evidencectl"], environment)
 
     # A renamed consumed fact refuses before changing any authored input.
     field = next(field for field in fields if field["id"] == "status")
