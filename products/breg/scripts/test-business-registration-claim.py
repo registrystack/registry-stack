@@ -43,6 +43,7 @@ JOURNEY = "business-registration"
 REGISTRAR = "business-registrar"
 STEWARD = "business-claim-steward"
 CLAIM_SERVICE = "business-claim-service"
+CLAIM_REQUESTER = "register-business-functions-claim-service"
 HUMAN = "business-claimant"
 # Literal synthetic fixtures. Response bodies and fixture values stay private.
 PROOFS = ("ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ2345", "234567ABCD")
@@ -95,6 +96,10 @@ def token(key, client, subject, kind, scope=None):
 
 
 def check_config(ctl, project, scratch):
+    profile = yaml.safe_load((project / "registry.yaml").read_text())["accessProfiles"][
+        CLAIM_SERVICE
+    ]
+    require(profile["requesterClients"] == [CLAIM_REQUESTER], "unexpected claim requester client")
     run("production project check", ctl, "check", project, "--production")
     output = scratch / "openapi"
     run("OpenAPI generation", ctl, "generate", "openapi", project, "--output", output)
@@ -466,7 +471,7 @@ def check_runtime(ctl, breg, project, scratch):
             "registry:business:register",
         )
         steward = token(key, STEWARD, "steward", "human", "registry:business:claim:manage")
-        service = token(key, CLAIM_SERVICE, "claim-service", "service", "registry:business:claim")
+        service = token(key, CLAIM_REQUESTER, "claim-service", "service", "registry:business:claim")
         alice = token(key, HUMAN, "alice", "human")
         bob = token(key, HUMAN, "bob", "human")
         registrar_ref = secret("registrar", registrar)
@@ -486,10 +491,10 @@ def check_runtime(ctl, breg, project, scratch):
                 clientActorKinds={
                     REGISTRAR: "human",
                     STEWARD: "human",
-                    CLAIM_SERVICE: "service",
+                    CLAIM_REQUESTER: "service",
                     HUMAN: "human",
                 },
-                allowedClients=[REGISTRAR, STEWARD, CLAIM_SERVICE, HUMAN],
+                allowedClients=[REGISTRAR, STEWARD, CLAIM_REQUESTER, HUMAN],
                 maximumTokenLifetimeSeconds=3600,
                 leewayMilliseconds=60000,
                 jwksCache=dict(

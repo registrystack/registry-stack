@@ -18,7 +18,6 @@ functions:
       page:
         roles: [registrar]
   claim-business:
-    secrets: [claimant-issuer]
     asService:
       role: claim-service
       products: [businesses]

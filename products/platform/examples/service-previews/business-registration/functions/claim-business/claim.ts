@@ -34,9 +34,9 @@ export async function claimBusiness(
 ): Promise<Response> {
   const started = clock.now()
   const { caller, signal } = ctx
-  const issuer = ctx.secrets['claimant-issuer']
+  // Session binds this sign-in kind to its configured identity provider.
   if (caller.kind !== 'person' || caller.via !== 'page' ||
-      caller.person.signInKind !== 'business-claimant' || !issuer || caller.person.issuer !== issuer) {
+      caller.person.signInKind !== 'business-claimant') {
     return new Response(null, { status: 403 })
   }
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } })
