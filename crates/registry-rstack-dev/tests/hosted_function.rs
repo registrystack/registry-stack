@@ -118,25 +118,52 @@ fn reply(mut socket: std::net::TcpStream, status: &str, extra_headers: &str, bod
 
 #[test]
 fn deployed_call_settles_a_redirect_with_an_unreadable_body() {
-    check_answer_loss(false, true, false);
+    check_answer_failure(false, AnswerFailure::TruncatedRedirect, false);
 }
 
 #[test]
 fn preview_call_settles_a_redirect_with_an_unreadable_body() {
-    check_answer_loss(true, true, false);
+    check_answer_failure(true, AnswerFailure::TruncatedRedirect, false);
 }
 
 #[test]
 fn deployed_call_recovers_a_lost_answer_with_the_sent_key() {
     for generated_key in [false, true] {
-        check_answer_loss(false, false, generated_key);
+        check_answer_failure(false, AnswerFailure::Missing, generated_key);
     }
 }
 
 #[test]
 fn preview_call_recovers_a_lost_answer_with_the_sent_key() {
     for generated_key in [false, true] {
-        check_answer_loss(true, false, generated_key);
+        check_answer_failure(true, AnswerFailure::Missing, generated_key);
+    }
+}
+
+#[test]
+fn deployed_call_recovers_a_truncated_success_with_the_sent_key() {
+    check_answer_failure(false, AnswerFailure::TruncatedSuccess, false);
+}
+
+#[test]
+fn preview_call_recovers_a_truncated_success_with_the_sent_key() {
+    check_answer_failure(true, AnswerFailure::TruncatedSuccess, false);
+}
+
+#[test]
+fn deployed_call_recovers_an_oversized_success_with_the_sent_key() {
+    check_answer_failure(false, AnswerFailure::OversizedSuccess, true);
+}
+
+#[test]
+fn preview_call_recovers_an_oversized_success_with_the_sent_key() {
+    check_answer_failure(true, AnswerFailure::OversizedSuccess, true);
+}
+
+#[test]
+fn reflected_credentials_keep_their_distinct_rejection() {
+    for preview in [false, true] {
+        check_answer_failure(preview, AnswerFailure::ReflectedCredential, false);
     }
 }
 
@@ -220,7 +247,16 @@ fn preview_run(project: &Path, state: &Path, caller_file: &Path, origin: &str) -
     lock
 }
 
-fn check_answer_loss(preview: bool, redirect: bool, generated_key: bool) {
+#[derive(Clone, Copy)]
+enum AnswerFailure {
+    Missing,
+    TruncatedRedirect,
+    TruncatedSuccess,
+    OversizedSuccess,
+    ReflectedCredential,
+}
+
+fn check_answer_failure(preview: bool, failure: AnswerFailure, generated_key: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let scratch = tempfile::tempdir().unwrap();
@@ -239,15 +275,26 @@ fn check_answer_loss(preview: bool, redirect: bool, generated_key: bool) {
         }
         let (mut socket, headers, _) = next_request(&listener);
         assert!(headers.starts_with("POST /api/machine/functions/draft-notice HTTP/1.1\r\n"));
-        assert!(headers
+        let credential = headers
             .lines()
-            .any(|line| line.starts_with("authorization: Bearer ")));
+            .find_map(|line| line.strip_prefix("authorization: Bearer "))
+            .expect("the function request carries a credential");
         let key = headers
             .lines()
             .find_map(|line| line.strip_prefix("idempotency-key: "))
             .unwrap();
-        if redirect {
-            socket.write_all(b"HTTP/1.1 303 See Other\r\nLocation: /confirmation\r\nContent-Length: 10\r\nConnection: close\r\n\r\nshort").unwrap();
+        match failure {
+            AnswerFailure::Missing => {}
+            AnswerFailure::TruncatedRedirect => socket
+                .write_all(b"HTTP/1.1 303 See Other\r\nLocation: /confirmation\r\nContent-Length: 10\r\nConnection: close\r\n\r\nshort")
+                .unwrap(),
+            AnswerFailure::TruncatedSuccess => socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\npartial-body-canary")
+                .unwrap(),
+            AnswerFailure::OversizedSuccess => socket
+                .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 4194305\r\nConnection: close\r\n\r\n")
+                .unwrap(),
+            AnswerFailure::ReflectedCredential => reply(socket, "200 OK", "", credential),
         }
         observed_key.send(key.to_owned()).unwrap();
     });
@@ -284,36 +331,39 @@ fn check_answer_loss(preview: bool, redirect: bool, generated_key: bool) {
         (exit_code(result), stdout, stderr)
     };
     let stderr = String::from_utf8(stderr).unwrap();
+    let redirect = matches!(failure, AnswerFailure::TruncatedRedirect);
     assert_eq!(actual, if redirect { 0 } else { 3 }, "{stderr}");
     assert!(stdout.is_empty());
     let sent_key = recorded_key
         .recv_timeout(Duration::from_secs(5))
         .expect("the function request reached the server");
     server.join().unwrap();
-    if redirect {
-        assert!(
-            stderr.contains(&format!("HTTP 303\nLocation: {origin}\n")),
-            "{stderr}"
-        );
-        assert!(
-            stderr.contains("redirect response body unavailable"),
-            "{stderr}"
-        );
-        assert!(!stderr.contains("Retry"), "{stderr}");
+    if generated_key {
+        assert!(sent_key
+            .strip_prefix("draft-notice-")
+            .unwrap()
+            .parse::<u64>()
+            .is_ok());
     } else {
-        if generated_key {
-            assert!(sent_key
-                .strip_prefix("draft-notice-")
-                .unwrap()
-                .parse::<u64>()
-                .is_ok());
-        } else {
-            assert_eq!(sent_key, key);
-        }
-        assert_eq!(
+        assert_eq!(sent_key, key);
+    }
+    const UNAVAILABLE: &str =
+        "the function answer could not be read within the 4 MiB response bound";
+    match failure {
+        AnswerFailure::TruncatedRedirect => assert_eq!(
             stderr,
-            format!("Idempotency-Key: {sent_key}\nrstack: function outcome unknown. The write may have happened. Retry the same command with --key set to the Idempotency-Key shown above.\n")
-        );
+            format!("HTTP 303\nLocation: {origin}\nrstack: redirect response body unavailable. {UNAVAILABLE}\n")
+        ),
+        AnswerFailure::ReflectedCredential => {
+            assert_eq!(stderr, "rstack: the function answer contained the caller credential\n");
+        }
+        _ => {
+            let mut diagnostic = format!("Idempotency-Key: {sent_key}\nrstack: function outcome unknown. The write may have happened. Retry the same command with --key set to the Idempotency-Key shown above.\n");
+            if !matches!(failure, AnswerFailure::Missing) {
+                diagnostic.push_str(&format!("rstack: {UNAVAILABLE}\n"));
+            }
+            assert_eq!(stderr, diagnostic);
+        }
     }
 }
 

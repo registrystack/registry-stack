@@ -35,7 +35,7 @@ pub struct Answer {
 
 impl Answer {
     pub async fn read(response: reqwest::Response, credential: &[u8]) -> Self {
-        let outcome_unknown = response
+        let marked_unknown = response
             .headers()
             .get_all("registry-function-outcome")
             .iter()
@@ -61,9 +61,11 @@ impl Answer {
         } else {
             None
         };
-        // Keep the outcome even if the body cannot be read or safely printed.
-        let body = registry_platform_httputil::read_bounded(response, MAXIMUM_ANSWER_BYTES)
-            .await
+        let body = registry_platform_httputil::read_bounded(response, MAXIMUM_ANSWER_BYTES).await;
+        // A success whose body is incomplete cannot settle the key. A complete
+        // body rejected by the credential check is a separate output error.
+        let outcome_unknown = marked_unknown || (status.is_success() && body.is_err());
+        let body = body
             .map_err(|_| {
                 Operational("the function answer could not be read within the 4 MiB response bound")
             })
