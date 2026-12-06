@@ -151,6 +151,32 @@ preview:
         post: ["/v1/review-tasks/{taskId}/decisions"]
 ```
 
+### Choose a service function or a Coordinator flow
+
+Use a service function for work that finishes within one request. In business registration,
+it can check the submitted details and call the BReg Action that creates the Record.
+In medical licence renewal, it can prepare a new expiry and call the BReg renewal Action
+with the condition the holder reviewed. In each case, the write completes within the request.
+
+Use a Coordinator flow when work waits for a person or a date, or when reviewers need to
+inspect the steps of a procedure. For example, a flow can request an officer's review, wait
+for the decision, and then call the product that carries out the next step. Call a service
+function for an individual step the flow cannot express. To call your code through the
+current [external provider operation](../coordinator/#call-an-external-provider), implement
+the external command contract and have your operator configure the provider.
+
+A service function holds no authority of its own. Send Record changes through the owning
+product under the caller's authority. BReg checks that authority before it carries out the
+Action. You can draw a Coordinator flow from its declared steps and inspect the record of
+each run's steps. If you write the whole procedure as function code, you give up that drawing
+and per-step record.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs, Step::WaitUntil, Step::WaitFor;
+    crates/registry-coordinator/src/cli.rs, render_explain;
+    crates/registry-coordinator/src/store.rs, RunInspection;
+    crates/registry-coordinator/src/operations.rs, external.command/v1;
+    crates/registry-breg/src/api/actions.rs, authorize_action_mode. */}
+
 ### Call a function from the page
 
 The page creates a call with `functions.attempt` from `generated/routes.ts`.
@@ -1597,32 +1623,20 @@ A later `start` creates a fresh application run. Product data on managed Postgre
     crates/registry-rstack-dev/src/lib.rs application-root;
     crates/registry-rstack-dev/src/products.rs PreparedApplication. */}
 
-### Choose a service function or a Coordinator flow
+### Run the service's functions locally
 
-Use a service function for work that finishes within one request. A service function is
-server-side code that your application calls. In business registration, it can check the
-submitted details and call the BReg Action that creates the Record. In medical licence renewal,
-it can prepare a new expiry and call the BReg renewal Action with the condition the holder
-reviewed. In each case, the write completes within the request.
+Use a second `dev.yaml` in a separate directory with the same product inventory and definitions.
+In this file, set `issuer: run`, declare `preview`, and omit `application`. In its `service.yaml`,
+omit `session` and give the function a service role under `callers.machine.roles`.
+Start the preview with `rstack dev start PROJECT`. From that project's directory, run
+`rstack function call FUNCTION --as ROLE` with that role. The function runs against the preview's
+products.
 
-Use a Coordinator flow when work waits for a person or a date, or when reviewers need to
-inspect the steps of a procedure. For example, a flow can request an officer's review, wait
-for the decision, and then call the product that carries out the next step. Call a service
-function for an individual step the flow cannot express. To call your code through the
-current [external provider operation](../coordinator/#call-an-external-provider), implement
-the external command contract and have your operator configure the provider.
+For the application's pages to call the functions, deploy the stack with Registry Session
+in front.
 
-A service function holds no authority of its own. Send Record changes through the owning
-product under the caller's authority. BReg checks that authority before it carries out the
-Action. You can draw a Coordinator flow from its declared steps and inspect the record of
-each run's steps. If you write the whole procedure as function code, you give up that drawing
-and per-step record.
-
-{/* Evidence: crates/registry-coordinator/src/definition.rs, Step::WaitUntil, Step::WaitFor;
-    crates/registry-coordinator/src/cli.rs, render_explain;
-    crates/registry-coordinator/src/store.rs, RunInspection;
-    crates/registry-coordinator/src/operations.rs, external.command/v1;
-    crates/registry-breg/src/api/actions.rs, authorize_action_mode. */}
+{/* Evidence: crates/registry-rstack-dev/src/preview.rs, build_plan;
+    crates/registry-rstack-dev/src/function_host.rs, find_preview_under, invoke_preview. */}
 
 ### Browser issuer
 
