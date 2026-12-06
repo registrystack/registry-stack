@@ -141,6 +141,13 @@ spec:
       ports:
         - protocol: TCP
           port: 8130
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "function-egress") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 3128
     {{- range $name, $mapping := .Values.functions.connections }}
     - to:
         - podSelector:

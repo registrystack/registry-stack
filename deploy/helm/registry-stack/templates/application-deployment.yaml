@@ -9,10 +9,13 @@
 {{- $_ := set $postgres $name $mapping.secretName }}
 {{- end }}
 {{- end }}
-{{- if and $mappings (not .Values.application.networkPolicy.dns.enabled) }}
-{{- fail "Set application.networkPolicy.dns.enabled=true so the application can resolve its connection relays." }}
+{{- if not .Values.application.networkPolicy.dns.enabled }}
+{{- fail "Set application.networkPolicy.dns.enabled=true so the application can resolve the proxy and connection relays." }}
 {{- end }}
-{{- $session := printf "%s.%s.svc.cluster.local" (include "registry-stack.sessionName" .) .Release.Namespace }}
+{{- $session := .Values.application.productsDoorHost | default (printf "%s.%s.svc.cluster.local" (include "registry-stack.sessionName" .) .Release.Namespace) }}
+{{- if or (gt (len $session) 253) (not (regexMatch "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $session)) }}
+{{- fail "application.productsDoorHost: use a name or an IPv4 address for the products door." }}
+{{- end }}
 {{- /* The relay publishes the page and function listeners on Pod ports and
 carries the host's product calls to the gateway's functions door. */}}
 {{- $listeners := list
@@ -102,6 +105,8 @@ spec:
               value: {{ .Values.functions.manifest | sha256sum | quote }}
             - name: REGISTRY_FUNCTIONS_LISTEN
               value: "127.0.0.1:8300"
+            - name: REGISTRY_FUNCTIONS_EGRESS_PROXY
+              value: {{ printf "http://%s:3128" (include "registry-stack.functionEgressName" .) | quote }}
             - name: REGISTRY_FUNCTIONS_PRODUCTS_URL
               value: "127.0.0.1:8130"
             - name: REGISTRY_FUNCTIONS_PUBLIC_ORIGIN

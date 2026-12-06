@@ -143,17 +143,19 @@ gateway mode. The recipe reserves the bridge subnet `172.30.51.0/28`.
 The host image configures Node and its HTTP clients at startup from
 `REGISTRY_FUNCTIONS_EGRESS_PROXY`, which Compose defaults to
 `http://egress:3128`. The functions door at `127.0.0.1:8130` bypasses the
-proxy. Plain proxy requests must use HTTP on port 80. HTTPS uses CONNECT on
+proxy. Use a DNS name or an IPv4 address for the products door (PF-8).
+The door's `NO_PROXY` entry also matches names beneath that name, which only
+the deployment's own DNS answers. Plain proxy requests must use HTTP on port 80. HTTPS uses CONNECT on
 port 443 and retains the client's certificate checks. The proxy denies Squid
 cache manager requests. Neither listener is published on the host.
 
 The proxy checks resolved destinations through its own DNS cache. Its address
 policy refuses private, loopback, link-local and metadata addresses. It also
 refuses IPv4-compatible IPv6 and the well-known and local-use NAT64 prefixes.
-The proxy checks redirected requests again.
-
-If you need to enforce these refusals independently of DNS caching, block the
-same address ranges on the proxy's outbound network.
+The proxy checks redirected requests again. Its rules do not cover a name
+that changes address between requests or traffic other than HTTP on an allowed
+port. Block the same address ranges on the proxy's outbound network to
+enforce the refusals independently of DNS caching.
 
 For one reviewed private HTTP or HTTPS endpoint, set
 `REGISTRY_FUNCTIONS_PRIVATE_DESTINATION` to the endpoint's lowercase DNS name,

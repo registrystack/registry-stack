@@ -393,6 +393,40 @@ that door.
 `application.bundle.expectedDigest` is the bundle digest the export reported.
 The host refuses any other bundle.
 
+### Function network access
+
+Serving the application starts a separate Squid Pod using the reference
+Compose proxy image and HTTP rules. The chart allows the application Pod to
+reach cluster DNS, the proxy on TCP 3128, the Session functions door on TCP 8130,
+and its declared connection relays on TCP 15432. Its ingress policy admits
+only this release's application Pod, subject to the node-local behavior
+described under [Ingress and network policy](#ingress-and-network-policy).
+The proxy reaches cluster DNS and IPv4 destinations on
+TCP 80 and 443, subject to the address exclusions below. Use connection
+mappings for approved private services.
+
+Set `application.networkPolicy.clusterCidrs` to every IPv4 Pod and Service
+CIDR in the cluster and include any additional IPv4 ranges the deployment uses
+for internal routing. For default K3s this starts with `10.42.0.0/16` and
+`10.43.0.0/16`. Keep the DNS selectors aligned with the cluster DNS Pods.
+The proxy policy excludes these ranges along with private, loopback,
+link-local and metadata ranges. The proxy itself also refuses those
+destinations. Loopback within a Pod is governed by the proxy rules because
+Kubernetes NetworkPolicy governs traffic between network endpoints.
+
+Use a network plugin that enforces both ingress and egress NetworkPolicy.
+Without it, Pods can bypass the chart's network restrictions. Verify that
+the plugin preserves the exclusions for your cluster's Service routing.
+The live chart gate checks proxy ingress and egress using reachable synthetic
+targets, including private and metadata addresses.
+
+By default, the application's loopback relay forwards product calls to the
+Session Service DNS name. If the deployment uses a different name for that
+Service, set `application.productsDoorHost` to its DNS name or IPv4 address.
+The host's proxy exemption remains `127.0.0.1:8130`.
+
+### Bundle and caller policy
+
 The host serves every function the bundle's manifest names through the
 `defineFunction` binding each compiled function exports, as the [Compose
 reference host](../../examples/business-registration/README.md) does. To serve machine functions, stage the
@@ -849,5 +883,9 @@ recipe's ThunderID and PostgreSQL beside it. `deploy/stack_operator.py`
 installs BReg, Session, the gateway and the application from this chart, then
 the run checks status, stops the release and reopens it, and serves the
 business-registration preview through them. The Compose recipe's signed-out probe runs against the
-gateway, then a browser signs in, registers a business and reads it back. CI
-runs it as the `chart-cluster` job.
+gateway, then a browser signs in, registers a business and reads it back.
+The same run proves the mapped connection relays and functions door. It checks
+that the application reaches a synthetic upstream through Squid, that an
+unselected Pod cannot reach Squid, and that direct connections from the proxy
+Pod to reachable private and metadata addresses fail. CI runs it as the
+`chart-cluster` job.
