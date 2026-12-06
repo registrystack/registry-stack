@@ -393,7 +393,7 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
         StartupError::AuthenticationClientsUnlisted => (
             "startup.authentication.clients-unlisted",
             "authentication",
-            "the project names clients in requesterClients, trusted actors, or consent recipients that no authentication.oidc.issuers entry lists in allowedClients. List each of them in the allowedClients of the entry whose issuer signs its tokens, because the keyword unrestricted lists none",
+            registry_breg::auth::NAMED_CLIENT_NOT_LISTED_MESSAGE,
         ),
         StartupError::EventDestinations(_) => unreachable!("handled above"),
         StartupError::RetainedHookBindings { .. } => {
@@ -1147,7 +1147,9 @@ mod tests {
         );
         for fix in [
             "requesterClients",
-            "trusted actors",
+            "entry that reaches its profile",
+            "trusted actor",
+            "consent recipient",
             "allowedClients",
             "unrestricted",
         ] {

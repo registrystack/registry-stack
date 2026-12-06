@@ -43,6 +43,8 @@ add its optional related read.
 BReg verifies the bearer token against the issuer entry whose `issuer` matches the token's `iss`.
 Each entry under `authentication.oidc.issuers` has its own audience, keys and `allowedClients`.
 Use `authentication.oidc.issuers.<id>.accessProfiles` to limit which profiles that issuer's tokens can reach.
+For `breg.runtime.clients-unlisted` on a reached profile, list every client named in `requesterClients` in `allowedClients` on an issuer entry that reaches that profile.
+{/* Evidence: crates/registry-bregctl/tests/cli.rs, check_refuses_a_requester_client_listed_only_on_the_wrong_issuer_entry. */}
 BReg refuses a request without a verified token before profile selection.
 [What a token must carry](../../operate/breg/#what-a-token-must-carry) explains the principal and purpose claims.
 
