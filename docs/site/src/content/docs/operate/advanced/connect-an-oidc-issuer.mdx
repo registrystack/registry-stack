@@ -123,10 +123,13 @@ A national eSignet sign-in reaches Registry Stack products as a ThunderID token.
 Configure the [separate sign-in provider](../../../configure/session/#configure-a-separate-sign-in-provider) in Session.
 Session verifies the eSignet ID token and exchanges it at ThunderID for the configured product audiences.
 On ThunderID 1.0.3, a scope-free upstream ID token yields a product token without a scope claim.
-Give the exchange client a declared human kind and a people profile that selects that client explicitly.
+For BReg, give the exchange client a declared human kind and a people profile that selects that client explicitly.
+Casework and Document Store profiles require scopes, so omit those modules from this scope-free kind.
 
 {/* Evidence: crates/registry-session/src/issuer.rs redeem;
     crates/registry-breg/src/token_characterisation.rs breg_token_characterisation;
+    crates/registry-casework-core/src/config.rs required_scopes;
+    crates/registry-documents-core/src/project.rs AccessProfile;
     products/platform/conformance/tokens/captures/thunderid-1-0-3-token-shapes.json. */}
 
 #### Read admission
