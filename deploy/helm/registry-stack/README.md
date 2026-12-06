@@ -401,8 +401,10 @@ Compose proxy image and HTTP rules by default. To use a mirror, set
 image. Its `pullPolicy` defaults to `IfNotPresent`.
 Keep `application.networkPolicy.enabled`
 at its default of `true`. That policy allows the application Pod to reach
-cluster DNS, the proxy on TCP 3128, the Session functions door on TCP 8130,
-and its declared connection relays on TCP 15432. The proxy ingress policy admits
+the configured cluster DNS Service endpoints on TCP and UDP port 53, the
+proxy on TCP 3128, the Session functions door on TCP 8130, and its declared
+connection relays on TCP 15432. The DNS policy selects the resolver Pods by
+namespace and Pod labels. The proxy ingress policy admits
 this release's application Pod, subject to the node-local behavior
 described under [Ingress and network policy](#ingress-and-network-policy).
 The proxy reaches cluster DNS and IPv4 destinations on
@@ -418,11 +420,21 @@ link-local and metadata ranges. The proxy itself also refuses those
 destinations. Loopback within a Pod is governed by the proxy rules because
 Kubernetes NetworkPolicy governs traffic between network endpoints.
 
+On Compose, an outside name lookup from the function host fails. On the chart,
+the configured cluster resolver may answer or forward an outside name lookup.
+The application Pod's policy refuses direct connections to outside addresses
+and DNS queries sent directly to an outside resolver. DNS lookups through the
+cluster resolver remain a low-rate communication channel. To close it, use a
+network plugin with name-aware rules or a resolver policy for the namespace.
+
 Use a network plugin that enforces both ingress and egress NetworkPolicy.
 Without it, Pods can bypass the chart's network restrictions. Verify that
 the plugin preserves the exclusions for your cluster's Service routing.
 The live chart gate checks proxy ingress and egress using reachable synthetic
-targets, including private and metadata addresses.
+targets, including private and metadata addresses. From the application Pod,
+it checks that the proxy Service name resolves and that both a direct
+connection to the outside target and a DNS query to the outside resolver are
+refused. An unrestricted control Pod first reaches both listeners.
 
 By default, the application's loopback relay forwards product calls to the
 Session Service DNS name. If the deployment uses a different name for that

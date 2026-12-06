@@ -1573,6 +1573,23 @@ class OneHostTest(ChartTest):
             "ports": [{"protocol": "TCP", "port": 8080}],
         }])
 
+    def test_application_dns_policy_honors_the_configured_resolver_selectors(self):
+        namespace_selector = {"matchLabels": {"dns": "namespace"}}
+        pod_selector = {"matchLabels": {"dns": "resolver"}}
+        docs = render_one_host([
+            "--set-json", f"application.networkPolicy.dns.namespaceSelector={json.dumps(namespace_selector)}",
+            "--set-json", f"application.networkPolicy.dns.podSelector={json.dumps(pod_selector)}",
+        ])
+        egress = named(docs, "NetworkPolicy", self.APPLICATION)["spec"]["egress"]
+        dns_rules = [rule for rule in egress if 53 in rule_port_numbers(rule)]
+        self.assertEqual(len(dns_rules), 1)
+        rule, = dns_rules
+        self.assertEqual(rule["ports"], [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}])
+        peer, = rule["to"]
+        self.assertEqual(set(peer), {"namespaceSelector", "podSelector"})
+        for key, selector in (("namespaceSelector", namespace_selector), ("podSelector", pod_selector)):
+            self.assertEqual(peer[key]["matchLabels"]["dns"], selector["matchLabels"]["dns"])
+
     def test_private_ca_reaches_session(self):
         docs = render_one_host(["--set-string", "session.caBundleKey=https-ca.pem"],
                                "templates/session-deployment.yaml")
