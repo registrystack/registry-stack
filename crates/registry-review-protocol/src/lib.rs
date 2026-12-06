@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub const MAXIMUM_CANONICAL_CREATE_BYTES: usize = 96 * 1024;
 pub const MAXIMUM_IDENTIFIER_BYTES: usize = 128;
 pub const MAXIMUM_REFERENCE_BYTES: usize = 256;
+const MAXIMUM_TITLE_BYTES: usize = 1024;
 pub const MAXIMUM_CONTEXT_BYTES: usize = 64 * 1024;
 pub const MAXIMUM_RESULT_BYTES: usize = 16 * 1024;
 /// Upper bound for the reason a decision gives the subject's owner, matching
@@ -428,6 +429,14 @@ pub struct ReviewCreateRequest {
     pub policy: PolicySelection,
     pub subject: SubjectBinding,
     pub requester_reference: String,
+    /// Static producer-authored text, safe for every reviewer eligible for the task.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_title",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "String", length(min = 1, max = MAXIMUM_TITLE_BYTES), regex(pattern = r"^[^\u0000-\u001F\u007F-\u009F]+$"), extend("x-maximum-utf8-bytes" = MAXIMUM_TITLE_BYTES)))]
+    pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiator: Option<HumanIdentity>,
     pub context: ReviewContext,
@@ -449,10 +458,24 @@ where
     Value::deserialize(deserializer).map(Some)
 }
 
+fn deserialize_present_title<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
 impl ReviewCreateRequest {
     pub fn check(&self) -> Result<(), ProtocolError> {
         self.policy.check()?;
         check_bounded_text(&self.requester_reference, MAXIMUM_REFERENCE_BYTES)?;
+        if self.title.as_ref().is_some_and(|title| {
+            title.is_empty()
+                || title.len() > MAXIMUM_TITLE_BYTES
+                || title.chars().any(char::is_control)
+        }) {
+            return Err(ProtocolError::Text);
+        }
         if let Some(initiator) = &self.initiator {
             initiator.check()?;
         }
@@ -1002,6 +1025,7 @@ mod tests {
                 digest: ContentDigest::for_bytes(b"proposal"),
             },
             requester_reference: "source-request-7".to_owned(),
+            title: None,
             initiator: Some(HumanIdentity {
                 issuer: "https://issuer.example".to_owned(),
                 principal_claim: "registry_principal".to_owned(),
@@ -1013,6 +1037,33 @@ mod tests {
                 },
             },
             result_constraints: None,
+        }
+    }
+
+    #[test]
+    fn optional_review_title_is_bounded_and_binds_the_submission() {
+        let original = request();
+        let body = serde_json::to_value(&original).unwrap();
+        assert!(body.get("title").is_none());
+        let mut titled = body.clone();
+        titled["title"] = Value::String("é".repeat(512));
+        let parsed: ReviewCreateRequest = serde_json::from_value(titled.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), titled);
+        assert_ne!(
+            submission_digest("producer", "source", &original).unwrap(),
+            submission_digest("producer", "source", &parsed).unwrap()
+        );
+        for invalid in [
+            Value::Null,
+            Value::Bool(true),
+            Value::String(String::new()),
+            Value::String("é".repeat(513)),
+            Value::String("Allow\nreview".to_owned()),
+        ] {
+            let mut input = body.clone();
+            input["title"] = invalid;
+            assert!(serde_json::from_value::<ReviewCreateRequest>(input)
+                .map_or(true, |request| request.check().is_err()));
         }
     }
 

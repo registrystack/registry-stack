@@ -240,6 +240,7 @@ export interface ReviewCreateRequest {
   policy: PolicySelection
   subject: SubjectBinding
   requesterReference: string
+  title?: string
   initiator?: HumanIdentity
   context: ReviewContext
   resultConstraints?: JsonObject | null
@@ -303,12 +304,14 @@ export interface OwnReviewDecision {
   requestId: Uuid
   queue: string
   requesterReference: string
+  title?: string
   decisionReceipt: ReviewDecisionReceipt
 }
 export interface OwnReviewDecisionPage { items: ReadonlyArray<OwnReviewDecision>; nextCursor?: Uuid; status: PageStatus }
 export interface ReviewTask {
   subject: SubjectBinding
   requesterReference: string
+  title?: string
   deadlineAt?: string | null
   createdAt: string
   displayReference?: string
@@ -320,6 +323,7 @@ export interface ReviewTask {
   revision: SafeInteger
   eligibleProfiles: ReadonlyArray<string>
   state: ReviewTaskState
+  heldByCaller: boolean
   staffingDiagnostic?: StaffingDiagnostic
   decidedByCaller?: boolean
   decisionReceipt?: ReviewDecisionReceipt
@@ -396,6 +400,7 @@ export interface ReviewTaskContext {
   requestId: Uuid
   subject: SubjectBinding
   requesterReference: string
+  title?: string
   policy: PolicyBinding
   policyClosure: ReviewPolicyClosure
   resultConstraints?: JsonObject

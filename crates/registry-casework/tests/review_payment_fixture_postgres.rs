@@ -292,6 +292,7 @@ impl PaymentStore {
                 digest: batch.digest.clone(),
             },
             requester_reference: PRIVATE_REFERENCE.to_owned(),
+            title: None,
             initiator: None,
             context: ReviewContext::Submitted {
                 snapshot: json!({

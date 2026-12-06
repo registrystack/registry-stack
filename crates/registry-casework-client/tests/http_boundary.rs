@@ -507,6 +507,7 @@ async fn review_create_refuses_an_accepted_binding_for_another_policy() {
             digest: ContentDigest::for_bytes(b"proposal-7"),
         },
         requester_reference: "proposal-7".to_owned(),
+        title: None,
         initiator: None,
         context: ReviewContext::CurrentSource {
             binding: SourceContextBinding {

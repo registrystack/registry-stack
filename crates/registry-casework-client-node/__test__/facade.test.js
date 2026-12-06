@@ -192,6 +192,7 @@ test('review task context uses the exact route and forwards the optional source 
         },
         asks: directResponses.asks,
         requesterReference: 'correction-42',
+        title: 'Review licence correction',
         policy: { id: 'registry-correction', version: '1', digest: POLICY_DIGEST },
         policyClosure: {
           identity: { id: 'registry-correction', version: '1', digest: POLICY_DIGEST },
@@ -230,6 +231,7 @@ test('review task context uses the exact route and forwards the optional source 
     'reviewer',
   );
 
+  assert.equal(result.value.title, 'Review licence correction');
   const [ask] = result.value.asks;
   assert.deepEqual(ask.wants, [{ kind: 'answer' }, { kind: 'document' }]);
   assert.equal(ask.answer.text, 'Synthetic answer');
@@ -319,7 +321,7 @@ test('own decisions preserve the reference and pinned receipt through the native
         items: [{
           taskId: '00000000-0000-0000-0000-000000000007',
           requestId: '00000000-0000-0000-0000-000000000009',
-          queue: 'reviews', requesterReference: 'BATCH-0042',
+          queue: 'reviews', requesterReference: 'BATCH-0042', title: 'Review batch',
           decisionReceipt: {
             policy: { id: 'registry-correction', version: '1', digest: POLICY_DIGEST },
             decision: 'answer', outcome: 'confirm', outcomeLabel: 'Confirm',
@@ -337,7 +339,7 @@ test('own decisions preserve the reference and pinned receipt through the native
   const { CaseworkClient } = require('../client');
   const client = new CaseworkClient({ baseUrl: `http://127.0.0.1:${server.address().port}/` });
   const page = await client.ownReviewDecisions('staff-token', 'staff', { queue: 'reviews', limit: 10 }, 'reviewer');
-  assert.deepEqual(Object.keys(page.value.items[0]).sort(), ['decisionReceipt', 'queue', 'requestId', 'requesterReference', 'taskId']);
+  assert.deepEqual(Object.keys(page.value.items[0]).sort(), ['decisionReceipt', 'queue', 'requestId', 'requesterReference', 'taskId', 'title']);
   assert.equal(page.value.items[0].requesterReference, 'BATCH-0042');
   assert.equal(page.value.items[0].decisionReceipt.outcome, 'confirm');
   assert.equal(page.value.items[0].decisionReceipt.outcomeLabel, 'Confirm');

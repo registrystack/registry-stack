@@ -1482,6 +1482,10 @@
           "taskId": {
             "format": "uuid",
             "type": "string"
+          },
+          "title": {
+            "description": "Optional static title supplied by the producer at submission.",
+            "type": "string"
           }
         },
         "required": [
@@ -3983,6 +3987,14 @@
           },
           "subject": {
             "$ref": "#/components/schemas/InputSubjectBinding"
+          },
+          "title": {
+            "description": "Static producer-authored text, safe for every reviewer eligible for the task.",
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+            "type": "string",
+            "x-maximum-utf8-bytes": 1024
           }
         },
         "required": [
@@ -5075,6 +5087,10 @@
             },
             "type": "array"
           },
+          "heldByCaller": {
+            "description": "True when the effective caller's issuer and subject match the current holder.",
+            "type": "boolean"
+          },
           "marker": {
             "anyOf": [
               {
@@ -5123,6 +5139,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "title": {
+            "description": "Optional static title supplied by the producer at submission.",
+            "type": "string"
+          },
           "unreadMessages": {
             "description": "Party messages on the source's thread that no office reader has read\nyet, as the caller's own source read returned it for this list. Present\nonly when positive. Computed for each read and never stored.",
             "format": "uint32",
@@ -5145,7 +5165,8 @@
           "queue",
           "revision",
           "eligibleProfiles",
-          "state"
+          "state",
+          "heldByCaller"
         ],
         "type": "object"
       },
@@ -5239,6 +5260,10 @@
           },
           "taskId": {
             "format": "uuid",
+            "type": "string"
+          },
+          "title": {
+            "description": "Optional static title supplied by the producer at submission.",
             "type": "string"
           }
         },
