@@ -60,6 +60,22 @@ fn dev_schema_checks_tcp_connection_names_and_addresses() {
 }
 
 #[test]
+fn dev_schema_accepts_only_the_evidence_connection_and_identity() {
+    let schema = compile(&documents().unwrap()["dev.v1alpha1.schema.json"]);
+    let mut project = example("products/platform/examples/licensing/dev.yaml");
+    project["bindings"] = json!({"evidenceSource": {
+        "connection": "registry", "identity": "evidence-source"
+    }});
+    assert!(schema.is_valid(&project));
+    project["bindings"]["evidenceSource"]["scope"] = json!("registry:evidence:lookup");
+    assert!(!schema.is_valid(&project));
+    project["bindings"]["evidenceSource"] = json!({"connection": "registry"});
+    assert!(!schema.is_valid(&project));
+    project["bindings"]["evidenceSource"]["identity"] = json!("Bad Identity");
+    assert!(!schema.is_valid(&project));
+}
+
+#[test]
 fn service_schema_accepts_role_free_public_projects_and_checks_role_members() {
     let documents = documents().expect("the development schemas generate");
     let schema = compile(&documents["service.v1alpha1.schema.json"]);

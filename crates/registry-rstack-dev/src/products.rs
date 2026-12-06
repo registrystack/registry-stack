@@ -3655,6 +3655,17 @@ pub(super) fn inspect_with(
         let coordinator = select_product_root(root, index, entry)?;
         checked_coordinator_breg_client(plan, &coordinator.root)?;
     }
+    if let Some(binding) = &plan.bindings.evidence_source {
+        let evidence = product_root(root, plan, Product::Evidence)?
+            .context("missing bound Evidence project")?;
+        super::dev_facts::check_evidence_source(
+            &tool(Product::Evidence)?,
+            &evidence.root,
+            plan,
+            binding,
+            terminate,
+        )?;
+    }
     Ok(ProductInspection {
         breg_authority,
         breg_projects,
@@ -3747,6 +3758,15 @@ fn breg_authority_for(
         },
     };
     validate_breg_binding_ids(&plan.bindings, &facts)?;
+    if let Some(binding) = &plan.bindings.evidence_source {
+        let grant = &plan.people[&binding.identity].grants[&Product::Breg];
+        plan::require(
+            facts.evidence_lookup_profiles.contains(&grant.profile),
+            &super::bindings::roles_field(&binding.identity),
+            "The Evidence source role must grant only exact BReg lookups using request selectors.",
+            "Assign a BReg lookup-only access profile with the selectors used by the Evidence Source.",
+        )?;
+    }
     if let Some(external) = &plan.external_breg {
         if let Some(review) = &external.review_authority {
             plan::require(
@@ -6134,6 +6154,7 @@ mod tests {
             }),
             coordinator_review_producer: None,
             coordinator_breg_client: None,
+            evidence_source: None,
         }
     }
 

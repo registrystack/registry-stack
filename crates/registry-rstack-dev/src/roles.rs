@@ -299,10 +299,7 @@ pub(super) fn resolve(
             external_jwks_uri.as_deref(),
             &products,
             &clients,
-            bindings
-                .coordinator_review_producer
-                .as_ref()
-                .map(|binding| binding.completion_destination.as_str()),
+            &bindings,
             offline_check,
         )?
     };

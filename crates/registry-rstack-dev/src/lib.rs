@@ -2454,6 +2454,15 @@ fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) ->
         input.plan.jwks_uri().is_none(),
         "This run uses an external issuer. Obtain tokens from that issuer."
     );
+    ensure!(
+        input
+            .plan
+            .bindings
+            .evidence_source
+            .as_ref()
+            .is_none_or(|binding| binding.identity != person),
+        "The Evidence source identity obtains its token through the run-local token endpoint."
+    );
     let signer = Issuer::load(root)?;
     let run_expires = report["expires_at"]
         .as_u64()

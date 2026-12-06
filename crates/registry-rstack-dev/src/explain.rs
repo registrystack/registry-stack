@@ -26,6 +26,8 @@ pub(super) struct BregFacts {
     /// Whether any record type declares an encrypted field.
     pub encrypts_fields: bool,
     pub access_profiles: BTreeSet<String>,
+    /// Profiles whose only permissions are exact Record lookups.
+    pub evidence_lookup_profiles: BTreeSet<String>,
     pub actions: BTreeSet<String>,
     pub review_authorities: BTreeSet<String>,
     /// Required scopes for compiled status grants, keyed by Action, review authority, and profile.
@@ -158,10 +160,48 @@ fn facts_from_reports(access: &Value, model: &Value) -> Result<BregFacts> {
             .context("bregctl explain model did not report requiresPostgis")?,
         encrypts_fields,
         access_profiles: ids(model, "accessProfiles")?,
+        evidence_lookup_profiles: evidence_lookup_profiles(access),
         actions: ids(model, "actions")?,
         review_authorities: ids(model, "reviewAuthorities")?,
         review_status_scopes: review_status_scopes(access)?,
     })
+}
+
+fn evidence_lookup_profiles(access: &Value) -> BTreeSet<String> {
+    fn entries(value: &Value) -> impl Iterator<Item = &Value> {
+        value.as_array().into_iter().flatten()
+    }
+
+    let mut lookup = BTreeSet::new();
+    let mut other = BTreeSet::new();
+    for profile in entries(&access["recordTypes"]).flat_map(|record| entries(&record["profiles"])) {
+        let Some(id) = profile["id"].as_str() else {
+            continue;
+        };
+        if profile["operations"] == serde_json::json!(["lookup"])
+            && profile["lookups"].as_array().is_some_and(|lookups| {
+                !lookups.is_empty()
+                    && lookups
+                        .iter()
+                        .all(|lookup| lookup["valueOrigin"] == "request")
+            })
+            && entries(&profile["readPaths"]).next().is_none()
+        {
+            lookup.insert(id.to_owned());
+        } else {
+            other.insert(id);
+        }
+    }
+    let datasets = entries(&access["statisticalDatasets"])
+        .flat_map(|dataset| entries(&dataset["accessProfiles"]));
+    let actions = entries(&access["actions"]["actions"]).flat_map(|action| {
+        entries(&action["permissions"])
+            .chain(entries(&action["execution"]["proposal"]["permissions"]))
+    });
+    other.extend(datasets.filter_map(|profile| profile["id"].as_str()));
+    other.extend(actions.filter_map(|profile| profile["profileId"].as_str()));
+    lookup.retain(|id| !other.contains(id.as_str()));
+    lookup
 }
 
 fn review_status_scopes(access: &Value) -> Result<ReviewStatusScopes> {
@@ -287,6 +327,7 @@ mod tests {
                 requires_postgis: true,
                 encrypts_fields: true,
                 access_profiles: set(&["operator", "reviewer"]),
+                evidence_lookup_profiles: BTreeSet::new(),
                 actions: set(&["correct-status"]),
                 review_authorities: set(&["casework"]),
                 review_status_scopes: BTreeMap::from([(
@@ -299,6 +340,28 @@ mod tests {
                 )]),
             }
         );
+    }
+
+    #[test]
+    fn evidence_source_profile_has_only_request_selected_lookups() {
+        let lookup = serde_json::json!({"id": "source", "operations": ["lookup"],
+            "lookups": [{"selector": "by-code", "valueOrigin": "request"}]});
+        let mut access = serde_json::json!({"recordTypes": [{"profiles": [lookup]}]});
+        assert_eq!(evidence_lookup_profiles(&access), set(&["source"]));
+        access["actions"] =
+            serde_json::json!({"actions": [{"permissions": [{"profileId": "source"}]}]});
+        assert!(evidence_lookup_profiles(&access).is_empty());
+        access["actions"] = Value::Null;
+        access["statisticalDatasets"] = serde_json::json!([{"accessProfiles": [{"id": "source"}]}]);
+        assert!(evidence_lookup_profiles(&access).is_empty());
+        access["statisticalDatasets"] = Value::Null;
+        access["recordTypes"][0]["profiles"][0]["operations"] =
+            serde_json::json!(["lookup", "patch"]);
+        assert!(evidence_lookup_profiles(&access).is_empty());
+        access["recordTypes"][0]["profiles"][0]["operations"] = serde_json::json!(["lookup"]);
+        access["recordTypes"][0]["profiles"][0]["lookups"][0]["valueOrigin"] =
+            serde_json::json!("verified-claim");
+        assert!(evidence_lookup_profiles(&access).is_empty());
     }
 
     #[test]
