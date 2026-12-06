@@ -536,11 +536,10 @@ fn granted_scopes(
     product: Product,
     requested: &[String],
 ) -> Option<Vec<String>> {
-    state
-        .input
-        .plan
-        .people
+    let plan = &state.input.plan;
+    plan.people
         .get(alias)
+        .filter(|person| plan.browser_eligible(alias, person))
         .and_then(|person| person.grants.get(&product))
         .and_then(|grant| {
             let scopes: Vec<_> = requested
@@ -1232,6 +1231,21 @@ mod tests {
             "casework_principals": {"viewer": "sub"}, "binaries": {}
         }))
         .unwrap();
+        let mut input = input;
+        for alias in ["marked", "bound"] {
+            let machine = serde_json::from_value(json!({
+                "subject": alias, "client": format!("{alias}-client"),
+                "client_credentials": alias == "marked",
+                "grants": {"breg": {"profile": "lookup", "scopes": ["registry.read"],
+                    "claims": {"registry_actor_kind": "service"}}}
+            }))
+            .unwrap();
+            input.plan.people.insert(alias.to_owned(), machine);
+        }
+        input.plan.bindings = serde_json::from_value(json!({"caseworkContextProvider": {
+            "id": "local-context", "identity": "bound", "action": "review-action"
+        }}))
+        .unwrap();
         let issuer = Arc::new(Issuer::create(scratch.path()).unwrap());
         let server = BrowserServer::start(
             listener,
@@ -1254,6 +1268,19 @@ mod tests {
             server.activate(clock().unwrap() + 1800);
             let verifier = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
             let auth_url = format!("{}/authorize?client_id=app&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&response_type=code&code_challenge={}&code_challenge_method=S256&state=state-1&nonce=nonce-1&scope=openid%20registry.read&resource=urn%3Atest%3Apeople", server.origin, pkce_challenge(verifier));
+            for machine in ["marked", "bound"] {
+                let page = http.get(&auth_url).send().await.unwrap();
+                assert_eq!(page.status(), StatusCode::OK);
+                let page = page.text().await.unwrap();
+                assert!(!page.contains(&format!("value=\"{machine}\"")));
+                let transaction = page.split("name=\"transaction\" value=\"").nth(1).unwrap().split('"').next().unwrap();
+                let refused = http.post(format!("{}/authorize", server.origin))
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(format!("transaction={transaction}&identity={machine}"))
+                    .send().await.unwrap();
+                assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+                assert_eq!(refused.json::<Value>().await.unwrap()["error"], "access_denied");
+            }
             let page = http.get(auth_url).send().await.unwrap();
             assert_eq!(page.status(), StatusCode::OK);
             let page = page.text().await.unwrap();

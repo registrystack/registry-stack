@@ -2325,7 +2325,7 @@ def exercise_managed(root, bin_dir, project, spatial):
             remove_project_volume(root / "spatial", state)
 
 
-def browser_credential(issuer, callback, client, client_secret, audience, alias, scope="openid"):
+def browser_credential(issuer, callback, client, client_secret, audience, alias, scope="openid", *, refused=False):
     """Drive the local browser issuer's picker and code exchange without following the callback."""
     class StopAtCallback(HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -2344,12 +2344,18 @@ def browser_credential(issuer, callback, client, client_secret, audience, alias,
     }
     with http.open(f"{issuer}/authorize?{urlencode(authorization)}", timeout=5) as response:
         picker = response.read().decode()
+    if refused:
+        assert f'value="{alias}"' not in picker
     transaction = re.search(r'name="transaction" value="([^"]+)"', picker)[1]
     try:
         http.open(f"{issuer}/authorize", urlencode({
             "transaction": transaction, "identity": alias,
         }).encode(), timeout=5).close()
     except HTTPError as redirect:
+        if refused:
+            assert redirect.code == 403, redirect.code
+            assert json.load(redirect)["error"] == "access_denied"
+            return None
         assert redirect.code == 303, redirect.code
         location = urlsplit(redirect.headers["Location"])
         assert location._replace(query="").geturl() == callback
@@ -2474,6 +2480,60 @@ def check_breg_implicit_subject(bin_dir, env, project, registry_file, registry):
     print("Dev check accepted scoped and scope-free scalar subject predicates and the unrestricted control, and refused an array subject predicate")
 
 
+def write_assertion_signer(root):
+    signer = root / "assertion.cjs"
+    signer.write_text("""const { createPrivateKey, generateKeyPairSync, randomUUID, sign } = require('node:crypto')
+const { readFileSync } = require('node:fs')
+const [keyFile, client, audience, foreign] = process.argv.slice(2)
+const jwk = JSON.parse(readFileSync(keyFile))
+const key = foreign ? generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey
+  : createPrivateKey({ key: jwk, format: 'jwk' })
+const enc = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+const now = Math.floor(Date.now() / 1000)
+const input = enc({ alg: 'ES256', typ: 'JWT', kid: jwk.kid }) + '.' +
+  enc({ iss: client, sub: client, aud: audience, iat: now, exp: now + 120, jti: randomUUID() })
+process.stdout.write(input + '.' + sign('sha256', Buffer.from(input),
+  { key, dsaEncoding: 'ieee-p1363' }).toString('base64url'))
+""")
+    return signer
+
+
+def exchange_service_credential(
+    signer, report, path, *, who, target, granted_scope, audience=None, foreign=False,
+    scope=None, expected=200, error=None,
+):
+    assertion = subprocess.run(
+        ["node", str(signer), str(path), who, audience or report["issuer"],
+         *(["foreign"] if foreign else [])],
+        check=True, stdout=subprocess.PIPE, timeout=5,
+    ).stdout.decode()
+    form = {
+        "grant_type": "client_credentials", "client_id": who, "client_assertion": assertion,
+        "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    }
+    if target is not None:
+        form["resource"] = target
+    if scope is not None:
+        form["scope"] = scope
+    try:
+        response = HTTP.open(report["token_endpoint"], urlencode(form).encode(), timeout=5)
+    except HTTPError as refused:
+        assert refused.code == expected, (error, expected, refused.code)
+        assert json.load(refused)["error"] == error
+        return None
+    with response:
+        assert response.status == expected, response.status
+        document = json.load(response)
+        claims = document["access_token"].split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))
+        assert document["expires_in"] <= 300
+        assert claims["exp"] - claims["iat"] <= 300 and claims["exp"] <= report["expires_at"]
+        assert claims["registry_posture"] == "development"
+        assert claims["client_id"] == who
+        assert set(claims["scope"].split()) == set((scope or granted_scope).split())
+        return {"Authorization": f"Bearer {document['access_token']}"}
+
+
 def verify_scope_free_breg(root, bin_dir, application_ui=None):
     """Use one requester client for the project's browser and CLI own-record reads."""
     project = root / "project"
@@ -2594,6 +2654,21 @@ require('node:http').createServer((req, res) => {
             verify_application_ui(bin_dir, env, project, app, application_ui)
             return
         check_breg_implicit_subject(bin_dir, env, project, registry_file, registry)
+        machine_scope = "records:read"
+        lookup = copy.deepcopy(profile)
+        lookup.update(actorKind="service", requesterClients=["lookup-client"],
+                      requiredScopes=[machine_scope])
+        lookup["permissions"].pop("actions")
+        lookup["permissions"]["records"][0]["rowBoundaries"] = "unrestricted"
+        registry["accessProfiles"]["lookup"] = lookup
+        registry_file.write_text(yaml.safe_dump(registry, sort_keys=False))
+        service["roles"]["lookup"] = {"actorKind": "service", "accessProfiles": {"breg": ["lookup"]}}
+        service_file.write_text(yaml.safe_dump(service, sort_keys=False))
+        plan["people"]["lookup"] = {
+            "subject": "lookup", "client": "lookup-client", "roles": ["lookup"],
+            "clientCredentials": True,
+        }
+        dev_file.write_text(yaml.safe_dump(plan, sort_keys=False))
         report = dev(bin_dir, env, project, "start", ".", "--application-root", str(app))
         assert report["bregClientDeclarations"] == {
             "breg": {client: {"kind": "human", "profiles": ["operator"]}},
@@ -2610,6 +2685,19 @@ require('node:http').createServer((req, res) => {
         assert get(target, cli["alice"]) == 200
         assert get(target, cli["bob"]) == 404
         secret = (state / run / "application-client-secret").read_text()
+        resource = plan["audiences"]["breg"]
+        lookup = report["clients"]["lookup-client"]
+        assert lookup["resources"] == [resource]
+        service_token = exchange_service_credential(
+            write_assertion_signer(root), report, Path(lookup["key_file"]),
+            who="lookup-client", target=resource, granted_scope=machine_scope,
+        )
+        assert get(target, service_token) == 200
+        assert get(target, cli["lookup"]) == 200
+        browser_credential(
+            report["issuer"], f"{report['application']}/callback", client,
+            secret, resource, "lookup", refused=True,
+        )
         for alias, expected in [("alice", 200), ("bob", 404)]:
             claims = browser_credential(
                 report["issuer"], f"{report['application']}/callback", client,
@@ -2631,16 +2719,16 @@ require('node:http').createServer((req, res) => {
             assert owners(claims) == expected
             assert get(target, claims) == (200 if scope != "openid" else 404)
         assert dev(bin_dir, env, project, "stop", run)["status"] == "stopped"
-        print("Shared-client BReg startup, browser and CLI: scoped staff read both rows, "
-              "scope-free users read only their own rows, and Bob received 404")
+        print("One application run served a scope-omitting lookup client and refused its browser sign-in. "
+              "Scoped staff read both rows, Alice read her row, and Bob received 404.")
 
         machine_profile = copy.deepcopy(profile)
-        machine_profile.update(default=False, actorKind="service")
+        machine_profile.update(default=False, actorKind="service", requesterClients=[client, "bob-client"])
         registry["accessProfiles"]["machine"] = machine_profile
         registry_file.write_text(yaml.safe_dump(registry, sort_keys=False))
         service["roles"]["machine"] = {"actorKind": "service", "accessProfiles": {"breg": ["machine"]}}
         service_file.write_text(yaml.safe_dump(service, sort_keys=False))
-        plan["people"]["bob"]["roles"] = ["machine"]
+        plan["people"]["bob"].update(client="bob-client", roles=["machine"])
         dev_file.write_text(yaml.safe_dump(plan, sort_keys=False))
         refused = dev(bin_dir, env, project, "start", ".", "--application-root", str(app), expected=1)
         assert "error[rstack.dev.breg-client-kind-conflict]" in refused["error"]["message"], refused
@@ -2708,20 +2796,7 @@ journeys:
         request: {type: list}
         expect: {outcome: success, status: 200, count: 0}
 """)
-    signer = root / "assertion.cjs"
-    signer.write_text("""const { createPrivateKey, generateKeyPairSync, randomUUID, sign } = require('node:crypto')
-const { readFileSync } = require('node:fs')
-const [keyFile, client, audience, foreign] = process.argv.slice(2)
-const jwk = JSON.parse(readFileSync(keyFile))
-const key = foreign ? generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey
-  : createPrivateKey({ key: jwk, format: 'jwk' })
-const enc = value => Buffer.from(JSON.stringify(value)).toString('base64url')
-const now = Math.floor(Date.now() / 1000)
-const input = enc({ alg: 'ES256', typ: 'JWT', kid: jwk.kid }) + '.' +
-  enc({ iss: client, sub: client, aud: audience, iat: now, exp: now + 120, jti: randomUUID() })
-process.stdout.write(input + '.' + sign('sha256', Buffer.from(input),
-  { key, dsaEncoding: 'ieee-p1363' }).toString('base64url'))
-""")
+    signer = write_assertion_signer(root)
     state = root / "runs"
     env = {key: value for key, value in os.environ.items()
            if key not in {"RSTACK_DEV_DATABASE_URL", "RSTACK_DEV_DATABASE_CA"}}
@@ -2730,37 +2805,11 @@ process.stdout.write(input + '.' + sign('sha256', Buffer.from(input),
     client = "operator-client"
     resource = plan["audiences"]["breg"]
 
-    def exchange(report, path, *, who=client, audience=None, foreign=False, scope=None,
-                 target=resource, expected=200, error=None):
-        assertion = subprocess.run(
-            ["node", str(signer), str(path), who, audience or report["issuer"],
-             *(["foreign"] if foreign else [])],
-            check=True, stdout=subprocess.PIPE, timeout=5,
-        ).stdout.decode()
-        form = {
-            "grant_type": "client_credentials", "client_id": who, "client_assertion": assertion,
-            "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-        }
-        if target is not None:
-            form["resource"] = target
-        if scope is not None:
-            form["scope"] = scope
-        try:
-            response = HTTP.open(report["token_endpoint"], urlencode(form).encode(), timeout=5)
-        except HTTPError as refused:
-            assert refused.code == expected, (error, expected, refused.code)
-            assert json.load(refused)["error"] == error
-            return None
-        with response:
-            assert response.status == expected, response.status
-            document = json.load(response)
-            claims = document["access_token"].split(".")[1]
-            claims = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))
-            assert document["expires_in"] <= 300
-            assert claims["exp"] - claims["iat"] <= 300 and claims["exp"] <= report["expires_at"]
-            assert claims["registry_posture"] == "development"
-            assert set(claims["scope"].split()) == set((scope or "records:read records:write").split())
-            return {"Authorization": f"Bearer {document['access_token']}"}
+    def exchange(report, path, *, who=client, target=resource, **kwargs):
+        return exchange_service_credential(
+            signer, report, path, who=who, target=target,
+            granted_scope="records:read records:write", **kwargs,
+        )
 
     def refusal(mutator, fragment):
         original = copy.deepcopy(plan)
@@ -2936,8 +2985,9 @@ def main():
         project = STACK / "products/platform/examples/licensing"
         verify_offline_plan(root, bin_dir, project)
         if args.database == "managed":
-            exercise_managed(root, bin_dir, project, args.spatial)
             verify_client_credentials(root / "client-credentials", bin_dir)
+            verify_scope_free_breg(root / "scope-free-breg", bin_dir)
+            exercise_managed(root, bin_dir, project, args.spatial)
             return
         pg = args.postgres_bin_dir.resolve()
         cluster, ca, url, pg_env = prepare_postgres(root, pg)

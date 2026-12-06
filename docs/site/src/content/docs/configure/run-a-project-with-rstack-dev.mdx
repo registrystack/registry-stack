@@ -1387,6 +1387,7 @@ When each step names its actor and the run uses its own issuer, the rehearsal ob
 The run obtains the normal schema-test receipt before packaging.
 
 For an external test workload that uses OAuth client credentials, set `clientCredentials: true` on a person with a service role that grants product scopes.
+A person marked `clientCredentials: true` signs in with its key and does not appear in the browser sign-in picker.
 Give each opted-in person a distinct client ID and keep that identity separate from run bindings. This option requires the run's own signing key.
 
 `rstack dev start` and `rstack dev status` report the issuer, token endpoint, key file and granted resource audiences.
@@ -1395,7 +1396,8 @@ Send a `client_credentials` request with a signed client assertion. Use the clie
 Omit `scope` to use that grant's scopes, or send a subset. Request a fresh token before it expires. Tokens last up to 300 seconds and expire sooner when the run ends.
 
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs report_client_credentials, issue_token. */}
-{/* Evidence: crates/registry-rstack-dev/src/roles.rs resolve. */}
+{/* Evidence: crates/registry-rstack-dev/src/roles.rs resolve;
+    crates/registry-rstack-dev/src/browser.rs granted_scopes. */}
 
 A role may refer to a profile that grants only proposal permissions.
 Dev loads the sibling `service.yaml` when `dev.yaml` declares at least one test person.

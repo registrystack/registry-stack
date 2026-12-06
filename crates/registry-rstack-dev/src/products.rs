@@ -3835,13 +3835,15 @@ impl Plan {
                 .map(|application| application.client.as_str());
             let mut candidates = BTreeMap::new();
             let mut uses = Vec::new();
-            for person in self.people.values() {
+            for (alias, person) in &self.people {
                 let Some(role) = person
                     .grant_for(entry)
                     .and_then(|grant| grant.breg_role.as_ref())
                 else {
                     continue;
                 };
+                let browser_client =
+                    browser_client.filter(|_| self.browser_eligible(alias, person));
                 for client in std::iter::once(person.client.as_str()).chain(browser_client) {
                     if !role.scope_free_profiles.is_empty() {
                         let declaration =
@@ -9309,6 +9311,43 @@ exit 1
         assert_eq!(
             config["authentication"]["oidc"]["issuers"]["main"]["clientActorKinds"],
             json!({"reader-client": "human", "browser-client": "human"})
+        );
+    }
+
+    #[test]
+    fn scopeless_breg_declares_only_the_own_client_for_machine_people() {
+        let mut input = scopeless_breg_input();
+        let machine = serde_json::from_value(json!({
+            "subject": "machine", "client": "machine-client", "client_credentials": true,
+            "grants": {"breg": {
+                "profile": "machine", "scopes": [], "claims": {},
+                "breg_role": {"kind": "service", "scope_free_profiles": ["machine"]}
+            }}
+        }))
+        .unwrap();
+        input.plan.people.insert("machine".to_owned(), machine);
+        let bound = serde_json::from_value(json!({
+            "subject": "bound", "client": "bound-client",
+            "grants": {"breg": {
+                "profile": "lookup", "scopes": ["read"], "claims": {},
+                "breg_role": {"kind": "service", "scope_free_profiles": []}
+            }}
+        }))
+        .unwrap();
+        input.plan.people.insert("bound".to_owned(), bound);
+        input.plan.bindings = serde_json::from_value(json!({"caseworkContextProvider": {
+            "id": "local-context", "identity": "bound", "action": "review-action"
+        }}))
+        .unwrap();
+        // Exercise projection from resolved grants. Authored marked grants
+        // still need scopes to be eligible for the assertion endpoint.
+        assert_eq!(
+            serde_json::to_value(input.plan.breg_client_declarations().unwrap()).unwrap(),
+            json!({"breg": {
+                "reader-client": {"kind": "human", "profiles": ["reader"]},
+                "browser-client": {"kind": "human", "profiles": ["reader"]},
+                "machine-client": {"kind": "service", "profiles": ["machine"]}
+            }})
         );
     }
 
