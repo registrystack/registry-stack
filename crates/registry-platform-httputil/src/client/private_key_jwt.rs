@@ -84,8 +84,7 @@ const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
 
 /// The RFC 8693 section 3 type of the token presented as `subject_token`.
 ///
-/// The set is closed: a signed assertion, or an access token some other
-/// authorization server issued and the host has already verified.
+/// A signed assertion, or an access or ID token the host has already verified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SubjectTokenType {
@@ -93,6 +92,8 @@ pub enum SubjectTokenType {
     Jwt,
     /// `urn:ietf:params:oauth:token-type:access_token`
     AccessToken,
+    /// `urn:ietf:params:oauth:token-type:id_token`
+    IdToken,
 }
 
 impl SubjectTokenType {
@@ -102,6 +103,7 @@ impl SubjectTokenType {
         match self {
             Self::Jwt => JWT_SUBJECT_TOKEN_TYPE,
             Self::AccessToken => ACCESS_TOKEN_TYPE,
+            Self::IdToken => "urn:ietf:params:oauth:token-type:id_token",
         }
     }
 }
@@ -119,6 +121,16 @@ struct AuthorizationCodeGrant<'a> {
     code: &'a str,
     redirect_uri: &'a Url,
     code_verifier: &'a str,
+}
+
+/// The one-shot response to an ID token exchange.
+#[derive(Debug)]
+pub struct ExchangedIdToken {
+    pub access_token: BearerToken,
+    /// Monotonic deadline from the bounded response lifetime.
+    pub expires_at: Option<Instant>,
+    /// Seconds stated by the issuer, before any lifetime clamp.
+    pub expires_in: Option<i64>,
 }
 
 /// What an authorization code was redeemed for: the signed-in user's access
@@ -642,6 +654,25 @@ impl PrivateKeyJwt {
             .map(|acquired| acquired.token)
     }
 
+    /// Exchange an already verified ID token once, with a fixed resource and
+    /// optional scopes. The caller checks the returned token's audience,
+    /// subject and lifetime policy before using it.
+    pub async fn exchange_id_token(&self, id_token: &str) -> Result<ExchangedIdToken, TokenError> {
+        if self.resource.is_none() {
+            return Err(TokenError::Configuration {
+                reason: "ID token exchange requires a configured resource",
+            });
+        }
+        let acquired = self
+            .exchange_for_subject(id_token, SubjectTokenType::IdToken, None)
+            .await?;
+        Ok(ExchangedIdToken {
+            access_token: acquired.token,
+            expires_at: acquired.expires_at,
+            expires_in: acquired.expires_in,
+        })
+    }
+
     /// Exchange `subject_token` of the stated type, optionally presenting
     /// `actor_token` as the access token of the party acting for the subject.
     pub(super) async fn exchange_acquired(
@@ -650,11 +681,17 @@ impl PrivateKeyJwt {
         subject_token_type: SubjectTokenType,
         actor_token: Option<&BearerToken>,
     ) -> Result<AcquiredToken, TokenError> {
-        if self.resource.is_none() || self.scope.is_none() {
-            return Err(TokenError::Configuration {
-                reason: "token exchange requires a configured resource and scopes",
-            });
-        }
+        self.exchange_binding()?;
+        self.exchange_for_subject(subject_token, subject_token_type, actor_token)
+            .await
+    }
+
+    async fn exchange_for_subject(
+        &self,
+        subject_token: &str,
+        subject_token_type: SubjectTokenType,
+        actor_token: Option<&BearerToken>,
+    ) -> Result<AcquiredToken, TokenError> {
         if subject_token.is_empty()
             || subject_token.len() > 32 * 1024
             || !subject_token.bytes().all(|byte| byte.is_ascii_graphic())
@@ -708,6 +745,30 @@ impl PrivateKeyJwt {
             expires_at: acquired.expires_at,
             id_token: acquired.id_token,
         })
+    }
+
+    /// Redeem a code with PKCE and a fresh client assertion for its unverified
+    /// ID token. The request names no resource. The caller verifies the token
+    /// before relying on its claims.
+    pub async fn redeem_identity_code(
+        &self,
+        code: &str,
+        redirect_uri: &Url,
+        code_verifier: &str,
+    ) -> Result<Zeroizing<String>, TokenError> {
+        token_endpoint::check_redemption_inputs(code, redirect_uri, code_verifier)?;
+        self.post_grant(
+            self.clock.unix_seconds(),
+            &Grant::AuthorizationCode(AuthorizationCodeGrant {
+                code,
+                redirect_uri,
+                code_verifier,
+            }),
+            None,
+        )
+        .await?
+        .into_identity_token()
+        .await
     }
 
     /// Whether `other` authenticates as the same client at the same token
@@ -919,75 +980,9 @@ impl PrivateKeyJwt {
         monotonic_now: Instant,
         grant: Grant<'_>,
     ) -> Result<AcquiredToken, TokenError> {
-        let assertion = self.sign_assertion(now)?;
-        // The assertion is a credential, so it lives in a scrubbed buffer here
-        // and the request body built from it is wiped when the request ends. The
-        // assertion is also single use, and its lifetime is bounded.
-        //
-        // The body `client_id` repeats the identity the assertion proves, which
-        // RFC 6749 section 3.2.1 permits for this client-authentication method
-        // and servers that route on it require. The resource and scope
-        // parameters appear exactly once each, and only when configured. The
-        // serializer is scoped to this block so it is dropped before the
-        // exchange below, keeping the future this runs in `Send`.
-        let body = Zeroizing::new({
-            let mut form = url::form_urlencoded::Serializer::new(String::new());
-            form.append_pair(
-                "grant_type",
-                match &grant {
-                    Grant::ClientCredentials => GRANT_TYPE,
-                    Grant::Exchange(_) => TOKEN_EXCHANGE_GRANT_TYPE,
-                    Grant::AuthorizationCode(_) => AUTHORIZATION_CODE_GRANT_TYPE,
-                },
-            );
-            form.append_pair("client_id", &self.client_id);
-            form.append_pair("client_assertion_type", CLIENT_ASSERTION_TYPE);
-            form.append_pair("client_assertion", &assertion);
-            if let Grant::AuthorizationCode(redemption) = &grant {
-                form.append_pair("code", redemption.code);
-                form.append_pair("redirect_uri", redemption.redirect_uri.as_str());
-                form.append_pair("code_verifier", redemption.code_verifier);
-            }
-            if let Grant::Exchange(exchange) = &grant {
-                form.append_pair("subject_token", exchange.subject_token);
-                form.append_pair("subject_token_type", exchange.subject_token_type.as_urn());
-                form.append_pair("requested_token_type", ACCESS_TOKEN_TYPE);
-                // RFC 8693 section 2.1 requires `actor_token_type` exactly
-                // when `actor_token` is present.
-                if let Some(actor) = exchange.actor_token {
-                    form.append_pair("actor_token", actor.expose());
-                    form.append_pair("actor_token_type", ACCESS_TOKEN_TYPE);
-                }
-            }
-            // The authorization request carried the scope of a code; RFC 6749
-            // section 4.1.3 gives its redemption none.
-            if let (Some(scope), false) =
-                (&self.scope, matches!(grant, Grant::AuthorizationCode(_)))
-            {
-                form.append_pair("scope", scope);
-            }
-            if let Some(resource) = &self.resource {
-                form.append_pair("resource", resource);
-            }
-            form.finish()
-        });
-
-        let answer = token_endpoint::post_form(
-            Transport {
-                http: &self.http,
-                fetch_url_policy: self.fetch_url_policy.as_ref(),
-                request_timeout: self.request_timeout,
-                connect_timeout: self.connect_timeout,
-                user_agent: self.user_agent.as_deref(),
-                trusted_root_certificates: self
-                    .trusted_root_certificates
-                    .as_deref()
-                    .map(|value| value.as_slice()),
-            },
-            &self.token_endpoint,
-            body,
-        )
-        .await?;
+        let answer = self
+            .post_grant(now, &grant, self.resource.as_deref())
+            .await?;
         let status = answer.status;
         let issued: IssuedToken = answer.into_token_response().await?;
         token_endpoint::require_bearer(&issued.token_type, status)?;
@@ -1021,6 +1016,7 @@ impl PrivateKeyJwt {
             token: BearerToken::new(issued.access_token.into_inner())
                 .map_err(token_endpoint::unusable_token(status))?,
             lifetime_stated,
+            expires_in: issued.expires_in.flatten(),
             // A stated lifetime is what makes caching possible. Without one, or
             // with one already elapsed, the credential is used once and dropped.
             expires_at,
@@ -1031,6 +1027,83 @@ impl PrivateKeyJwt {
                 .filter(|_| matches!(grant, Grant::AuthorizationCode(_)))
                 .map(WipedString::into_zeroizing),
         })
+    }
+
+    async fn post_grant(
+        &self,
+        now: i64,
+        grant: &Grant<'_>,
+        resource: Option<&str>,
+    ) -> Result<token_endpoint::Answer, TokenError> {
+        let assertion = self.sign_assertion(now)?;
+        // The assertion is a credential, so it lives in a scrubbed buffer here
+        // and the request body built from it is wiped when the request ends. The
+        // assertion is also single use, and its lifetime is bounded.
+        //
+        // The body `client_id` repeats the identity the assertion proves, which
+        // RFC 6749 section 3.2.1 permits for this client-authentication method
+        // and servers that route on it require. The resource and scope
+        // parameters appear exactly once each, and only when configured. The
+        // serializer is scoped to this block so it is dropped before the
+        // exchange below, keeping the future this runs in `Send`.
+        let body = Zeroizing::new({
+            let mut form = url::form_urlencoded::Serializer::new(String::new());
+            form.append_pair(
+                "grant_type",
+                match grant {
+                    Grant::ClientCredentials => GRANT_TYPE,
+                    Grant::Exchange(_) => TOKEN_EXCHANGE_GRANT_TYPE,
+                    Grant::AuthorizationCode(_) => AUTHORIZATION_CODE_GRANT_TYPE,
+                },
+            );
+            form.append_pair("client_id", &self.client_id);
+            form.append_pair("client_assertion_type", CLIENT_ASSERTION_TYPE);
+            form.append_pair("client_assertion", &assertion);
+            if let Grant::AuthorizationCode(redemption) = grant {
+                form.append_pair("code", redemption.code);
+                form.append_pair("redirect_uri", redemption.redirect_uri.as_str());
+                form.append_pair("code_verifier", redemption.code_verifier);
+            }
+            if let Grant::Exchange(exchange) = grant {
+                form.append_pair("subject_token", exchange.subject_token);
+                form.append_pair("subject_token_type", exchange.subject_token_type.as_urn());
+                form.append_pair("requested_token_type", ACCESS_TOKEN_TYPE);
+                // RFC 8693 section 2.1 requires `actor_token_type` exactly
+                // when `actor_token` is present.
+                if let Some(actor) = exchange.actor_token {
+                    form.append_pair("actor_token", actor.expose());
+                    form.append_pair("actor_token_type", ACCESS_TOKEN_TYPE);
+                }
+            }
+            // The authorization request carried the scope of a code; RFC 6749
+            // section 4.1.3 gives its redemption none.
+            if let (Some(scope), false) =
+                (&self.scope, matches!(grant, Grant::AuthorizationCode(_)))
+            {
+                form.append_pair("scope", scope);
+            }
+            if let Some(resource) = resource {
+                form.append_pair("resource", resource);
+            }
+            form.finish()
+        });
+
+        token_endpoint::post_form(
+            Transport {
+                http: &self.http,
+                fetch_url_policy: self.fetch_url_policy.as_ref(),
+                request_timeout: self.request_timeout,
+                connect_timeout: self.connect_timeout,
+                user_agent: self.user_agent.as_deref(),
+                trusted_root_certificates: self
+                    .trusted_root_certificates
+                    .as_deref()
+                    .map(|value| value.as_slice()),
+            },
+            &self.token_endpoint,
+            body,
+        )
+        .await
     }
 }
 
@@ -1099,6 +1172,7 @@ pub(super) struct AcquiredToken {
     /// is already spent; beside `false` it is an issuer saying nothing.
     pub(super) lifetime_stated: bool,
     pub(super) expires_at: Option<Instant>,
+    expires_in: Option<i64>,
     /// The OpenID Connect ID token an authorization-code redemption returned.
     id_token: Option<Zeroizing<String>>,
 }
@@ -1789,6 +1863,92 @@ mod tests {
                 assert_eq!(form["scope"], "records:read");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn id_token_exchange_preserves_the_raw_lifetime_and_sends_the_exact_form() {
+        for (scopes, lifetime) in [
+            (None, Some(i64::MAX)),
+            (Some(["records:read"]), Some(-1)),
+            (None, None),
+        ] {
+            let mut answer = json!({
+                "access_token": ISSUED_CREDENTIAL,
+                "token_type": "Bearer",
+                "issued_token_type": ACCESS_TOKEN_TYPE,
+            });
+            if let Some(lifetime) = lifetime {
+                answer["expires_in"] = json!(lifetime);
+            }
+            let server =
+                token_endpoint_serving(ResponseTemplate::new(200).set_body_json(answer)).await;
+            let endpoint = endpoint(&server.uri());
+            let key = client_key(Some(KEY_ID));
+            let public = key.public();
+            let mut config = config(endpoint.clone(), key).with_resource("urn:registry:records");
+            if let Some(scopes) = scopes {
+                config = config.with_scopes(scopes);
+            }
+            let client = PrivateKeyJwt::with_clock(config, Arc::new(TestClock::new(NOW))).unwrap();
+            let token = client.exchange_id_token("verified-id-token").await.unwrap();
+            assert!(token.access_token.expose() == ISSUED_CREDENTIAL);
+            assert_eq!(token.expires_in, lifetime);
+            assert_eq!(
+                token.expires_at.is_some(),
+                lifetime.is_some_and(|seconds| seconds > 0)
+            );
+            assert!(!format!("{token:?}").contains(ISSUED_CREDENTIAL));
+            let form = request_form_body(&server).await;
+            assert_eq!(form.len(), if scopes.is_some() { 9 } else { 8 });
+            let mut form: std::collections::BTreeMap<_, _> = form.into_iter().collect();
+            let assertion = form.remove("client_assertion").unwrap();
+            let (_, claims, signature) = parts(&assertion);
+            assert_eq!(claims["aud"], issuer(&endpoint));
+            assert_eq!(claims["iss"], CLIENT_ID);
+            assert_eq!(claims["sub"], CLIENT_ID);
+            verify(signing_input(&assertion).as_bytes(), &signature, &public).unwrap();
+            if scopes.is_some() {
+                assert_eq!(form.remove("scope").as_deref(), Some("records:read"));
+            }
+            assert_eq!(
+                form,
+                [
+                    ("grant_type", TOKEN_EXCHANGE_GRANT_TYPE),
+                    ("client_id", CLIENT_ID),
+                    ("client_assertion_type", CLIENT_ASSERTION_TYPE),
+                    ("subject_token", "verified-id-token"),
+                    (
+                        "subject_token_type",
+                        "urn:ietf:params:oauth:token-type:id_token"
+                    ),
+                    ("requested_token_type", ACCESS_TOKEN_TYPE),
+                    ("resource", "urn:registry:records"),
+                ]
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .into_iter()
+                .collect()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn identity_code_redemption_uses_pkce_and_signed_auth_without_a_resource() {
+        let server = token_endpoint_serving(ResponseTemplate::new(200).set_body_json(json!({
+            "id_token": "identity-code-test"
+        })))
+        .await;
+        let token = code_provider(&server)
+            .redeem_identity_code("synthetic-code", &redirect_uri(), CODE_VERIFIER)
+            .await
+            .unwrap();
+        assert!(token.as_str() == "identity-code-test");
+        let form: std::collections::BTreeMap<_, _> =
+            request_form_body(&server).await.into_iter().collect();
+        assert_eq!(form.len(), 7);
+        assert_eq!(form["code_verifier"], CODE_VERIFIER);
+        assert_eq!(form["client_assertion_type"], CLIENT_ASSERTION_TYPE);
+        assert!(!form.contains_key("resource"));
+        assert!(!form.contains_key("scope"));
     }
 
     #[tokio::test]

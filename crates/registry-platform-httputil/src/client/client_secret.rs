@@ -382,9 +382,36 @@ impl ClientSecretClient {
         code_verifier: &str,
         resource: Option<&str>,
     ) -> Result<IssuedTokens, TokenError> {
+        self.issue(self.redemption_form(code, redirect_uri, code_verifier, resource)?)
+            .await
+    }
+
+    /// Redeem a code with PKCE and the client secret for its unverified ID
+    /// token. The request names no resource. The caller verifies the token
+    /// before relying on its claims.
+    pub async fn redeem_identity_code(
+        &self,
+        code: &str,
+        redirect_uri: &Url,
+        code_verifier: &str,
+    ) -> Result<Zeroizing<String>, TokenError> {
+        let body = self.redemption_form(code, redirect_uri, code_verifier, None)?;
+        self.post(&self.config.token_endpoint, body)
+            .await?
+            .into_identity_token()
+            .await
+    }
+
+    fn redemption_form(
+        &self,
+        code: &str,
+        redirect_uri: &Url,
+        code_verifier: &str,
+        resource: Option<&str>,
+    ) -> Result<Zeroizing<String>, TokenError> {
         token_endpoint::check_redemption_inputs(code, redirect_uri, code_verifier)?;
         check_resource(resource)?;
-        let body = self.form(|form| {
+        Ok(self.form(|form| {
             form.append_pair("grant_type", AUTHORIZATION_CODE_GRANT_TYPE);
             form.append_pair("code", code);
             form.append_pair("redirect_uri", redirect_uri.as_str());
@@ -392,8 +419,7 @@ impl ClientSecretClient {
             if let Some(resource) = resource {
                 form.append_pair("resource", resource);
             }
-        });
-        self.issue(body).await
+        }))
     }
 
     /// Renew with the refresh grant. `resource` is the RFC 8707 resource
@@ -675,6 +701,38 @@ mod tests {
         let mut names: Vec<&str> = form.iter().map(|(name, _)| name.as_str()).collect();
         names.sort_unstable();
         names
+    }
+
+    #[tokio::test]
+    async fn identity_code_redemption_requires_only_a_nonempty_id_token() {
+        for (body, accepted) in [
+            (
+                json!({"id_token": ID_SENTINEL, "refresh_token": REFRESH_SENTINEL}),
+                true,
+            ),
+            (json!({"id_token": ""}), false),
+            (json!({"access_token": ACCESS_SENTINEL}), false),
+        ] {
+            let server = serving("/token", issued(body)).await;
+            let result = client_for(&server)
+                .redeem_identity_code("synthetic-code", &redirect_uri(), VERIFIER)
+                .await;
+            if accepted {
+                assert!(result.unwrap().as_str() == ID_SENTINEL);
+            } else {
+                assert!(matches!(result, Err(TokenError::Protocol { .. })));
+            }
+            let requests = server.received_requests().await.unwrap();
+            assert_eq!(requests.len(), 1);
+            let form: std::collections::BTreeMap<_, _> =
+                url::form_urlencoded::parse(&requests[0].body)
+                    .into_owned()
+                    .collect();
+            assert_eq!(form.len(), 6);
+            assert_eq!(form["code_verifier"], VERIFIER);
+            assert!(form.contains_key("client_secret"));
+            assert!(!form.contains_key("resource"));
+        }
     }
 
     #[tokio::test]
