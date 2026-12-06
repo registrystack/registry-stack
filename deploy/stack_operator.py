@@ -25,6 +25,7 @@ from state_bundle import DNS_LABEL, BundleError, file_hashes, stderr_tail, verif
 CHART = Path(__file__).resolve().parent / "helm" / "registry-stack"
 PACKAGE_ANNOTATION = "registrystack.org/package-digest"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+DNS_NAME = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
 # kubectl prints these when the API server rejected a request without storing
 # anything. It reports a failed validation (422) as "The <Kind> "<name>" is
 # invalid" or "The request is invalid". Any other failure, such as a server
@@ -683,6 +684,78 @@ class Installation:
         if self.upgrade_record() is not None:
             raise OperationError("An upgrade is pending. Use upgrade with the original chart, values and backup receipt.")
 
+    def bundle_configmap(self, reviewed):
+        """Read one reviewed ConfigMap without exposing its contents in an error."""
+        name = reviewed["metadata"]["name"]
+        try:
+            output = self.kubectl("get", "configmap", name, "--ignore-not-found", "-o", "json")
+        except OperationError as error:
+            raise OperationError(f"Cannot read reviewed ConfigMap {name}. Inspect it before retrying.") from error
+        if not output.strip():
+            return None
+        try:
+            existing = decode_json(output, f"ConfigMap {name}")
+        except OperationError as error:
+            raise OperationError(f"Reviewed ConfigMap {name} did not return a usable object.") from error
+        if not self.bundle_configmap_matches(existing, reviewed):
+            raise OperationError(
+                f"Existing ConfigMap {name} does not match the reviewed immutable bundle data and target. "
+                "Give changed content a new ConfigMap name."
+            )
+        return existing
+
+    def bundle_configmap_matches(self, existing, reviewed):
+        """Accept only the exact reviewed data at its reviewed immutable target."""
+        if not isinstance(existing, dict):
+            return False
+        metadata = existing.get("metadata")
+        target = reviewed["metadata"]
+        return (
+            existing.get("apiVersion") == "v1" and existing.get("kind") == "ConfigMap"
+            and existing.get("immutable") is True and isinstance(metadata, dict)
+            and metadata.get("name") == target["name"] and metadata.get("namespace") == target["namespace"]
+            and metadata.get("deletionTimestamp") is None
+            and isinstance(metadata.get("uid"), str) and bool(metadata["uid"])
+            and existing.get("data") == reviewed.get("data")
+            and existing.get("binaryData") == reviewed.get("binaryData")
+        )
+
+    def stage_bundle_configmaps(self):
+        """Create missing reviewed ConfigMaps, reusing but never modifying exact immutable matches."""
+        path = getattr(self.args, "bundle_configmaps", None)
+        if path is None:
+            return
+        maps = decode_json(path.read_text(encoding="utf-8"), "Bundle ConfigMaps")
+        missing = [reviewed for reviewed in maps["items"] if self.bundle_configmap(reviewed) is None]
+        for reviewed in missing:
+            name = reviewed["metadata"]["name"]
+            try:
+                output = self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(reviewed))
+            except OperationError as error:
+                # A timeout, lost response or concurrent create may have stored
+                # the object. Re-read it and accept only the reviewed immutable
+                # map. A later retry follows the same create-only path.
+                try:
+                    existing = self.bundle_configmap(reviewed)
+                except OperationError as reconcile_error:
+                    raise reconcile_error from error
+                if existing is not None:
+                    continue
+                raise OperationError(
+                    f"Kubernetes did not create reviewed ConfigMap {name}. Inspect it before retrying."
+                ) from error
+            try:
+                created = decode_json(output, f"Created ConfigMap {name}")
+            except OperationError as error:
+                raise OperationError(
+                    f"Kubernetes did not verify created ConfigMap {name}. Inspect it before retrying."
+                ) from error
+            if not self.bundle_configmap_matches(created, reviewed):
+                raise OperationError(
+                    f"Created ConfigMap {name} did not preserve the reviewed immutable data and target. "
+                    "Inspect it before retrying."
+                )
+
     def upgrade(self):
         if not self.releases():
             raise OperationError("Helm has no existing release to upgrade.")
@@ -736,11 +809,13 @@ class Installation:
                     "Activating the successor package needs --operator-reference. "
                     "An upgrade that keeps the active package does not."
                 )
-            if action == "apply-successor" and record is None:
-                record = self.create_upgrade_record({
-                    **identity, "previousPackageDigest": previous, "previousActivationId": activation_id,
-                    "backupSha256": backup_sha256,
-                })
+
+        self.stage_bundle_configmaps()
+        if action == "apply-successor" and record is None:
+            record = self.create_upgrade_record({
+                **identity, "previousPackageDigest": previous, "previousActivationId": activation_id,
+                "backupSha256": backup_sha256,
+            })
 
         # A resumed upgrade whose Helm release already serves the committed
         # target needs no maintenance stop before it is verified.
@@ -783,6 +858,7 @@ class Installation:
             raise OperationError(
                 "Activating the package needs --operator-reference. Reopening an active installation does not."
             )
+        self.stage_bundle_configmaps()
         if existing and action:
             self.stop()
         elif not existing:
@@ -809,6 +885,7 @@ class Installation:
         # that has not been adopted. Nothing changes until it matches the receipt.
         restored, _ = self.job("status", digest)
         verify_restored_database(restored, receipt, self.args.database_id, digest)
+        self.stage_bundle_configmaps()
         if not claim["matches"]:
             self.job("claim-adopt", digest)
         status = self.verify_ready(digest)
@@ -846,12 +923,25 @@ def bind_service_bundle(args, snapshot):
         if not isinstance(maps, dict) or maps.get("apiVersion") != "v1" or maps.get("kind") != "List":
             raise OperationError("The Helm service bundle must contain a Kubernetes ConfigMap List.")
         items = maps.get("items")
-        if not isinstance(items, list) or not items or any(
-            not isinstance(item, dict) or item.get("apiVersion") != "v1" or item.get("kind") != "ConfigMap"
-            or item.get("immutable") is not True or item.get("metadata", {}).get("namespace") != args.namespace
-            for item in items
-        ):
+        if not isinstance(items, list) or not items:
             raise OperationError("The Helm service bundle must contain immutable ConfigMaps in its recorded namespace.")
+        names = set()
+        for item in items:
+            metadata = item.get("metadata") if isinstance(item, dict) else None
+            data = item.get("data") if isinstance(item, dict) else None
+            name = metadata.get("name") if isinstance(metadata, dict) else None
+            if (
+                not isinstance(item, dict) or item.get("apiVersion") != "v1" or item.get("kind") != "ConfigMap"
+                or item.get("immutable") is not True or not isinstance(metadata, dict)
+                or metadata.get("namespace") != args.namespace or not isinstance(name, str)
+                or len(name) > 253 or not DNS_NAME.fullmatch(name) or name in names
+                or not isinstance(data, dict)
+                or any(not isinstance(key, str) or not isinstance(value, str) for key, value in data.items())
+            ):
+                raise OperationError(
+                    "The Helm service bundle must contain uniquely named immutable ConfigMaps in its recorded namespace."
+                )
+            names.add(name)
     except (BundleError, OSError, UnicodeError) as error:
         raise OperationError(f"Cannot read the Helm service bundle. {error}") from error
 
@@ -933,10 +1023,6 @@ def run_operation(args):
     if args.action != "stop":
         installation.require_staged_package()
     with installation.lock():
-        if args.bundle and args.action in {"install", "upgrade"}:
-            installation.kubectl(
-                "apply", "--server-side", "-f", "-", data=args.bundle_configmaps.read_text(encoding="utf-8"),
-            )
         if args.action == "status":
             status, digest = installation.job("status")
             verify_active(status, digest, args.database_id)

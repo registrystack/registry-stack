@@ -1508,10 +1508,11 @@ class OneHostTest(ChartTest):
         self.assertEqual((context["runAsUser"], context["runAsGroup"]), (1000, 1000))
         host = container(app, "application")
         self.assertEqual(host["image"], "registry.example/business-registration-host@sha256:" + "6" * 64)
+        fixture = json.loads(run([YQ, "-o=json", ".", str(ONE_HOST)], check=True).stdout)
+        manifest = fixture["functions"]["manifest"].encode()
         self.assertEqual(env(host), {"REGISTRY_FUNCTIONS_BUNDLE": "/run/bundle",
                                      "REGISTRY_FUNCTIONS_BUNDLE_SHA256": "7" * 64,
-                                     "REGISTRY_FUNCTIONS_MANIFEST_SHA256": hashlib.sha256(
-                                         b'{"connections":{},"functions":[]}').hexdigest(),
+                                     "REGISTRY_FUNCTIONS_MANIFEST_SHA256": hashlib.sha256(manifest).hexdigest(),
                                      "REGISTRY_FUNCTIONS_LISTEN": "127.0.0.1:8300",
                                      "REGISTRY_FUNCTIONS_PRODUCTS_URL": "127.0.0.1:8130",
                                      "REGISTRY_FUNCTIONS_EGRESS_PROXY": f"http://{self.PROXY}:3128",
@@ -1603,6 +1604,34 @@ class OneHostTest(ChartTest):
         self.assertNotIn("tls-private", volumes(session))
         self.assertEqual(secret_names(session), {"session-runtime-inputs"})
         self.assertNotIn("/work/tls", init_containers(session)[0]["args"][0])
+
+    def test_page_only_application_does_not_require_a_functions_door(self):
+        manifest = json.dumps({"functions": []})
+        upstreams = [
+            {"cluster": "registry", "listenPort": 8100, "target": "breg"},
+            {"cluster": "pages", "listenPort": 8200, "target": "pages"},
+        ]
+        docs = render_one_host([
+            "--set-json", f"functions.manifest={json.dumps(manifest)}",
+            "--set-json", f"session.upstreams={json.dumps(upstreams)}",
+        ])
+        session = named(docs, "Deployment", self.SESSION)
+        init = {c["name"]: c for c in init_containers(session)}
+        self.assertNotIn("--functions-door-port", init["verify-gateway"]["args"])
+        self.assertNotIn("/gateway/internalDoors/functions", init["stage-runtime-inputs"]["args"][0])
+        self.assertEqual([port["name"] for port in named(docs, "Service", self.SESSION)["spec"]["ports"]], ["http"])
+        application = named(docs, "Deployment", self.APPLICATION)
+        self.assertNotIn(("127.0.0.1", 8130), relay_routes(relay_config(container(application, "relay"))))
+        session_ingress = named(docs, "NetworkPolicy", self.SESSION)["spec"]["ingress"]
+        app_egress = named(docs, "NetworkPolicy", self.APPLICATION)["spec"]["egress"]
+        self.assertIn({
+            "to": [{"podSelector": self.selector("function-egress")}],
+            "ports": [{"protocol": "TCP", "port": 3128}],
+        }, app_egress)
+        for rule in session_ingress + app_egress:
+            ports = rule_port_numbers(rule)
+            self.assertIsNotNone(ports)
+            self.assertNotIn(8130, ports)
 
     def test_upstreams_need_their_target_served(self):
         self.assert_refused(["--set", "breg.serve=false"], "session.upstreams", "breg",

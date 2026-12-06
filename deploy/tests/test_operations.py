@@ -203,6 +203,7 @@ class InstallReferenceTest(unittest.TestCase):
         installation.check_serving_render = Mock()
         installation.stop = Mock()
         installation.apply_release = Mock()
+        installation.stage_bundle_configmaps = Mock()
         pending = active_digest != DIGEST
 
         def job(kind, digest, overrides=None):
@@ -231,16 +232,114 @@ class InstallReferenceTest(unittest.TestCase):
         installation = self.installation(None, None)
         with self.assertRaisesRegex(OperationError, "--operator-reference"):
             installation.apply()
+        installation.stage_bundle_configmaps.assert_not_called()
         installation.apply_release.assert_not_called()
         installation.stop.assert_not_called()
         self.assertEqual([call.args[0] for call in installation.job.call_args_list], ["plan"])
 
     def test_initial_activation_with_a_reference_proceeds(self):
         installation = self.installation(None, None, reference="CHANGE-42")
+        installation.stage_bundle_configmaps.side_effect = lambda: (
+            self.assertEqual([call.args[0] for call in installation.job.call_args_list], ["plan"]),
+            installation.apply_release.assert_not_called(),
+        )
         installation.apply()
+        installation.stage_bundle_configmaps.assert_called_once_with()
         kinds = [call.args[0] for call in installation.job.call_args_list]
         self.assertIn("apply-initial", kinds)
         installation.apply_release.assert_called_with(serve=True)
+
+
+class BundleConfigMapTest(unittest.TestCase):
+    """Reviewed ConfigMaps are create-only inputs staged after operation preflights."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        values = root / "values.json"
+        values.write_text(json.dumps(PACKAGE_VALUES))
+        self.maps = [
+            {
+                "apiVersion": "v1", "kind": "ConfigMap", "immutable": True,
+                "metadata": {"name": "front", "namespace": "pilot"},
+                "data": {"session.yaml": "reviewed-session-value"},
+            },
+            {
+                "apiVersion": "v1", "kind": "ConfigMap", "immutable": True,
+                "metadata": {"name": "functions", "namespace": "pilot"},
+                "data": {"manifest.json": "reviewed-function-value"},
+            },
+        ]
+        bundle_configmaps = root / "configmaps.json"
+        bundle_configmaps.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": self.maps}))
+        args = SimpleNamespace(
+            namespace="pilot", release="directory", kube_context="test-only", database_id="registry-test-db",
+            kubectl_bin="kubectl", helm_bin="helm", chart=root / "chart", values=values, timeout=5,
+            bundle_configmaps=bundle_configmaps,
+        )
+        self.installation = Installation(args)
+
+    def live(self, index, *, data=None):
+        item = copy.deepcopy(self.maps[index])
+        item["metadata"].update(uid=f"map-{index}-uid", resourceVersion="12")
+        if data is not None:
+            item["data"] = data
+        return item
+
+    def test_reuses_matching_immutable_maps_without_writing_them(self):
+        self.installation.kubectl = Mock(side_effect=[json.dumps(self.live(0)), json.dumps(self.live(1))])
+
+        self.installation.stage_bundle_configmaps()
+
+        self.assertEqual([call.args[:2] for call in self.installation.kubectl.call_args_list], [
+            ("get", "configmap"), ("get", "configmap"),
+        ])
+
+    def test_refuses_any_mismatch_before_creating_a_missing_map_without_leaking_values(self):
+        self.installation.kubectl = Mock(side_effect=[
+            "", json.dumps(self.live(1, data={"manifest.json": "private-live-value"})),
+        ])
+
+        with self.assertRaisesRegex(OperationError, "functions") as raised:
+            self.installation.stage_bundle_configmaps()
+
+        message = str(raised.exception)
+        self.assertNotIn("private-live-value", message)
+        self.assertNotIn("reviewed-function-value", message)
+        self.assertFalse(any(call.args[0] == "create" for call in self.installation.kubectl.call_args_list))
+
+    def test_creates_only_missing_maps_after_reading_all_targets_and_verifies_each_response(self):
+        self.installation.kubectl = Mock(side_effect=[
+            "", "", json.dumps(self.live(0)), json.dumps(self.live(1)),
+        ])
+
+        self.installation.stage_bundle_configmaps()
+
+        commands = [call.args[0] for call in self.installation.kubectl.call_args_list]
+        self.assertEqual(commands, ["get", "get", "create", "create"])
+        created = [json.loads(call.kwargs["data"]) for call in self.installation.kubectl.call_args_list[2:]]
+        self.assertEqual(created, self.maps)
+
+    def test_ambiguous_create_reuses_the_matching_map_found_on_reconciliation(self):
+        self.installation.kubectl = Mock(side_effect=[
+            "", json.dumps(self.live(1)), OperationError("Kubernetes response was lost"), json.dumps(self.live(0)),
+        ])
+
+        self.installation.stage_bundle_configmaps()
+
+        self.assertEqual([call.args[0] for call in self.installation.kubectl.call_args_list], [
+            "get", "get", "create", "get",
+        ])
+
+    def test_refuses_a_deleting_or_unusable_existing_map(self):
+        deleting = self.live(0)
+        deleting["metadata"]["deletionTimestamp"] = "2026-12-06T00:00:00Z"
+        for description, existing in (("deleting", deleting), ("non-object", [])):
+            with self.subTest(description=description):
+                self.installation.kubectl = Mock(side_effect=[json.dumps(existing)])
+                with self.assertRaisesRegex(OperationError, "Existing ConfigMap front"):
+                    self.installation.stage_bundle_configmaps()
 
 
 class JobReportTest(unittest.TestCase):
@@ -1244,6 +1343,7 @@ class UpgradeRetryTest(unittest.TestCase):
         installation.stop = Mock()
         installation.job = Mock(side_effect=self.job)
         installation.kubectl = Mock(side_effect=self.kubectl)
+        installation.stage_bundle_configmaps = Mock()
         return installation
 
     def kubectl(self, command, *args, data=None, **kwargs):
@@ -1321,10 +1421,25 @@ class UpgradeRetryTest(unittest.TestCase):
         installation = self.installation()
         with self.assertRaisesRegex(OperationError, "--operator-reference"):
             installation.apply()
+        installation.stage_bundle_configmaps.assert_not_called()
         installation.stop.assert_not_called()
         self.assertIsNone(self.record)
         self.assertEqual(self.helm_inputs, [])
         self.assertEqual(len(self.status["ledger"]), 1)
+
+    def test_stages_bundle_maps_after_backup_and_plan_before_the_upgrade_checkpoint(self):
+        self.fail_helm = False
+        installation = self.installation()
+
+        def stage():
+            self.assertEqual([call.args[0] for call in installation.job.call_args_list], ["status", "plan"])
+            self.assertIsNone(self.record)
+            installation.stop.assert_not_called()
+            self.assertEqual(len(self.status["ledger"]), 1)
+
+        installation.stage_bundle_configmaps.side_effect = stage
+        installation.apply()
+        installation.stage_bundle_configmaps.assert_called_once_with()
 
     def test_upgrade_that_keeps_the_package_needs_no_reference(self):
         self.args.operator_reference = None
@@ -1652,10 +1767,12 @@ class CommandLineTest(unittest.TestCase):
         return {**envelope, "ok": matches, "command": "doctor", "diagnostics": [] if matches else [{"code": "startup.instance-claim"}]}
 
     def test_adopt_restored_claims_verifies_and_serves_the_restored_copy(self):
-        code, stdout, stderr = self.adopt_restored()
+        with patch.object(Installation, "stage_bundle_configmaps", side_effect=lambda: self.events.append("configmaps")):
+            code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "helm template serving", "job claim-status", "helm list", "job status", "job claim-adopt", "job status", "job doctor",
+            "lease acquire", "helm template serving", "job claim-status", "helm list", "job status", "configmaps",
+            "job claim-adopt", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])
         self.assertEqual(json.loads(stdout), self.report("status"))
