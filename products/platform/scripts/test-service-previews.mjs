@@ -896,14 +896,7 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
   await assert.rejects(stat(refusal), { code: 'ENOENT' })
   assert.equal(await treeDigest(project), before, 'The export modified the authored project.')
 
-  const host = join(scratch, 'reference-host')
-  await mkdir(host)
-  for (const name of ['package.json', 'package-lock.json', 'host.mjs']) {
-    await cp(join(referenceHost, name), join(host, name))
-  }
-  await command('npm', ['ci', '--prefix', host, '--ignore-scripts', '--no-audit', '--no-fund'])
-
-  const { bundleDigest, startHost } = await import(pathToFileURL(join(host, 'host.mjs')).href)
+  const { bundleDigest, startHost } = await installReferenceHost(join(scratch, 'reference-host'))
   assert.equal(await bundleDigest(first.output), first.report.bundleDigest)
   // These checks serve static bytes and refuse anonymous calls. No request
   // reaches the product door.
@@ -1086,10 +1079,36 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
   console.log('Dev UI served page and websocket through the actor gateway, kept API checks, and cleaned up on stop and exit.')
 }
 
+async function installReferenceHost(host) {
+  await mkdir(host)
+  for (const name of ['package.json', 'package-lock.json', 'host.mjs', 'static-types.json']) {
+    await cp(join(referenceHost, name), join(host, name))
+  }
+  await command('npm', ['ci', '--prefix', host, '--ignore-scripts', '--no-audit', '--no-fund'])
+
+  return import(pathToFileURL(join(host, 'host.mjs')).href)
+}
+
 async function builtUiPreview(project, scratch, dev) {
   const ui = join(project, 'web')
   const service = join(project, 'service.yaml')
   const original = await readFile(service, 'utf8')
+  const fonts = [['.woff', 'font/woff'], ['.woff2', 'font/woff2'], ['.ttf', 'font/ttf'], ['.otf', 'font/otf']]
+    .map(([extension, type]) => ['main' + extension, type])
+  async function checkAssets(origin) {
+    for (const [file, type] of fonts) {
+      const response = await fetch(new URL('/' + file, origin), { signal: AbortSignal.timeout(5_000) })
+      assert.equal(response.status, 200, file)
+      assert.equal(response.headers.get('content-type'), type, file)
+      assert.equal(await response.text(), file)
+    }
+    for (const file of ['notes.txt', 'module.wasm']) {
+      const response = await fetch(new URL('/' + file, origin), {
+        headers: { 'Registry-Client': 'page' }, signal: AbortSignal.timeout(5_000),
+      })
+      assert.equal(response.status, 404, file)
+    }
+  }
   const build = '  build: [node, build-ui.cjs, "literal argument"]\n'
   const frontend = command => `  dev:\n    command: [node, ${command}]\n    url: http://127.0.0.1:5173/\n`
   const author = extra => writeFile(service, original.replace('  output: dist\n', '  output: dist\n' + build + extra))
@@ -1113,6 +1132,13 @@ assert.equal(process.argv[2], 'literal argument')
 fs.mkdirSync('dist', { recursive: true })
 fs.writeFileSync('dist/index.html', '<p>Declared preview build</p><link rel="stylesheet" href="/test.css">')
 fs.writeFileSync('dist/test.css', 'p { color: green }')
+for (const name of ${JSON.stringify(fonts.map(([file]) => file))}) fs.writeFileSync('dist/' + name, name)
+if (fs.existsSync('add-unserved')) {
+  fs.writeFileSync('dist/notes.txt', 'unserved')
+  fs.writeFileSync('dist/module.wasm', 'unserved')
+  fs.mkdirSync('dist/invalid path', { recursive: true })
+  fs.writeFileSync('dist/invalid path/valid.css', 'unserved')
+}
 `)
   async function checkStart(...options) {
     const report = await dev('start', project, '--ttl', '5m', ...options)
@@ -1125,6 +1151,7 @@ fs.writeFileSync('dist/test.css', 'p { color: green }')
       assert.equal(css.status, 200)
       assert.match(await css.text(), /green/u)
       await registryGet(new URL('/registry/businesses/v1/records/businesses', report.application))
+      await checkAssets(report.application)
     } finally {
       await dev('stop', report.run_id, '--clean')
     }
@@ -1134,17 +1161,36 @@ fs.writeFileSync('dist/test.css', 'p { color: green }')
   const exports = []
   for (const [index, extra] of [frontend('must-not-launch.cjs'), frontend('changed.cjs'), ''].entries()) {
     await author(extra)
+    if (index === 1) await writeFile(join(ui, 'add-unserved'), '')
     const directory = join(scratch, `built-export-${index}`)
     const report = await dev('export-preview', project, '--output', directory)
     exports.push([report.bundleDigest, report.declarationDigest, await treeDigest(directory)])
   }
   assert.deepEqual(exports, [exports[0], exports[0], exports[0]])
+  const published = join(scratch, 'built-export-2')
+  const assets = join(published, 'project/web/dist')
+  const files = await readdir(assets)
+  for (const [file] of fonts) assert.ok(files.includes(file), file)
+  for (const file of ['notes.txt', 'module.wasm', 'invalid path']) {
+    assert.ok(!files.includes(file), file)
+  }
+  const { bundleDigest, startHost } = await installReferenceHost(join(scratch, 'built-reference-host'))
+  assert.equal(await bundleDigest(published), exports[2][0])
+  const host = await startHost(published, exports[2][0], {
+    functionsPort: 0, pagesPort: 0, publicOrigin: 'https://preview.example', productsUrl: '127.0.0.1:1',
+    report: () => {},
+  })
+  try {
+    await checkAssets(host.pagesOrigin)
+  } finally {
+    await host.close()
+  }
   await replaceIn(service, 'literal argument"]', 'literal argument", "additional build input"]')
   const changed = await dev('export-preview', project, '--output', join(scratch, 'built-export-changed'))
   assert.notEqual(changed.declarationDigest, exports[0][1])
   assert.notEqual(changed.bundleDigest, exports[0][0])
   await checkStart()
-  console.log('Built-in and declared builds served the page policy, and export ignored edited or absent ui.dev.')
+  console.log('Built previews and the reference host served the same fonts, and unserved assets left the export unchanged.')
 }
 
 async function main() {

@@ -8,6 +8,7 @@ import {
   artifactDirectory, digest, functionProducts, functionServiceProducts, manifestFunctionLimits, localId, machineFunctions, productKinds, versionLine,
 } from './config.mjs'
 import { collectStaticFiles, previewPolicy } from './gateway.mjs'
+import { staticContentType, staticPathSegment } from './static-files.mjs'
 
 const runFile = promisify(execFile)
 const clientPackage = dirname(artifactDirectory)
@@ -24,7 +25,7 @@ async function checkedSource(root, path) {
   return path
 }
 
-async function copySource(path, target, exclude) {
+async function copySource(path, target, { exclude, staticAssets = false } = {}) {
   await cp(path, target, {
     recursive: true,
     async filter(source) {
@@ -37,7 +38,9 @@ async function copySource(path, target, exclude) {
       if (!metadata.isDirectory() && !metadata.isFile()) {
         throw new Error('Preview sources must be regular files and directories.')
       }
-      return true
+      if (!staticAssets || source === path) return true
+      const name = relative(dirname(source), source)
+      return staticPathSegment.test(name) && (metadata.isDirectory() || staticContentType(name) !== undefined)
     },
   })
 }
@@ -201,7 +204,7 @@ async function stagePreview(plan, directory, buildPage) {
   const staticOutput = join(staged, relative(project, output))
   const stagedUi = join(staged, relative(project, ui))
   await mkdir(staged, { mode: 0o700 })
-  await copySource(ui, stagedUi, output)
+  await copySource(ui, stagedUi, { exclude: output })
   if (inventory.length) await copySource(join(project, 'functions'), join(staged, 'functions'))
   await writeFile(join(staged, 'package.json'), '{"type":"module"}\n', { flag: 'wx' })
 
@@ -276,7 +279,7 @@ export async function buildPreview(plan, directory, { functionsOnly = false, dev
     : typecheck(undefined, entries, staged, Boolean(pageEntry))
   if (devUi) await mkdir(staticOutput, { recursive: true })
   if (buildPage) {
-    await copySource(publicInput, staticOutput)
+    await copySource(publicInput, staticOutput, { staticAssets: true })
 
     const browser = await bundle({
       absWorkingDir: staged,
@@ -299,7 +302,7 @@ export async function buildPreview(plan, directory, { functionsOnly = false, dev
   }
   if (!functionsOnly && !devUi && plan.ui.build !== undefined) {
     const output = await checkedSource(plan.ui.project, plan.ui.output)
-    await copySource(output, staticOutput)
+    await copySource(output, staticOutput, { staticAssets: true })
     if (!(await collectStaticFiles(staticOutput)).has(policy.page)) {
       throw new Error('ui.build did not produce the configured HTML page in ui.output.')
     }

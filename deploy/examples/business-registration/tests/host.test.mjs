@@ -875,7 +875,10 @@ test('the host serves only the page assets', async t => {
 
 test('the host serves the preview page and the static files rstack dev serves', async t => {
   // medical-renewal's exported page layout: its page is /check.html, with no index.html.
-  const pages = ['check.html', 'confirmation.html', 'service.css', 'app.js', 'assets/govbb.css', 'assets/LICENSE-XStack', 'notes.txt']
+  const fonts = [['.woff', 'font/woff'], ['.woff2', 'font/woff2'], ['.ttf', 'font/ttf'], ['.otf', 'font/otf']]
+    .map(([extension, type]) => ['/assets/main' + extension, type])
+  const pages = ['check.html', 'confirmation.html', 'service.css', 'app.js', 'assets/govbb.css',
+    'assets/LICENSE-XStack', 'notes.txt', 'module.wasm', ...fonts.map(([path]) => path.slice(1))]
   const manifest = manifestFor(['renew'], '/check.html')
   const { host } = await start(t, await fixture(t, { manifest, pages }))
   const page = await fetch(host.pagesOrigin)
@@ -883,7 +886,7 @@ test('the host serves the preview page and the static files rstack dev serves', 
   assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8')
   for (const [path, type] of [
     ['/check.html', 'text/html; charset=utf-8'], ['/confirmation.html', 'text/html; charset=utf-8'],
-    ['/assets/govbb.css', 'text/css; charset=utf-8'], ['/app.js', 'text/javascript; charset=utf-8'],
+    ['/assets/govbb.css', 'text/css; charset=utf-8'], ['/app.js', 'text/javascript; charset=utf-8'], ...fonts,
   ]) {
     const response = await fetch(host.pagesOrigin + path)
     assert.equal(response.status, 200, path)
@@ -891,7 +894,7 @@ test('the host serves the preview page and the static files rstack dev serves', 
     assert.equal(await response.text(), path.slice(1), path)
   }
   // rstack dev serves only files of a known type, so neither does the host.
-  for (const path of ['/index.html', '/assets/LICENSE-XStack', '/notes.txt', '/assets', '/assets/']) {
+  for (const path of ['/index.html', '/assets/LICENSE-XStack', '/notes.txt', '/module.wasm', '/assets', '/assets/']) {
     assert.equal((await fetch(host.pagesOrigin + path)).status, 404, path)
   }
 })
@@ -917,7 +920,7 @@ test('refuses changed bundles before importing function code', async t => {
   await assert.rejects(startHost(root, expected, required), /bundle digest differs/)
 })
 
-test('pins the digest rstack dev export-preview prints for the same bundle', async () => {
+test('verifies the existing export fixture under its original digest', async () => {
   // crates/registry-rstack-dev/src/preview_export.rs pins the same value for this fixture.
   const fixture = fileURLToPath(new URL('./bundle', import.meta.url))
   assert.equal(await bundleDigest(fixture), '1a3c16d6fdb0a5e0a6be792168d651fd1fa2239785974e7ea7aea93fa7895f22')

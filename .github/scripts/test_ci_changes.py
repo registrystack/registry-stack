@@ -4693,6 +4693,7 @@ on:
             "products/platform/scripts/test-service-previews.mjs",
             # The end-to-end export check serves the bundle with the reference host.
             "deploy/examples/business-registration/host.mjs",
+            "deploy/examples/business-registration/static-types.json",
             "deploy/examples/business-registration/package.json",
             "deploy/examples/business-registration/package-lock.json",
             # permit-review starts Casework and the Coordinator.

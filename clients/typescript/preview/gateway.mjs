@@ -1,8 +1,9 @@
+import { staticContentType, staticPathSegment as segment } from './static-files.mjs'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { extname, join } from 'node:path'
+import { join } from 'node:path'
 import {
   callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
   plainSegment,
@@ -24,7 +25,6 @@ const functionTransportMarginMs = 5_000
 // Scheduling rejects unknown query fields. Only these public operations
 // select an access profile in the query.
 const schedulingProfilePaths = new Set(['/v1/operational/appointments', '/v1/source-busy/apply', '/v1/source-busy/preview'])
-const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 const pageFunctionPrefix = '/api/functions'
 const machineFunctionPrefix = '/api/machine/functions'
 const isApiPath = path => ['/api', '/registry', '/_rstack'].some(prefix => path === prefix || path.startsWith(prefix + '/'))
@@ -48,16 +48,6 @@ function cleanFunctionPath(path) {
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
 const revision = /^[1-9][0-9]{0,18}$/u
 const maximumRevision = '9223372036854775807'
-const contentTypes = new Map([
-  ['.css', 'text/css; charset=utf-8'],
-  ['.html', 'text/html; charset=utf-8'],
-  ['.ico', 'image/x-icon'],
-  ['.js', 'text/javascript; charset=utf-8'],
-  ['.mjs', 'text/javascript; charset=utf-8'],
-  ['.png', 'image/png'],
-  ['.svg', 'image/svg+xml'],
-  ['.woff2', 'font/woff2'],
-])
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -188,7 +178,9 @@ export async function collectStaticFiles(directory) {
       const route = prefix + '/' + entry.name
       if (entry.isDirectory()) {
         await walk(path, route)
-      } else if (entry.isFile() && contentTypes.has(extname(entry.name))) {
+      } else if (entry.isFile()) {
+        const type = staticContentType(entry.name)
+        if (type === undefined) continue
         const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
         try {
           const info = await file.stat()
@@ -205,7 +197,7 @@ export async function collectStaticFiles(directory) {
             if (size > maxStaticSize) throw new Error('The preview output exceeds 32 MiB.')
             chunks.push(chunk.subarray(0, bytesRead))
           }
-          files.set(route, { data: Buffer.concat(chunks, length), type: contentTypes.get(extname(entry.name)) })
+          files.set(route, { data: Buffer.concat(chunks, length), type })
         } finally {
           await file.close()
         }

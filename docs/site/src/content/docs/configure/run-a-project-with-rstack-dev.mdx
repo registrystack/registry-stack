@@ -684,7 +684,12 @@ rstack dev export-preview . --output ../preview-bundle
 ```
 
 The bundle holds the preview's `manifest.json`, each compiled function under `functions/`, and
-every file of the manifest's `staticOutput` directory. The manifest names the service in
+the assets the built preview serves. The asset types are HTML, JavaScript, CSS, SVG, PNG,
+ICO, WOFF, WOFF2, TrueType, and OpenType. Files with unsupported extensions or paths are omitted
+from `staticOutput` and do not affect the bundle digest. The reference host also verifies
+previously exported bundles against their original pins.
+
+The manifest names the service in
 `serviceId`, from `service.publicService`. It lists each function as an item: its `id`, its
 module as `entry` (`functions/ID.mjs`), the `secrets` and `connections` it declares, and its
 `timeoutSeconds`, `bodyBytes` and `concurrency`. The top-level `connections` map includes
@@ -711,6 +716,7 @@ README lists the few answers that differ on purpose.
     crates/registry-platform-config/src/service_compiler.rs;
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
+    clients/typescript/preview/static-files.mjs;
     clients/typescript/preview/gateway.mjs;
     clients/typescript/preview/review-door.mjs;
     clients/typescript/preview/run.mjs, defineFunction;

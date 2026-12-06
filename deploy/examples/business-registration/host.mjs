@@ -1,3 +1,4 @@
+import staticTypes from './static-types.json' with { type: 'json' }
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, realpathSync } from 'node:fs'
 import { lstat, open, readdir, realpath, unlink } from 'node:fs/promises'
@@ -56,16 +57,7 @@ const answerDecoders = new Map([
 ])
 // The static files the rstack dev preview gateway serves: every file of these types below the
 // static output whose path segments are all plain names.
-const contentTypes = new Map([
-  ['.css', 'text/css; charset=utf-8'],
-  ['.html', 'text/html; charset=utf-8'],
-  ['.ico', 'image/x-icon'],
-  ['.js', 'text/javascript; charset=utf-8'],
-  ['.mjs', 'text/javascript; charset=utf-8'],
-  ['.png', 'image/png'],
-  ['.svg', 'image/svg+xml'],
-  ['.woff2', 'font/woff2'],
-])
+const contentTypes = new Map(Object.entries(staticTypes))
 const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 const htmlPage = /^\/(?:[A-Za-z0-9][A-Za-z0-9_-]*\/)*[A-Za-z0-9][A-Za-z0-9_-]*\.html$/u
 

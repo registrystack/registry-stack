@@ -460,10 +460,12 @@ SERVICE_PREVIEW_INPUTS = (
     "clients/typescript/preview/**",
     "products/platform/examples/service-previews/**",
     "products/platform/scripts/test-service-previews.mjs",
+    "products/platform/scripts/sync-preview-static-types.mjs",
     "deploy/examples/business-registration/edge.yaml",
     "deploy/examples/business-registration/session.yaml",
     # The end-to-end export check serves the exported bundle with this host.
     "deploy/examples/business-registration/host.mjs",
+    "deploy/examples/business-registration/static-types.json",
     "deploy/examples/business-registration/package.json",
     "deploy/examples/business-registration/package-lock.json",
 )
