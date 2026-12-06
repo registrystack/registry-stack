@@ -629,9 +629,9 @@ fn authenticate_token_client(shared: &Shared, form: &HashMap<String, String>) ->
     let uses_assertion =
         form.contains_key("client_assertion") || form.contains_key("client_assertion_type");
     if !uses_assertion
-        && !registered
+        && registered
             .as_ref()
-            .is_some_and(|client| get("client_id") == Some(client.id.as_str()))
+            .is_none_or(|client| get("client_id") != Some(client.id.as_str()))
     {
         return authenticated(shared, form);
     }
