@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -27,7 +27,9 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::config::{describe_secret_failure, RuntimeConfig};
-use crate::grants::{GrantError, Grants, Redeemed, Redeemer, Redemption, RefreshToken, Renewed};
+use crate::grants::{
+    ExternalIdentity, GrantError, Grants, Redeemed, Redeemer, Redemption, RefreshToken, Renewed,
+};
 use crate::revoker::EndedSessions;
 use crate::runtime::RuntimeError;
 
@@ -50,6 +52,7 @@ enum CodeClient {
 struct KindClient {
     client: CodeClient,
     verifier: TokenVerifier,
+    exchanges: HashMap<String, PrivateKeyJwt>,
 }
 
 /// The token side of every kind of sign-in.
@@ -78,6 +81,25 @@ pub(crate) fn load_signing_key(
         .ok_or_else(|| RuntimeError::Secret(format!("{field} must hold a private signing JWK")))
 }
 
+fn dedicated_key(
+    secrets: &SecretResolver,
+    field: &str,
+    reference: &str,
+    owners: &mut HashMap<String, String>,
+) -> Result<PrivateJwk, RuntimeError> {
+    let key = load_signing_key(secrets, field, reference)?;
+    let thumbprint = key
+        .public()
+        .jkt()
+        .map_err(|_| RuntimeError::Secret(format!("{field} has no usable key thumbprint")))?;
+    if let Some(owner) = owners.insert(thumbprint, field.to_owned()) {
+        return Err(RuntimeError::Secret(format!(
+            "{field} holds the same key as {owner}"
+        )));
+    }
+    Ok(key)
+}
+
 impl HttpIssuer {
     /// Build one client per kind from the runtime file and the resolved client
     /// secrets. Return the signed clients' key owners for the service identity
@@ -102,7 +124,21 @@ impl HttpIssuer {
         for sign_in in &config.sign_ins {
             let kind = sign_in.id.as_str();
             let client_id = sign_in.client_id.as_str();
-            let token = config.issuer.token.to_url();
+            let provider_issuer = sign_in.issuer_id(&config.issuer);
+            let external = sign_in.identity_provider.as_ref();
+            let (token, code_policy, verifier_jwks) = if let Some(provider) = external {
+                let provider_policy = IssuerNetworkPolicy::new(provider_issuer, false)
+                    .map_err(|error| RuntimeError::Issuer(error.to_string()))?
+                    .declared_jwks_fetch_policy();
+                let provider_jwks = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+                    provider.jwks.as_str().to_owned(),
+                    JwksFetcherConfig::defaults(),
+                    provider_policy.clone(),
+                ));
+                (provider.token.to_url(), provider_policy, provider_jwks)
+            } else {
+                (config.issuer.token.to_url(), policy.clone(), jwks.clone())
+            };
             let client = match (&sign_in.client_secret_ref, &sign_in.client_signing_key_ref) {
                 (Some(reference), None) => {
                     let reference = reference.as_str();
@@ -118,12 +154,16 @@ impl HttpIssuer {
                         .map_err(|_| RuntimeError::ClientSecret)?;
                     let client_config = ClientSecretConfig::new(token, client_id, secret)
                         .and_then(|client_config| {
-                            client_config
-                                .with_revocation_endpoint(config.issuer.revocation.to_url())
+                            if external.is_some() {
+                                Ok(client_config)
+                            } else {
+                                client_config
+                                    .with_revocation_endpoint(config.issuer.revocation.to_url())
+                            }
                         })
                         .map_err(|error| RuntimeError::Issuer(error.to_string()))?
                         .with_request_timeout(timeout)
-                        .with_fetch_url_policy(policy.clone());
+                        .with_fetch_url_policy(code_policy.clone());
                     CodeClient::Secret(Box::new(
                         ClientSecretClient::new(client_config)
                             .map_err(|error| RuntimeError::Issuer(error.to_string()))?,
@@ -131,19 +171,11 @@ impl HttpIssuer {
                 }
                 (None, Some(reference)) => {
                     let field = format!("signIns.{kind}.clientSigningKeyRef");
-                    let key = load_signing_key(secrets, &field, reference.as_str())?;
-                    let thumbprint = key.public().jkt().map_err(|_| {
-                        RuntimeError::Secret(format!("{field} has no usable key thumbprint"))
-                    })?;
-                    if let Some(owner) = key_owners.insert(thumbprint, kind.to_owned()) {
-                        return Err(RuntimeError::Secret(format!(
-                            "{field} holds the same key as signIns.{owner}.clientSigningKeyRef"
-                        )));
-                    }
+                    let key = dedicated_key(secrets, &field, reference.as_str(), &mut key_owners)?;
                     let client_config = PrivateKeyJwtConfig::new(token, client_id, key)
-                        .with_audience(issuer)
+                        .with_audience(provider_issuer)
                         .with_attempt_timeout(timeout)
-                        .with_fetch_url_policy(policy.clone());
+                        .with_fetch_url_policy(code_policy.clone());
                     CodeClient::Signed(Box::new(
                         PrivateKeyJwt::new(client_config)
                             .map_err(|error| RuntimeError::Issuer(format!("{field}: {error}")))?,
@@ -157,18 +189,50 @@ impl HttpIssuer {
             };
             let verifier = TokenVerifier::new(
                 TokenVerifierConfig::access_token_profile(
-                    issuer,
+                    provider_issuer,
                     vec![client_id.to_owned()],
                     ID_TOKEN_ALGORITHMS.to_vec(),
                     Vec::new(),
                 )
                 .with_allowed_clients(vec![client_id.to_owned()])
                 .with_leeway(ID_TOKEN_LEEWAY),
-                jwks.clone(),
+                verifier_jwks,
             );
+            let mut exchanges = HashMap::new();
+            if let Some(product) = &sign_in.product_tokens {
+                let field = format!("signIns.{kind}.productTokens.signingKeyRef");
+                let key = dedicated_key(
+                    secrets,
+                    &field,
+                    product.signing_key_ref.as_str(),
+                    &mut key_owners,
+                )?;
+                for audience in config.audience_set(kind) {
+                    let mut client_config = PrivateKeyJwtConfig::new(
+                        config.issuer.token.to_url(),
+                        product.client_id.as_str(),
+                        key.clone(),
+                    )
+                    .with_audience(issuer)
+                    .with_attempt_timeout(timeout)
+                    .with_fetch_url_policy(policy.clone())
+                    .with_resource(audience);
+                    if !product.scopes.is_empty() {
+                        client_config = client_config
+                            .with_scopes(product.scopes.iter().map(|scope| scope.as_str()));
+                    }
+                    let exchange = PrivateKeyJwt::new(client_config)
+                        .map_err(|error| RuntimeError::Issuer(format!("{field}: {error}")))?;
+                    exchanges.insert(audience.to_owned(), exchange);
+                }
+            }
             kinds.insert(
-                sign_in.id.as_str().to_owned(),
-                KindClient { client, verifier },
+                kind.to_owned(),
+                KindClient {
+                    client,
+                    verifier,
+                    exchanges,
+                },
             );
         }
         let issuer = Self {
@@ -214,6 +278,59 @@ fn redeem_failure(error: &TokenError) -> GrantError {
         TokenError::Protocol { status } if *status >= 500 => GrantError::Unavailable,
         _ => GrantError::Refused,
     }
+}
+
+fn oauth_error_code(error: &TokenError) -> &str {
+    match error {
+        TokenError::Refused { code } => code.as_str(),
+        _ => error.kind(),
+    }
+}
+
+fn exchange_deadline(
+    lifetime: Option<i64>,
+    deadline: Option<Instant>,
+    now: Instant,
+) -> Option<Instant> {
+    lifetime.filter(|seconds| (1..=3600).contains(seconds))?;
+    deadline.filter(|deadline| *deadline > now)
+}
+
+fn exchange_token_accepted(
+    token: &BearerToken,
+    resource: &str,
+    subject: &str,
+    peer: PeerPolicy,
+    require_single_audience: bool,
+) -> bool {
+    use registry_platform_crypto::jws::{parse_compact_jws, JwsLimits};
+
+    let header = token.authorization_header_value();
+    let Some(text) = header
+        .to_str()
+        .ok()
+        .and_then(|value| value.strip_prefix("Bearer "))
+    else {
+        return false;
+    };
+    let Ok(jws) = parse_compact_jws(text, &JwsLimits::default()) else {
+        return false;
+    };
+    // The resource server verifies the access token's signature. Check its
+    // form and locally required claims before holding or releasing it.
+    if !jws
+        .header()
+        .get("alg")
+        .and_then(Value::as_str)
+        .is_some_and(|algorithm| !algorithm.is_empty() && algorithm != "none")
+    {
+        return false;
+    }
+    jwt_claims(text).is_some_and(|claims| {
+        access_claims_check(&claims, resource, peer, require_single_audience)
+            == AccessTokenCheck::Matches
+            && claims.get("sub").and_then(Value::as_str) == Some(subject)
+    })
 }
 
 /// Why an ID token was refused, in fixed text: the error's own text can carry
@@ -278,6 +395,15 @@ fn access_token_check(
     else {
         return AccessTokenCheck::Unreadable;
     };
+    access_claims_check(&claims, resource, peer, require_single_audience)
+}
+
+fn access_claims_check(
+    claims: &Value,
+    resource: &str,
+    peer: PeerPolicy,
+    require_single_audience: bool,
+) -> AccessTokenCheck {
     if refuses_development_claim(claims.get(POSTURE_CLAIM), peer) {
         return AccessTokenCheck::DevelopmentRefused;
     }
@@ -333,8 +459,128 @@ fn verification_failure(error: &OidcError) -> GrantError {
 }
 
 impl Redeemer for HttpIssuer {
+    async fn redeem_identity(
+        &self,
+        redemption: &Redemption<'_>,
+    ) -> Result<ExternalIdentity, GrantError> {
+        let kind = self.kinds.get(redemption.kind).ok_or(GrantError::Refused)?;
+        if kind.exchanges.is_empty() {
+            return Err(GrantError::Refused);
+        }
+        let redirect = Url::parse(redemption.redirect_uri).map_err(|_| GrantError::Refused)?;
+        let token = match &kind.client {
+            CodeClient::Secret(client) => client
+                .redeem_identity_code(redemption.code, &redirect, redemption.verifier)
+                .await,
+            CodeClient::Signed(client) => client
+                .redeem_identity_code(redemption.code, &redirect, redemption.verifier)
+                .await,
+        }
+        .map_err(|error| {
+            let code = oauth_error_code(&error);
+            match &kind.client {
+                CodeClient::Secret(_) => tracing::warn!(
+                    sign_in_kind = redemption.kind, error_code = code,
+                    "the identity provider code redemption failed"
+                ),
+                CodeClient::Signed(_) => tracing::warn!(
+                    sign_in_kind = redemption.kind, error_code = code,
+                    "the signed token request failed. Check the registered public key, the issuer identifier and the host clock"
+                ),
+            }
+            redeem_failure(&error)
+        })?;
+        let verified = kind
+            .verifier
+            .verify_related_token(&token)
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    sign_in_kind = redemption.kind,
+                    reason = refusal_reason(&error),
+                    "the ID token was refused"
+                );
+                verification_failure(&error)
+            })?;
+        let nonce = verified.claims.extra.get("nonce").and_then(Value::as_str);
+        if refuses_development_assertion(&verified, self.peer_policy)
+            || !nonce.is_some_and(|nonce| crate::store::tokens_match(nonce, redemption.nonce))
+        {
+            tracing::warn!(
+                sign_in_kind = redemption.kind,
+                "the ID token posture or nonce was refused"
+            );
+            return Err(GrantError::Refused);
+        }
+        let claims = match serde_json::to_value(&verified.claims) {
+            Ok(Value::Object(claims)) => claims,
+            _ => Map::new(),
+        };
+        let subject = verified
+            .claims
+            .sub
+            .filter(|subject| !subject.is_empty())
+            .ok_or(GrantError::Refused)?;
+        Ok(ExternalIdentity {
+            id_token: token,
+            subject,
+            claims,
+        })
+    }
+
+    async fn exchange_identity(
+        &self,
+        kind: &str,
+        resource: &str,
+        identity: &ExternalIdentity,
+        now: Instant,
+    ) -> Result<(BearerToken, Instant), GrantError> {
+        let exchange = self
+            .kinds
+            .get(kind)
+            .and_then(|kind| kind.exchanges.get(resource))
+            .ok_or(GrantError::Refused)?;
+        let issued = exchange
+            .exchange_id_token(&identity.id_token)
+            .await
+            .map_err(|error| {
+                tracing::warn!(
+                    sign_in_kind = kind,
+                    audience = resource,
+                    error_code = oauth_error_code(&error),
+                    "the product token exchange failed"
+                );
+                redeem_failure(&error)
+            })?;
+        let Some(deadline) = exchange_deadline(issued.expires_in, issued.expires_at, now) else {
+            tracing::warn!(
+                sign_in_kind = kind, audience = resource, expires_in = ?issued.expires_in,
+                "the product token lifetime is missing, expired or outside 1 to 3600 seconds"
+            );
+            return Err(GrantError::Refused);
+        };
+        if !exchange_token_accepted(
+            &issued.access_token,
+            resource,
+            &identity.subject,
+            self.peer_policy,
+            self.source_audiences.contains(resource),
+        ) {
+            tracing::warn!(
+                sign_in_kind = kind,
+                audience = resource,
+                "the exchanged product token was refused"
+            );
+            return Err(GrantError::Refused);
+        }
+        Ok((issued.access_token, deadline))
+    }
+
     async fn redeem(&self, redemption: &Redemption<'_>) -> Result<Redeemed, GrantError> {
         let kind = self.kinds.get(redemption.kind).ok_or(GrantError::Refused)?;
+        if !kind.exchanges.is_empty() {
+            return Err(GrantError::Refused);
+        }
         let redirect_uri = Url::parse(redemption.redirect_uri).map_err(|_| GrantError::Refused)?;
         let parts = match &kind.client {
             CodeClient::Secret(client) => client
@@ -444,6 +690,9 @@ impl Grants for HttpIssuer {
         resource: &str,
     ) -> Result<Renewed, GrantError> {
         let kind = self.kinds.get(kind_name).ok_or(GrantError::Unavailable)?;
+        if !kind.exchanges.is_empty() {
+            return Err(GrantError::Refused);
+        }
         let CodeClient::Secret(client) = &kind.client else {
             return Err(GrantError::Refused);
         };
@@ -500,6 +749,9 @@ impl Grants for HttpIssuer {
 
     async fn revoke(&self, kind: &str, refresh_token: &RefreshToken) -> Result<(), GrantError> {
         let kind = self.kinds.get(kind).ok_or(GrantError::Unavailable)?;
+        if !kind.exchanges.is_empty() {
+            return Err(GrantError::Refused);
+        }
         let CodeClient::Secret(client) = &kind.client else {
             return Err(GrantError::Refused);
         };
@@ -599,6 +851,86 @@ mod tests {
         assert!(error.contains("signIns.citizen.clientSigningKeyRef"));
         assert!(error.contains("functions.serviceIdentities.0.signingKeyRef"));
         assert!(!error.contains("service-kid"));
+    }
+
+    #[test]
+    fn exchange_signing_keys_require_valid_material_distinct_from_both_other_uses() {
+        use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+
+        let signed = crate::config::tests::functions_with_signing_identity().replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/citizen-key\n    identityProvider:\n      id: https://identity.example\n      authorization: https://identity.example/authorize\n      token: https://identity.example/token\n      jwks: https://identity.example/jwks\n    productTokens:\n      clientId: portal-exchange\n      signingKeyRef: secret:file/exchange-key\n      scopes: []",
+        );
+        let config = crate::config::tests::load(&signed).expect("distinct references");
+        let dir = tempfile::tempdir().expect("secret directory");
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("owner-only fixture directory");
+        let resolver = fixture_resolver(dir.path());
+        let sign_in = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("sign-in key");
+        let exchange = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("exchange key");
+        write_fixture_secret(
+            dir.path(),
+            "citizen-key",
+            &fixture_key_document(&sign_in).to_string(),
+        );
+        write_fixture_secret(dir.path(), "staff-secret", "test-secret");
+
+        let mut duplicate = fixture_key_document(&sign_in);
+        duplicate["kid"] = json!("different-exchange-kid");
+        write_fixture_secret(dir.path(), "exchange-key", &duplicate.to_string());
+        let error = HttpIssuer::new(&config, &resolver, PEER_POLICY)
+            .err()
+            .expect("shared sign-in and exchange key is refused")
+            .to_string();
+        assert!(error.contains("signIns.citizen.productTokens.signingKeyRef"));
+        assert!(error.contains("signIns.citizen.clientSigningKeyRef"));
+        assert!(!error.contains("different-exchange-kid"));
+
+        let mut exchange_document = fixture_key_document(&exchange);
+        exchange_document
+            .as_object_mut()
+            .expect("key object")
+            .remove("kid");
+        write_fixture_secret(dir.path(), "exchange-key", &exchange_document.to_string());
+        let error = HttpIssuer::new(&config, &resolver, PEER_POLICY)
+            .err()
+            .expect("exchange key without kid is refused")
+            .to_string();
+        assert!(error.contains("signIns.citizen.productTokens.signingKeyRef"));
+
+        let mut exchange_document = fixture_key_document(&exchange);
+        write_fixture_secret(dir.path(), "exchange-key", &exchange_document.to_string());
+        exchange_document["kid"] = json!("different-service-kid");
+        write_fixture_secret(dir.path(), "service-key", &exchange_document.to_string());
+        let (_, sign_in_keys) = HttpIssuer::new(&config, &resolver, PEER_POLICY).expect("issuer");
+        let error = crate::service_tokens::ServiceTokens::load(
+            &config,
+            &resolver,
+            PEER_POLICY,
+            &sign_in_keys,
+        )
+        .err()
+        .expect("shared exchange and service key is refused")
+        .to_string();
+        assert!(error.contains("signIns.citizen.productTokens.signingKeyRef"));
+        assert!(error.contains("functions.serviceIdentities.0.signingKeyRef"));
+        assert!(!error.contains("different-service-kid"));
+    }
+
+    #[test]
+    fn exchange_requires_both_a_valid_raw_lifetime_and_a_future_deadline() {
+        let now = Instant::now();
+        let future = now + Duration::from_secs(5);
+        for malformed in [None, Some(-1), Some(0), Some(3601)] {
+            assert!(exchange_deadline(malformed, Some(future), now).is_none());
+        }
+        assert!(exchange_deadline(Some(1), None, now).is_none());
+        assert!(exchange_deadline(Some(1), Some(now), now).is_none());
+        assert_eq!(
+            exchange_deadline(Some(3600), Some(future), now),
+            Some(future)
+        );
     }
 
     fn fixture_key_document(key: &PrivateJwk) -> Value {

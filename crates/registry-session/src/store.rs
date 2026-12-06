@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::clock::Clock;
 use crate::grants::{RefreshToken, Renewed};
+use crate::journal::Journal;
 use crate::pass::PassTable;
 use crate::revoker::EndedSessions;
 
@@ -211,6 +212,7 @@ pub struct Session {
     claims: Map<String, Value>,
     audiences: Vec<AudienceGrant>,
     deadline: Instant,
+    external: bool,
     /// The last time a request presented the session, set by the store.
     last_seen: Instant,
     renewal: Arc<tokio::sync::Mutex<()>>,
@@ -253,6 +255,7 @@ impl Session {
             claims,
             audiences,
             deadline,
+            external: false,
             last_seen: deadline,
             renewal: Arc::new(tokio::sync::Mutex::new(())),
             admitted: 0,
@@ -270,6 +273,12 @@ impl Session {
     #[must_use]
     pub fn issuer(&self) -> &str {
         &self.issuer
+    }
+
+    /// Identify a session whose deadline includes the expiry of its product grants.
+    pub(crate) fn external(mut self) -> Self {
+        self.external = true;
+        self
     }
 
     /// The person's identifier at the issuer.
@@ -301,6 +310,7 @@ impl fmt::Debug for Session {
 #[derive(Clone, Debug)]
 pub struct Live {
     pub kind: String,
+    pub(crate) external: bool,
     /// Held by whoever renews this session's tokens, so one renewal runs at a
     /// time.
     pub renewal: Arc<tokio::sync::Mutex<()>>,
@@ -502,6 +512,7 @@ pub struct Store {
     idle_lifetime: Option<Duration>,
     /// Where the refresh tokens of sessions that end without a sign-out go.
     ended: Option<EndedSessions>,
+    expiry_journal: Option<Arc<Journal>>,
     /// How many sessions the store has admitted, which orders them.
     admitted: AtomicU64,
 }
@@ -520,6 +531,7 @@ impl Store {
             maximum_pending,
             idle_lifetime: None,
             ended: None,
+            expiry_journal: None,
             admitted: AtomicU64::new(0),
         }
     }
@@ -557,6 +569,22 @@ impl Store {
     pub fn with_ended_sessions(mut self, ended: EndedSessions) -> Self {
         self.ended = Some(ended);
         self
+    }
+
+    pub(crate) fn with_expiry_journal(mut self, journal: Arc<Journal>) -> Self {
+        self.expiry_journal = Some(journal);
+        self
+    }
+
+    fn expire(&self, session: &Session) {
+        self.release(session);
+        if let Some(journal) = self.expiry_journal.as_ref().filter(|_| session.external) {
+            let journal = journal.clone();
+            let issuer = session.issuer.clone();
+            let subject = session.subject.clone();
+            let kind = session.kind.clone();
+            tokio::spawn(async move { journal.session_ended(&issuer, &subject, &kind).await });
+        }
     }
 
     /// Queue the refresh tokens of `session`, which ended without a sign-out,
@@ -713,7 +741,7 @@ impl Store {
             passes.reap();
         }
         for session in &ended {
-            self.release(session);
+            self.expire(session);
         }
         (expired_sign_ins.len(), ended.len())
     }
@@ -748,6 +776,9 @@ impl Store {
     pub fn insert(&self, key: &SessionKey, session: Session) -> Result<Replaced, Exhausted> {
         let mut session = session;
         let now = self.now();
+        if session.external && session.deadline <= now {
+            return Err(Exhausted);
+        }
         session.last_seen = now;
         let person = Sessions::person(&session);
         let mut sessions = lock(&self.sessions);
@@ -784,7 +815,7 @@ impl Store {
         };
         drop(sessions);
         for ended in &over {
-            self.release(ended);
+            self.expire(ended);
         }
         outcome
     }
@@ -833,7 +864,7 @@ impl Store {
         let ended: Vec<_> = over.iter().filter_map(|key| sessions.take(key)).collect();
         drop(sessions);
         for session in &ended {
-            self.release(session);
+            self.expire(session);
         }
         found
     }
@@ -846,7 +877,7 @@ impl Store {
             let ended = sessions.take(&key);
             drop(sessions);
             if let Some(ended) = ended {
-                self.release(&ended);
+                self.expire(&ended);
             }
             return None;
         }
@@ -856,6 +887,7 @@ impl Store {
         }
         Some(Live {
             kind: session.kind.clone(),
+            external: session.external,
             renewal: session.renewal.clone(),
         })
     }
@@ -910,7 +942,7 @@ impl Store {
             let ended = sessions.take(&key);
             drop(sessions);
             if let Some(ended) = ended {
-                self.release(&ended);
+                self.expire(&ended);
             }
             return CheckedAccess::Gone;
         }
@@ -960,7 +992,7 @@ impl Store {
             let ended = sessions.take(&key);
             drop(sessions);
             if let Some(ended) = ended {
-                self.release(&ended);
+                self.expire(&ended);
             }
             return Err(renewed);
         }

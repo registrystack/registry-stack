@@ -793,7 +793,7 @@ impl<G: Grants> Checker<G> {
         deadline: Instant,
     ) -> Freshness {
         let inner = &self.inner;
-        if now < access.renew_at(renew_before(&inner.config)) {
+        if live.external || now < access.renew_at(renew_before(&inner.config)) {
             return Freshness::Current;
         }
         // A caller never waits on the issuer while its token is still valid:

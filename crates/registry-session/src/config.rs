@@ -586,11 +586,11 @@ pub struct SignInConfig {
     /// The client identifier at the provider.
     pub client_id: ExternalId,
     /// Secret reference to the client secret, under a declared provider.
-    #[serde(default, deserialize_with = "present_secret_reference")]
+    #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<SecretReference>"))]
     pub client_secret_ref: Option<SecretReference>,
     /// File secret reference to a dedicated private JWK for code redemption.
-    #[serde(default, deserialize_with = "present_secret_reference")]
+    #[serde(default, deserialize_with = "present")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<SecretReference>"))]
     pub client_signing_key_ref: Option<SecretReference>,
     /// Scopes requested beside `openid`, which the service always requests.
@@ -600,12 +600,50 @@ pub struct SignInConfig {
         schemars(schema_with = "crate::schema::scopes_schema")
     )]
     pub scopes: UniqueList<ScopeToken>,
+    /// The external provider, when the kind does not sign in at the product issuer.
+    #[serde(default, deserialize_with = "present")]
+    pub identity_provider: Option<IdentityProviderConfig>,
+    /// The client at the product issuer for external sign-ins.
+    #[serde(default, deserialize_with = "present")]
+    pub product_tokens: Option<ProductTokensConfig>,
 }
 
-fn present_secret_reference<'de, D: serde::Deserializer<'de>>(
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IdentityProviderConfig {
+    pub id: ExternalId,
+    pub authorization: Url,
+    pub token: Url,
+    pub jwks: Url,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProductTokensConfig {
+    pub client_id: ExternalId,
+    pub signing_key_ref: SecretReference,
+    #[serde(deserialize_with = "scope_list")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "crate::schema::product_token_scopes_schema")
+    )]
+    pub scopes: UniqueList<ScopeToken>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> Result<Option<SecretReference>, D::Error> {
-    SecretReference::deserialize(deserializer).map(Some)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+impl SignInConfig {
+    pub(crate) fn issuer_id<'a>(&'a self, issuer: &'a IssuerConfig) -> &'a str {
+        self.identity_provider
+            .as_ref()
+            .map_or(issuer.id.as_str(), |provider| provider.id.as_str())
+    }
 }
 
 impl Identified for SignInConfig {
@@ -1473,57 +1511,112 @@ impl Finding {
     }
 }
 
-fn sign_in_authentication_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
+fn sign_in_authentication_findings(
+    config: &RuntimeConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
     use registry_platform_config::SecretProvider;
 
-    let mut key_references: std::collections::HashSet<_> = config
+    let service_identities = config
         .functions
         .iter()
-        .flat_map(|block| &block.service_identities)
-        .map(|identity| &identity.signing_key_ref)
+        .flat_map(|block| &block.service_identities);
+    let mut key_references: std::collections::HashSet<_> = service_identities
+        .clone()
+        .map(|identity| identity.signing_key_ref.clone())
         .collect();
+    let mut product_clients: std::collections::HashSet<_> = service_identities
+        .map(|identity| identity.client_id.as_str())
+        .chain(
+            config
+                .sign_ins
+                .iter()
+                .filter(|kind| kind.identity_provider.is_none())
+                .map(|kind| kind.client_id.as_str()),
+        )
+        .collect();
+    let mut providers = std::collections::HashSet::new();
+    if !defers("/issuer/id") {
+        providers.insert(config.issuer.id.as_str());
+    }
     for sign_in in &config.sign_ins {
         let kind = sign_in.id.as_str();
         let pointer = format!("/signIns/{kind}");
-        let (member, reference) =
-            match (&sign_in.client_secret_ref, &sign_in.client_signing_key_ref) {
-                (Some(reference), None) => ("clientSecretRef", reference),
-                (None, Some(reference)) => {
-                    let key_pointer = format!("{pointer}/clientSigningKeyRef");
-                    if reference.provider() != SecretProvider::File {
-                        findings.push(Finding::new(
-                            "platform.session-runtime.sign-in-key-file-required",
-                            &key_pointer,
-                            "the sign-in signing key must be a file secret",
-                            "Use a secret:file/ reference to a dedicated private signing JWK.",
-                        ));
-                        continue;
-                    }
-                    if !key_references.insert(reference) {
-                        findings.push(Finding::new(
-                            "platform.session-runtime.reused-sign-in-key-reference",
-                            &key_pointer,
-                            "another client uses this signing key reference",
-                            "Use a dedicated private signing JWK for this sign-in kind.",
-                        ));
-                    }
-                    ("clientSigningKeyRef", reference)
-                }
-                _ => {
-                    findings.push(Finding::new(
-                        "platform.session-runtime.sign-in-client-authentication",
-                        &pointer,
-                        "the sign-in kind requires exactly one client credential",
-                        "Set either clientSecretRef or clientSigningKeyRef.",
-                    ));
-                    continue;
-                }
-            };
-        if let Err(error) = config
-            .secret_providers
-            .check_reference(&format!("signIns.{kind}.{member}"), reference.as_str())
-        {
-            findings.push(block_finding(&error));
+        if let Some(provider) = &sign_in.identity_provider {
+            let provider_pointer = format!("{pointer}/identityProvider/id");
+            if !defers(&provider_pointer) && !providers.insert(provider.id.as_str()) {
+                findings.push(Finding::new(
+                    "platform.session-runtime.reused-identity-provider",
+                    &provider_pointer,
+                    "the identity provider must differ from the product issuer and every other kind's provider",
+                    "Configure a distinct provider issuer identifier.",
+                ));
+            }
+        }
+        let missing = match (&sign_in.identity_provider, &sign_in.product_tokens) {
+            (Some(_), None) => Some("productTokens"),
+            (None, Some(_)) => Some("identityProvider"),
+            _ => None,
+        };
+        if let Some(missing) = missing {
+            findings.push(Finding::new(
+                "platform.session-runtime.external-sign-in-pair",
+                &format!("{pointer}/{missing}"),
+                "an external sign-in requires both identityProvider and productTokens",
+                "Configure both blocks for a kind that uses an external provider.",
+            ));
+        }
+        let mut check_reference = |member: &str, reference: &SecretReference, signing: bool| {
+            let key_pointer = format!("{pointer}/{}", member.replace('.', "/"));
+            if signing && reference.provider() != SecretProvider::File {
+                findings.push(Finding::new(
+                    "platform.session-runtime.sign-in-key-file-required",
+                    &key_pointer,
+                    "the sign-in signing key must be a file secret",
+                    "Use a secret:file/ reference to a dedicated private signing JWK.",
+                ));
+            } else if signing && !key_references.insert(reference.clone()) {
+                findings.push(Finding::new(
+                    "platform.session-runtime.reused-sign-in-key-reference",
+                    &key_pointer,
+                    "another client uses this signing key reference",
+                    "Use a dedicated private signing JWK for this client.",
+                ));
+            }
+            if let Err(error) = config
+                .secret_providers
+                .check_reference(&format!("signIns.{kind}.{member}"), reference.as_str())
+            {
+                findings.push(block_finding(&error));
+            }
+        };
+        if let Some(product_tokens) = &sign_in.product_tokens {
+            check_reference(
+                "productTokens.signingKeyRef",
+                &product_tokens.signing_key_ref,
+                true,
+            );
+        }
+        match (&sign_in.client_secret_ref, &sign_in.client_signing_key_ref) {
+            (Some(reference), None) => check_reference("clientSecretRef", reference, false),
+            (None, Some(reference)) => check_reference("clientSigningKeyRef", reference, true),
+            _ => findings.push(Finding::new(
+                "platform.session-runtime.sign-in-client-authentication",
+                &pointer,
+                "the sign-in kind requires exactly one client credential",
+                "Set either clientSecretRef or clientSigningKeyRef.",
+            )),
+        }
+        if let Some(product_tokens) = &sign_in.product_tokens {
+            if !product_clients.insert(product_tokens.client_id.as_str()) {
+                findings.push(Finding::new(
+                    "platform.session-runtime.reused-product-token-client",
+                    &format!("{pointer}/productTokens/clientId"),
+                    "another client at the product issuer uses this identifier",
+                    "Configure a dedicated exchange client identifier.",
+                ));
+            }
         }
     }
 }
@@ -1542,7 +1635,7 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
             .filter_map(|result| result.as_ref().err())
             .map(block_finding),
     );
-    sign_in_authentication_findings(config, &mut findings);
+    sign_in_authentication_findings(config, defers, &mut findings);
     endpoint_findings(config, defers, &mut findings);
     for sign_in in &config.sign_ins {
         for (index, scope) in sign_in.scopes.iter().enumerate() {
@@ -1701,15 +1794,30 @@ fn endpoint_findings(
 ) {
     let termination_known = !defers(TLS_TERMINATION_POINTER);
     let development = config.development();
-    let mut endpoints = vec![("/publicOrigin", &config.public_origin)];
-    endpoints.extend(config.issuer.endpoints());
+    let mut endpoints = vec![("/publicOrigin".to_owned(), &config.public_origin)];
+    endpoints.extend(
+        config
+            .issuer
+            .endpoints()
+            .map(|(path, url)| (path.to_owned(), url)),
+    );
+    for sign_in in &config.sign_ins {
+        if let Some(provider) = &sign_in.identity_provider {
+            let prefix = format!("/signIns/{}/identityProvider", sign_in.id.as_str());
+            endpoints.extend([
+                (format!("{prefix}/authorization"), &provider.authorization),
+                (format!("{prefix}/token"), &provider.token),
+                (format!("{prefix}/jwks"), &provider.jwks),
+            ]);
+        }
+    }
     for (pointer, endpoint) in endpoints {
         let url = endpoint.to_url();
         let secure = url.scheme() == "https" || (development && is_loopback(&url));
         if termination_known && !secure {
             findings.push(Finding::new(
                 "platform.session-runtime.plain-http-endpoint",
-                pointer,
+                &pointer,
                 "the endpoint uses plain http, which is accepted only on a loopback host under \
                  listener.tlsTermination development-loopback",
                 "Write an https URL, or run on loopback with listener.tlsTermination \
@@ -1718,7 +1826,7 @@ fn endpoint_findings(
         } else if url.query().is_some() || url.fragment().is_some() {
             findings.push(Finding::new(
                 "platform.session-runtime.endpoint-query-or-fragment",
-                pointer,
+                &pointer,
                 "the endpoint carries a query or a fragment",
                 "Remove the query and the fragment from the URL.",
             ));
@@ -2052,7 +2160,16 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
                  caller, or remove it.",
             ));
         }
-        if config.audience_set(kind).len() > MAXIMUM_AUDIENCES_PER_KIND {
+        let audiences = config.audience_set(kind);
+        if sign_in.identity_provider.is_some() && audiences.is_empty() {
+            findings.push(Finding::new(
+                "platform.session-runtime.external-sign-in-without-audience",
+                &pointer,
+                "the external sign-in kind reaches no product audience",
+                "Admit the kind on a module with a product audience.",
+            ));
+        }
+        if audiences.len() > MAXIMUM_AUDIENCES_PER_KIND {
             findings.push(Finding::new(
                 "platform.session-runtime.too-many-audiences",
                 &pointer,
@@ -2180,7 +2297,17 @@ fn stand_in_for(pointer: &str) -> &'static str {
         "/personAudience" => "urn:deferred",
         "/audit/destination" => "file",
         "/audit/path" => "/audit.jsonl",
-        other if other.starts_with("/issuer/") && other != "/issuer/id" => {
+        other
+            if (other.starts_with("/issuer/") && other != "/issuer/id")
+                || (other.starts_with("/signIns/")
+                    && [
+                        "/identityProvider/authorization",
+                        "/identityProvider/token",
+                        "/identityProvider/jwks",
+                    ]
+                    .iter()
+                    .any(|suffix| other.ends_with(suffix))) =>
+        {
             "https://deferred.invalid"
         }
         other if other.starts_with("/modules/") && other.ends_with("/audience") => "person",
@@ -3714,6 +3841,92 @@ audit:
             &scopes("[a, openid]"),
             &code("openid-scope"),
             "/signIns/citizen/scopes/1",
+        );
+    }
+
+    #[test]
+    fn external_sign_in_requires_a_distinct_provider_and_dedicated_exchange_key() {
+        let provider = "    identityProvider:\n      id: https://identity.example\n      authorization: https://identity.example/authorize\n      token: https://identity.example/token\n      jwks: https://identity.example/jwks\n";
+        let exchange = "    productTokens:\n      clientId: portal-exchange\n      signingKeyRef: secret:file/exchange-key\n      scopes: []\n";
+        let external = |provider: &str, exchange: &str| {
+            document().replace(
+                "    scopes: [registry:read]\n",
+                &format!("    scopes: []\n{provider}{exchange}"),
+            )
+        };
+        assert!(load(&external(provider, exchange)).is_ok());
+        refused(
+            &external(provider, exchange).replace(
+                "    audience: person\n",
+                "    audience: person\n    signIns: [staff]\n",
+            ),
+            &code("external-sign-in-without-audience"),
+            "/signIns/citizen",
+        );
+        refused(
+            &external(provider, ""),
+            &code("external-sign-in-pair"),
+            "/signIns/citizen/productTokens",
+        );
+        refused(
+            &external("", exchange),
+            &code("external-sign-in-pair"),
+            "/signIns/citizen/identityProvider",
+        );
+        refused(
+            &external(
+                &provider.replace("id: https://identity.example", "id: https://id.example"),
+                exchange,
+            ),
+            &code("reused-identity-provider"),
+            "/signIns/citizen/identityProvider/id",
+        );
+        refused(
+            &external(
+                &provider.replace(
+                    "https://identity.example/token",
+                    "http://identity.example/token",
+                ),
+                exchange,
+            ),
+            &code("plain-http-endpoint"),
+            "/signIns/citizen/identityProvider/token",
+        );
+        assert!(load(&external(
+            &provider.replace("      jwks: https://identity.example/jwks\n", ""),
+            exchange
+        ))
+        .is_err());
+        let duplicate = external(provider, exchange).replace(
+            "    scopes: [registry:read, casework:work]\n",
+            &format!(
+                "    scopes: []\n{provider}{}",
+                exchange
+                    .replace("portal-exchange", "staff-exchange")
+                    .replace("exchange-key", "staff-key")
+            ),
+        );
+        refused(
+            &duplicate,
+            &code("reused-identity-provider"),
+            "/signIns/staff/identityProvider/id",
+        );
+        refused(
+            &external(
+                provider,
+                &exchange.replace("secret:file/exchange-key", "secret:env/EXCHANGE_KEY"),
+            ),
+            &code("sign-in-key-file-required"),
+            "/signIns/citizen/productTokens/signingKeyRef",
+        );
+        let reused = external(provider, exchange).replace(
+            "clientSecretRef: secret:file/staff-secret",
+            "clientSigningKeyRef: secret:file/exchange-key",
+        );
+        refused(
+            &reused,
+            &code("reused-sign-in-key-reference"),
+            "/signIns/staff/clientSigningKeyRef",
         );
     }
 
