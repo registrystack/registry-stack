@@ -1,3 +1,5 @@
+import { FunctionProblem } from '@registrystack/client/functions'
+
 type RegistrationCommand = {
   input: { legalName: string; registrationNumber: string }
   idempotencyKey: string
@@ -56,7 +58,8 @@ export function makeRegistrationHandler(
       }
       if (!uuid.test(result.recordId)) throw new Error('BReg returned no business Record.')
       return answer({ recordId: result.recordId }, 200)
-    } catch {
+    } catch (error) {
+      if (error instanceof FunctionProblem) throw error
       return answer({
         message: 'The registration outcome is unavailable. Check the register before trying again.',
       }, 502)

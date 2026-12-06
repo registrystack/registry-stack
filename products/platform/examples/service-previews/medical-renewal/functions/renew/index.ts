@@ -1,5 +1,5 @@
 import { RegistryError } from "@registrystack/client/core";
-import { defineFunction } from "../../generated/server.js";
+import { defineFunction, FunctionProblem } from "../../generated/server.js";
 import { handleRenewal } from "./renew.js";
 
 export default defineFunction("renew", (request, ctx) => {
@@ -24,7 +24,9 @@ export default defineFunction("renew", (request, ctx) => {
         error.status >= 400 &&
         error.status < 500
       ) {
-        return { status: error.status };
+        throw new FunctionProblem(error.status, "function.product-refused", "BReg refused the renewal.", {
+          outcomeUnknown: false,
+        });
       }
       throw error;
     }

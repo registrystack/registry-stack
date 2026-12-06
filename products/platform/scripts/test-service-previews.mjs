@@ -168,6 +168,30 @@ async function renewal(page, url) {
   assert.equal(before.domainData.licenceNumber, 'MED-2026-001')
   assert.equal(before.domainData.expiresOn, '2027-06-30')
 
+  const stalePath = '**/api/functions/renew'
+  const staleAnswer = Promise.withResolvers()
+  await page.route(stalePath, async route => {
+    const submitted = route.request().postDataJSON()
+    submitted.preconditions.licenceId.ifMatch = '"stale-revision"'
+    try {
+      const response = await route.fetch({ postData: submitted, timeout: 8_000 })
+      staleAnswer.resolve([response.status(), response.headers()['registry-function-outcome'], await response.json()])
+      await route.fulfill({ response })
+    } catch (error) {
+      staleAnswer.reject(error)
+      await route.abort('failed')
+    }
+  })
+  await page.goto(url.href)
+  await page.getByRole('button', { name: 'Renew licence' }).click()
+  const [refusalStatus, refusalMarker, refusalProblem] = await staleAnswer.promise
+  assert.deepEqual([refusalStatus, refusalMarker, refusalProblem.outcomeUnknown], [412, undefined, false])
+  assert.equal(refusalProblem.code, 'function.product-refused')
+  await page.getByRole('alert').getByText('Check the latest details before you try again.').waitFor()
+  await page.locator('#current-expiry[datetime="2027-06-30"]').waitFor()
+  assert.deepEqual(await licence(), before)
+  await page.unroute(stalePath)
+
   const calls = []
   const routeErrors = []
   await page.route('**/api/functions/renew', async route => {

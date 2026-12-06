@@ -1,5 +1,5 @@
 import { RegistryError } from '@registrystack/client/core'
-import { defineFunction } from '../../generated/server.js'
+import { defineFunction, FunctionProblem } from '../../generated/server.js'
 import { prepare } from './prepare.js'
 import { makeRegistrationHandler } from './register.js'
 
@@ -22,7 +22,9 @@ export default defineFunction('register-business', async (request, ctx) => {
     } catch (error) {
       if (error instanceof RegistryError && !error.outcomeUnknown && error.status &&
           error.status >= 400 && error.status < 500) {
-        return { status: error.status }
+        throw new FunctionProblem(error.status, 'function.product-refused', 'BReg refused the registration.', {
+          outcomeUnknown: false,
+        })
       }
       throw error
     }
