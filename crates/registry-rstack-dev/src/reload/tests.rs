@@ -127,3 +127,34 @@ fn no_watch_records_disabled_without_writing_a_generation_pointer() {
     assert_eq!(report["functionReload"]["watching"], false);
     assert!(!root.path().join(POINTER).exists());
 }
+
+#[test]
+fn page_snapshot_ignores_build_output_dependencies_and_editor_files() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path();
+    fs::create_dir(project.join("web")).unwrap();
+    fs::write(project.join("web/app.ts"), "first").unwrap();
+    let scan = || {
+        let mut files = Snapshot::new();
+        watch_page(
+            project,
+            Path::new("web"),
+            Path::new("web/dist"),
+            0,
+            &mut 0,
+            &mut files,
+        )
+        .unwrap();
+        files
+    };
+    let initial = scan();
+    for path in ["dist", "node_modules", ".cache", "generated"] {
+        fs::create_dir(project.join("web").join(path)).unwrap();
+        fs::write(project.join("web").join(path).join("index.js"), "ignored").unwrap();
+    }
+    fs::write(project.join("web/app.ts~"), "temporary").unwrap();
+    fs::write(project.join("web/app.tmp"), "temporary").unwrap();
+    assert!(scan() == initial);
+    fs::write(project.join("web/app.ts"), "replacement").unwrap();
+    assert!(scan() != initial);
+}

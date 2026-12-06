@@ -98,7 +98,7 @@ pub(super) fn add_status(root: &Path, report: &mut Value) -> Result<()> {
         receipt.filter(|receipt| receipt.attempted == state.attempted && receipt.startup_failed)
     {
         status["startupError"] = json!({ "file": "service.yaml", "line": 1,
-            "message": format!("Function generation {} did not start. Inspect the owner-only preview runtime log.", receipt.attempted) });
+            "message": format!("Preview generation {} could not be activated. Inspect the owner-only preview runtime log.", receipt.attempted) });
     } else if state.attempted > generation {
         status["pendingGeneration"] = json!(state.attempted);
     }
@@ -163,6 +163,50 @@ fn watch_functions(
         watch_functions(project, &relative.join(name), depth + 1, files)?;
     }
     Ok(())
+}
+
+fn watch_page(
+    project: &Path,
+    relative: &Path,
+    output: &Path,
+    depth: usize,
+    visited: &mut usize,
+    files: &mut Snapshot,
+) -> Result<()> {
+    if relative == output {
+        return Ok(());
+    }
+    let name = relative.file_name().unwrap_or_default().to_string_lossy();
+    if matches!(name.as_ref(), "node_modules" | "generated")
+        || name.starts_with('.')
+        || ["~", ".tmp", ".temp", ".swp", ".swx", ".bak", ".tsbuildinfo"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+    {
+        return Ok(());
+    }
+    *visited += 1;
+    ensure!(
+        depth <= 64 && *visited <= MAX_FILES,
+        "too many preview page inputs"
+    );
+    let path = project.join(relative);
+    if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
+        // Directory mtimes include writes to excluded files and output.
+        for entry in fs::read_dir(path)? {
+            watch_page(
+                project,
+                &relative.join(entry?.file_name()),
+                output,
+                depth + 1,
+                visited,
+                files,
+            )?;
+        }
+        Ok(())
+    } else {
+        watch_file(project, relative, files)
+    }
 }
 
 fn read_authored(project: &Path, name: &str) -> Result<(Value, String)> {
@@ -321,6 +365,7 @@ pub(super) struct Watcher {
     dev: Value,
     service: Value,
     host: bool,
+    page: Option<(PathBuf, PathBuf, bool)>,
     state: WatchState,
     inputs: BTreeSet<PathBuf>,
     secrets: BTreeSet<PathBuf>,
@@ -347,11 +392,22 @@ impl Watcher {
                 "preview declarations changed before function watching started; start again"
             );
         }
+        let ui = &preview.plan.ui;
+        let page = if input.strict || ui.dev.is_none() {
+            Some((
+                ui.project.strip_prefix(&input.project)?.to_owned(),
+                ui.output.strip_prefix(&input.project)?.to_owned(),
+                ui.build.is_some(),
+            ))
+        } else {
+            None
+        };
         let mut watcher = Self {
             root: root.to_owned(),
             dev,
             service,
             host: preview.plan.serves_functions(),
+            page,
             state,
             inputs: BTreeSet::new(),
             secrets: BTreeSet::new(),
@@ -391,6 +447,23 @@ impl Watcher {
             }
         }
         watch_functions(project, Path::new("functions"), 0, &mut files)?;
+        if let Some((ui, output, declared)) = &self.page {
+            let mut visited = 0;
+            if *declared {
+                watch_page(project, ui, output, 0, &mut visited, &mut files)?;
+            } else {
+                for directory in ["src", "public"] {
+                    watch_page(
+                        project,
+                        &ui.join(directory),
+                        output,
+                        0,
+                        &mut visited,
+                        &mut files,
+                    )?;
+                }
+            }
+        }
         Ok(files)
     }
 
@@ -455,7 +528,7 @@ impl Watcher {
             } else {
                 self.pending = None;
                 self.state.build_error = Some(BuildDiagnostic {
-                    message: "The preview did not acknowledge the function generation. Inspect its owner-only runtime log.".to_owned(),
+                    message: "The preview did not acknowledge the build generation. Inspect its owner-only runtime log.".to_owned(),
                     ..BuildDiagnostic::generic()
                 });
                 write_state(&self.root, &self.state)?;
@@ -465,7 +538,7 @@ impl Watcher {
             Ok(snapshot) => snapshot,
             Err(_) => {
                 let error = BuildDiagnostic {
-                    message: "Cannot read watched function inputs.".to_owned(),
+                    message: "Cannot read watched preview inputs.".to_owned(),
                     ..BuildDiagnostic::generic()
                 };
                 if self.state.build_error.as_ref() != Some(&error) {
@@ -479,7 +552,7 @@ impl Watcher {
                 .state
                 .build_error
                 .as_ref()
-                .is_none_or(|error| error.message != "Cannot read watched function inputs.")
+                .is_none_or(|error| error.message != "Cannot read watched preview inputs.")
         {
             return Ok(());
         }
@@ -521,8 +594,8 @@ impl Watcher {
             write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
             return Ok(());
         }
-        if !self.host {
-            // A page-only run has no function key, internal door or private listener.
+        if !self.host && self.page.is_none() {
+            // A forwarded page with no functions has nothing to rebuild.
             self.state.restart_needed = None;
             self.state.build_error = None;
             write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
@@ -550,8 +623,19 @@ impl Watcher {
         }
         let generation = self.state.attempted + 1;
         let directory = self.root.join(format!("generation-{generation}"));
+        if self.page.is_some()
+            && build.ui.build.is_some()
+            && products
+                .build_declared_ui(&build.ui, Some((generation, run_deadline)))
+                .is_err()
+        {
+            return Err(BuildDiagnostic {
+                message: format!("ui.build failed. Check service.yaml and the owner-only ui-build-generation-{generation} log."),
+                ..BuildDiagnostic::generic()
+            });
+        }
         if products
-            .build_function_generation(&build, &directory, generation, run_deadline)
+            .build_generation(&build, &directory, generation, run_deadline)
             .is_err()
         {
             let log = fs::File::open(products.generation_log(generation))
@@ -592,7 +676,7 @@ impl Watcher {
     }
 
     fn publish_failure(&mut self, error: BuildDiagnostic) -> Result<()> {
-        if !self.host {
+        if !self.host && self.page.is_none() {
             self.state.build_error = Some(error);
             return write_state(&self.root, &self.state);
         }

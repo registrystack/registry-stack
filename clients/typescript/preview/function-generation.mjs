@@ -298,7 +298,11 @@ export function createFunctionGenerations({ childEntry, pointer, load, onResult 
     const old = active
     active = { ...state, id, handlers, leases: 0 }
     generations.set(id, active)
-    if (old) retire(old)
+    if (old) {
+      // In-flight function calls keep their handlers, but no new page reads old assets.
+      delete old.staticFiles
+      retire(old)
+    }
   }
 
   function retire(state) {

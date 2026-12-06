@@ -1,12 +1,12 @@
 import { realpath, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { createCallPasses, startCallListener } from './call-pass.mjs'
 import {
   artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionServiceProducts, generationSecrets, localId, manifestFunctionLimits,
   machineFunctions, readArtifact, readAuthorization, readFunctionConnections, readFunctionSecrets, readHostKey,
 } from './config.mjs'
-import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
+import { actorGatewayOptions, collectStaticFiles, previewPolicy, startPreviewGateway } from './gateway.mjs'
 import { createFunctionGenerations, functionGenerationDirectory } from './function-generation.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
 import { functionDiagnosticScrubber, singleLogLine } from './log.mjs'
@@ -26,7 +26,7 @@ function checkGenerationWiring(original, previous, candidate, policy, products, 
   }
   const serviceFor = (entries, name) => Object.hasOwn(entries, name) ? entries[name] : undefined
   const staticPreview = ({ functions, coordinatorFunctions, functionActors, ...rest }) => rest
-  for (const field of ['serviceId', 'product', 'routeProducts', 'connections']) {
+  for (const field of ['serviceId', 'product', 'routeProducts', 'connections', 'staticOutput']) {
     unchanged('service', field, original[field], candidate[field])
   }
   unchanged('service', 'preview', staticPreview(original.preview), staticPreview(candidate.preview))
@@ -84,7 +84,6 @@ async function run() {
   const closeListeners = () => Promise.all(listeners.map(listener => listener.close()))
   try {
     const shared = {
-      publicDirectory: join(artifactDirectory, artifact.staticOutput),
       devUiUrl: config.preview.devUiUrl === undefined ? undefined : new URL(config.preview.devUiUrl),
       preview: artifact.preview,
     }
@@ -112,72 +111,83 @@ async function run() {
       }))
     }
     const host = config.preview.functionHost
-    if (host) {
-      // A function reaches its declared products only on the run's internal
-      // listener, with the pass the gateway mints for each call.
-      const passes = createCallPasses()
-      const internal = await startCallListener({ passes })
-      listeners.push(internal)
-      const pointer = join(dirname(configFile), 'functions-generation.json')
-      const generations = createFunctionGenerations({
-        childEntry: join(artifactDirectory, 'function-child.mjs'),
-        pointer,
-        async onResult(receipt) {
-          const file = join(dirname(pointer), 'functions-active.json')
-          const staged = file + '.tmp'
-          await writeFile(staged, JSON.stringify(receipt) + '\n', { mode: 0o600 })
-          await rename(staged, file)
-        },
-        async load(id) {
-          const directory = id === 1 ? artifactDirectory : functionGenerationDirectory(pointer, id)
-          if (id !== 1 && await realpath(directory) !== directory) throw new Error('Invalid function generation directory.')
-          const candidate = id === 1 ? artifact : await readArtifact(join(directory, 'manifest.json'))
-          const policy = previewPolicy(candidate.preview)
-          const functionLimits = manifestFunctionLimits(candidate.preview, candidate.functions)
-          const declared = functionProducts(candidate)
-          const serviceDeclared = functionServiceProducts(candidate)
-          const machine = new Set(machineFunctions(candidate))
-          if (candidate.functions.length && !localId.test(candidate.serviceId ?? '')) {
-            throw new Error('The preview bundle names no service ID for its functions.')
+    const passes = host && createCallPasses()
+    // Functions reach their declared products through the run's private listener.
+    const internal = host && await startCallListener({ passes })
+    if (internal) listeners.push(internal)
+    const pointer = join(dirname(configFile), 'functions-generation.json')
+    const generations = createFunctionGenerations({
+      childEntry: join(artifactDirectory, 'function-child.mjs'),
+      pointer,
+      async onResult(receipt) {
+        const file = join(dirname(pointer), 'functions-active.json')
+        const staged = file + '.tmp'
+        await writeFile(staged, JSON.stringify(receipt) + '\n', { mode: 0o600 })
+        await rename(staged, file)
+      },
+      async load(id) {
+        const directory = id === 1 ? artifactDirectory : functionGenerationDirectory(pointer, id)
+        if (id !== 1 && await realpath(directory) !== directory) throw new Error('Invalid function generation directory.')
+        const candidate = id === 1 ? artifact : await readArtifact(join(directory, 'manifest.json'))
+        const policy = previewPolicy(candidate.preview)
+        if (!host && candidate.functions.length) throw new Error('restart needed: service function host changed')
+        const functionLimits = manifestFunctionLimits(candidate.preview, candidate.functions)
+        const declared = functionProducts(candidate)
+        const serviceDeclared = functionServiceProducts(candidate)
+        const machine = new Set(machineFunctions(candidate))
+        if (candidate.functions.length && !localId.test(candidate.serviceId ?? '')) {
+          throw new Error('The preview bundle names no service ID for its functions.')
+        }
+        if (id !== 1) {
+          checkGenerationWiring(artifact, generations.current(), candidate, policy, declared, serviceDeclared, machine)
+          const pageActors = actors === undefined ? [artifact.preview.actor ?? null] : actors.map(actor => actor.name)
+          if (policy.functions.size && pageActors.some(actor => functionPerson(config.preview, actor) === null)) {
+            throw new Error('restart needed: service page callers changed')
           }
-          if (id !== 1) {
-            checkGenerationWiring(artifact, generations.current(), candidate, policy, declared, serviceDeclared, machine)
-            const pageActors = actors === undefined ? [artifact.preview.actor ?? null] : actors.map(actor => actor.name)
-            if (policy.functions.size && pageActors.some(actor => functionPerson(config.preview, actor) === null)) {
-              throw new Error('restart needed: service page callers changed')
-            }
+        }
+        let staticFiles
+        if (!shared.devUiUrl) {
+          const output = join(directory, candidate.staticOutput)
+          if (!output.startsWith(directory + sep) || await realpath(output) !== output) {
+            throw new Error('Invalid preview static output directory.')
           }
-          const configuration = id === 1 ? config.preview
-            : { ...config.preview, functionSecrets: await generationSecrets(candidate, directory) }
-          const functions = await Promise.all(candidate.functions.map(async item => {
-            const { id: name, timeoutSeconds, bodyBytes } = item
-            const secrets = Object.freeze(await readFunctionSecrets(configuration, name))
-            const connections = await readFunctionConnections(configuration, item)
-            const scrub = functionDiagnosticScrubber(secrets, connections)
-            const caFiles = (item.connections ?? []).filter(({ kind }) => kind === 'postgres')
-              .map(({ name }) => configuration.functionConnections[name].caFile)
-            return {
-              name, module: join(directory, 'functions', name + '.mjs'), caFiles, scrub,
-              host: {
-                productsUrl: new URL(internal.origin).host, secrets, connections,
-                bundleDigest: config.preview.bundleDigest ?? '', declarationDigest: candidate.declarationDigest,
-                serviceId: candidate.serviceId, limits: { timeoutSeconds, bodyBytes }, dev: { showErrors: true },
-              },
-              log: line => console.error(functionLogLine(line, scrub)),
-            }
-          }))
+          staticFiles = await collectStaticFiles(output)
+          if (!staticFiles.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
+        }
+        const configuration = id === 1 ? config.preview
+          : { ...config.preview, functionSecrets: await generationSecrets(candidate, directory) }
+        const functions = await Promise.all(candidate.functions.map(async item => {
+          const { id: name, timeoutSeconds, bodyBytes } = item
+          const secrets = Object.freeze(await readFunctionSecrets(configuration, name))
+          const connections = await readFunctionConnections(configuration, item)
+          const scrub = functionDiagnosticScrubber(secrets, connections)
+          const caFiles = (item.connections ?? []).filter(({ kind }) => kind === 'postgres')
+            .map(({ name }) => configuration.functionConnections[name].caFile)
           return {
-            functions, policy, functionLimits, functionProducts: declared,
-            functionServiceProducts: serviceDeclared, machineFunctions: machine,
-            declarationDigest: candidate.declarationDigest, manifest: candidate,
-            functionTimeouts: Object.fromEntries(Object.entries(functionLimits)
-              .map(([name, limits]) => [name, limits.timeoutSeconds * 1000])),
+            name, module: join(directory, 'functions', name + '.mjs'), caFiles, scrub,
+            host: {
+              productsUrl: new URL(internal.origin).host, secrets, connections,
+              bundleDigest: config.preview.bundleDigest ?? '', declarationDigest: candidate.declarationDigest,
+              serviceId: candidate.serviceId, limits: { timeoutSeconds, bodyBytes }, dev: { showErrors: true },
+            },
+            log: line => console.error(functionLogLine(line, scrub)),
           }
-        },
-      })
-      listeners.push(generations)
-      await generations.start()
-      const initial = generations.current()
+        }))
+        return {
+          staticFiles, functions, policy, functionLimits, functionProducts: declared,
+          functionServiceProducts: serviceDeclared, machineFunctions: machine,
+          declarationDigest: candidate.declarationDigest, manifest: candidate,
+          functionTimeouts: Object.fromEntries(Object.entries(functionLimits)
+            .map(([name, limits]) => [name, limits.timeoutSeconds * 1000])),
+        }
+      },
+    })
+    listeners.push(generations)
+    await generations.start()
+    const initial = generations.current()
+    shared.generations = generations
+    shared.reloadPage = process.env.RSTACK_PREVIEW_NO_WATCH !== '1' && !shared.devUiUrl
+    if (host) {
       const functionKey = await readHostKey(host.keyFile)
       const coordinatorKeys = host.coordinatorKeyFiles === undefined ? undefined : Object.fromEntries(await Promise.all(
         Object.entries(host.coordinatorKeyFiles).map(async ([id, file]) => [id, await readHostKey(file)]),
@@ -194,7 +204,6 @@ async function run() {
       shared.application = privateHost.origin
       shared.functionKey = functionKey
       shared.passes = passes
-      shared.generations = generations
       shared.functionTimeouts = initial.functionTimeouts
       shared.functionLimits = initial.functionLimits
       shared.machine = config.preview.machine
@@ -203,8 +212,8 @@ async function run() {
       shared.serviceProducts = Object.fromEntries(Object.entries(config.preview.functionServiceCredentials ?? {})
         .map(([role, products]) => [role, Object.fromEntries(Object.entries(products).map(([id, product]) =>
           [id, { ...product, audience: audiences.get(id), authorization: () => readAuthorization(product.authorizationFile) }]))]))
-      if (process.env.RSTACK_PREVIEW_NO_WATCH !== '1') generations.watch()
     }
+    if (process.env.RSTACK_PREVIEW_NO_WATCH !== '1') generations.watch()
     if (actors === undefined) {
       listeners.push(await startPreviewGateway({
         ...shared,

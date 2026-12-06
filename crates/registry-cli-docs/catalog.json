@@ -30656,7 +30656,7 @@
                 },
                 {
                   "display": "--no-watch",
-                  "description": "Disable function reloads for this development run",
+                  "description": "Disable built page and function reloads for this development run",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
