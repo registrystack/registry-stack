@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { generate } from '../generate.ts'
 import { Client } from './fixtures/breg-list.ts'
+import { Client as MinimalClient } from '../generated/breg-minimal.ts'
 import { Client as FacilityClient } from '../generated/breg-facility.ts'
 
 const fixturePath = new URL('./fixtures/breg-list.openapi.json', import.meta.url)
@@ -18,6 +19,36 @@ function recording(answer: () => Response = () => Response.json({ items: [licenc
   return { urls, client: make(Client, { baseUrl, profile, token: () => 'fixture', fetch }) }
 }
 const query = (url: URL) => Object.fromEntries(url.searchParams)
+
+test('batch Get sends one unkeyed read and decodes mixed outcomes in request order', async () => {
+  const unknown = '00000000-0000-4000-8000-000000000002'
+  const ids = [unknown, holderId]
+  const items = [
+    { id: unknown, problem: { code: 'resource.not-found' } },
+    { id: holderId, record: {
+      data: { recordId: holderId, revisionId: '1', domainData: { name: 'North' } },
+      meta: { registryId: 'local-directory', datasetId: 'directory', recordTypeId: 'contact' },
+    } },
+  ]
+  let exchanges = 0
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    exchanges++
+    const url = new URL(String(input))
+    assert.equal(url.pathname, '/v1/records/contacts:get')
+    assert.equal(url.searchParams.get('accessProfile'), 'directory-editor')
+    assert.equal(init?.method, 'POST')
+    assert.equal(new Headers(init?.headers).get('idempotency-key'), null)
+    assert.deepEqual(JSON.parse(String(init?.body)), { ids })
+    return Response.json({ items })
+  }
+  const client = make(MinimalClient, { baseUrl, token: () => 'fixture', fetch })
+  const { data } = await client.call('records.contact.get.many', {
+    query: { accessProfile: 'directory-editor' },
+    body: { ids },
+  })
+  assert.deepEqual(data.items, items)
+  assert.equal(exchanges, 1)
+})
 
 test('the generator types list options from each query profile', () => {
   const output = generate(readFileSync(fixturePath, 'utf8'), { breg: true })

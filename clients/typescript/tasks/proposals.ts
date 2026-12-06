@@ -15,7 +15,7 @@ export type JsonChanges = Record<string, JsonValue | undefined>
 /** The values every call of these commands sends. One type, so a misspelt field fails to compile. */
 export interface ProposalCallValues {
   path?: { proposal_id: string }
-  query?: Record<string, string | number | boolean>
+  query?: Record<string, string | number | boolean | readonly string[]>
   headers?: { 'If-Match': string }
   body?: unknown
   contentType?: string
@@ -74,6 +74,13 @@ export interface ServedApplicationStatus {
   state: 'awaiting-review' | 'pending' | 'applying' | 'blocked' | 'applied' | 'cancelled' | 'rejected'
 }
 
+export interface ProposalTarget {
+  input: string
+  recordType: string
+  id: string
+  title?: string
+}
+
 /** The Proposal document exactly as the register serves it. */
 export interface ServedProposal {
   id: string
@@ -92,6 +99,7 @@ export interface ServedProposal {
   handoffRefusal?: { code: 'review.initiator-required' | 'review.initiator-excluded' | 'review.policy-mismatch' | 'review.refused' }
   decision?: { status: 'approved' | 'rejected' | 'changes-requested' | 'answered'; decidedAt: string; publicReason?: string }
   input?: JsonObject
+  targets?: ProposalTarget[]
   title?: string
   createdAt?: string
   status?: string
@@ -129,12 +137,15 @@ export interface Proposal<Action extends string = string> {
   application?: ServedApplication
   blockedReason?: 'package-changed'
   input?: JsonObject
+  targets?: ProposalTarget[]
   attachments: Record<string, AttachmentView>
   can: Record<CommandName, Availability>
   served: ServedProposal
 }
 
 export interface ProposalListFilter {
+  id?: readonly string[]
+  include?: 'targets'
   turn?: Turn
   state?: ProposalState
   action?: string
@@ -151,7 +162,7 @@ interface TransferOptions extends Options { onProgress?: ProgressCallback }
 export interface ProposalCommands {
   start(actionId: string, input?: JsonObject, opts?: Options & { idempotencyKey?: string }): Promise<Proposal>
   get(id: string, opts?: Options): Promise<Proposal>
-  list(filter?: ProposalListFilter, opts?: Options): Promise<{ items: ProposalListRow[]; nextCursor: string | null }>
+  list(filter?: ProposalListFilter, opts?: Options): Promise<{ items: ProposalListRow[]; nextCursor: string | null; notFound?: string[] }>
   edit(p: Proposal, changes: JsonChanges, opts?: Options): Promise<Proposal>
   rebase(p: Proposal, changes?: JsonChanges, opts?: Options): Promise<Proposal>
   attach(p: Proposal, slot: string, file: Blob, opts?: TransferOptions): Promise<Proposal>
@@ -208,7 +219,7 @@ export { availabilityMessages }
 type Words = Pick<DescribeOptions, 'clientSentences'>
 
 const statuses: readonly string[] = ['draft', 'awaiting-party', 'in-review', 'approved', 'processing', 'applied', 'rejected', 'cancelled']
-const listFilterMembers = ['turn', 'state', 'action', 'owner', 'target', 'pendingManualApplication', 'cursor', 'limit'] as const
+const listFilterMembers = ['id', 'include', 'turn', 'state', 'action', 'owner', 'target', 'pendingManualApplication', 'cursor', 'limit'] as const
 const cacheLimit = 100
 
 /**
@@ -307,6 +318,7 @@ export function proposalFromServed(served: ServedProposal, options: Words = {}):
     ...(served.application === undefined ? {} : { application: served.application }),
     ...(served.blockedReason === undefined ? {} : { blockedReason: served.blockedReason }),
     ...(served.input === undefined ? {} : { input: served.input }),
+    ...(served.targets === undefined ? {} : { targets: served.targets }),
     attachments: Object.fromEntries(Object.entries(served.attachments ?? {}).map(([id, slot]) => [id, attachmentView(options, slot)])),
     can: {
       edit: availabilityOf(options, links['edit']), attach: attachAvailability(options, served), submit: availabilityOf(options, links['submit']),
@@ -535,14 +547,17 @@ export function proposalCommands(client: ProposalClient, options: { accessProfil
     get: (id, opts = {}) => read(id, opts.signal),
 
     async list(filter = {}, opts = {}) {
-      const query: Record<string, string | number | boolean> = { accessProfile }
+      const query: NonNullable<ProposalCallValues['query']> = { accessProfile }
       for (const member of listFilterMembers) {
         const value = filter[member]
         if (value !== undefined) query[member] = value
       }
       const { data } = await send('proposals.list', { query, signal: opts.signal })
-      const page = data as { items: ServedProposal[]; nextCursor?: string }
-      return { items: page.items.map(viewOf), nextCursor: page.nextCursor ?? null }
+      const page = data as { items: ServedProposal[]; nextCursor?: string; notFound?: string[] }
+      return {
+        items: page.items.map(viewOf), nextCursor: page.nextCursor ?? null,
+        ...(page.notFound === undefined ? {} : { notFound: page.notFound }),
+      }
     },
 
     edit: (p, changes, opts = {}) => serial(p.id, async () => {
