@@ -177,9 +177,30 @@ To add a dedicated lookup client, open a ready BReg run from
 [`rstack dev`](../run-a-project-with-rstack-dev/) and run `bregctl prepare-source PROJECT --run-id RUN_ID`.
 Select one unique identifier, the fields the Source may see, and an explicit row boundary or
 `--all-records`. Use `--lookup` to set the ID of the new lookup. Review the preview before adding
-`--apply`. Stop the run and start the project
-again to activate the policy successor. Obtain its short-lived header with `rstack dev token`
-for the named Source client and configure the local Evidence connection with that credential.
+`--apply`. Stop the run and generate the export with
+`--authentication oauth2-private-key-jwt`. Import it and configure the named
+connection in Evidence's `local-target.yaml` with that authentication type.
+
+Declare both projects in the same `service.yaml`. Give the source a dedicated
+service role with the BReg lookup-only profile, then assign that role and a
+unique client to an identity in `dev.yaml`. Set `issuer: run` and add the binding:
+
+```yaml
+bindings:
+  evidenceSource:
+    connection: registry
+    identity: evidence-source
+```
+
+Run `rstack dev check PROJECT`, then `rstack dev start PROJECT`. The start
+activates the BReg policy successor and points Evidence's generated target
+at the run's BReg and token endpoint. Evidence obtains and renews its own
+lookup token. Use the Evidence URL and runtime config from the start report
+to prepare, send and verify a signed request. Give the request its own
+Evidence caller identity. The same run works with a multi-actor preview
+or without a preview.
+
+[Prepare, send and verify a signed request](../../tutorials/first-evidence-assertion/)
 
 Maintain an already imported Source through `source diff` and `source update`.
 

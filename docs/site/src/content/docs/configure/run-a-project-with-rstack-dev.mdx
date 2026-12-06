@@ -1394,9 +1394,17 @@ A project with a `local-target.yaml` runs with that target and the authority it 
 A project without one gets a target made from its definitions' ceilings, which admits `local-service`.
 The grant's `claims` supply the rest, for example `evidence_audience`.
 Each token also carries `registry_actor_kind: service` unless the grant's claims set another kind, and the person's `subject` is the token's `sub`.
-The run does not start the project's data source.
-Start it first, as the project's README says.
+For a standalone HTTP source, start it first as the project's README says.
 The example at `products/evidence/examples/standalone` needs `python3 serve-source.py --port 8081` running in its directory.
+
+To use BReg as the source in the same development run, declare both projects
+in `service.yaml` and add [the Evidence source binding](../breg-evidence/#add-evidence-after-local-registry-use).
+The binding names a connection in `local-target.yaml` and a dedicated
+lookup-only service identity with its own client. The connection must use
+`oauth2-private-key-jwt`. The run supplies its BReg origin, token endpoint,
+client credentials, resource and scope in the generated target. Evidence
+renews the source token, and stopping the run removes the client and key.
+`check` and `start` leave the authored target as written.
 
 {/* Evidence: crates/registry-rstack-dev/src/evidence.rs evidence_tags, local-target.yaml, evidence serve;
     crates/registry-rstack-dev/src/plan.rs local-service;
