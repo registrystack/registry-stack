@@ -2356,7 +2356,16 @@ pub(crate) async fn begin_record_transaction_for_write<'a>(
         isolation,
     )
     .await?;
-    let transaction = guarded.transaction();
+    install_record_claims(guarded.transaction(), expected, claims).await?;
+    Ok(guarded)
+}
+
+pub(crate) async fn install_record_claims(
+    transaction: &tokio_postgres::Transaction<'_>,
+    expected: &ExpectedRegistryIdentity,
+    claims: &ClaimContext,
+) -> Result<()> {
+    claims.validate()?;
     // A JSON array of strings; `[]` for a client no organization lists.
     let recipients = serde_json::to_string(&claims.recipients).map_err(|_| invalid_context())?;
     transaction
@@ -2377,7 +2386,7 @@ pub(crate) async fn begin_record_transaction_for_write<'a>(
             ],
         )
         .await?;
-    Ok(guarded)
+    Ok(())
 }
 
 /// Starts an action transaction after the shared Registry lock and active

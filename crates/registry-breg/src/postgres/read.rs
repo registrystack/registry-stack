@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use registry_platform_audit::AuditProfile;
+use registry_platform_audit::{AuditProfile, AuditRequest};
 use registry_platform_canonical_json::canonicalize_json;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -19,10 +19,11 @@ use tokio_postgres::types::Type;
 use uuid::Uuid;
 
 use crate::api::{
-    valid_text_search_term, AuthorizedRequestContext, HeldReadResponse, LookupSelectorValue,
-    ReadFilterExpr, ReadFilterOperator, ReadFilterPredicate, ReadLogicalOp, ReadOrderClause,
-    ReadProjectionField, ReadServiceError, ReadSpatialQuery, RecordReadKind, RecordReadRequest,
-    RecordReadService, RowBoundaryOperator as ApiRowBoundaryOperator, ServiceFuture,
+    valid_text_search_term, AuthorizedRequestContext, ExactReadSelection, HeldReadResponse,
+    LookupSelectorValue, ReadFilterExpr, ReadFilterOperator, ReadFilterPredicate, ReadLogicalOp,
+    ReadOrderClause, ReadProjectionField, ReadServiceError, ReadSpatialQuery, RecordReadKind,
+    RecordReadRequest, RecordReadService, RowBoundaryOperator as ApiRowBoundaryOperator,
+    ServiceFuture,
 };
 use crate::audit::{
     begin_pre_io_audit, profile_is_keyed, read_terminal_entry, record_pre_io_audit, PreIoAudit,
@@ -45,6 +46,7 @@ use crate::query_binding::{CursorBindingQuery, CursorBindingReferences};
 use crate::record_profile::{self, RecordRepresentation};
 
 use super::cancellation::QueryCancellationGuard;
+use super::context::{begin_registry_transaction, install_record_claims};
 use super::{
     begin_record_transaction, install_spatial_bbox_context, validate_field_value, ClaimContext,
     ExpectedRegistryIdentity, RegistryLockKey, RowBoundaryContext, RuntimePool, SpatialBboxContext,
@@ -160,22 +162,49 @@ impl PostgresRecordReadService {
     }
 
     async fn execute(&self, request: RecordReadRequest) -> Result<ReadResult, ReadServiceError> {
-        if !profile_is_keyed(self.audit.profile()) {
-            return Err(ReadServiceError::Unavailable);
-        }
-        let operation = request_operation(&request.kind);
-        let target_record = target_record(&request.kind);
         let client = self
             .pool
             .get()
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
+        let Some((claims, plan, _attempt)) = self.prepare_read(&request).await? else {
+            return Ok(ReadResult::empty_get());
+        };
+        // A read abandoned at its deadline stops its statement and gives up
+        // the session rather than leaving the backend running. The guard is
+        // armed only once the read reaches its I/O: a read refused or failed
+        // before then hands its idle session back to the pool.
+        let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
+        let materialized = self
+            .read_rows(session.client(), &request, &claims, &plan)
+            .await;
+        session.disarm();
+        let materialized = match materialized {
+            Ok(materialized) => materialized,
+            Err(error) => return Err(self.refused_read(&request, &claims, &plan, error).await),
+        };
+        let held = self
+            .project_read(&request, &claims, &plan, materialized)
+            .await?;
+        self.finish_read(&request, &claims, &plan, &held).await?;
+        Ok(held)
+    }
+
+    async fn prepare_read(
+        &self,
+        request: &RecordReadRequest,
+    ) -> Result<Option<(ClaimContext, ReadPlan, AuditRequest)>, ReadServiceError> {
+        if !profile_is_keyed(self.audit.profile()) {
+            return Err(ReadServiceError::Unavailable);
+        }
+        let operation = request_operation(&request.kind);
+        let target_record = target_record(&request.kind);
         let claims = strict_claim_context(&self.registry, &request.context, &request.entity_id)?;
         let plan = match ReadPlan::from_request(
             &self.registry,
             &self.expected,
             self.cursors.as_ref(),
-            &request,
+            request,
         ) {
             Ok(plan) => plan,
             Err(()) => {
@@ -194,7 +223,7 @@ impl PostgresRecordReadService {
                 )
                 .await
                 .map_err(|_| ReadServiceError::Unavailable)?;
-                return Ok(ReadResult::empty_get());
+                return Ok(None);
             }
         };
         if operation == Operation::Get && !target_record.is_some_and(valid_canonical_uuid) {
@@ -213,10 +242,10 @@ impl PostgresRecordReadService {
             )
             .await
             .map_err(|_| ReadServiceError::Unavailable)?;
-            return Ok(ReadResult::empty_get());
+            return Ok(None);
         }
 
-        let _attempt = begin_pre_io_audit(
+        let attempt = begin_pre_io_audit(
             &self.audit,
             &self.expected,
             &claims,
@@ -232,40 +261,47 @@ impl PostgresRecordReadService {
         .await
         .map_err(|_| ReadServiceError::Unavailable)?;
 
-        // A read abandoned at its deadline stops its statement and gives up
-        // the session rather than leaving the backend running. The guard is
-        // armed only once the read reaches its I/O: a read refused or failed
-        // before then hands its idle session back to the pool.
-        let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
-        let materialized = self
-            .read_rows(session.client(), &request, &claims, &plan)
-            .await;
-        session.disarm();
-        let materialized = match materialized {
-            Ok(materialized) => materialized,
-            Err(error) => return Err(self.refused_read(&request, &claims, &plan, error).await),
-        };
+        Ok(Some((claims, plan, attempt)))
+    }
+
+    async fn project_read(
+        &self,
+        request: &RecordReadRequest,
+        claims: &ClaimContext,
+        plan: &ReadPlan,
+        materialized: MaterializedRead,
+    ) -> Result<ReadResult, ReadServiceError> {
+        let target_record = target_record(&request.kind);
         let mut held = match ReadResult::from_materialized(
             &self.registry,
-            &request,
-            &plan,
+            request,
+            plan,
             materialized,
             self.field_encryption.as_deref(),
         )
-        .and_then(|result| result.enforce_spatial_response_budget(&request))
+        .and_then(|result| result.enforce_spatial_response_budget(request))
         {
             Ok(held) => held,
-            Err(error) => return Err(self.refused_read(&request, &claims, &plan, error).await),
+            Err(error) => return Err(self.refused_read(request, claims, plan, error).await),
         };
         if plan.operation == Operation::Get
             && request.representation != CursorRepresentation::GeoJson
             && held.response.is_some()
         {
-            if let Err(error) = self.attach_strong_etag(&mut held, &request, &claims, target_record)
-            {
-                return Err(self.refused_read(&request, &claims, &plan, error).await);
+            if let Err(error) = self.attach_strong_etag(&mut held, request, claims, target_record) {
+                return Err(self.refused_read(request, claims, plan, error).await);
             }
         }
+        Ok(held)
+    }
+
+    async fn finish_read(
+        &self,
+        request: &RecordReadRequest,
+        claims: &ClaimContext,
+        plan: &ReadPlan,
+        held: &ReadResult,
+    ) -> Result<(), ReadServiceError> {
         self.fault.fail_at(ReadFaultPoint::BeforeTerminalAudit)?;
         let outcome = match (plan.operation, held.result_count) {
             (Operation::Lookup, 0) => TerminalAuditOutcome::Unresolved,
@@ -273,19 +309,108 @@ impl PostgresRecordReadService {
             _ => TerminalAuditOutcome::Returned,
         };
         self.record_read_terminal_audit(
-            &request,
+            request,
             self.terminal(
-                &request,
-                &claims,
-                &plan,
+                request,
+                claims,
+                plan,
                 outcome,
                 held.result_count,
                 held.record_revision,
             )?,
         )
         .await
+        .map_err(|_| ReadServiceError::Unavailable)
+    }
+
+    async fn execute_exact_group(
+        &self,
+        requests: Vec<RecordReadRequest>,
+        mut retain: ExactReadSelection<'_>,
+    ) -> Result<bool, ReadServiceError> {
+        if requests
+            .iter()
+            .any(|request| !matches!(request.kind, RecordReadKind::Get { .. }))
+        {
+            return Err(ReadServiceError::Unavailable);
+        }
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
+        let mut session = QueryCancellationGuard::new(self.pool.clone(), client);
+        // Keep the package lock and the ordinary read transaction semantics
+        // until all retained projections have been access logged.
+        let transaction = begin_registry_transaction(
+            session.client(),
+            self.lock_key,
+            self.lock_timeout,
+            &self.expected,
+        )
+        .await
         .map_err(|_| ReadServiceError::Unavailable)?;
-        Ok(held)
+        let mut reads = Vec::new();
+        let mut retained = true;
+        for (index, request) in requests.iter().enumerate() {
+            let Some((claims, plan, attempt)) = self.prepare_read(request).await? else {
+                if !(retain.0)(index, None)? {
+                    retained = false;
+                    break;
+                }
+                continue;
+            };
+            install_record_claims(transaction.transaction(), &self.expected, &claims)
+                .await
+                .map_err(|_| ReadServiceError::Unavailable)?;
+            let materialized = match self
+                .read_rows_in(transaction.transaction(), request, &claims, &plan)
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => return Err(self.refused_read(request, &claims, &plan, error).await),
+            };
+            let mut held = self
+                .project_read(request, &claims, &plan, materialized)
+                .await?;
+            retained = (retain.0)(index, held.response.as_ref())?;
+            // Only the terminal metadata and authority are needed after selection.
+            held.response = None;
+            reads.push((request, claims, plan, attempt, held));
+            if !retained {
+                break;
+            }
+        }
+        if retained {
+            for (request, claims, plan, _, read) in &reads {
+                if read.result_count != 0 {
+                    let id = target_record(&request.kind).ok_or(ReadServiceError::Unavailable)?;
+                    install_record_claims(transaction.transaction(), &self.expected, claims)
+                        .await
+                        .map_err(|_| ReadServiceError::Unavailable)?;
+                    if let Err(error) = self
+                        .log_reads(transaction.transaction(), request, plan, &[id.to_owned()])
+                        .await
+                    {
+                        return Err(self.refused_read(request, claims, plan, error).await);
+                    }
+                }
+            }
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
+        session.disarm();
+        for (request, claims, plan, _attempt, held) in reads {
+            let result = if retained {
+                held
+            } else {
+                ReadResult::empty_get()
+            };
+            self.finish_read(request, &claims, &plan, &result).await?;
+        }
+        Ok(retained)
     }
 
     #[cfg(feature = "postgres-test")]
@@ -430,17 +555,40 @@ impl PostgresRecordReadService {
         )
         .await
         .map_err(|_| ReadServiceError::Unavailable)?;
-        #[cfg(feature = "postgres-test")]
-        self.outrun_request_deadline_for_test(transaction.transaction())
+        let materialized = self
+            .read_rows_in(transaction.transaction(), request, claims, plan)
             .await?;
+        let ids = materialized
+            .rows
+            .iter()
+            .map(|row| row.id.clone())
+            .collect::<Vec<_>>();
+        self.log_reads(transaction.transaction(), request, plan, &ids)
+            .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|_| ReadServiceError::Unavailable)?;
+        Ok(materialized)
+    }
+
+    async fn read_rows_in(
+        &self,
+        transaction: &tokio_postgres::Transaction<'_>,
+        request: &RecordReadRequest,
+        claims: &ClaimContext,
+        plan: &ReadPlan,
+    ) -> Result<MaterializedRead, ReadServiceError> {
+        #[cfg(feature = "postgres-test")]
+        self.outrun_request_deadline_for_test(transaction).await?;
         let query = request_query(&request.kind);
-        install_evaluation_date(transaction.transaction(), &self.registry, query).await?;
-        install_spatial_query_context(transaction.transaction(), query).await?;
+        install_evaluation_date(transaction, &self.registry, query).await?;
+        install_spatial_query_context(transaction, query).await?;
         if let RecordReadKind::Relationship {
             root_id, path_id, ..
         } = &request.kind
         {
-            install_read_path_context(transaction.transaction(), path_id, root_id).await?;
+            install_read_path_context(transaction, path_id, root_id).await?;
         }
         let selected_fields = if let Some(query) = query {
             query
@@ -497,14 +645,9 @@ impl PostgresRecordReadService {
                 let record_id =
                     target_record(&request.kind).ok_or(ReadServiceError::Unavailable)?;
                 #[cfg(feature = "postgres-test")]
-                self.observe_query_plan(
-                    transaction.transaction(),
-                    &sql,
-                    &[(&record_id, Type::TEXT)],
-                )
-                .await?;
+                self.observe_query_plan(transaction, &sql, &[(&record_id, Type::TEXT)])
+                    .await?;
                 transaction
-                    .transaction()
                     .query_typed(&sql, &[(&record_id, Type::TEXT)])
                     .await
                     .map_err(|_| ReadServiceError::Unavailable)?
@@ -530,7 +673,6 @@ impl PostgresRecordReadService {
                         .collect::<Vec<_>>();
                     total_count = Some(
                         transaction
-                            .transaction()
                             .query_typed_one(&count_sql, &refs)
                             .await
                             .map_err(|_| ReadServiceError::Unavailable)?
@@ -543,10 +685,8 @@ impl PostgresRecordReadService {
                     .collect::<Vec<_>>();
                 params.push((&limit, Type::INT8));
                 #[cfg(feature = "postgres-test")]
-                self.observe_query_plan(transaction.transaction(), &sql, &params)
-                    .await?;
+                self.observe_query_plan(transaction, &sql, &params).await?;
                 transaction
-                    .transaction()
                     .query_typed(&sql, &params)
                     .await
                     .map_err(|_| ReadServiceError::Unavailable)?
@@ -569,10 +709,8 @@ impl PostgresRecordReadService {
                     .collect::<Vec<_>>();
                 params.push((&limit, Type::INT8));
                 #[cfg(feature = "postgres-test")]
-                self.observe_query_plan(transaction.transaction(), &sql, &params)
-                    .await?;
+                self.observe_query_plan(transaction, &sql, &params).await?;
                 transaction
-                    .transaction()
                     .query_typed(&sql, &params)
                     .await
                     .map_err(|_| ReadServiceError::Unavailable)?
@@ -604,28 +742,33 @@ impl PostgresRecordReadService {
                 Ok(record)
             })
             .collect::<Result<Vec<_>, ReadServiceError>>()?;
-        crate::subject_access_log::record_reads(
-            transaction.transaction(),
-            self.read_alerts.as_ref(),
-            &plan.entity,
-            &request.entity_id,
-            &request.context,
-            &rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
-            &request.operation_id,
-            &self.expected,
-            &request.correlation,
-            &self.audit,
-        )
-        .await?;
-        transaction
-            .commit()
-            .await
-            .map_err(|_| ReadServiceError::Unavailable)?;
         Ok(MaterializedRead {
             rows,
             next_cursor,
             total_count,
         })
+    }
+
+    async fn log_reads(
+        &self,
+        transaction: &tokio_postgres::Transaction<'_>,
+        request: &RecordReadRequest,
+        plan: &ReadPlan,
+        ids: &[String],
+    ) -> Result<(), ReadServiceError> {
+        crate::subject_access_log::record_reads(
+            transaction,
+            self.read_alerts.as_ref(),
+            &plan.entity,
+            &request.entity_id,
+            &request.context,
+            ids,
+            &request.operation_id,
+            &self.expected,
+            &request.correlation,
+            &self.audit,
+        )
+        .await
     }
 
     fn next_cursor(
@@ -765,6 +908,14 @@ impl RecordReadService for PostgresRecordReadService {
             let result = self.execute(request).await?;
             Ok(result.response)
         })
+    }
+
+    fn get_many_if<'a>(
+        &'a self,
+        requests: Vec<RecordReadRequest>,
+        retain: ExactReadSelection<'a>,
+    ) -> ServiceFuture<'a, Result<bool, ReadServiceError>> {
+        Box::pin(self.execute_exact_group(requests, retain))
     }
 
     fn list(
