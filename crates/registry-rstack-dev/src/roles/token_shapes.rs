@@ -111,7 +111,7 @@ fn capture(
     authored_digests: Option<plan::AuthoredDigests>,
 ) -> Result<BTreeMap<(String, String), Shape>> {
     let terminate = crate::signals()?;
-    let inspected = products::inspect(project, &plan, &terminate)?;
+    let inspected = products::inspect(project, &plan, None, None, &terminate)?;
     let state = tempfile::tempdir()?;
     let issuer = Issuer::create(state.path())?;
     let input = RunInput {
@@ -121,6 +121,7 @@ fn capture(
         application_root: None,
         application_node: None,
         preview: None,
+        preview_review_source: None,
         automatic_review: false,
         plan,
         scenarios: Vec::new(),
