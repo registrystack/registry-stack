@@ -79,9 +79,11 @@ For a number that BReg issues, put `generate` on a stored `string` field. Choose
 for a code. Both accept a literal `prefix`. For example, `generate: {type: sequence, prefix:
 "APP-", minimumDigits: 4, scope: [jurisdiction]}` issues `APP-0001` separately within each
 jurisdiction. Only a sequence takes `scope`; leave it out for one namespace across the Record
-type. A random code uses a fixed alphabet without easily misread characters. BReg adds the database
+type. The default random alphabet omits easily misread characters. BReg adds the database
 uniqueness constraint, and the caller omits the generated field from writes. The Record's UUID
 still identifies it in routes and references.
+
+For codes that an Evidence public check will accept, see [Generate business identifiers](../../configure/breg/#generate-business-identifiers).
 
 A scope field must be a `public` or `internal` value that is not a reference, because BReg keeps
 issued values with their scopes after erasure. It must be supplied on create and cannot change
