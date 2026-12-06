@@ -274,5 +274,10 @@ registrystack.org/connection-revision: {{ include "registry-stack.connectionRevi
 {{- end -}}
 
 {{- define "registry-stack.functionEgressName" -}}
-{{- printf "%s-function-egress" (include "registry-stack.fullname" . | trunc 47 | trimSuffix "-") -}}
+{{- $stem := include "registry-stack.fullname" . -}}
+{{- if gt (len $stem) 47 -}}
+{{- $identity := list .Release.Namespace .Release.Name $stem | toJson | sha256sum | trunc 16 -}}
+{{- $stem = printf "%s-%s" ($stem | trunc 30 | trimSuffix "-") $identity -}}
+{{- end -}}
+{{- printf "%s-function-egress" $stem -}}
 {{- end -}}

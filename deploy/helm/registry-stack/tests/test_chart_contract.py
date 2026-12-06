@@ -1307,6 +1307,40 @@ class OneHostTest(ChartTest):
         self.assertNotIn("function_host", config["data"]["egress.conf"])
         self.assertNotIn("REGISTRY_FUNCTIONS_PRIVATE_DESTINATION", env(container(proxy, "proxy")))
 
+    def test_proxy_staging_uses_the_configured_image_pull_secret(self):
+        docs = render_one_host([
+            "--set-string", "staging.image.repository=registry.example/private/staging",
+            "--set-string", "global.imagePullSecrets[0].name=fixture-pull",
+        ])
+        proxy = named(docs, "Deployment", self.PROXY)
+        staging, = init_containers(proxy)
+        self.assertTrue(staging["image"].startswith("registry.example/private/staging@"))
+        self.assertEqual(pod_spec(proxy).get("imagePullSecrets"), [{"name": "fixture-pull"}])
+
+    def test_long_releases_have_distinct_resource_names_in_one_namespace(self):
+        def identities(release):
+            docs = render(values=(ONE_HOST,), release=release)
+            proxy, = [d for d in of_kind(docs, "Deployment")
+                      if pod_labels(d)["app.kubernetes.io/component"] == "function-egress"]
+            application, = [d for d in of_kind(docs, "Deployment")
+                            if pod_labels(d)["app.kubernetes.io/component"] == "application"]
+            proxy_name = proxy["metadata"]["name"]
+            self.assertLessEqual(len(proxy_name), 63)
+            service = named(docs, "Service", proxy_name)
+            policy = named(docs, "NetworkPolicy", proxy_name)
+            config_name, = [v["configMap"]["name"] for v in pod_spec(proxy)["volumes"] if v["name"] == "config"]
+            self.assertLessEqual(len(config_name), 63)
+            config = named(docs, "ConfigMap", config_name)
+            self.assertEqual(env(container(application, "application"))["REGISTRY_FUNCTIONS_EGRESS_PROXY"],
+                             f"http://{proxy_name}:3128")
+            return {(d["kind"], d["metadata"]["name"]) for d in (proxy, service, policy, config)}
+
+        for position in (47, 48, 53):
+            with self.subTest(position=position):
+                prefix = "r" * (position - 1)
+                suffix = "z" * (53 - position)
+                self.assertEqual(identities(f"{prefix}a{suffix}") & identities(f"{prefix}b{suffix}"), set())
+
     def test_products_door_refuses_bracketed_ipv6(self):
         result = helm_template(
             ["--set-string", "application.productsDoorHost=[::1]"], values=(ONE_HOST,))
