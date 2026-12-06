@@ -58,10 +58,10 @@ sequenceDiagram
 ```
 
 The citizen's tokens never reach your registry.
-The provider authenticates as a `private_key_jwt` client to the OAuth issuer your registry already
-trusts.
+Register the provider's `private_key_jwt` client with an OAuth issuer your registry trusts.
 It asks for a fixed resource and scope set and caches each access token, for five minutes by default.
-BReg trusts one issuer only, so the provider's client must be registered there.
+In that issuer's `authentication.oidc.issuers.<id>` entry, list the provider's client in `allowedClients`
+and include its lookup profile in `accessProfiles`.
 An ID Token is addressed to the relying party, not to your registry, and BReg refuses it.
 
 On every call BReg verifies the token's signature, issuer, type, lifetime, and audience, and that
@@ -77,7 +77,7 @@ Three claims decide that:
 
 {/* Evidence: crates/registry-breg/src/auth.rs, authenticate_request, accepted_audience,
 matched_client_id, required_direct_string; crates/registry-breg/src/runtime_config.rs,
-access_token_profile; crates/registry-platform-oidc/src/lib.rs, access_token_profile;
+access_profiles, access_token_profile; crates/registry-platform-oidc/src/lib.rs, access_token_profile;
 crates/registry-breg/src/api/mod.rs, authorize_profile_claims, verified_row_boundaries. */}
 
 A token that misses any of these gets a refusal, never a narrower answer.
