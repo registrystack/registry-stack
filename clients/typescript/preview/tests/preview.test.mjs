@@ -1556,7 +1556,7 @@ test('bundles track an imported fetch alias with one set of listeners', async t 
       assert.equal((await wrote.json()).outcomeUnknown, true)
       assert.equal(readOnly.status, 429)
     }
-    assert.deepEqual(listeners, ['undici:request:create', 'undici:request:trailers', 'undici:request:error',
+    assert.deepEqual(listeners, ['undici:request:create', 'undici:request:headers', 'undici:request:trailers', 'undici:request:error',
       'http.client.request.created', 'http.client.response.finish'])
     assert.equal(seen.filter(method => method === 'POST').length, 25)
     assert.equal(seen.filter(method => method === 'GET').length, 25)

@@ -687,7 +687,7 @@ type NodeHttp = {
     answer: (answer: NodeAnswer) => void): { on(event: "error", listener: (error: Error) => void): unknown; end(body?: Uint8Array): unknown }
 }
 
-type Dispatch = { writes: number; writeStarts: number; pending: number }
+type Dispatch = { writes: number; writeStarts: number; pending: number; unconfirmedWrites: number }
 
 function countWrite(dispatch: Dispatch): void {
   dispatch.writes++
@@ -715,7 +715,7 @@ const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: Ou
 type DiagnosticRequest = {
   method?: string; headers?: unknown; getHeader?(name: string): unknown; once?(event: "close", listener: () => void): void
 }
-type RequestEvent = { request?: DiagnosticRequest }
+type RequestEvent = { request?: DiagnosticRequest; response?: { statusCode?: number } }
 
 function diagnosticTrace(request: DiagnosticRequest): unknown {
   if (request.getHeader !== undefined) return request.getHeader("traceparent")
@@ -732,6 +732,10 @@ function diagnosticTrace(request: DiagnosticRequest): unknown {
 function isWriteMethod(method: string): boolean {
   const upper = method.toUpperCase()
   return upper !== "GET" && upper !== "HEAD"
+}
+
+function knownOutboundAnswer(status: number | undefined): boolean {
+  return status !== undefined && (status >= 200 && status < 300 || status >= 400 && status < 500)
 }
 
 function fetchMayWrite(input: RequestInfo | URL, init?: RequestInit): boolean {
@@ -763,13 +767,17 @@ function installOutboundTracking(): OutboundTracking | undefined {
   const active = new Set<Dispatch>()
   const capturedFetch = globalThis.fetch.bind(globalThis)
   const ownedTraces = new Map<string, Dispatch | null>()
-  const pending = new WeakMap<DiagnosticRequest, Dispatch[]>()
-  const finish = ({ request }: RequestEvent) => {
+  const pending = new WeakMap<DiagnosticRequest, { dispatches: Dispatch[]; write: boolean; status?: number }>()
+  const finish = ({ request, response }: RequestEvent, answered: boolean) => {
     if (request === undefined) return
-    const dispatches = pending.get(request)
-    if (dispatches === undefined) return
+    const entry = pending.get(request)
+    if (entry === undefined) return
     pending.delete(request)
-    for (const dispatch of dispatches) dispatch.pending--
+    const known = answered && knownOutboundAnswer(response?.statusCode ?? entry.status)
+    for (const dispatch of entry.dispatches) {
+      dispatch.pending--
+      if (entry.write && known) dispatch.unconfirmedWrites--
+    }
   }
   const start = ({ request }: RequestEvent) => {
     if (request?.method === undefined || pending.has(request)) return
@@ -780,13 +788,16 @@ function installOutboundTracking(): OutboundTracking | undefined {
     // A pool can dispatch a queued request in a different handler's context.
     // Charge every handler active when Node first reports the request.
     const dispatches = owner === undefined ? [...active] : [owner]
-    pending.set(request, dispatches)
     const write = owner === undefined && isWriteMethod(request.method)
+    pending.set(request, { dispatches, write })
     for (const dispatch of dispatches) {
       dispatch.pending++
-      if (write) countWrite(dispatch)
+      if (write) {
+        countWrite(dispatch)
+        dispatch.unconfirmedWrites++
+      }
     }
-    request.once?.("close", () => finish({ request }))
+    request.once?.("close", () => finish({ request }, false))
   }
   const sendOwned: OutboundTracking["sendOwned"] = async (trace, send, owner) => {
     ownedTraces.set(trace, owner ?? null)
@@ -803,19 +814,30 @@ function installOutboundTracking(): OutboundTracking | undefined {
     trackedFetch = function (this: unknown, ...args: Parameters<typeof fetch>) {
       const current = context.getStore()
       if (current === undefined) return Reflect.apply(original, this, args)
-      if (fetchMayWrite(...args)) countWrite(current)
+      const write = fetchMayWrite(...args)
+      if (write) {
+        countWrite(current)
+        current.unconfirmedWrites++
+      }
       const response = Reflect.apply(original, this, args)
       current.pending++
-      return response.finally(() => { current.pending-- })
+      return response.then(answer => {
+        if (write && !answer.redirected && knownOutboundAnswer(answer.status)) current.unconfirmedWrites--
+        return answer
+      }).finally(() => { current.pending-- })
     }
     globalThis.fetch = trackedFetch
   }
   diagnostics.subscribe("undici:request:create", start)
-  diagnostics.subscribe("undici:request:trailers", finish)
-  diagnostics.subscribe("undici:request:error", finish)
+  diagnostics.subscribe("undici:request:headers", ({ request, response }) => {
+    const entry = request === undefined ? undefined : pending.get(request)
+    if (entry !== undefined) entry.status = response?.statusCode
+  })
+  diagnostics.subscribe("undici:request:trailers", event => finish(event, true))
+  diagnostics.subscribe("undici:request:error", event => finish(event, false))
   // A native request can send body chunks before request.start fires.
   diagnostics.subscribe("http.client.request.created", start)
-  diagnostics.subscribe("http.client.response.finish", finish)
+  diagnostics.subscribe("http.client.response.finish", event => finish(event, true))
   wrapFetch()
   return { context, active, capturedFetch, sendOwned, wrapFetch }
 }
@@ -961,10 +983,10 @@ function trackAnswerBody(body: ReadableStream<Uint8Array>, ended: Promise<unknow
 
 // Read at most the configured bytes before handing the handler a body. This
 // also rejects an oversized request when the handler would ignore its body.
-async function readBody(body: ReadableStream<Uint8Array>, limit: number, ended: Promise<unknown>,
+async function readBody(body: ReadableStream<Uint8Array>, limit: number, expiresAt: number, ended: Promise<unknown>,
   signal: AbortSignal): Promise<Blob | "body-too-large" | "ended" | "aborted"> {
   const reader = body.getReader()
-  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let bytes = new Uint8Array(0)
   let length = 0
   let open = true
   let stopped: "ended" | "aborted" | undefined
@@ -979,15 +1001,26 @@ async function readBody(body: ReadableStream<Uint8Array>, limit: number, ended: 
   try {
     if (signal.aborted) abort()
     for (;;) {
-      const next = await reader.read()
+      // A stream that keeps its read promises ready can prevent the timer from running.
+      if (performance.now() >= expiresAt) stop("ended")
       if (stopped !== undefined) return stopped
-      if (next.done) return new Blob(chunks)
-      length += next.value.byteLength
-      if (length > limit) {
+      const next = await reader.read()
+      if (performance.now() >= expiresAt) stop("ended")
+      if (stopped !== undefined) return stopped
+      if (next.done) return new Blob([bytes.subarray(0, length)])
+      if (next.value.byteLength === 0) continue
+      const size = length + next.value.byteLength
+      if (size > limit) {
         cancel()
         return "body-too-large"
       }
-      chunks.push(Uint8Array.from(next.value))
+      if (size > bytes.byteLength) {
+        const expanded = new Uint8Array(Math.min(limit, Math.max(size, bytes.byteLength * 2)))
+        expanded.set(bytes.subarray(0, length))
+        bytes = expanded
+      }
+      bytes.set(next.value, length)
+      length = size
     }
   } finally {
     open = false
@@ -1028,8 +1061,9 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     Math.ceil(Math.max(0, remaining() - margin)))]
   const ended = new Promise<"ended">(resolve => { timers.push(setTimeout(resolve, Math.ceil(remaining()), "ended")) })
   const signal = AbortSignal.any([request.signal, early.signal])
-  const dispatch = { writes: 0, writeStarts: 0, pending: 0 }
+  const dispatch: Dispatch = { writes: 0, writeStarts: 0, pending: 0, unconfirmedWrites: 0 }
   const work: Promise<unknown>[] = []
+  let pendingWork = 0
   let connectionReads = 0
   const outcomeUnknown = () => connectionReads > 0 || dispatch.writes > 0 || dispatch.pending > 0 || work.length > 0
   const writeActivity = () => connectionReads + dispatch.writeStarts + work.length
@@ -1112,7 +1146,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       .finally(() => { dispatch.pending-- })
     if (response.headers.get("registry-session-answer") === "1" && response.body !== null
       && response.headers.get("content-type")?.split(";", 1)[0]?.trim() === "application/problem+json") {
-      const body = await readBody(response.clone().body!, 4096, ended, requestSignal)
+      const body = await readBody(response.clone().body!, 4096, expiresAt, ended, requestSignal)
       if (typeof body !== "string") {
         let refusal: unknown
         try { refusal = JSON.parse(await body.text()) } catch { refusal = undefined }
@@ -1177,7 +1211,10 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     timeLeft: () => Math.floor(remaining()),
     idempotencyKey,
     afterResponse: (pending: Promise<unknown>) => {
-      work.push(Promise.resolve(pending).catch(error => log.error(exceptionMessage(host, "Work passed to afterResponse failed", error))))
+      pendingWork++
+      work.push(Promise.resolve(pending)
+        .finally(() => { pendingWork-- })
+        .catch(error => log.error(exceptionMessage(host, "Work passed to afterResponse failed", error))))
     },
     callId,
     log,
@@ -1189,9 +1226,10 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   let answer: Response
   let answerDeadline: Promise<unknown> | undefined
   let started = false
+  let activityAtHandlerStart = 0
   try {
     const invoke = async () => {
-      const body = request.body === null ? undefined : await readBody(request.body, host.limits.bodyBytes, ended, request.signal)
+      const body = request.body === null ? undefined : await readBody(request.body, host.limits.bodyBytes, expiresAt, ended, request.signal)
       if (typeof body === "string") return body
       if (request.signal.aborted) return "aborted" as const
       const copy = new Request(request.url, {
@@ -1201,6 +1239,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       const ctx = makeContext()
       if (performance.now() >= expiresAt) return "ended" as const
       started = true
+      // A response stream can start work during construction, before the handler returns.
+      activityAtHandlerStart = writeActivity()
       return runHandler(dispatch, () => handler(copy, ctx))
     }
     const result = await Promise.race([invoke(), ended])
@@ -1222,18 +1262,17 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       if (rateLimited || result.status >= 400 && result.body !== null) {
         // An error stream can start more work before its body ends.
         const stream = result.body
-        const activity = writeActivity()
         let body: Blob | null | undefined
         if (oversized || rateLimited && outcomeUnknown()) {
           void stream?.cancel().catch(() => undefined)
         } else if (stream === null) {
           body = null
         } else {
-          const buffered = await runHandler(dispatch, () => readBody(stream, host.limits.bodyBytes, ended, signal))
+          const buffered = await runHandler(dispatch, () => readBody(stream, host.limits.bodyBytes, expiresAt, ended, signal))
             .catch(() => undefined)
           if (buffered instanceof Blob && !signal.aborted && remaining() > 0) body = buffered
         }
-        if (body === undefined || writeActivity() !== activity || rateLimited && outcomeUnknown()) {
+        if (body === undefined || stream !== null && writeActivity() !== activityAtHandlerStart || rateLimited && outcomeUnknown()) {
           log.warn("The function's error answer could not be sent with a known outcome. The answer status was changed to 503.")
           answer = problem(503, "busy", "Function busy", "The function may have made a change.", callId, true,
             { "retry-after": result.headers.get("retry-after") ?? "1" })
@@ -1280,7 +1319,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         const { body, requestedStatus, declaredOutcome } = outboundTracking === undefined
           ? encodeProblem() : outboundTracking.context.run(dispatch, encodeProblem)
         const unknown = declaredOutcome === false
-          ? pendingMutations > 0 || mutationOutcomeUnknown
+          ? pendingMutations > 0 || mutationOutcomeUnknown || dispatch.unconfirmedWrites > 0 || pendingWork > 0
           : declaredOutcome === true || outcomeUnknown()
         const status = requestedStatus === 429 && unknown ? 503 : requestedStatus
         // Append the binding's fields without running the author's JSON hooks again.
