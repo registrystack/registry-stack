@@ -3023,13 +3023,7 @@ fn retained_loopback_listener(state: Option<&Path>, name: &str, what: &str) -> R
         return Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
     };
     let file = state.join(name);
-    let port = match super::read_private(&file)? {
-        Some(saved) => std::str::from_utf8(&saved)?
-            .parse::<std::num::NonZeroU16>()
-            .with_context(|| format!("the retained port of {what} is invalid"))?
-            .get(),
-        None => 0,
-    };
+    let port = super::retained_loopback_port(&file, what)?.unwrap_or_default();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
         format!("cannot bind {what} on loopback port {port}, which is kept for resumable workflow connections. Start with --clean")
     })?;
