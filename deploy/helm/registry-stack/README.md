@@ -396,10 +396,11 @@ The host refuses any other bundle.
 ### Function network access
 
 Serving the application starts a separate Squid Pod using the reference
-Compose proxy image and HTTP rules. The chart allows the application Pod to
-reach cluster DNS, the proxy on TCP 3128, the Session functions door on TCP 8130,
-and its declared connection relays on TCP 15432. Its ingress policy admits
-only this release's application Pod, subject to the node-local behavior
+Compose proxy image and HTTP rules. Keep `application.networkPolicy.enabled`
+at its default of `true`. That policy allows the application Pod to reach
+cluster DNS, the proxy on TCP 3128, the Session functions door on TCP 8130,
+and its declared connection relays on TCP 15432. The proxy ingress policy admits
+this release's application Pod, subject to the node-local behavior
 described under [Ingress and network policy](#ingress-and-network-policy).
 The proxy reaches cluster DNS and IPv4 destinations on
 TCP 80 and 443, subject to the address exclusions below. Use connection
