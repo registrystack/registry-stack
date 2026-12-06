@@ -1753,10 +1753,28 @@ fn add_run_addresses(report: &mut Value, plan: &plan::Plan, application: Option<
     }
 }
 
+const RUN_ISSUER_PORT: &str = "run-issuer-port";
+
+/// Read a saved loopback port using the same custody rules as retained keys.
+fn retained_loopback_port(file: &Path, what: &str) -> Result<Option<u16>> {
+    read_private(file)?
+        .map(|saved| {
+            let port = std::str::from_utf8(&saved)?
+                .parse::<std::num::NonZeroU16>()
+                .with_context(|| format!("the retained port of {what} is invalid"))?;
+            Ok(port.get())
+        })
+        .transpose()
+}
+
 /// Resolve the authored sentinel once. A product-only paired run has no
 /// browser server; its static JWKS and separate machine endpoint retain the
 /// existing product-only signing path while this reservation owns its URI.
-fn reserve_run_issuer(plan: &mut plan::Plan) -> Result<Option<TcpListener>> {
+fn reserve_project_issuer(
+    plan: &mut plan::Plan,
+    state: Option<&Path>,
+    clean: bool,
+) -> Result<Option<TcpListener>> {
     if plan.issuer != "run" {
         ensure!(
             plan.application.is_none()
@@ -1773,8 +1791,23 @@ fn reserve_run_issuer(plan: &mut plan::Plan) -> Result<Option<TcpListener>> {
             || plan.runs_evidence(),
         "run issuer requires an application, an exact paired binding, or Evidence"
     );
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .context("reserve run issuer loopback listener")
+    let port = match state.filter(|_| !clean) {
+        Some(state) if state.try_exists()? => {
+            ensure_private(state, false)?;
+            retained_loopback_port(&state.join(RUN_ISSUER_PORT), "the run issuer")
+                .context("cannot read the saved run issuer port. Start with --clean to delete kept data and choose a new port")?
+                .unwrap_or_default()
+        }
+        _ => 0,
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .with_context(|| {
+            if port == 0 {
+                "reserve run issuer loopback listener".to_owned()
+            } else {
+                format!("cannot bind the saved run issuer on loopback port {port}. Free the port and start again. --clean deletes kept data and chooses a new port")
+            }
+        })
         .map_err(operational)?;
     plan.issuer = format!("http://{}", listener.local_addr()?);
     Ok(Some(listener))
@@ -1862,7 +1895,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         .as_deref()
         .map(|key| lock_project(root, key))
         .transpose()?;
-    let mut issuer_listener = reserve_run_issuer(&mut restored.plan)?;
+    let mut issuer_listener =
+        reserve_project_issuer(&mut restored.plan, project_state.as_deref(), restored.clean)?;
+    let run_issuer_port = issuer_listener
+        .as_ref()
+        .map(|listener| listener.local_addr().map(|address| address.port()))
+        .transpose()?;
     let input = Arc::new(restored);
     let signals = signals()?;
     let mut products = ProductRunner::new(input.clone(), root, &signals)?;
@@ -1975,6 +2013,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 };
                 if !daemon.is_empty() {
                     write_private(&state.join("docker-daemon"), daemon.as_bytes())?;
+                }
+                if let Some(port) = run_issuer_port {
+                    write_private(&state.join(RUN_ISSUER_PORT), port.to_string().as_bytes())?;
                 }
                 let server = engine.start_server(
                     root,
@@ -3676,24 +3717,29 @@ mod tests {
 
     const RUN_ID: &str = "0123456789abcdef0123456789abcdef";
 
+    fn paired_run_issuer_plan() -> plan::Plan {
+        let mut value = serde_json::to_value(plan::paired_test_plan()).unwrap();
+        value["issuer"] = json!("run");
+        value["bindings"]["bregReviewAuthority"]["runIssuerBinding"] = json!({"producer":{"expectedIssuer":"https://issuer.example.test","expectedProfile":"requester","expectedSubject":"producer"}});
+        serde_json::from_value(value).unwrap()
+    }
+
     #[test]
     fn paired_product_only_reservation_report_and_release_need_no_application() {
-        fn source_plan() -> plan::Plan {
-            let mut value = serde_json::to_value(plan::paired_test_plan()).unwrap();
-            value["issuer"] = json!("run");
-            value["bindings"]["bregReviewAuthority"]["runIssuerBinding"] = json!({"producer":{"expectedIssuer":"https://issuer.example.test","expectedProfile":"requester","expectedSubject":"producer"}});
-            serde_json::from_value(value).unwrap()
-        }
-        let mut plan = source_plan();
+        let mut plan = paired_run_issuer_plan();
         assert!(plan.application.is_none());
-        let listener = reserve_run_issuer(&mut plan).unwrap().unwrap();
+        let listener = reserve_project_issuer(&mut plan, None, false)
+            .unwrap()
+            .unwrap();
         let address = listener.local_addr().unwrap();
         assert_eq!(plan.issuer, format!("http://{address}"));
         assert!(TcpListener::bind(address).is_err());
-        let mut second = source_plan();
-        let other = reserve_run_issuer(&mut second).unwrap().unwrap();
+        let mut second = paired_run_issuer_plan();
+        let other = reserve_project_issuer(&mut second, None, false)
+            .unwrap()
+            .unwrap();
         assert_ne!(listener.local_addr().unwrap(), other.local_addr().unwrap());
-        assert!(reserve_run_issuer(&mut plan).is_err());
+        assert!(reserve_project_issuer(&mut plan, None, false).is_err());
         let mut report = json!({"schema_version":SCHEMA,"status":"ready"});
         add_run_addresses(&mut report, &plan, None);
         let captured: Value = serde_json::from_slice(&capture_report(&report).unwrap()).unwrap();
@@ -3702,12 +3748,54 @@ mod tests {
         assert!(serde_json::to_value(&plan).unwrap()["application"].is_null());
         drop(listener);
         assert!(TcpListener::bind(address).is_ok());
-        let mut missing = source_plan();
+        let mut missing = paired_run_issuer_plan();
         missing.bindings.breg_review_authority = None;
-        assert!(reserve_run_issuer(&mut missing).is_err());
-        let mut single = source_plan();
+        assert!(reserve_project_issuer(&mut missing, None, false).is_err());
+        let mut single = paired_run_issuer_plan();
         single.products.retain(|p| p.product == Product::Breg);
-        assert!(reserve_run_issuer(&mut single).is_err());
+        assert!(reserve_project_issuer(&mut single, None, false).is_err());
+    }
+
+    #[test]
+    fn a_run_issuer_retains_its_occupied_port_until_a_clean_start() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("project-a");
+        private_directory(&state).unwrap();
+        let path = state.join(RUN_ISSUER_PORT);
+        let mut first = paired_run_issuer_plan();
+        let first = reserve_project_issuer(&mut first, Some(&state), false)
+            .unwrap()
+            .unwrap();
+        let address = first.local_addr().unwrap();
+        write_private(&path, address.port().to_string().as_bytes()).unwrap();
+        drop(first);
+
+        let mut restarted = paired_run_issuer_plan();
+        let restarted = reserve_project_issuer(&mut restarted, Some(&state), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restarted.local_addr().unwrap(), address);
+
+        let refusal =
+            reserve_project_issuer(&mut paired_run_issuer_plan(), Some(&state), false).unwrap_err();
+        let message = format!("{refusal:#}");
+        assert!(message.contains(&address.port().to_string()), "{message}");
+        assert!(message.contains("Free the port"), "{message}");
+        assert!(message.contains("--clean deletes kept data"), "{message}");
+
+        let fresh = reserve_project_issuer(&mut paired_run_issuer_plan(), Some(&state), true)
+            .unwrap()
+            .unwrap();
+        assert_ne!(fresh.local_addr().unwrap(), address);
+
+        let other_state = root.path().join("project-b");
+        private_directory(&other_state).unwrap();
+        let other =
+            reserve_project_issuer(&mut paired_run_issuer_plan(), Some(&other_state), false)
+                .unwrap()
+                .unwrap();
+        assert_ne!(other.local_addr().unwrap(), address);
+        assert_ne!(other.local_addr().unwrap(), fresh.local_addr().unwrap());
     }
 
     #[test]
