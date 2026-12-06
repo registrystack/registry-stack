@@ -381,7 +381,7 @@ pub(super) fn resolve(
         application,
         preview,
     };
-    plan.breg_client_actor_kinds().map_err(|error| {
+    plan.breg_client_declarations().map_err(|error| {
         document.report_with([document.diagnostic_at_value(
             Severity::Error,
             super::products::BREG_CLIENT_KIND_CONFLICT,
@@ -533,10 +533,18 @@ fn resolve_person(
             None if authority.purposes.is_empty() => None,
             None => return Err("Choose one purpose supplied by the assigned profiles.".to_owned()),
         };
+        let breg_role = (product == Product::Breg).then(|| super::plan::BregRole {
+            kind: assignment.actor_kind,
+            scope_free_profiles: facts
+                .access_profiles
+                .iter()
+                .filter(|profile| {
+                    profile.scopes.is_empty() && authority.profiles.contains(&profile.id)
+                })
+                .map(|profile| profile.id.clone())
+                .collect(),
+        });
         let fixture = person.token_fixtures.remove(&product);
-        let scope_free_breg_kind =
-            (product == Product::Breg && authority.scopes.is_empty() && fixture.is_none())
-                .then_some(assignment.actor_kind);
         if let Some(fixture) = fixture {
             if entry.id.is_some() {
                 return Err("A kind-based token fixture cannot select a named project.".to_owned());
@@ -573,7 +581,7 @@ fn resolve_person(
         let grant = Grant {
             profile: primary,
             additional_profiles: authority.profiles.into_iter().skip(1).collect(),
-            scope_free_breg_kind,
+            breg_role,
             scopes: authority.scopes,
             claims: authority.claims.into_iter().collect(),
         };

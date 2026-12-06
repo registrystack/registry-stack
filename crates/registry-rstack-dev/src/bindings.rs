@@ -2133,7 +2133,7 @@ mod tests {
 
     fn grant(profile: &str, scope: &str) -> Grant {
         Grant {
-            scope_free_breg_kind: None,
+            breg_role: None,
             additional_profiles: Vec::new(),
             profile: profile.to_owned(),
             scopes: vec![scope.to_owned()],
@@ -2886,7 +2886,7 @@ mod tests {
                 grants: BTreeMap::from([(
                     Product::Breg,
                     Grant {
-                        scope_free_breg_kind: None,
+                        breg_role: None,
                         additional_profiles: Vec::new(),
                         profile: "citizen".to_owned(),
                         scopes: vec!["records:get".to_owned()],
@@ -3265,7 +3265,7 @@ mod tests {
                 grants: BTreeMap::from([(
                     Product::Casework,
                     Grant {
-                        scope_free_breg_kind: None,
+                        breg_role: None,
                         additional_profiles: Vec::new(),
                         profile: "staff".to_owned(),
                         scopes: vec!["casework:staff".to_owned()],
@@ -3287,7 +3287,7 @@ mod tests {
                 grants: BTreeMap::from([(
                     Product::Casework,
                     Grant {
-                        scope_free_breg_kind: None,
+                        breg_role: None,
                         additional_profiles: Vec::new(),
                         profile: "staff".to_owned(),
                         scopes: vec!["casework:staff".to_owned()],

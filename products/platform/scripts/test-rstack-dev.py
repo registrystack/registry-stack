@@ -2325,7 +2325,7 @@ def exercise_managed(root, bin_dir, project, spatial):
             remove_project_volume(root / "spatial", state)
 
 
-def browser_credential(issuer, callback, client, client_secret, audience, alias):
+def browser_credential(issuer, callback, client, client_secret, audience, alias, scope="openid"):
     """Drive the local browser issuer's picker and code exchange without following the callback."""
     class StopAtCallback(HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -2340,7 +2340,7 @@ def browser_credential(issuer, callback, client, client_secret, audience, alias)
         "client_id": client, "redirect_uri": callback, "response_type": "code",
         "code_challenge": challenge, "code_challenge_method": "S256",
         "state": secrets.token_urlsafe(16), "nonce": secrets.token_urlsafe(16),
-        "scope": "openid", "resource": audience,
+        "scope": scope, "resource": audience,
     }
     with http.open(f"{issuer}/authorize?{urlencode(authorization)}", timeout=5) as response:
         picker = response.read().decode()
@@ -2378,16 +2378,28 @@ def verify_scope_free_breg(root, bin_dir):
         rule["claim"] = "sub"
     for rule in profile["permissions"]["actions"][0]["targets"][0]["rowBoundaries"]:
         rule["claim"] = "sub"
+    staff = copy.deepcopy(profile)
+    staff_scope = "records:staff"
+    staff.update(default=True, requiredScopes=[staff_scope])
+    staff["permissions"]["records"][0]["rowBoundaries"] = "unrestricted"
+    profile["default"] = False
+    registry["accessProfiles"]["staff"] = staff
     registry_file.write_text(yaml.safe_dump(registry, sort_keys=False))
     service_file = project / "service.yaml"
     service = yaml.safe_load(service_file.read_text())
     service["roles"]["operator"]["actorKind"] = "human"
+    service["roles"]["staff"] = {"actorKind": "human", "accessProfiles": {"breg": ["staff"]}}
     service_file.write_text(yaml.safe_dump(service, sort_keys=False))
     dev_file = project / "dev.yaml"
     plan = yaml.safe_load(dev_file.read_text())
     plan["issuer"] = "run"
     plan["people"] = {alias: {"subject": alias, "client": client, "roles": ["operator"]}
                       for alias in ("alice", "bob")}
+    plan["people"]["staff"] = {"subject": "staff", "client": client, "roles": ["staff"]}
+    plan["people"]["staff-fixture"] = {
+        "subject": "staff", "client": client, "roles": ["staff"],
+        "tokenFixtures": {"breg": {"scopes": []}},
+    }
     plan["application"] = {
         "client": client, "callbackPath": "/callback", "healthPath": "/health",
         "entry": "main.cjs", "prepare": "prepare.cjs", "checker": "check.cjs",
@@ -2407,6 +2419,14 @@ journeys:
         path: /v1/actions/review-action
         headers: {Idempotency-Key: alice-record}
         body: {input: {name: Alice's record, owner: alice}}
+        expect: {status: 200}
+      - id: create-staff-record
+        product: breg
+        as: staff
+        method: POST
+        path: /v1/actions/review-action
+        headers: {Idempotency-Key: staff-record}
+        body: {input: {name: Staff record, owner: staff}}
         expect: {status: 200}
 """)
     fixtures = project / "registry/tests"
@@ -2462,6 +2482,9 @@ require('node:http').createServer((req, res) => {
     env.update(RSTACK_DEV_STATE_DIR=str(state), RSTACK_BREGCTL_BIN=str(bin_dir / "bregctl"))
     try:
         report = dev(bin_dir, env, project, "start", ".", "--application-root", str(app))
+        assert report["bregClientDeclarations"] == {
+            "breg": {client: {"kind": "human", "profiles": ["operator"]}},
+        }
         [scenario] = report["scenarios"]
         assert scenario["result"] == "passed", scenario
         run = report["run_id"]
@@ -2480,8 +2503,23 @@ require('node:http').createServer((req, res) => {
                 secret, plan["audiences"]["breg"], alias,
             )
             assert get(target, claims) == expected, alias
+        def owners(credential):
+            status, body = get_body(records, credential)
+            assert status == 200
+            return sorted(item["domainData"]["owner"] for item in json.loads(body)["items"])
+
+        assert owners(cli["staff"]) == ["alice", "staff"]
+        assert owners(cli["staff-fixture"]) == ["staff"]
+        for scope, expected in [(f"openid {staff_scope}", ["alice", "staff"]), ("openid", ["staff"])]:
+            claims = browser_credential(
+                report["issuer"], f"{report['application']}/callback", client,
+                secret, plan["audiences"]["breg"], "staff", scope,
+            )
+            assert owners(claims) == expected
+            assert get(target, claims) == (200 if scope != "openid" else 404)
         assert dev(bin_dir, env, project, "stop", run)["status"] == "stopped"
-        print("Scope-free BReg startup, browser and CLI: Alice read her row, Bob received 404")
+        print("Shared-client BReg startup, browser and CLI: scoped staff read both rows, "
+              "scope-free users read only their own rows, and Bob received 404")
 
         machine_profile = copy.deepcopy(profile)
         machine_profile.update(default=False, actorKind="service")

@@ -1056,6 +1056,29 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     if let Some(application) = report["application"].as_str() {
         writeln!(output, "  Application {application}")?;
     }
+    if let Some(projects) = report["bregClientDeclarations"].as_object() {
+        let clients = projects
+            .iter()
+            .flat_map(|(project, clients)| {
+                clients
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(move |(client, declaration)| {
+                        let kind = declaration["kind"].as_str().expect("BReg role kind");
+                        let profiles = declaration["profiles"]
+                            .as_array()
+                            .expect("BReg profiles")
+                            .iter()
+                            .map(|profile| profile.as_str().expect("BReg profile ID"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("{project}/{client} ({kind}, {profiles})")
+                    })
+            })
+            .collect::<Vec<_>>();
+        writeln!(output, "  Scope-free BReg clients {}", clients.join(", "))?;
+    }
     for (name, origin) in report["previewActors"].as_object().into_iter().flatten() {
         writeln!(
             output,
@@ -2249,6 +2272,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             report["createdKeptKeys"] = json!(created_keys.as_slice());
         }
         report["runtimeConfigs"] = products.runtime_configs();
+        if let Some(declarations) = products.breg_client_declaration_report() {
+            report["bregClientDeclarations"] = declarations;
+        }
         report["scenarios"] = json!(journey_reports);
         report["scenarioDigest"] = json!(input.scenario_digest);
         let application = application_url.map(|url| {
@@ -3938,6 +3964,27 @@ mod tests {
             text.contains("Runtime config breg /run/breg-runtime.yaml"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn human_run_report_lists_declared_breg_clients_on_one_line() {
+        let mut output = Vec::new();
+        emit(
+            &mut output,
+            &json!({
+                "run_id": RUN_ID, "status": "ready",
+                "bregClientDeclarations": {"breg": {
+                    "app": {"kind": "human", "profiles": ["reader"]},
+                    "cli": {"kind": "human", "profiles": ["reader", "resident"]},
+                }},
+            }),
+            false,
+        )
+        .unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains(
+            "  Scope-free BReg clients breg/app (human, reader), breg/cli (human, reader, resident)\n"
+        ), "{text}");
     }
 
     #[test]

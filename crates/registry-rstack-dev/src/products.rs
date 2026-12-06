@@ -581,7 +581,7 @@ pub(super) struct ProductRunner<'a> {
     /// The runtime configuration the run wrote for each product.
     runtime_configs: BTreeMap<String, PathBuf>,
     created_kept_keys: RefCell<Vec<PathBuf>>,
-    breg_client_actor_kinds: BTreeMap<String, BTreeMap<String, ActorKind>>,
+    breg_client_declarations: BregClientDeclarations,
 }
 
 impl<'a> ProductRunner<'a> {
@@ -590,7 +590,7 @@ impl<'a> ProductRunner<'a> {
         root: &'a Path,
         terminate: &'a AtomicBool,
     ) -> Result<Self> {
-        let breg_client_actor_kinds = input.plan.breg_client_actor_kinds()?;
+        let breg_client_declarations = input.plan.breg_client_declarations()?;
         Ok(Self {
             input,
             root,
@@ -624,7 +624,7 @@ impl<'a> ProductRunner<'a> {
             messaging_providers: None,
             runtime_configs: BTreeMap::new(),
             created_kept_keys: RefCell::default(),
-            breg_client_actor_kinds,
+            breg_client_declarations,
         })
     }
 
@@ -1944,6 +1944,10 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
+    pub(super) fn breg_client_declaration_report(&self) -> Option<Value> {
+        (!self.breg_client_declarations.is_empty()).then(|| json!(self.breg_client_declarations))
+    }
+
     pub(super) fn breg_hook_report(&self) -> Option<Value> {
         self.hook_sink.as_ref().map(|sink| {
             json!({
@@ -2464,8 +2468,11 @@ impl<'a> ProductRunner<'a> {
                     &authority.named_clients,
                     urls.transport,
                 );
-                if let Some(kinds) = self.breg_client_actor_kinds.get(entry.key()) {
-                    oidc["clientActorKinds"] = json!(kinds);
+                if let Some(clients) = self.breg_client_declarations.get(entry.key()) {
+                    oidc["clientActorKinds"] = json!(clients
+                        .iter()
+                        .map(|(client, declaration)| (client, declaration.kind))
+                        .collect::<BTreeMap<_, _>>());
                 }
                 oidc["allowedAlgorithm"] = json!(if plan.jwks_uri().is_some() {
                     "RS256"
@@ -3532,10 +3539,16 @@ fn shared_project_config(
 
 pub(super) const BREG_CLIENT_KIND_CONFLICT: &str = "rstack.dev.breg-client-kind-conflict";
 
+#[derive(serde::Serialize)]
+pub(super) struct BregClientDeclaration {
+    kind: ActorKind,
+    profiles: BTreeSet<String>,
+}
+
+type BregClientDeclarations = BTreeMap<String, BTreeMap<String, BregClientDeclaration>>;
+
 impl Plan {
-    pub(super) fn breg_client_actor_kinds(
-        &self,
-    ) -> Result<BTreeMap<String, BTreeMap<String, ActorKind>>> {
+    pub(super) fn breg_client_declarations(&self) -> Result<BregClientDeclarations> {
         let mut projects = BTreeMap::new();
         if self.external_jwks_uri.is_some()
             || !(self.issuer == "run" || is_loopback_run_issuer(&self.issuer))
@@ -3555,47 +3568,38 @@ impl Plan {
             let mut candidates = BTreeMap::new();
             let mut uses = Vec::new();
             for person in self.people.values() {
-                let Some(grant) = person.grant_for(entry) else {
+                let Some(role) = person
+                    .grant_for(entry)
+                    .and_then(|grant| grant.breg_role.as_ref())
+                else {
                     continue;
                 };
                 for client in std::iter::once(person.client.as_str()).chain(browser_client) {
-                    if let Some(kind) = grant.scope_free_breg_kind {
-                        if candidates
-                            .insert(client, kind)
-                            .is_some_and(|prior| prior != kind)
-                        {
-                            bail!("{BREG_CLIENT_KIND_CONFLICT}: A BReg client carries incompatible role kinds.");
-                        }
+                    if !role.scope_free_profiles.is_empty() {
+                        let declaration =
+                            candidates.entry(client.to_owned()).or_insert_with(|| {
+                                BregClientDeclaration {
+                                    kind: role.kind,
+                                    profiles: BTreeSet::new(),
+                                }
+                            });
+                        declaration
+                            .profiles
+                            .extend(role.scope_free_profiles.iter().cloned());
                     }
-                    uses.push((client, grant));
+                    uses.push((client, role.kind));
                 }
             }
-            let mut ambiguous = BTreeSet::new();
-            for (client, grant) in uses {
-                let Some(kind) = candidates.get(client) else {
-                    continue;
-                };
-                if grant
-                    .claims
-                    .get(ACTOR_KIND_CLAIM)
-                    .and_then(Value::as_str)
-                    .is_some_and(|claim| claim != kind.as_str())
+            for (client, kind) in uses {
+                if candidates
+                    .get(client)
+                    .is_some_and(|declaration| declaration.kind != kind)
                 {
-                    bail!("{BREG_CLIENT_KIND_CONFLICT}: A BReg client carries incompatible role kinds.");
-                }
-                // A browser can request OpenID only. A refusal fixture may also
-                // carry no scope. A client-wide setting would admit those tokens.
-                if grant.scope_free_breg_kind.is_none() {
-                    ambiguous.insert(client);
+                    bail!("{BREG_CLIENT_KIND_CONFLICT}: BReg client {client} carries incompatible role kinds in {}.", entry.key());
                 }
             }
-            let kinds: BTreeMap<_, _> = candidates
-                .into_iter()
-                .filter(|(client, _)| !ambiguous.contains(client))
-                .map(|(client, kind)| (client.to_owned(), kind))
-                .collect();
-            if !kinds.is_empty() {
-                projects.insert(entry.key().to_owned(), kinds);
+            if !candidates.is_empty() {
+                projects.insert(entry.key().to_owned(), candidates);
             }
         }
         Ok(projects)
@@ -9017,7 +9021,7 @@ exit 1
         input.plan.people = serde_json::from_value(json!({
             "reader": {"subject": "reader", "client": "reader-client", "grants": {"breg": {
                 "profile": "reader", "scopes": [], "claims": {"registry_actor_kind": "human"},
-                "scope_free_breg_kind": "human"
+                "breg_role": {"kind": "human", "scope_free_profiles": ["reader"]}
             }}}
         }))
         .unwrap();
@@ -9045,8 +9049,8 @@ exit 1
         let mut input = scopeless_breg_input();
         let other = serde_json::from_value(json!({
             "subject": "other", "client": "other-client", "grants": {"breg": {
-                "profile": "other", "scopes": [], "claims": {"registry_actor_kind": "service"},
-                "scope_free_breg_kind": "service"
+                "profile": "other", "scopes": [], "claims": {},
+                "breg_role": {"kind": "service", "scope_free_profiles": []}
             }}
         }))
         .unwrap();
@@ -9061,14 +9065,15 @@ exit 1
     }
 
     #[test]
-    fn scopeless_breg_runtime_preserves_scoped_and_fixture_refusals() {
+    fn scopeless_breg_runtime_declares_only_clients_with_scope_free_authority() {
         let scratch = tempfile::tempdir().unwrap();
         let terminate = AtomicBool::new(false);
         let mut input = scopeless_breg_input();
         for (alias, scopes) in [("scoped", json!(["read"])), ("fixture", json!([]))] {
             let person = serde_json::from_value(json!({
                 "subject": alias, "client": format!("{alias}-client"), "grants": {"breg": {
-                    "profile": "reader", "scopes": scopes, "claims": {"registry_actor_kind": "human"}
+                    "profile": "staff", "scopes": scopes, "claims": {"registry_actor_kind": "human"},
+                    "breg_role": {"kind": "human", "scope_free_profiles": []}
                 }}
             })).unwrap();
             input.plan.people.insert(alias.to_owned(), person);
@@ -9077,7 +9082,7 @@ exit 1
         let (config, _) = breg_config(&runner, scratch.path(), "breg");
         assert_eq!(
             config["authentication"]["oidc"]["issuers"]["main"]["clientActorKinds"],
-            json!({"reader-client": "human"})
+            json!({"reader-client": "human", "browser-client": "human"})
         );
     }
 
