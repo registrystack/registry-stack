@@ -18,7 +18,8 @@ use axum::routing::{get, post};
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use registry_platform_crypto::PrivateJwk;
+use registry_platform_crypto::jws::{parse_compact_jws, JwsLimits};
+use registry_platform_crypto::{PrivateJwk, PublicJwk};
 use registry_platform_oidc::POSTURE_CLAIM;
 use registry_platform_posture::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_testing::fixtures;
@@ -91,6 +92,15 @@ struct Inner {
     next_family: u64,
     authorize_log: Vec<HashMap<String, String>>,
     end_session_visits: Vec<Vec<String>>,
+    signed_client: Option<SignedClient>,
+}
+
+struct SignedClient {
+    id: String,
+    key: PublicJwk,
+    audience: String,
+    max_lifetime_seconds: i64,
+    used_assertions: HashSet<String>,
 }
 
 /// What the fake gets wrong, for tests that need a bad token.
@@ -219,6 +229,39 @@ impl FakeIssuer {
             axum::serve(listener, app).await.expect("issuer serves");
         });
         Self { shared }
+    }
+
+    /// Register a key in place of secret authentication for one browser client.
+    pub fn register_signed_client(
+        &self,
+        id: &str,
+        key: PublicJwk,
+        audience: &str,
+        max_lifetime_seconds: i64,
+    ) {
+        assert!(self.shared.client_secrets.contains_key(id));
+        assert!(max_lifetime_seconds > 0);
+        let mut inner = self.shared.inner.lock().expect("lock");
+        assert!(inner.signed_client.is_none());
+        inner.signed_client = Some(SignedClient {
+            id: id.to_owned(),
+            key,
+            audience: audience.to_owned(),
+            max_lifetime_seconds,
+            used_assertions: HashSet::new(),
+        });
+    }
+
+    pub fn accepted_client_assertions(&self) -> usize {
+        self.shared
+            .inner
+            .lock()
+            .expect("lock")
+            .signed_client
+            .as_ref()
+            .expect("signed client registration")
+            .used_assertions
+            .len()
     }
 
     pub fn origin(&self) -> &str {
@@ -560,6 +603,49 @@ fn authenticated(shared: &Shared, form: &HashMap<String, String>) -> Option<Stri
     (form.get("client_secret") == Some(secret)).then(|| client.clone())
 }
 
+fn authenticate_token_client(shared: &Shared, form: &HashMap<String, String>) -> Option<String> {
+    let get = |name| form.get(name).map(String::as_str);
+    let mut inner = shared.inner.lock().expect("lock");
+    let registered = inner.signed_client.as_mut();
+    let uses_assertion =
+        form.contains_key("client_assertion") || form.contains_key("client_assertion_type");
+    if !uses_assertion
+        && !registered
+            .as_ref()
+            .is_some_and(|client| get("client_id") == Some(client.id.as_str()))
+    {
+        return authenticated(shared, form);
+    }
+    let client = registered?;
+    if get("client_id").is_some_and(|id| id != client.id)
+        || get("client_assertion_type")
+            != Some("urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+        || form.contains_key("client_secret")
+    {
+        return None;
+    }
+
+    let assertion = parse_compact_jws(get("client_assertion")?, &JwsLimits::default()).ok()?;
+    let payload = assertion
+        .verify(&client.key, &[client.key.algorithm().ok()?])
+        .ok()?;
+    let claims: Value = serde_json::from_slice(payload).ok()?;
+    let now = unix_now();
+    let expiry = claims.get("exp")?.as_i64()?;
+    let jti = claims.get("jti")?.as_str()?;
+    if claims["iss"] != client.id
+        || claims["sub"] != client.id
+        || claims["aud"] != client.audience
+        || expiry <= now
+        || expiry > now + client.max_lifetime_seconds
+        || jti.is_empty()
+        || !client.used_assertions.insert(jti.to_owned())
+    {
+        return None;
+    }
+    Some(client.id.clone())
+}
+
 fn issue_refresh(
     shared: &Shared,
     inner: &mut Inner,
@@ -595,7 +681,7 @@ async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
     {
         return service_token(&shared, &form);
     }
-    let Some(client) = authenticated(&shared, &form) else {
+    let Some(client) = authenticate_token_client(&shared, &form) else {
         return json_response(
             StatusCode::UNAUTHORIZED,
             &json!({ "error": "invalid_client" }),
@@ -1206,6 +1292,15 @@ impl Harness {
     }
 
     pub async fn start_with(options: Options) -> Self {
+        Self::start_with_issuer(options, |_, _, document| document).await
+    }
+
+    /// Set up matching issuer registrations, fixture keys and runtime settings
+    /// after the issuer address and temporary secrets directory are allocated.
+    pub async fn start_with_issuer(
+        options: Options,
+        configure: impl FnOnce(&FakeIssuer, &Path, String) -> String,
+    ) -> Self {
         use registry_session::config::RuntimeConfig;
 
         let posture = DeclaredPosture {
@@ -1265,6 +1360,7 @@ impl Harness {
             &secrets,
             &audit_path,
         );
+        text = configure(&issuer, &secrets, text);
         let pass_check_listener = if options.functions {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
