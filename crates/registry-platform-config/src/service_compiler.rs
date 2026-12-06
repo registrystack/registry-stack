@@ -426,10 +426,8 @@ pub struct CompiledLimits {
     pub total: u32,
 }
 
-/// The digest of a checked service file: the SHA-256 of its bytes, as 64
-/// lower-case hex digits. A bundle's manifest carries it as
-/// `declarationDigest`, so any edit to the file changes it, comments
-/// included.
+/// The SHA-256 of declaration bytes as 64 lower-case hex digits. The live
+/// preview uses the exact checked service file bytes.
 pub fn declaration_digest(service_file: &[u8]) -> String {
     Sha256::digest(service_file)
         .iter()
@@ -491,6 +489,10 @@ pub struct UiReference {
     pub project: PathBuf,
     /// Build output directory relative to the frontend project, such as `dist`.
     pub output: PathBuf,
+    /// Optional executable and arguments for building the UI in its project directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
+    pub build: Option<Vec<String>>,
     /// An optional development-only frontend server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dev: Option<UiDev>,
@@ -505,6 +507,13 @@ pub struct UiDev {
     pub command: Vec<String>,
     /// HTTP URL on loopback. Its path may name the frontend's base path.
     pub url: String,
+}
+
+fn valid_ui_command(command: &[String]) -> bool {
+    command
+        .first()
+        .is_some_and(|program| !program.trim().is_empty())
+        && command.iter().all(|argument| !argument.contains('\0'))
 }
 
 impl UiDev {
@@ -756,9 +765,13 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
             ui.project = resolve(doc, directory, &workspace, &ui.project, "/ui/project", true)?;
             ui.output = build_path(&ui.project, &ui.output)
                 .ok_or_else(|| path_error(doc, "/ui/output", "directory inside the UI project"))?;
+            if ui.build.as_ref().is_some_and(|command| !valid_ui_command(command)) {
+                return Err(problem(doc, "config.invalid-value", "/ui/build",
+                    "The UI build needs a command argument list starting with an executable.",
+                    "Set ui.build to an executable followed by any arguments."));
+            }
             if let Some(dev) = &ui.dev {
-                if dev.command.first().is_none_or(|program| program.trim().is_empty())
-                    || dev.command.iter().any(|argument| argument.contains('\0'))
+                if !valid_ui_command(&dev.command)
                 {
                     return Err(problem(doc, "config.invalid-value", "/ui/dev/command",
                         "The development UI needs a command argument list starting with an executable.",

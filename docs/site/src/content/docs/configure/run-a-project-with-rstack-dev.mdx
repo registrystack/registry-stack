@@ -78,6 +78,15 @@ If the development server exits, the run stops. In the run state directory, chec
 {/* Evidence: clients/typescript/preview/gateway.mjs startPreviewGateway. */}
 {/* Evidence: products/platform/scripts/test-service-previews.mjs devUiPreview. */}
 
+To build a framework UI for a preview or export, add `build` under `ui`, for example
+`build: [pnpm, exec, vite, build]`. The builder writes the HTML and assets to `ui.output`.
+Stack launches the argument list in `ui.project` with only `PATH` and `HOME`.
+When `ui.dev` is absent, `start` serves the build directly. If you also declare `ui.dev`, use
+`rstack dev start PROJECT --strict` to serve the built files with the built preview's page policy.
+
+{/* Evidence: crates/registry-rstack-dev/src/products.rs build_preview, ui_command. */}
+{/* Evidence: products/platform/scripts/test-service-previews.mjs builtUiPreview. */}
+
 If your page only calls declared BReg routes, omit `functions` from `service.yaml`, and you can
 omit the `functions/` directory. The gateway serves the page and relays the declared BReg routes.
 
@@ -667,8 +676,8 @@ under Session's declared file secret provider.
 ### Export the preview bundle
 
 To serve the compiled page and functions outside `rstack dev`, export the bundle into a new
-directory. The command checks and builds the preview as `start` does, starts no service, and
-refuses an existing output path or a project without `preview`.
+directory. The command uses the built path and skips `ui.dev`. It refuses an existing output path or
+a project without `preview`.
 
 ```sh
 rstack dev export-preview . --output ../preview-bundle
@@ -683,7 +692,8 @@ every service connection declaration. The export refuses a manifest without a va
 service that exports its preview names `service.publicService`.
 
 The report gives the bundle digest and
-the manifest's `declarationDigest` of the checked `service.yaml`. The bundle digest is the
+the manifest's `declarationDigest` of the canonical service declaration with `ui.dev` omitted.
+The bundle digest is the
 lowercase hex SHA-256 of a compact UTF-8 JSON array with one `["path","sha256"]` pair per file:
 the path relative to the bundle with `/` separators, and the file's lowercase hex SHA-256. The
 pairs are sorted by the bytes of the path. Two exports of the same source give the same bytes,

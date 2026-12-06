@@ -370,6 +370,14 @@
     "UiReference": {
       "additionalProperties": false,
       "properties": {
+        "build": {
+          "description": "Optional executable and arguments for building the UI in its project directory.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
         "dev": {
           "$ref": "#/$defs/UiDev",
           "description": "An optional development-only frontend server."

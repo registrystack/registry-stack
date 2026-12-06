@@ -30646,6 +30646,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--strict",
+                  "description": "Serve the built preview with its page policy, ignoring ui.dev",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--no-watch",
                   "description": "Disable function reloads for this development run",
                   "always_required": false,

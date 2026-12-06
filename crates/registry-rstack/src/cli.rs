@@ -356,6 +356,9 @@ enum DevCommand {
         /// Lifetime after readiness, from 1s to 24h. Defaults to 8h.
         #[arg(long, value_name = "DURATION")]
         ttl: Option<String>,
+        /// Serve the built preview with its page policy, ignoring ui.dev.
+        #[arg(long)]
+        strict: bool,
         /// Disable function reloads for this development run.
         #[arg(long)]
         no_watch: bool,
@@ -2680,6 +2683,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             clean,
             ttl,
             no_watch,
+            strict,
         } => (
             "start",
             application_root
@@ -2688,6 +2692,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
                 .chain(ttl.iter().map(|ttl| option("ttl", ttl.as_ref())))
                 .chain(clean.then(|| OsString::from("--clean")))
                 .chain(no_watch.then(|| OsString::from("--no-watch")))
+                .chain(strict.then(|| OsString::from("--strict")))
                 .collect(),
             project.as_os_str(),
             database_url.as_deref(),

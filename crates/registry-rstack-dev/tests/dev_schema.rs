@@ -36,6 +36,19 @@ const IDENTIFIERS: [&str; 3] = [
 ];
 
 #[test]
+fn service_schema_requires_a_nonempty_ui_build_argument_list() {
+    let schema = compile(&documents().unwrap()["service.v1alpha1.schema.json"]);
+    let mut service =
+        example("products/platform/examples/service-previews/business-registration/service.yaml");
+    service["ui"]["build"] = json!(["pnpm", "exec", "vite", "build"]);
+    assert!(schema.is_valid(&service));
+    for command in [json!("pnpm exec vite build"), json!([])] {
+        service["ui"]["build"] = command;
+        assert!(!schema.is_valid(&service));
+    }
+}
+
+#[test]
 fn dev_schema_accepts_only_a_boolean_client_credentials_opt_in() {
     let schema = compile(&documents().unwrap()["dev.v1alpha1.schema.json"]);
     let mut plan = example("products/platform/conformance/projects/breg-project-dev/dev.yaml");

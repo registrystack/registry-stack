@@ -148,6 +148,8 @@ enum Entry {
         #[arg(long)]
         no_watch: bool,
         #[arg(long)]
+        strict: bool,
+        #[arg(long)]
         json: bool,
         project: PathBuf,
     },
@@ -233,6 +235,8 @@ struct RunInput {
     clean: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     no_watch: bool,
+    #[serde(default)]
+    strict: bool,
     /// When true, the supervisor runs only the loopback development issuer
     /// (JWKS + OAuth token endpoint with RFC 8693 token exchange) and starts
     /// no products or databases.
@@ -718,6 +722,7 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
             ttl,
             clean,
             no_watch,
+            strict,
             json,
         } => {
             let outcome = require_development(declared(None))
@@ -744,6 +749,7 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                         ttl.as_deref(),
                         clean,
                         no_watch,
+                        strict,
                     )
                 });
             let failed = outcome.as_ref().is_ok_and(|value| {
@@ -1346,6 +1352,7 @@ fn start(
     ttl: Option<&str>,
     clean: bool,
     no_watch: bool,
+    strict: bool,
 ) -> Result<Value> {
     let ttl_seconds = parse_ttl(ttl.unwrap_or(DEFAULT_TTL))?;
     let project = project.canonicalize().with_context(|| {
@@ -1473,6 +1480,7 @@ fn start(
         project_key,
         clean,
         no_watch,
+        strict,
         issuer_only: false,
     };
     spawn_supervisor(&base, &root, &input, &signals)
@@ -1565,6 +1573,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         project_key: None,
         clean: false,
         no_watch: false,
+        strict: false,
         issuer_only: false,
     });
     let built = root.join("application-preview");
@@ -1572,7 +1581,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         let mut runner = products::ProductRunner::new(input, &root, &signals)?;
         runner.capture_preview_project()?;
         runner.check()?;
-        runner.build_preview(&built)?;
+        runner.build_preview(&built, true)?;
         preview_export::export_bundle(&built, &output)
     })()
     .with_context(|| {
@@ -1664,6 +1673,7 @@ fn capture_issuer_input(
         project_key: None,
         clean: false,
         no_watch: false,
+        strict: false,
         issuer_only: true,
     })
 }
@@ -2021,10 +2031,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         products.check()?;
         products.prepare_casework()?;
         if let Some(artifact) = &preview_artifact {
-            if let Some(preview) = &input.preview {
-                products.start_dev_ui(&preview.plan)?;
+            if !input.strict {
+                if let Some(preview) = &input.preview {
+                    products.start_dev_ui(&preview.plan)?;
+                }
             }
-            products.build_preview(artifact)?;
+            products.build_preview(artifact, false)?;
             if let Some(watcher) = &mut function_reload {
                 watcher.capture_initial_inputs(artifact, &input.project)?;
             }
@@ -4408,7 +4420,7 @@ mod tests {
         let missing = Path::new("/definitely/missing/project");
         let error = format!(
             "{:#}",
-            start(missing, None, None, false, false).unwrap_err()
+            start(missing, None, None, false, false, false).unwrap_err()
         );
         assert!(error.contains("/definitely/missing/project"), "{error}");
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -5323,6 +5335,7 @@ EOF
             preview_review_source: None,
             automatic_review: false,
             no_watch: false,
+            strict: false,
             issuer_only: false,
             plan,
             scenarios: Vec::new(),

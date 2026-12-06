@@ -239,7 +239,7 @@ export function previewManifest(plan, functions, staticOutput) {
   }
   return JSON.stringify({
     version: versionLine,
-    declarationDigest: plan.declarationDigest,
+    declarationDigest: plan.exportDeclarationDigest ?? plan.declarationDigest,
     serviceId: plan.serviceId,
     ...(plan.connections && { connections: plan.connections }),
     product,
@@ -266,7 +266,7 @@ export async function buildPreview(plan, directory, { functionsOnly = false, dev
     }
     await checkedSource(run, plan.sourceProject)
   }
-  const buildPage = !functionsOnly && !devUi
+  const buildPage = !functionsOnly && !devUi && plan.ui.build === undefined
   const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory, buildPage)
   await runGenerator(plan, staged)
   if (pageEntry) typecheck(pageEntry, entries, staged)
@@ -295,6 +295,13 @@ export async function buildPreview(plan, directory, { functionsOnly = false, dev
     await writeFile(join(staticOutput, 'app.js'), browser.outputFiles[0].contents, { flag: 'wx' })
     if (!(await collectStaticFiles(staticOutput)).has(policy.page)) {
       throw new Error('The preview output is missing the configured HTML page.')
+    }
+  }
+  if (!functionsOnly && !devUi && plan.ui.build !== undefined) {
+    const output = await checkedSource(plan.ui.project, plan.ui.output)
+    await copySource(output, staticOutput)
+    if (!(await collectStaticFiles(staticOutput)).has(policy.page)) {
+      throw new Error('ui.build did not produce the configured HTML page in ui.output.')
     }
   }
   // The binding must run before any module the author imports can capture fetch.

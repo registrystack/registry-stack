@@ -2412,6 +2412,7 @@ mod tests {
             project_key: None,
             clean: false,
             no_watch: false,
+            strict: false,
             issuer_only: false,
         }
     }

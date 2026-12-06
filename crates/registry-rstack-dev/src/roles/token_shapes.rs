@@ -136,6 +136,7 @@ fn capture(
         project_key: None,
         clean: false,
         no_watch: false,
+        strict: false,
         issuer_only: true,
     };
     let expires = crate::clock()? + 120;
