@@ -1394,6 +1394,9 @@ fn start(
         }
         _ => None,
     };
+    if !strict && plan::application_ui(&project, &plan, &loaded.authored_digests)?.is_some() {
+        preview::helper(&project)?;
+    }
     let schema_people = products::schema_people(&project, &plan, true)?;
     let inspection = products::inspect(
         &project,
@@ -2030,10 +2033,17 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         products.capture_preview_project()?;
         products.check()?;
         products.prepare_casework()?;
+        if !input.strict {
+            if let Some(digests) = &input.authored_digests {
+                if let Some(ui) = plan::application_ui(&input.project, &input.plan, digests)? {
+                    products.start_dev_ui(&ui)?;
+                }
+            }
+        }
         if let Some(artifact) = &preview_artifact {
             if !input.strict {
                 if let Some(preview) = &input.preview {
-                    products.start_dev_ui(&preview.plan)?;
+                    products.start_dev_ui(&preview.plan.ui)?;
                 }
             }
             products.build_preview(artifact, false)?;

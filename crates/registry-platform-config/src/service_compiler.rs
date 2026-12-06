@@ -727,6 +727,98 @@ pub struct Options<'a> {
     pub inspect_review: Option<&'a ReviewInspector<'a>>,
 }
 
+fn resolve_ui(
+    doc: &Document,
+    directory: &Path,
+    workspace: &Path,
+    mut ui: UiReference,
+) -> Result<UiReference, Report> {
+    ui.project = resolve(doc, directory, workspace, &ui.project, "/ui/project", true)?;
+    ui.output = build_path(&ui.project, &ui.output)
+        .ok_or_else(|| path_error(doc, "/ui/output", "directory inside the UI project"))?;
+    if ui
+        .build
+        .as_ref()
+        .is_some_and(|command| !valid_ui_command(command))
+    {
+        return Err(problem(
+            doc,
+            "config.invalid-value",
+            "/ui/build",
+            "The UI build needs a command argument list starting with an executable.",
+            "Set ui.build to an executable followed by any arguments.",
+        ));
+    }
+    if let Some(dev) = &ui.dev {
+        if !valid_ui_command(&dev.command) {
+            return Err(problem(
+                doc,
+                "config.invalid-value",
+                "/ui/dev/command",
+                "The development UI needs a command argument list starting with an executable.",
+                "Set ui.dev.command to an executable followed by any arguments.",
+            ));
+        }
+        if dev.loopback_url().is_none() {
+            return Err(problem(doc, "config.invalid-value", "/ui/dev/url",
+                "The development UI URL must use HTTP on loopback without credentials, a query or a fragment.",
+                "Set ui.dev.url to the local server URL, with its port and optional base path."));
+        }
+    }
+    Ok(ui)
+}
+
+/// Resolve the opted-in frontend without compiling unrelated service function wiring.
+pub fn development_ui(
+    root: &Path,
+    application_paths: &[&str],
+) -> Result<Option<(UiReference, String)>, Report> {
+    let file = root.join("service.yaml");
+    if !file.exists() {
+        return Ok(None);
+    }
+    let service = read_service(&file, Some(root))?;
+    let Some(ui) = service.decoded.value.ui.filter(|ui| ui.dev.is_some()) else {
+        return Ok(None);
+    };
+    let doc = &service.decoded.document;
+    let ui = resolve_ui(doc, root, &service.workspace, ui)?;
+    let dev = ui.dev.as_ref().expect("declared development UI");
+    let url = dev.loopback_url().expect("validated development UI");
+    let written_path = dev
+        .url
+        .split_once("://")
+        .and_then(|(_, host_and_path)| host_and_path.split_once('/'))
+        .map(|(_, path)| path);
+    let base = url.path().strip_suffix('/').unwrap_or(url.path());
+    let under = |path: &str, prefix: &str| {
+        path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.starts_with('/'))
+    };
+    let canonical = base.strip_prefix('/').is_some_and(|path| {
+        path.split('/').all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte))
+        })
+    });
+    if !canonical
+        || written_path != url.path().strip_prefix('/')
+        || ["/api", "/registry", "/_rstack", "/session"]
+            .into_iter()
+            .chain(application_paths.iter().copied())
+            .any(|path| under(base, path) || under(path, base))
+    {
+        return Err(problem(doc, "config.invalid-value", "/ui/dev/url",
+            "The application development UI needs a separate page path.",
+            "Use a dedicated non-root path such as /staff/ outside the application's reserved paths, callback and health routes."));
+    }
+    Ok(Some((ui, service.declaration_digest)))
+}
+
 pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
     let ServiceDocument {
         file,
@@ -761,30 +853,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         .unwrap_or_default();
     let ui = input
         .ui
-        .map(|mut ui| {
-            ui.project = resolve(doc, directory, &workspace, &ui.project, "/ui/project", true)?;
-            ui.output = build_path(&ui.project, &ui.output)
-                .ok_or_else(|| path_error(doc, "/ui/output", "directory inside the UI project"))?;
-            if ui.build.as_ref().is_some_and(|command| !valid_ui_command(command)) {
-                return Err(problem(doc, "config.invalid-value", "/ui/build",
-                    "The UI build needs a command argument list starting with an executable.",
-                    "Set ui.build to an executable followed by any arguments."));
-            }
-            if let Some(dev) = &ui.dev {
-                if !valid_ui_command(&dev.command)
-                {
-                    return Err(problem(doc, "config.invalid-value", "/ui/dev/command",
-                        "The development UI needs a command argument list starting with an executable.",
-                        "Set ui.dev.command to an executable followed by any arguments."));
-                }
-                if dev.loopback_url().is_none() {
-                    return Err(problem(doc, "config.invalid-value", "/ui/dev/url",
-                        "The development UI URL must use HTTP on loopback without credentials, a query or a fragment.",
-                        "Set ui.dev.url to the local server URL, with its port and optional base path."));
-                }
-            }
-            Ok::<_, Report>(ui)
-        })
+        .map(|ui| resolve_ui(doc, directory, &workspace, ui))
         .transpose()?;
     let mut functions = BTreeMap::new();
     for id in input.functions.keys() {

@@ -17,6 +17,11 @@ function connectionTokens(value) {
   return new Set(value?.toLowerCase().split(',').map(token => token.trim()))
 }
 
+export function endToEndHeaders(headers) {
+  const tokens = connectionTokens(headers.connection)
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !connectionHeaders.has(name) && !tokens.has(name)))
+}
+
 function requestHeaders(request, upgrade) {
   const tokens = connectionTokens(request.headers.connection)
   const headers = Object.create(null)
@@ -30,11 +35,13 @@ function requestHeaders(request, upgrade) {
   return headers
 }
 
-function answerHeaders(response, endpoint, browserOrigin) {
+function answerHeaders(response, endpoint, browserOrigin, application) {
   const tokens = connectionTokens(response.headers.connection)
   const headers = Object.create(null)
   for (const [name, value] of Object.entries(response.headers)) {
-    if (!connectionHeaders.has(name) && !tokens.has(name) && name !== 'set-cookie') headers[name] = value
+    if (connectionHeaders.has(name) || tokens.has(name) || name === 'set-cookie') continue
+    if (application && ['service-worker-allowed', 'clear-site-data'].includes(name)) continue
+    headers[name] = value
   }
   const location = headers.location
   if (location?.startsWith('http:') || location?.startsWith('//')) {
@@ -56,7 +63,7 @@ export function rejectUpgrade(socket, status) {
   socket.end('HTTP/1.1 ' + status + ' ' + STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
 }
 
-export function createDevUiForwarder(configuredUrl, timeout) {
+export function createDevUiForwarder(configuredUrl, timeout, { application = false } = {}) {
   // The supervisor supplies a parsed URL. Take a private snapshot so the
   // listener keeps the same target even if the caller changes its URL object.
   const endpoint = configuredUrl instanceof URL ? new URL(configuredUrl) : null
@@ -102,53 +109,59 @@ export function createDevUiForwarder(configuredUrl, timeout) {
         }
         return
       }
-      outgoing.writeHead(upstream.statusCode, answerHeaders(upstream, endpoint, browserOrigin))
+      outgoing.writeHead(upstream.statusCode, answerHeaders(upstream, endpoint, browserOrigin, application))
       // pipeline closes both sides on a partial response or client abort.
       await pipeline(upstream, outgoing)
     },
 
     upgrade(incoming, client, clientHead) {
-      client.setTimeout(0)
-      sockets.add(client)
-      const relay = dispatch(incoming, true)
-      client.on('error', () => client.destroy())
-      client.once('close', () => {
-        sockets.delete(client)
-        relay.destroy()
-      })
-      const unavailable = () => {
-        if (!client.destroyed && !client.writableEnded) rejectUpgrade(client, 502)
-      }
-      relay.once('response', response => {
-        response.destroy()
-        unavailable()
-      })
-      relay.once('error', unavailable)
-      relay.once('upgrade', (response, upstream, upstreamHead) => {
-        if (client.destroyed || response.statusCode !== 101 || response.headers.upgrade?.toLowerCase() !== 'websocket') {
-          upstream.destroy()
-          unavailable()
-          return
-        }
-        upstream.setTimeout(0)
-        client.once('close', () => upstream.destroy())
-        upstream.once('error', () => client.destroy())
-        upstream.once('close', () => client.destroy())
-        let handshake = 'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
-        for (const [name, values] of Object.entries(response.headersDistinct)) {
-          if (!['sec-websocket-accept', 'sec-websocket-extensions', 'sec-websocket-protocol'].includes(name)) continue
-          for (const value of values) handshake += name + ': ' + value + '\r\n'
-        }
-        client.write(handshake + '\r\n')
-        if (upstreamHead.length) client.write(upstreamHead)
-        if (clientHead.length) upstream.write(clientHead)
-        client.pipe(upstream).pipe(client)
-      })
-      relay.end()
+      relayWebSocket(dispatch(incoming, true), client, clientHead, sockets)
     },
 
     close() {
       for (const socket of sockets) socket.destroy()
     },
   }
+}
+
+export function relayWebSocket(relay, client, clientHead, sockets, application = false) {
+  client.setTimeout(0)
+  sockets.add(client)
+  client.on('error', () => client.destroy())
+  client.once('close', () => {
+    sockets.delete(client)
+    relay.destroy()
+  })
+  const unavailable = () => {
+    if (!client.destroyed && !client.writableEnded) rejectUpgrade(client, 502)
+  }
+  relay.once('response', response => {
+    response.destroy()
+    if (application && !client.destroyed && !client.writableEnded) rejectUpgrade(client, response.statusCode)
+    else unavailable()
+  })
+  relay.once('error', unavailable)
+  relay.once('upgrade', (response, upstream, upstreamHead) => {
+    if (client.destroyed || response.statusCode !== 101 || response.headers.upgrade?.toLowerCase() !== 'websocket') {
+      upstream.destroy()
+      unavailable()
+      return
+    }
+    upstream.setTimeout(0)
+    client.once('close', () => upstream.destroy())
+    upstream.once('error', () => client.destroy())
+    upstream.once('close', () => client.destroy())
+    let handshake = 'HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+    const tokens = connectionTokens(response.headers.connection)
+    for (const [name, values] of Object.entries(response.headersDistinct)) {
+      if (connectionHeaders.has(name) || tokens.has(name)) continue
+      if (!application && !['sec-websocket-accept', 'sec-websocket-extensions', 'sec-websocket-protocol'].includes(name)) continue
+      for (const value of values) handshake += name + ': ' + value + '\r\n'
+    }
+    client.write(handshake + '\r\n')
+    if (upstreamHead.length) client.write(upstreamHead)
+    if (clientHead.length) upstream.write(clientHead)
+    client.pipe(upstream).pipe(client)
+  })
+  relay.end()
 }

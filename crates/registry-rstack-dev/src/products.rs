@@ -109,6 +109,7 @@ enum RuntimeKind {
     Product(Product),
     Project { id: String, name: String },
     Application,
+    ApplicationUi,
     DevUi,
 }
 
@@ -118,6 +119,7 @@ impl RuntimeKind {
             Self::Product(product) => product.name(),
             Self::Project { name, .. } => name,
             Self::Application => "application",
+            Self::ApplicationUi => "application-ui",
             Self::DevUi => "ui-dev",
         }
     }
@@ -143,6 +145,14 @@ pub(super) struct ApplicationLaunch {
     /// it starts.
     pub(super) held: Vec<TcpListener>,
     pub(super) health_path: String,
+    frontend: Option<ApplicationFrontend>,
+}
+
+struct ApplicationFrontend {
+    listener: TcpListener,
+    helper: PathBuf,
+    url: url::Url,
+    callback: String,
 }
 
 /// The preview's private function host: a loopback port reserved before any
@@ -1091,12 +1101,42 @@ impl<'a> ProductRunner<'a> {
             .map_err(operational)?;
         self.children.push((RuntimeKind::Application, child));
         self.record_processes()?;
-        self.ready(
-            RuntimeKind::Application,
-            &origin,
-            &launch.health_path,
-            READINESS_WAIT,
-        )?;
+        let (kind, origin) = if let Some(frontend) = launch.frontend {
+            let address = frontend.listener.local_addr()?;
+            let public_origin = format!("http://{address}");
+            let kind = RuntimeKind::ApplicationUi;
+            let mut command = guard::Command::isolated(
+                self.root,
+                "runtime-application-ui",
+                &launch.program,
+                &launch.workdir,
+                &BTreeMap::new(),
+            )?;
+            let log = open_log(self.root, "application-ui-runtime")?;
+            command
+                .arg(frontend.helper)
+                .args([
+                    "forward-application",
+                    &address.port().to_string(),
+                    &origin,
+                    frontend.url.as_str(),
+                    &frontend.callback,
+                    &launch.health_path,
+                ])
+                .stdout(log.try_clone()?)
+                .stderr(log);
+            drop(frontend.listener);
+            let child = command
+                .spawn()
+                .context("cannot start application UI forwarder")
+                .map_err(operational)?;
+            self.children.push((kind.clone(), child));
+            self.record_processes()?;
+            (kind, public_origin)
+        } else {
+            (RuntimeKind::Application, origin)
+        };
+        self.ready(kind, &origin, &launch.health_path, READINESS_WAIT)?;
         Ok(origin)
     }
 
@@ -1118,8 +1158,11 @@ impl<'a> ProductRunner<'a> {
         })
     }
 
-    pub(super) fn start_dev_ui(&mut self, plan: &super::preview::BuildPlan) -> Result<()> {
-        let Some(dev) = &plan.ui.dev else {
+    pub(super) fn start_dev_ui(
+        &mut self,
+        ui: &registry_platform_config::service_compiler::UiReference,
+    ) -> Result<()> {
+        let Some(dev) = &ui.dev else {
             return Ok(());
         };
         let url = dev.loopback_url().context("invalid captured ui.dev.url")?;
@@ -1145,7 +1188,7 @@ impl<'a> ProductRunner<'a> {
             })
             .collect::<Vec<_>>();
         let kind = RuntimeKind::DevUi;
-        let mut command = self.ui_command("ui-dev-runtime", &plan.ui.project, &dev.command)?;
+        let mut command = self.ui_command("ui-dev-runtime", &ui.project, &dev.command)?;
         drop(listeners);
         let child = command
             .spawn()
@@ -1436,8 +1479,29 @@ impl<'a> ProductRunner<'a> {
             .map_or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)), Ok)
             .context("reserve application loopback listener")
             .map_err(operational)?;
+        let frontend = if let Some(url) = self
+            .dev_ui_url
+            .as_ref()
+            .filter(|_| preview_artifact.is_none())
+        {
+            Some(ApplicationFrontend {
+                listener: TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                    .context("reserve application public loopback listener")
+                    .map_err(operational)?,
+                helper: super::preview::helper(&self.input.project)?,
+                url: url.clone(),
+                callback: plan.callback_path.clone(),
+            })
+        } else {
+            None
+        };
         let address = reservation.local_addr()?;
-        let origin = format!("http://{address}");
+        let public_address = frontend
+            .as_ref()
+            .map(|frontend| frontend.listener.local_addr())
+            .transpose()?
+            .unwrap_or(address);
+        let origin = format!("http://{public_address}");
         let mut review_listener = None;
         let mut held = Vec::new();
         let mut actor_origins = Vec::new();
@@ -1640,6 +1704,7 @@ impl<'a> ProductRunner<'a> {
                     .chain(held)
                     .collect(),
                 health_path: plan.health_path.clone(),
+                frontend,
             },
             client,
             actors: actor_origins,
@@ -3220,6 +3285,12 @@ impl<'a> ProductRunner<'a> {
                 if kind == &RuntimeKind::DevUi {
                     bail!("ui.dev.command exited; check the development UI log and start the run again{}", self.runtime_log_tail(kind));
                 }
+                if kind == &RuntimeKind::ApplicationUi {
+                    bail!(
+                        "application UI forwarder exited{}",
+                        self.runtime_log_tail(kind)
+                    );
+                }
                 return Ok(false);
             }
         }
@@ -3615,7 +3686,7 @@ fn write_processes(root: &Path, children: &[(RuntimeKind, u32)]) -> Result<()> {
                 json!({"product": product.name(), "pid": pid, "pgid": pid})
             }
             RuntimeKind::Project { id, .. } => json!({"product": id, "pid": pid, "pgid": pid}),
-            RuntimeKind::Application | RuntimeKind::DevUi => {
+            RuntimeKind::Application | RuntimeKind::ApplicationUi | RuntimeKind::DevUi => {
                 json!({"application": kind.name(), "pid": pid, "pgid": pid})
             }
         })
@@ -8529,6 +8600,7 @@ exit 1
                 review_listener: None,
                 held: Vec::new(),
                 health_path: "/health".to_owned(),
+                frontend: None,
             },
             port,
         )
