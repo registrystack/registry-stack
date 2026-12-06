@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.53.0
+
 - BREAKING: Configured audit journal basenames are limited to 193 bytes.
   The limit leaves room for operator companion streams and their recovery files.
   Basenames use ASCII letters, digits, dots, underscores, and hyphens.
