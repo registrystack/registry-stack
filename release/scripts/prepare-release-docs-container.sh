@@ -3,9 +3,10 @@
 set -euo pipefail
 cp -R /input/. /workspace
 apt-get update -qq
-# The tutorial shell fixtures need jq. The CLI reference renders the committed
-# command catalog, so the preparation environment needs no Rust toolchain.
-apt-get install -y -qq ca-certificates curl git jq python3 python3-yaml xz-utils
+# The tutorial shell fixtures read JSON reports and YAML runtime files with jq
+# and yq. The CLI reference renders the committed command catalog, so the
+# preparation environment needs no Rust toolchain.
+apt-get install -y -qq ca-certificates curl git jq python3 python3-yaml xz-utils yq
 cd /tmp
 curl -fsSLO https://nodejs.org/dist/v24.11.0/node-v24.11.0-linux-x64.tar.xz
 curl -fsSLO https://nodejs.org/dist/v24.11.0/SHASUMS256.txt
