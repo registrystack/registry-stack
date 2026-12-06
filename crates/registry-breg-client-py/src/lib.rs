@@ -1502,6 +1502,10 @@ impl ProposalPage {
     fn next_cursor(&self) -> Option<&str> {
         self.inner.next_cursor.as_deref()
     }
+    #[getter]
+    fn not_found(&self) -> Option<Vec<String>> {
+        self.inner.not_found.clone()
+    }
 }
 
 #[pymethods]
@@ -1511,6 +1515,13 @@ impl Proposal {
     #[getter]
     fn response_etag(&self) -> Option<String> {
         self.response_etag.clone()
+    }
+    #[getter]
+    fn targets<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        self.inner
+            .targets()
+            .map(|targets| serialize_to_python(py, &targets))
+            .transpose()
     }
     #[getter]
     fn input<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
@@ -2249,6 +2260,29 @@ impl BaseRegistryClient {
             .detach(|| {
                 self.runtime
                     .block_on(self.inner.get_record(record_route, record_id, &options))
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        complete_value(py, &value.value, &value.metadata)
+    }
+
+    #[pyo3(signature = (record_route, record_ids, *, access_profile=None, access_reason=None))]
+    fn get_records<'py>(
+        &self,
+        py: Python<'py>,
+        record_route: &str,
+        record_ids: Vec<String>,
+        access_profile: Option<&str>,
+        access_reason: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let reason = parse_access_reason(py, access_reason)?;
+        let value = py
+            .detach(|| {
+                self.runtime.block_on(self.inner.get_records(
+                    record_route,
+                    &record_ids,
+                    access_profile,
+                    reason.as_ref(),
+                ))
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)

@@ -25,6 +25,8 @@ pub const STATISTICS_QUERY_PARAMETERS: &[&str] = &["from", "to", "status"];
 
 /// Fixed query locations on the Proposal collection surface.
 pub const PROPOSAL_LIST_QUERY_PARAMETERS: &[&str] = &[
+    "id",
+    "include",
     "action",
     "owner",
     "state",
