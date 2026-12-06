@@ -62,6 +62,13 @@
 {{- printf "%s-application" (include "registry-stack.fullname" . | trunc 51 | trimSuffix "-") }}
 {{- end }}
 
+{{- define "registry-stack.functionsDoorEnabled" -}}
+{{- if and .Values.application.enabled .Values.application.serve -}}
+{{- $manifest := fromJson .Values.functions.manifest -}}
+{{- if $manifest.functions -}}true{{- end -}}
+{{- end -}}
+{{- end }}
+
 {{/*
 A served chart component a one-host relay forwards to, as a dict with the
 Service host, the Pod target port and the component label. Fails visibly when

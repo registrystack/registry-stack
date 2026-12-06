@@ -91,4 +91,4 @@ application:
     expectedDigest: "7777777777777777777777777777777777777777777777777777777777777777"
 
 functions:
-  manifest: '{"connections":{},"functions":[]}'
+  manifest: '{"connections":{},"functions":[{"id":"register-business","entry":"functions/register-business.mjs"}]}'

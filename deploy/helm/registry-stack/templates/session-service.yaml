@@ -36,11 +36,13 @@ spec:
       protocol: TCP
     {{- if and .Values.application.enabled .Values.application.serve }}
     {{- if not .Values.session.networkPolicy.enabled }}
-    {{- fail "Set session.networkPolicy.enabled=true to restrict access to the functions door." }}
+    {{- fail "Set session.networkPolicy.enabled=true to restrict Session traffic when serving the application." }}
     {{- end }}
     {{- if not .Values.application.networkPolicy.enabled }}
-    {{- fail "Set application.networkPolicy.enabled=true to restrict application egress to the functions door." }}
+    {{- fail "Set application.networkPolicy.enabled=true to restrict application traffic." }}
     {{- end }}
+    {{- end }}
+    {{- if include "registry-stack.functionsDoorEnabled" . }}
     {{- if eq (int .Values.session.service.port) 8130 }}
     {{- fail "session.service.port must differ from the functions door port (8130)." }}
     {{- end }}

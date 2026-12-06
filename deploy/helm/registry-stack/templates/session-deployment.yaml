@@ -4,7 +4,7 @@
 {{- $checkPort := int .Values.session.checkPort }}
 {{- $tls := .Values.session.gateway.tls.secretName }}
 {{- $reviewDoor := .Values.session.reviewDoor.enabled }}
-{{- $functionsDoor := and .Values.application.enabled .Values.application.serve }}
+{{- $functionsDoor := include "registry-stack.functionsDoorEnabled" . }}
 {{- if and $functionsDoor (or (eq $gatewayPort 8130) (eq $checkPort 8130)) }}
 {{- fail "session.gateway.listenPort and session.checkPort must differ from the functions door port (8130)." }}
 {{- end }}

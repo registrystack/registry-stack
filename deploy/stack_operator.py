@@ -25,6 +25,7 @@ from state_bundle import DNS_LABEL, BundleError, file_hashes, stderr_tail, verif
 CHART = Path(__file__).resolve().parent / "helm" / "registry-stack"
 PACKAGE_ANNOTATION = "registrystack.org/package-digest"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+DNS_NAME = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
 # kubectl prints these when the API server rejected a request without storing
 # anything. It reports a failed validation (422) as "The <Kind> "<name>" is
 # invalid" or "The request is invalid". Any other failure, such as a server
@@ -129,6 +130,23 @@ def without_front(values):
         if values.get(module, {}).get("enabled"):
             values[module]["serve"] = False
     return values
+
+
+def breg_operation_values(target, kind, name, operator_reference=None, overrides=None):
+    override = (overrides or {}).get("breg", {})
+    operation = {
+        **target["breg"].get("operation", {}), **override.get("operation", {}),
+        "enabled": True, "name": name, "kind": kind,
+    }
+    operation.pop("operatorReference", None)
+    if operator_reference is not None:
+        operation["operatorReference"] = operator_reference
+    # The chart requires BReg and its front to stop before rendering a Job.
+    # Suppress other operation Jobs because Helm validates the whole release.
+    release = release_values(target, serve=True)
+    return without_front({
+        **release, "breg": {**target["breg"], **override, "serve": False, "operation": operation},
+    })
 
 
 def require_install_retry(target, deployed):
@@ -399,28 +417,15 @@ class Installation:
 
     def render_job(self, kind, overrides=None):
         name = f"{kind[:12]}-{uuid.uuid4().hex[:8]}"
-        override = (overrides or {}).get("breg", {})
-        operation = {
-            **self.target["breg"].get("operation", {}), **override.get("operation", {}),
-            "enabled": True, "name": name, "kind": kind,
-        }
         # Only --operator-reference supplies the reference, never a values file.
-        operation.pop("operatorReference", None)
+        reference = None
         if kind in ACTIVATION_KINDS:
             reference = getattr(self.args, "operator_reference", None)
             if not reference:
                 raise OperationError("A package activation needs --operator-reference.")
-            operation["operatorReference"] = reference
-        # The chart renders an operation Job only while BReg does not serve,
-        # and refuses a serving front whose upstream BReg does not serve.
-        # The release values keep every other product's operation Job off,
-        # because the chart validates the whole values document.
         # Values travel over standard input so the reference is never parsed
         # as a Helm --set expression.
-        release = release_values(self.target, serve=True)
-        values = without_front(
-            {**release, "breg": {**self.target["breg"], **override, "serve": False, "operation": operation}}
-        )
+        values = breg_operation_values(self.target, kind, name, reference, overrides)
         manifest = command_output([
             *self.helm, "template", self.args.release, str(self.chart), "-f", "-",
             "--show-only", "templates/breg-operation-job.yaml",
@@ -679,6 +684,78 @@ class Installation:
         if self.upgrade_record() is not None:
             raise OperationError("An upgrade is pending. Use upgrade with the original chart, values and backup receipt.")
 
+    def bundle_configmap(self, reviewed):
+        """Read one reviewed ConfigMap without exposing its contents in an error."""
+        name = reviewed["metadata"]["name"]
+        try:
+            output = self.kubectl("get", "configmap", name, "--ignore-not-found", "-o", "json")
+        except OperationError as error:
+            raise OperationError(f"Cannot read reviewed ConfigMap {name}. Inspect it before retrying.") from error
+        if not output.strip():
+            return None
+        try:
+            existing = decode_json(output, f"ConfigMap {name}")
+        except OperationError as error:
+            raise OperationError(f"Reviewed ConfigMap {name} did not return a usable object.") from error
+        if not self.bundle_configmap_matches(existing, reviewed):
+            raise OperationError(
+                f"Existing ConfigMap {name} does not match the reviewed immutable bundle data and target. "
+                "Give changed content a new ConfigMap name."
+            )
+        return existing
+
+    def bundle_configmap_matches(self, existing, reviewed):
+        """Accept only the exact reviewed data at its reviewed immutable target."""
+        if not isinstance(existing, dict):
+            return False
+        metadata = existing.get("metadata")
+        target = reviewed["metadata"]
+        return (
+            existing.get("apiVersion") == "v1" and existing.get("kind") == "ConfigMap"
+            and existing.get("immutable") is True and isinstance(metadata, dict)
+            and metadata.get("name") == target["name"] and metadata.get("namespace") == target["namespace"]
+            and metadata.get("deletionTimestamp") is None
+            and isinstance(metadata.get("uid"), str) and bool(metadata["uid"])
+            and existing.get("data") == reviewed.get("data")
+            and existing.get("binaryData") == reviewed.get("binaryData")
+        )
+
+    def stage_bundle_configmaps(self):
+        """Create missing reviewed ConfigMaps, reusing but never modifying exact immutable matches."""
+        path = getattr(self.args, "bundle_configmaps", None)
+        if path is None:
+            return
+        maps = decode_json(path.read_text(encoding="utf-8"), "Bundle ConfigMaps")
+        missing = [reviewed for reviewed in maps["items"] if self.bundle_configmap(reviewed) is None]
+        for reviewed in missing:
+            name = reviewed["metadata"]["name"]
+            try:
+                output = self.kubectl("create", "-f", "-", "-o", "json", data=json.dumps(reviewed))
+            except OperationError as error:
+                # A timeout, lost response or concurrent create may have stored
+                # the object. Re-read it and accept only the reviewed immutable
+                # map. A later retry follows the same create-only path.
+                try:
+                    existing = self.bundle_configmap(reviewed)
+                except OperationError as reconcile_error:
+                    raise reconcile_error from error
+                if existing is not None:
+                    continue
+                raise OperationError(
+                    f"Kubernetes did not create reviewed ConfigMap {name}. Inspect it before retrying."
+                ) from error
+            try:
+                created = decode_json(output, f"Created ConfigMap {name}")
+            except OperationError as error:
+                raise OperationError(
+                    f"Kubernetes did not verify created ConfigMap {name}. Inspect it before retrying."
+                ) from error
+            if not self.bundle_configmap_matches(created, reviewed):
+                raise OperationError(
+                    f"Created ConfigMap {name} did not preserve the reviewed immutable data and target. "
+                    "Inspect it before retrying."
+                )
+
     def upgrade(self):
         if not self.releases():
             raise OperationError("Helm has no existing release to upgrade.")
@@ -732,11 +809,13 @@ class Installation:
                     "Activating the successor package needs --operator-reference. "
                     "An upgrade that keeps the active package does not."
                 )
-            if action == "apply-successor" and record is None:
-                record = self.create_upgrade_record({
-                    **identity, "previousPackageDigest": previous, "previousActivationId": activation_id,
-                    "backupSha256": backup_sha256,
-                })
+
+        self.stage_bundle_configmaps()
+        if action == "apply-successor" and record is None:
+            record = self.create_upgrade_record({
+                **identity, "previousPackageDigest": previous, "previousActivationId": activation_id,
+                "backupSha256": backup_sha256,
+            })
 
         # A resumed upgrade whose Helm release already serves the committed
         # target needs no maintenance stop before it is verified.
@@ -779,6 +858,7 @@ class Installation:
             raise OperationError(
                 "Activating the package needs --operator-reference. Reopening an active installation does not."
             )
+        self.stage_bundle_configmaps()
         if existing and action:
             self.stop()
         elif not existing:
@@ -805,6 +885,7 @@ class Installation:
         # that has not been adopted. Nothing changes until it matches the receipt.
         restored, _ = self.job("status", digest)
         verify_restored_database(restored, receipt, self.args.database_id, digest)
+        self.stage_bundle_configmaps()
         if not claim["matches"]:
             self.job("claim-adopt", digest)
         status = self.verify_ready(digest)
@@ -812,14 +893,69 @@ class Installation:
         return status
 
 
+def bind_service_bundle(args, snapshot):
+    """Bind a reviewed deployment's target and snapshot the exact Helm inputs."""
+    try:
+        hashes = file_hashes(args.bundle)
+        manifest_bytes = (args.bundle / "bundle.json").read_bytes()
+        reviewed = args.bundle_manifest_sha256
+        if (hashes.pop("bundle.json", None) != reviewed
+                or hashlib.sha256(manifest_bytes).hexdigest() != reviewed):
+            raise OperationError("The bundle manifest differs from the reviewed SHA-256.")
+        manifest = decode_json(manifest_bytes.decode("utf-8"), "Helm service bundle")
+        if (not isinstance(manifest, dict) or manifest.get("version") != 1
+                or manifest.get("files") != hashes):
+            raise OperationError("Helm service bundle file hashes differ from the recorded inventory.")
+        args.namespace = manifest.get("namespace")
+        args.release = manifest.get("release")
+        args.database_id = manifest.get("databaseId")
+        args.chart = snapshot / "chart"
+        args.values = snapshot / "values.json"
+        args.bundle_configmaps = snapshot / "configmaps.json"
+        shutil.copytree(args.bundle / "chart", args.chart, symlinks=True)
+        shutil.copyfile(args.bundle / "values.json", args.values, follow_symlinks=False)
+        shutil.copyfile(args.bundle / "configmaps.json", args.bundle_configmaps, follow_symlinks=False)
+        helm_hashes = {file: digest for file, digest in hashes.items()
+                       if file in {"values.json", "configmaps.json"} or file.startswith("chart/")}
+        if file_hashes(snapshot) != helm_hashes:
+            raise OperationError("Helm service bundle changed while staging the reviewed inputs.")
+        maps = decode_json(args.bundle_configmaps.read_text(encoding="utf-8"), "Bundle ConfigMaps")
+        if not isinstance(maps, dict) or maps.get("apiVersion") != "v1" or maps.get("kind") != "List":
+            raise OperationError("The Helm service bundle must contain a Kubernetes ConfigMap List.")
+        items = maps.get("items")
+        if not isinstance(items, list) or not items:
+            raise OperationError("The Helm service bundle must contain immutable ConfigMaps in its recorded namespace.")
+        names = set()
+        for item in items:
+            metadata = item.get("metadata") if isinstance(item, dict) else None
+            data = item.get("data") if isinstance(item, dict) else None
+            name = metadata.get("name") if isinstance(metadata, dict) else None
+            if (
+                not isinstance(item, dict) or item.get("apiVersion") != "v1" or item.get("kind") != "ConfigMap"
+                or item.get("immutable") is not True or not isinstance(metadata, dict)
+                or metadata.get("namespace") != args.namespace or not isinstance(name, str)
+                or len(name) > 253 or not DNS_NAME.fullmatch(name) or name in names
+                or not isinstance(data, dict)
+                or any(not isinstance(key, str) or not isinstance(value, str) for key, value in data.items())
+            ):
+                raise OperationError(
+                    "The Helm service bundle must contain uniquely named immutable ConfigMaps in its recorded namespace."
+                )
+            names.add(name)
+    except (BundleError, OSError, UnicodeError) as error:
+        raise OperationError(f"Cannot read the Helm service bundle. {error}") from error
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kube-context", required=True)
-    parser.add_argument("--namespace", required=True)
-    parser.add_argument("--release", required=True)
-    parser.add_argument("--database-id", required=True)
-    parser.add_argument("--values", type=Path, required=True, help="Operator Helm values in JSON.")
-    parser.add_argument("--chart", type=Path, default=CHART)
+    parser.add_argument("--bundle", type=Path, help="Reviewed service bundle with its chart, values and target.")
+    parser.add_argument("--bundle-manifest-sha256", help="The reviewed SHA-256 of bundle.json, required with --bundle.")
+    parser.add_argument("--namespace")
+    parser.add_argument("--release")
+    parser.add_argument("--database-id")
+    parser.add_argument("--values", type=Path, help="Operator Helm values in JSON.")
+    parser.add_argument("--chart", type=Path)
     parser.add_argument("--helm-bin", default=os.environ.get("REGISTRY_STACK_HELM", "helm"))
     parser.add_argument("--kubectl-bin", default=os.environ.get("REGISTRY_STACK_KUBECTL", "kubectl"))
     parser.add_argument("--timeout", type=int, default=300)
@@ -844,34 +980,31 @@ def main():
         help="Receipt of the backup bundle that was restored. The restored database must match it.",
     )
     args = parser.parse_args()
-    if not DNS_LABEL.fullmatch(args.namespace) or not DNS_LABEL.fullmatch(args.release) or len(args.release) > 53:
-        parser.error("Use a Kubernetes namespace and a valid Helm release name.")
-    chart_exists = args.chart.is_dir() or (args.chart.is_file() and args.chart.suffix == ".tgz")
-    if not args.values.is_file() or not chart_exists or not 1 <= args.timeout <= 3600:
-        parser.error("Supply a values file, chart directory or archive, and timeout between 1 and 3600 seconds.")
+    explicit = (args.namespace, args.release, args.database_id, args.values, args.chart)
+    if args.bundle and any(value is not None for value in explicit):
+        parser.error("Use --bundle or explicit namespace, release, database ID, chart and values.")
+    if args.bundle and not DIGEST.fullmatch(f"sha256:{args.bundle_manifest_sha256}"):
+        parser.error("Supply the reviewed bundle manifest SHA-256 with --bundle-manifest-sha256.")
+    if not args.bundle and args.bundle_manifest_sha256 is not None:
+        parser.error("--bundle-manifest-sha256 requires --bundle.")
     if args.action == "upgrade" and args.max_backup_age_hours < 1:
         parser.error("Supply a positive backup window.")
 
     try:
-        installation = Installation(args)
-        # stop reads the release's recorded values, so it also serves a release without BReg.
-        if args.action != "stop":
-            installation.require_staged_package()
-        with installation.lock():
-            if args.action == "status":
-                status, digest = installation.job("status")
-                verify_active(status, digest, args.database_id)
-                print(json.dumps({"helm": installation.releases(), "database": status}, indent=2))
-            elif args.action == "claim-status":
-                report, _ = installation.job("claim-status")
-                print(json.dumps(report, indent=2))
-            elif args.action == "stop":
-                installation.stop()
-                print("Serving workloads are stopped. Helm keeps the release stopped until install, with the same values, or upgrade reopens it.")
-            elif args.action == "adopt-restored":
-                print(json.dumps(installation.adopt(), indent=2))
+        with contextlib.ExitStack() as cleanup:
+            if args.bundle:
+                snapshot = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="registry-stack-helm-inputs-"))
+                bind_service_bundle(args, Path(snapshot))
             else:
-                print(json.dumps(installation.apply(), indent=2))
+                args.chart = args.chart or CHART
+            if not all(isinstance(item, str) and item for item in (args.namespace, args.release, args.database_id)):
+                parser.error("Supply the Kubernetes namespace, Helm release and BReg database ID.")
+            if not DNS_LABEL.fullmatch(args.namespace) or not DNS_LABEL.fullmatch(args.release) or len(args.release) > 53:
+                parser.error("Use a Kubernetes namespace and a valid Helm release name.")
+            chart_exists = args.chart.is_dir() or (args.chart.is_file() and args.chart.suffix == ".tgz")
+            if not args.values or not args.values.is_file() or not chart_exists or not 1 <= args.timeout <= 3600:
+                parser.error("Supply a values file, chart directory or archive, and timeout between 1 and 3600 seconds.")
+            run_operation(args)
     except KeyError as error:
         # Installation checks the values file on load, so a missing key comes
         # from what Helm, Kubernetes, the upgrade record or BReg returned.
@@ -882,6 +1015,28 @@ def main():
         ))
     except (OperationError, OSError, TypeError, AttributeError) as error:
         parser.exit(1, f"registry-stack: {error}\n")
+
+
+def run_operation(args):
+    installation = Installation(args)
+    # stop reads the release's recorded values, so it also serves a release without BReg.
+    if args.action != "stop":
+        installation.require_staged_package()
+    with installation.lock():
+        if args.action == "status":
+            status, digest = installation.job("status")
+            verify_active(status, digest, args.database_id)
+            print(json.dumps({"helm": installation.releases(), "database": status}, indent=2))
+        elif args.action == "claim-status":
+            report, _ = installation.job("claim-status")
+            print(json.dumps(report, indent=2))
+        elif args.action == "stop":
+            installation.stop()
+            print("Serving workloads are stopped. Helm keeps the release stopped until install, with the same values, or upgrade reopens it.")
+        elif args.action == "adopt-restored":
+            print(json.dumps(installation.adopt(), indent=2))
+        else:
+            print(json.dumps(installation.apply(), indent=2))
 
 
 if __name__ == "__main__":
