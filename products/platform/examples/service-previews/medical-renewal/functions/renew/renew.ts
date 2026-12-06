@@ -1,4 +1,5 @@
 import type { Schema_action_renew_target_conditions_response } from '../../generated/service.licences.js'
+import { nextExpiry } from '../../web/src/renewal-date.js'
 
 type RenewalCommand = {
   input: { licenceId: string; newExpiresOn: string }
@@ -13,18 +14,6 @@ type Submission = {
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const dateOnly = /^\d{4}-\d{2}-\d{2}$/
-
-function nextExpiry(value: unknown) {
-  if (typeof value !== 'string' || !dateOnly.test(value)) return undefined
-  const date = new Date(value + 'T00:00:00Z')
-  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value
-    || date.getUTCFullYear() === 9999) return undefined
-  const month = date.getUTCMonth()
-  date.setUTCFullYear(date.getUTCFullYear() + 1)
-  if (date.getUTCMonth() !== month) date.setUTCDate(0)
-  return date.toISOString().slice(0, 10)
-}
 
 function answer(body: object, status: number) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })

@@ -103,8 +103,59 @@ async function registryGet(url) {
   return response.json()
 }
 
+async function reviewRenewalAsNew(page, url) {
+  for (const eligible of [true, false]) {
+    const refreshed = eligible ? '2027-07-31' : '2029-06-30'
+    const calls = []
+    let refreshedRead = false
+    const sentAgain = Promise.withResolvers()
+    await page.route(/\/registry\/licences\/v1\/records\/licences\/[^/?]+(?:\?|$)/u, async route => {
+      if (!refreshedRead) return route.continue()
+      const response = await route.fetch({ timeout: 8_000 })
+      const data = await response.json()
+      data.data.domainData.expiresOn = refreshed
+      await route.fulfill({ response, json: data })
+    })
+    await page.route('**/api/functions/renew', async route => {
+      const request = route.request()
+      calls.push({ body: request.postDataJSON(), key: (await request.allHeaders())['idempotency-key'] })
+      if (calls.length === 1) await route.abort('failed')
+      else {
+        sentAgain.resolve('sent')
+        await route.fulfill({ status: 204 })
+      }
+    })
+    await page.goto(url.href)
+    await page.locator('#current-expiry[datetime="2027-06-30"]').waitFor()
+    await page.getByRole('button', { name: 'Renew licence' }).click()
+    await page.getByRole('alert').getByText('The earlier attempt may have gone through.').waitFor()
+    refreshedRead = true
+    await page.getByRole('button', { name: 'Send as a new request' }).click()
+    const reviewed = page.locator('#current-expiry[datetime="' + refreshed + '"]').waitFor()
+    assert.equal(await Promise.race([reviewed.then(() => 'reviewed'), sentAgain.promise]), 'reviewed',
+      'The page submitted a new renewal before showing the refreshed details.')
+    assert.equal(calls.length, 1)
+    const submit = page.getByRole('button', { name: 'Renew licence' })
+    if (eligible) {
+      await page.locator('#requested-expiry[datetime="2028-07-31"]').waitFor()
+      await submit.click()
+      assert.equal(await sentAgain.promise, 'sent')
+      assert.equal(calls.length, 2)
+      assert.equal(calls[1].body.reviewedExpiresOn, refreshed)
+      assert.notEqual(calls[1].key, calls[0].key)
+      await page.getByRole('status').getByText('Your licence was renewed.').waitFor()
+    } else {
+      await page.getByRole('alert').getByText('This licence is unavailable for the demo renewal.').waitFor()
+      assert.equal(await submit.isDisabled(), true)
+      assert.equal(calls.length, 1)
+    }
+    await page.unrouteAll({ behavior: 'wait' })
+  }
+}
+
 async function renewal(page, url) {
   assert.equal(url.pathname, '/check.html')
+  await reviewRenewalAsNew(page, url)
   const listUrl = registryUrl(url, 'licences', 'licences', 'licence-holder')
   async function licence() {
     const { items } = await registryGet(listUrl)

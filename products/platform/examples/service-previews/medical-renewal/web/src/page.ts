@@ -1,11 +1,12 @@
 import { createRegistryClient } from '../../generated/service.js'
 import { functions } from '../../generated/routes.js'
+import { nextExpiry } from './renewal-date.js'
 
 const { licences } = createRegistryClient()
-const renew = functions.attempt('renew')
+let renew = functions.attempt('renew')
 const profile = { accessProfile: 'licence-holder' } as const
 const receiptKey = 'medical-licence-renewal.record'
-const newExpiresOn = '2028-06-30'
+const demoRenewedExpiry = '2028-06-30'
 const formatDate = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' })
 
 type RenewalAttempt = {
@@ -16,6 +17,7 @@ type RenewalAttempt = {
   }
   data: Awaited<ReturnType<typeof licences.read>>['data']
   expiry: string
+  requestedExpiry: string
 }
 
 class RenewalFunctionError extends Error {
@@ -45,16 +47,18 @@ async function loadRenewal() {
   if (!licence || items.length !== 1 || nextCursor !== null) throw new Error('The demo needs one licence.')
   const preconditions = await licences.conditions('renew', { licenceId: licence.id }, profile)
   const { data } = await licences.read('licence', licence.id, profile)
-  if (!data.expiresOn || !data.licenceNumber || !data.holderName) throw new Error('Licence details are incomplete.')
+  const requestedExpiry = nextExpiry(data.expiresOn)
+  if (!data.expiresOn || !requestedExpiry || !data.licenceNumber || !data.holderName) throw new Error('Licence details are incomplete.')
   return {
     body: { licenceId: licence.id, reviewedExpiresOn: data.expiresOn, preconditions },
     data,
     expiry: data.expiresOn,
+    requestedExpiry,
   } satisfies RenewalAttempt
 }
 
-async function renewLicence(attempt: RenewalAttempt, abandonUnresolved: boolean): Promise<string | undefined> {
-  const answer = await renew({ body: attempt.body, abandonUnresolved, headers: { Accept: 'application/json' } })
+async function renewLicence(attempt: RenewalAttempt): Promise<string | undefined> {
+  const answer = await renew({ body: attempt.body, headers: { Accept: 'application/json' } })
   if (!answer.ok) throw new RenewalFunctionError(answer.outcomeUnknown)
   const result = answer.data
   if (typeof result === 'object' && result !== null &&
@@ -83,7 +87,7 @@ function checkPage() {
     }
   }
 
-  async function load() {
+  async function load(previous?: RenewalAttempt) {
     attempt = undefined
     button.disabled = true
     summary.hidden = true
@@ -93,12 +97,13 @@ function checkPage() {
       element('holder').textContent = current.data.holderName ?? ''
       element('licence').textContent = current.data.licenceNumber ?? ''
       date('current-expiry', current.expiry)
-      date('requested-expiry', newExpiresOn)
+      date('requested-expiry', current.requestedExpiry)
       summary.hidden = false
       status.textContent = ''
-      if (current.expiry === newExpiresOn) {
+      if (current.expiry === demoRenewedExpiry ||
+          current.body.licenceId === previous?.body.licenceId && current.expiry === previous.requestedExpiry) {
         confirm(current.body.licenceId)
-      } else if (current.data.status === 'active' && current.expiry < newExpiresOn) {
+      } else if (current.data.status === 'active' && current.expiry < demoRenewedExpiry) {
         attempt = current
         button.disabled = false
       } else {
@@ -117,31 +122,17 @@ function checkPage() {
     sendNew.hidden = false
   }
 
-  async function submitRenewal(abandonUnresolved = false) {
+  async function submitRenewal() {
     if (!attempt || button.disabled) return
     button.disabled = sendNew.disabled = true
     alert.textContent = ''
     status.textContent = 'Renewing your licence.'
-    let current = attempt
-    if (abandonUnresolved) {
-      try {
-        current = await loadRenewal()
-      } catch {
-        status.textContent = ''
-        showUnresolved()
-        return
-      }
-      if (current.expiry === newExpiresOn) {
-        confirm(current.body.licenceId)
-        return
-      }
-    }
+    const current = attempt
     let recordId: string | undefined
     try {
-      recordId = await renewLicence(current, abandonUnresolved)
+      recordId = await renewLicence(current)
     } catch (error) {
       status.textContent = ''
-      if (abandonUnresolved && error instanceof RenewalFunctionError) unresolved = false
       unresolved ||= !(error instanceof RenewalFunctionError) || error.outcomeUnknown
       if (unresolved) {
         attempt = current
@@ -160,7 +151,15 @@ function checkPage() {
     else status.textContent = 'Your licence was renewed. Reload this page to read its new expiry.'
   }
   button.addEventListener('click', () => { void submitRenewal() })
-  sendNew.addEventListener('click', () => { void submitRenewal(true) })
+  sendNew.addEventListener('click', () => {
+    if (!unresolved || !attempt || sendNew.disabled) return
+    renew = functions.attempt('renew')
+    unresolved = false
+    alert.textContent = ''
+    button.textContent = 'Renew licence'
+    sendNew.disabled = sendNew.hidden = true
+    void load(attempt)
+  })
   void load()
 }
 
