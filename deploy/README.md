@@ -539,9 +539,11 @@ volumes and Secrets using the installation procedure. Stage `application/` in
 the claim named in `application.bundle.existingClaim`. Give the generated Session
 and gateway ConfigMaps new names when their content changes.
 
-Give the bundle and reviewed digest to the operator. It checks the hashes
-and applies the generated ConfigMaps in the recorded namespace. It then checks
-the live database plan and runs the operation Jobs before opening the public service.
+Give the bundle and reviewed digest to the operator. Its Kubernetes identity
+needs permission to get and create ConfigMaps in the recorded namespace.
+The operator checks the hashes and the live database plan, then creates the
+generated immutable ConfigMaps or verifies that existing immutable copies
+match. It runs the required operation Jobs before opening the public service.
 
 ```bash
 python3 -B deploy/stack_operator.py --kube-context "$KUBE_CONTEXT" \

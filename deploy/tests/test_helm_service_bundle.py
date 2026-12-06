@@ -233,6 +233,19 @@ class HelmServiceBundleTest(unittest.TestCase):
                 "--kubectl-bin", str(kubectl), "--bundle", str(self.output),
                 "--bundle-manifest-sha256", digest, *extra, "install"]
 
+    def operator_with_configmaps(self, update):
+        command = self.operator()
+        configmaps_path = self.output / "configmaps.json"
+        configmaps = json.loads(configmaps_path.read_text())
+        update(configmaps["items"])
+        configmaps_path.write_text(json.dumps(configmaps), encoding="utf-8")
+        manifest_path = self.output / "bundle.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["files"]["configmaps.json"] = sha256(configmaps_path.read_bytes())
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        command[command.index("--bundle-manifest-sha256") + 1] = sha256(manifest_path.read_bytes())
+        return command
+
     def test_operator_refuses_changed_bundle_bytes_before_accessing_kubernetes(self):
         command = self.operator()
         with (self.output / "values.json").open("a", encoding="utf-8") as values:
@@ -264,8 +277,31 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.assertIn("differs from the reviewed SHA-256", result.stderr)
         self.assertNotIn("Lease", result.stderr)
 
-    def test_operator_applies_the_verified_configmaps_in_the_reviewed_namespace(self):
-        command = self.operator()
+    def test_operator_refuses_a_reviewed_configmap_without_a_usable_name(self):
+        command = self.operator_with_configmaps(lambda items: items[0]["metadata"].update(name="Bad_Name"))
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("immutable ConfigMaps", result.stderr)
+        self.assertNotIn("Lease", result.stderr)
+
+    def test_operator_refuses_duplicate_reviewed_configmap_targets(self):
+        command = self.operator_with_configmaps(lambda items: items.append(dict(items[0])))
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("immutable ConfigMaps", result.stderr)
+        self.assertNotIn("Lease", result.stderr)
+
+    def test_operator_accepts_the_chart_dns_name_shape_for_a_reviewed_configmap(self):
+        command = self.operator_with_configmaps(lambda items: items[0]["metadata"].update(name="front.runtime"))
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot acquire Lease", result.stderr)
+
+    def test_operator_does_not_stage_configmaps_before_install_preflights_pass(self):
+        helm = self.scratch / "operator-helm"
+        helm.write_text("#!/bin/sh\nexit 10\n", encoding="utf-8")
+        helm.chmod(0o755)
+        command = self.operator("--helm-bin", str(helm))
         kubectl = self.scratch / "kubectl"
         kubectl.write_text(textwrap.dedent("""\
             #!/usr/bin/env python3
@@ -275,15 +311,24 @@ class HelmServiceBundleTest(unittest.TestCase):
             if args[:4] != ["--context", "test-context", "--namespace", "directory"]:
                 sys.exit(10)
             if args[4] == "create":
-                print('{"metadata":{"uid":"fixture-lease"}}')
-            elif args[4:] == ["apply", "--server-side", "-f", "-"]:
-                pathlib.Path(__file__).with_name("applied.json").write_text(sys.stdin.read())
+                body = json.load(sys.stdin)
+                if body["kind"] == "Lease":
+                    print('{"metadata":{"uid":"fixture-lease"}}')
+                else:
+                    pathlib.Path(__file__).with_name("staged.json").write_text(json.dumps(body))
+                    body["metadata"]["uid"] = "fixture-map"
+                    print(json.dumps(body))
+            elif args[4] == "apply":
+                pathlib.Path(__file__).with_name("staged.json").write_text(sys.stdin.read())
+            elif args[4] == "get":
+                pass
             elif args[4] != "delete":
                 sys.exit(20)
         """), encoding="utf-8")
-        subprocess.run(command, capture_output=True, text=True, check=False)
-        self.assertEqual((self.scratch / "applied.json").read_bytes(),
-                         (self.output / "configmaps.json").read_bytes())
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("chart refuses the serving values", result.stderr)
+        self.assertFalse((self.scratch / "staged.json").exists())
 
 
 if __name__ == "__main__":
