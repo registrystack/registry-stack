@@ -156,15 +156,24 @@ test('Proposal list query keys come from the client capability inventory', async
     new URL('../../../products/breg/contracts/client-capabilities.json', import.meta.url), 'utf8'));
   assert.equal(document.client_proposal_query.file, 'products/breg/contracts/client-capabilities.json');
   assert.deepEqual(document.client_proposal_query.keys.map((entry) => entry.key),
-    ['action', 'owner', 'target', 'state', 'cursor', 'limit', 'turn', 'pendingManualApplication']);
+    ['id', 'action', 'owner', 'target', 'state', 'cursor', 'limit', 'turn',
+      'pendingManualApplication', 'include']);
+  const sharedKeys = [
+    ['cursor', 'cursor'],
+    ['limit', 'limit'],
+    ['include', 'include_targets'],
+  ];
   for (const entry of document.client_proposal_query.keys) {
-    if (['cursor', 'limit'].includes(entry.key)) continue;
-    assert.deepEqual(entry, { key: entry.key, ...inventory.queryOptionBindings[entry.key] });
+    if (sharedKeys.some(([key]) => key === entry.key)) continue;
+    const { rust, node, python } = inventory.queryOptionBindings[entry.key];
+    assert.deepEqual(entry, { key: entry.key, rust, node, python });
   }
-  for (const key of ['cursor', 'limit']) {
-    assert.ok(inventory.queryOptionBindings[key].rust.length > 1, `${key} is shared with record lists`);
+  assert.deepEqual(document.client_proposal_query.keys.find((entry) => entry.key === 'id').rust,
+    ['BRegProposalQuery.ids']);
+  for (const [key, field] of sharedKeys) {
+    assert.ok(inventory.queryOptionBindings[key].rust.length > 1, `${key} is shared with another operation`);
     assert.deepEqual(document.client_proposal_query.keys.find((entry) => entry.key === key), {
-      key, rust: [`BRegProposalQuery.${key}`], node: ['BaseRegistryClient.listProposals.query'],
+      key, rust: [`BRegProposalQuery.${field}`], node: ['BaseRegistryClient.listProposals.query'],
       python: ['BaseRegistryClient.list_proposals.query'],
     });
   }
