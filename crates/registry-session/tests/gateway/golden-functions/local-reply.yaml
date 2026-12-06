@@ -226,6 +226,10 @@ local_reply_config:
             key: x-content-type-options
             value: "nosniff"
           append_action: OVERWRITE_IF_EXISTS_OR_ADD
+        - header:
+            key: registry-function-outcome
+            value: "unknown"
+          append_action: OVERWRITE_IF_EXISTS_OR_ADD
       status_code: 502
       body_format_override:
         json_format:
@@ -257,6 +261,11 @@ local_reply_config:
                   name: ":path"
                   string_match:
                     prefix: "/api/functions/"
+            - extension_filter:
+                name: "envoy.access_loggers.extension_filters.cel"
+                typed_config:
+                  "@type": type.googleapis.com/envoy.extensions.access_loggers.filters.cel.v3.ExpressionFilter
+                  expression: "has(upstream.cx_pool_ready_duration)"
       headers_to_add:
         - header:
             key: cache-control
@@ -265,6 +274,10 @@ local_reply_config:
         - header:
             key: x-content-type-options
             value: "nosniff"
+          append_action: OVERWRITE_IF_EXISTS_OR_ADD
+        - header:
+            key: registry-function-outcome
+            value: "unknown"
           append_action: OVERWRITE_IF_EXISTS_OR_ADD
       status_code: 502
       body_format_override:
@@ -302,6 +315,10 @@ local_reply_config:
         - header:
             key: x-content-type-options
             value: "nosniff"
+          append_action: OVERWRITE_IF_EXISTS_OR_ADD
+        - header:
+            key: registry-function-outcome
+            value: "unknown"
           append_action: OVERWRITE_IF_EXISTS_OR_ADD
       body_format_override:
         json_format:

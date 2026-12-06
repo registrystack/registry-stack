@@ -1989,6 +1989,13 @@ fn function_mappers(out: &mut String, machine: bool) {
     out.push_str(&answer_filter("has(upstream.local_address)"));
     function_problem_reply(out, FunctionProblem::UpstreamFailed, None, machine, true);
 
+    // A request can run out of time while held before the router or while
+    // waiting for an upstream connection. An idle or route timeout flag
+    // alone does not show that the function may have started.
+    let timeout_filter = format!(
+        "{filter}{}",
+        answer_filter("has(upstream.cx_pool_ready_duration)")
+    );
     for (problem, status, flags) in [
         (FunctionProblem::NotStarted, 503, &FUNCTION_UNSENT_FLAGS[..]),
         (
@@ -2004,7 +2011,12 @@ fn function_mappers(out: &mut String, machine: bool) {
         // A host that answers something that is not HTTP.
         (FunctionProblem::UpstreamFailed, 502, &["UPE"][..]),
     ] {
-        mapper_filter(out, status, flags, Some(&filter));
+        let condition = if status == 504 {
+            &timeout_filter
+        } else {
+            &filter
+        };
+        mapper_filter(out, status, flags, Some(condition));
         function_problem_reply(out, problem, Some(status), machine, false);
     }
 }
@@ -2014,7 +2026,7 @@ fn function_problem_reply(
     problem: FunctionProblem,
     original_status: Option<u16>,
     machine: bool,
-    after_dispatch: bool,
+    include_call_id: bool,
 ) {
     let trace = format!("%DYNAMIC_METADATA({CALL_NAMESPACE}:id)%");
     let mut headers = vec![
@@ -2024,8 +2036,10 @@ fn function_problem_reply(
     if machine || problem == FunctionProblem::NotStarted {
         headers.push(("retry-after", "1"));
     }
-    if after_dispatch {
+    if problem.outcome_unknown() {
         headers.push((FUNCTION_OUTCOME_HEADER, "unknown"));
+    }
+    if include_call_id {
         // Envoy can write a local reply directly to the codec after a
         // response filter overflows its buffer, bypassing the head filter.
         headers.push((CALL_ID_HEADER, trace.as_str()));
@@ -4749,7 +4763,7 @@ end
                 .pointer("/filter/and_filter/filters")
                 .and_then(Value::as_array)
                 .expect("an and_filter");
-            assert_eq!(filters.len(), 3, "{index}");
+            assert_eq!(filters.len(), if status == 504 { 4 } else { 3 }, "{index}");
             assert_eq!(
                 filters[0].pointer("/status_code_filter/comparison/value/default_value"),
                 Some(&json!(status))
@@ -4760,7 +4774,13 @@ end
                 assert!(!seen.contains(flag), "{flag} in two mappers");
                 seen.push(flag.clone());
             }
-            let matches = |path: &str| reply_filter_matches(&mapper["filter"], "POST", path);
+            if status == 504 {
+                assert_eq!(
+                    filters[3].pointer("/extension_filter/typed_config/expression"),
+                    Some(&json!("has(upstream.cx_pool_ready_duration)"))
+                );
+            }
+            let matches = |path: &str| reply_filter_matches(&filters[2], "POST", path);
             assert!(matches("/api/functions/renew"));
             assert!(matches("/api/functions/renew/step?x=1"));
             for path in ["/api/registry/records", "/session/me", "/api/functionsx"] {
@@ -4781,7 +4801,12 @@ end
                 headers.push(json!({"header": {"key": "retry-after", "value": "1"},
                                     "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}));
             }
-            // The flag-based fallbacks do not establish dispatch.
+            if unknown {
+                headers.push(
+                    json!({"header": {"key": FUNCTION_OUTCOME_HEADER, "value": "unknown"},
+                                    "append_action": "OVERWRITE_IF_EXISTS_OR_ADD"}),
+                );
+            }
             assert_eq!(mapper["headers_to_add"], json!(headers));
             let body = &mapper["body_format_override"];
             assert_eq!(body["content_type"], json!("application/problem+json"));
@@ -4807,6 +4832,32 @@ end
         assert!(!serde_json::to_string(&reply)
             .expect("json")
             .contains("/function/"));
+    }
+
+    #[test]
+    fn gateway_outcome_headers_match_the_problem_bodies() {
+        for (functions, machine) in [(false, false), (true, false), (true, true)] {
+            let document = parse_fragment(&GeneratedFile {
+                name: "local-reply.yaml",
+                content: local_reply(functions, machine),
+            })
+            .expect("valid YAML");
+            for mapper in document["local_reply_config"]["mappers"]
+                .as_array()
+                .unwrap()
+            {
+                let marker = mapper["headers_to_add"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|header| header["header"]["key"] == FUNCTION_OUTCOME_HEADER)
+                    .map(|header| header["header"]["value"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                let unknown =
+                    mapper["body_format_override"]["json_format"]["outcomeUnknown"] == true;
+                assert_eq!(marker, unknown.then_some("unknown").as_slice(), "{mapper}");
+            }
+        }
     }
 
     pub(super) fn sequence(value: Value) -> Vec<Value> {

@@ -1615,6 +1615,27 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         logger["typed_config"]["log_format"]["json_format"]["responseDetails"] =
             json!("%RESPONSE_CODE_DETAILS%");
     }
+    // Force these three failures through the generated flag-based mappers.
+    // The other routes still exercise the earlier upstream-ready mapper.
+    let mut upstream_ready_mappers = 0;
+    for mapper in ingress["local_reply_config"]["mappers"]
+        .as_array_mut()
+        .unwrap()
+    {
+        for filter in mapper["filter"]["and_filter"]["filters"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if let Some(expression) = filter
+                .pointer_mut("/extension_filter/typed_config/expression")
+                .filter(|expression| expression.as_str() == Some("has(upstream.local_address)"))
+            {
+                *expression = json!("has(upstream.local_address) && !request.url_path.matches('/(reset|slow|protocol)$')");
+                upstream_ready_mappers += 1;
+            }
+        }
+    }
+    assert_eq!(upstream_ready_mappers, 2, "one mapper per function door");
     let filters = ingress["http_filters"]
         .as_array_mut()
         .expect("ingress filters");
@@ -1630,6 +1651,14 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
                 "typed_config": {
                     "@type": "type.googleapis.com/envoy.extensions.filters.http.buffer.v3.Buffer",
                     "max_request_bytes": 1024,
+                },
+            }),
+            json!({
+                "name": "envoy.filters.http.fault",
+                "typed_config": {
+                    "@type": "type.googleapis.com/envoy.extensions.filters.http.fault.v3.HTTPFault",
+                    "delay": {"fixed_delay": "5s", "percentage": {"numerator": 100, "denominator": "HUNDRED"}},
+                    "headers": [{"name": ":path", "string_match": {"suffix": "/before"}}],
                 },
             }),
             json!({
@@ -2218,6 +2247,29 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     assert_eq!(problem["status"], 503);
     assert!(problem.get("outcomeUnknown").is_none());
 
+    // The test fault filter holds a complete request before the router.
+    // Envoy has an idle-timeout flag, but never forwarded the function call.
+    let before_dispatch = outcome_row("deadlineBeforeDispatch");
+    let before_page = get("/api/functions/renew/before")
+        .await
+        .expect("page timeout");
+    let before_machine = http
+        .post(format!(
+            "http://{address}/api/machine/functions/renew/before"
+        ))
+        .header("host", "app.example")
+        .bearer_auth("fixture")
+        .send()
+        .await
+        .expect("machine timeout");
+    for reply in [before_page, before_machine] {
+        assert_eq!(reply.status(), 504);
+        assert_eq!(
+            header(&reply, outcome_header),
+            before_dispatch["marker"].as_str().as_slice()
+        );
+    }
+
     // Sending a partial body while the host stalls gives Envoy a 408. The
     // buffering route has the same idle timer and has admitted the call,
     // but is still holding the request.
@@ -2486,6 +2538,17 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
         assert!(line["checkStatus"].is_null(), "{route}");
     }
     let reset = find("cookie", "/renew/reset");
+    for door in ["cookie", "machine"] {
+        assert!(
+            lines.iter().any(|line| {
+                line["door"] == door
+                    && line["route"] == "/renew/before"
+                    && line["status"] == 504
+                    && line["responseDetails"] == "stream_idle_timeout"
+            }),
+            "{door} times out before forwarding"
+        );
+    }
     assert_eq!(reset["status"], 502);
     eprintln!("a host that closes its connection: {reset}");
     assert_eq!(reset["responseFlags"], "UC", "{reset}");

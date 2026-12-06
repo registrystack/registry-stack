@@ -388,9 +388,10 @@ of the binding's own problems: `type`
 For machine and Coordinator calls, the gateway serves `function.upstream-failed`
 as 503 with `Retry-After: 1` and `outcomeUnknown: true`.
 
-When the gateway gives a local error after opening the upstream connection for the call,
-it includes `registry-function-outcome: unknown`. If the client has already received
-response headers, a later transport failure ends the stream.
+The gateway includes `registry-function-outcome: unknown` whenever its local problem
+reports `outcomeUnknown: true`. This includes fallback replies for upstream failures.
+A timeout before Envoy gets an upstream connection carries no outcome header.
+If the client has already received response headers, a later transport failure ends the stream.
 The service's refusals keep their status, code, `Retry-After` and call id.
 That holds for the check's own 503s
 too (`session.busy`, `session.unavailable`): the check listener carries them
