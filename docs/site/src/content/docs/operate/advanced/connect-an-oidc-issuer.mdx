@@ -120,6 +120,14 @@ clientActorKinds:
 ```
 
 A national eSignet sign-in reaches Registry Stack products as a ThunderID token. Do not configure eSignet as a second issuer.
+Configure the [separate sign-in provider](../../../configure/session/#configure-a-separate-sign-in-provider) in Session.
+Session verifies the eSignet ID token and exchanges it at ThunderID for the configured product audiences.
+On ThunderID 1.0.3, a scope-free upstream ID token yields a product token without a scope claim.
+Give the exchange client a declared human kind and a people profile that selects that client explicitly.
+
+{/* Evidence: crates/registry-session/src/issuer.rs redeem;
+    crates/registry-breg/src/token_characterisation.rs breg_token_characterisation;
+    products/platform/conformance/tokens/captures/thunderid-1-0-3-token-shapes.json. */}
 
 #### Read admission
 
@@ -128,8 +136,8 @@ A national eSignet sign-in reaches Registry Stack products as a ThunderID token.
 | `user-access` | `recipe` | Admits as human in BReg, Messaging, Scheduling, Document Store. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `claims` in Evidence. |
 | `client-credentials` | `recipe` | Admits as service in BReg, Messaging, Scheduling, Document Store. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `claims` in Evidence. |
 | `id-token` | `jwt-accepted` | Refuses at `audience` across all fixture verifiers. |
-| `exchanged-holder` | `recipe` | Admits as unspecified in BReg, Messaging, Scheduling. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `profile` in Document Store. Refuses at `claims` in Evidence. |
-| `exchanged-holder-no-scope` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
+| `exchanged-holder` (ThunderID 1.1.0) | `recipe` | Admits as unspecified in BReg, Messaging, Scheduling. Admits in Casework, Coordinator, Adapter, Render, MCP edge, OID4VCI, OID4VP. Refuses at `profile` in Document Store. Refuses at `claims` in Evidence. |
+| `exchanged-holder-no-scope` (ThunderID 1.1.0) | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
 | `refresh-token` | `default` | Refuses at `token-type` across all fixture verifiers. |
 | `user-access-attribute-claims` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
 | `client-credentials-attribute-claims` | `recipe` | Refuses at `actor-kind` across all fixture verifiers. |
@@ -141,6 +149,8 @@ A national eSignet sign-in reaches Registry Stack products as a ThunderID token.
 | --- | --- | --- |
 | `client-credentials` on a human-only profile | `recipe` | Refuses at `profile` in BReg, Casework, Messaging, Document Store. Refuses at `claims` in Evidence. |
 | `user-access-identity-only` on a human-only profile | `recipe` | Refuses at `actor-kind` in BReg, Casework, Messaging, Document Store, Evidence. |
+| `thunderid-1-0-3-exchanged-holder` (ThunderID 1.0.3) | `recipe-declared-kind` | BReg admits the registered Session client as human on the people profile. |
+| `thunderid-1-0-3-reexchanged-holder` (ThunderID 1.0.3) | `recipe-declared-kind` | BReg refuses the second client's token at `profile`. |
 
 ### Microsoft Entra ID
 

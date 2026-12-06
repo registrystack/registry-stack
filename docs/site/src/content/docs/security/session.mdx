@@ -35,9 +35,11 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
   Anyone reaching it with a valid session cookie can obtain a bearer token.
   Only the gateway may reach it.
 - Session's own refusals, 503s included, reach callers with their status, `Retry-After` and call id, and only an unreachable or failing check becomes the generic `session.unavailable`.
-- The runtime declares one session issuer under `issuer`. It identifies the person and issues their tokens.
-  The service verifies the ID token and requires the same subject across sign-in hops.
-  It checks the access token's audience from the declared token endpoint's response.
+- The runtime declares the product token issuer under `issuer`.
+  A kind that signs in at `issuer` verifies ID tokens from that issuer and requires the same subject across sign-in hops.
+  A kind with `identityProvider` verifies the ID token from that provider and uses the pair of provider issuer and subject for Session's person identity.
+  That kind presents the ID token to `issuer.token` for product token exchange, discards it after the exchange and holds only the resulting grants and the allowed identity claims.
+  Session checks each access token's audience before it opens a session.
   Products retain their own token verification and authorisation.
 - In production the service refuses ID and access tokens marked `registry_posture: development` during sign-in and renewal.
   In development every listener adds `Registry-Posture: development` to its responses.
@@ -56,9 +58,11 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
     crates/registry-session/src/signin.rs complete;
     crates/registry-session/README.md. */}
 
-The service requests authorization codes with PKCE, state, nonce and an explicit resource.
+The service requests authorization codes with PKCE, state and nonce.
+A kind that signs in at `issuer` also requests a resource in each authorization hop.
+A kind with an identity provider requests the resources in the subsequent exchanges at `issuer.token`.
 A callback consumes its pending sign-in once.
-Every audience hop must complete before the service opens a session.
+Every audience grant must be available before the service opens a session.
 Writes to modules need the page header and an exact same-origin request.
 A module's `signIns` list routes kinds of sessions, but grants no product permission.
 
@@ -66,6 +70,26 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
     crates/registry-session/src/check.rs same_origin_page_call;
     crates/registry-session/tests/public.rs every_callback_refusal_consumes_the_flow;
     crates/registry-session/README.md. */}
+
+### External identity providers
+
+Give the provider client and product exchange client separate keys.
+Register the provider's exact issuer and JWKS endpoint at the product token issuer and bind the connection to the provider client ID.
+Give the exchange client only the token exchange grant and set its token lifetime to at most one hour.
+Session ends this kind of session at the earliest idle, absolute or product token deadline, and the next sign-in goes through the provider again.
+A person blocked by the provider may keep using a live session until its deadline.
+
+An already-issued product token remains valid until it expires, including after Session signs out.
+A registry-side client with the exchange grant and a live token for the person can obtain another token in its own client name.
+Repeated exchanges can outlast the first product token.
+Bind the people profile to the Session exchange client through `requesterClients` and declare that client's human kind in the issuer entry.
+Use a distinct profile for each provider so records keyed by `sub` stay within that provider's client boundary.
+
+{/* Evidence: crates/registry-session/src/config.rs SignInConfig;
+    crates/registry-session/src/issuer.rs redeem, access_token_accepted;
+    crates/registry-session/src/store.rs Session;
+    crates/registry-thunderid-tooling/src/identity_generate.rs;
+    products/platform/conformance/tokens/expected.yaml. */}
 
 ### Casework source reads
 
@@ -146,7 +170,7 @@ Session records the admission before returning a call pass, and the gateway remo
 
 ## Operator obligations
 
-1. Protect client-secret and audit-key files.
+1. Protect client secrets, private signing keys and audit-key files.
    Give the service only the secret-provider roots it needs.
    Keep secret values out of the runtime file.
 2. Run one replica.
