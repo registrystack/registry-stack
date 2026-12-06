@@ -4564,6 +4564,7 @@ jobs:
         run: |
           set -euo pipefail
           client_dir="${GITHUB_WORKSPACE}/clients/typescript"
+          node "${GITHUB_WORKSPACE}/products/platform/scripts/sync-preview-static-types.mjs" --check
           name="$(npm pack "${client_dir}" --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")"
           node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
             "${GITHUB_WORKSPACE}/target/debug/rstack" \

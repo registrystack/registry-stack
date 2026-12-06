@@ -55,6 +55,7 @@
     "dist",
     "registry-generate.js",
     "preview/*.mjs",
+    "preview/static-types.json",
     "LICENSE"
   ],
   "scripts": {

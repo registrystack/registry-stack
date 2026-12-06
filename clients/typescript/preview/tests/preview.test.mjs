@@ -210,6 +210,32 @@ test('prepare binds the run to the declaration, product, audience and loopback a
   await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run }), /declaration changed/i)
 })
 
+test('the preview gateway serves fonts and refuses unknown built assets', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-fonts-'))
+  t.after(() => rm(root, { recursive: true }))
+  const assets = [
+    ['main.woff', 'font/woff'], ['main.woff2', 'font/woff2'],
+    ['main.ttf', 'font/ttf'], ['main.otf', 'font/otf'],
+  ]
+  for (const name of ['index.html', 'ignored.wasm', 'ignored.txt', ...assets.map(([name]) => name)]) {
+    await writeFile(join(root, name), name)
+  }
+  const gateway = await startPreviewGateway({
+    port: 0, productId: 'registry', profile: null, breg: 'http://127.0.0.1:8000',
+    publicDirectory: root, preview: { page: '/', functions: [], breg: {} },
+  })
+  t.after(gateway.close)
+  for (const [name, type] of assets) {
+    const response = await fetch(gateway.origin + '/' + name, { headers: { 'Registry-Client': 'page' } })
+    assert.equal(response.status, 200, name)
+    assert.equal(response.headers.get('content-type'), type, name)
+    assert.equal(await response.text(), name)
+  }
+  for (const name of ['ignored.wasm', 'ignored.txt']) {
+    assert.equal((await fetch(gateway.origin + '/' + name, { headers: { 'Registry-Client': 'page' } })).status, 404, name)
+  }
+})
+
 test('static output preserves its allowlist and aggregate byte limit', async t => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-static-'))
   t.after(() => rm(root, { recursive: true }))
