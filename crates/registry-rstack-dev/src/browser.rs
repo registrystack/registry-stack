@@ -45,6 +45,27 @@ pub(super) struct BrowserClient {
     pub(super) post_logout_redirect_uris: Vec<String>,
 }
 
+impl BrowserClient {
+    pub(super) fn for_callback(
+        id: String,
+        secret: Zeroizing<String>,
+        origin: &str,
+        callback_path: &str,
+    ) -> Self {
+        let post_logout_redirect_uri = if callback_path == "/session/callback" {
+            format!("{origin}/session/signed-out")
+        } else {
+            origin.to_owned()
+        };
+        Self {
+            id,
+            secret,
+            redirect_uri: format!("{origin}{callback_path}"),
+            post_logout_redirect_uris: vec![post_logout_redirect_uri],
+        }
+    }
+}
+
 struct Session {
     person: String,
     expires: u64,
@@ -1301,6 +1322,29 @@ mod tests {
             cookie_name("0123456789abcdef0123456789abcdef"),
             cookie_name("fedcba9876543210fedcba9876543210")
         );
+    }
+
+    #[test]
+    fn browser_callback_registration_selects_the_exact_logout_return() {
+        let origin = "http://127.0.0.1:4000";
+        for (callback_path, expected_return) in [
+            ("/callback", origin),
+            ("/session/callback/other", origin),
+            (
+                "/session/callback",
+                "http://127.0.0.1:4000/session/signed-out",
+            ),
+        ] {
+            let client = BrowserClient::for_callback(
+                "app".to_owned(),
+                Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
+                origin,
+                callback_path,
+            );
+            assert_eq!(client.redirect_uri, format!("{origin}{callback_path}"));
+            assert_eq!(client.post_logout_redirect_uris, [expected_return]);
+            assert!(validate_client(&client).is_ok());
+        }
     }
 
     #[test]

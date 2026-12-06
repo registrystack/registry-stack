@@ -1314,12 +1314,12 @@ impl<'a> ProductRunner<'a> {
                     &client_secret_file,
                     recovery_file.as_deref(),
                 ),
-                Some(BrowserClient {
-                    id: plan.client.clone(),
+                Some(BrowserClient::for_callback(
+                    plan.client.clone(),
                     secret,
-                    redirect_uri: format!("{origin}{}", plan.callback_path),
-                    post_logout_redirect_uris: vec![origin.clone()],
-                }),
+                    &origin,
+                    &plan.callback_path,
+                )),
             )
         };
         let run_file = self.root.join("application-run.json");
