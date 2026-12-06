@@ -19,10 +19,13 @@ export default defineFunction("renew", (request, ctx) => {
     } catch (error) {
       if (
         error instanceof RegistryError &&
+        error.kind === "refused" &&
         !error.outcomeUnknown &&
         error.status &&
         error.status >= 400 &&
-        error.status < 500
+        error.status < 500 &&
+        error.status !== 401 &&
+        error.status !== 429
       ) {
         throw new FunctionProblem(error.status, "function.product-refused", "BReg refused the renewal.", {
           outcomeUnknown: false,

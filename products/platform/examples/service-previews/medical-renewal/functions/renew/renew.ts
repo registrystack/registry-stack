@@ -1,3 +1,4 @@
+import { RegistryError } from '@registrystack/client/core'
 import { FunctionProblem } from '@registrystack/client/functions'
 import type { Schema_action_renew_target_conditions_response } from '../../generated/service.licences.js'
 import { nextExpiry } from '../../web/src/renewal-date.js'
@@ -51,7 +52,8 @@ export async function handleRenewal(
     if ('status' in result) return answer({ message: 'BReg refused the renewal.' }, result.status)
     return answer(result, 200)
   } catch (error) {
-    if (error instanceof FunctionProblem) throw error
+    if (error instanceof FunctionProblem ||
+      error instanceof RegistryError && (error.status === 401 || error.status === 429)) throw error
     return answer({ message: 'The renewal outcome is unavailable. Retry the same attempt.' }, 502)
   }
 }

@@ -20,8 +20,8 @@ export default defineFunction('register-business', async (request, ctx) => {
       if (!recordId) throw new Error('BReg returned no registered business.')
       return { recordId }
     } catch (error) {
-      if (error instanceof RegistryError && !error.outcomeUnknown && error.status &&
-          error.status >= 400 && error.status < 500) {
+      if (error instanceof RegistryError && error.kind === 'refused' && !error.outcomeUnknown && error.status &&
+          error.status >= 400 && error.status < 500 && error.status !== 401 && error.status !== 429) {
         throw new FunctionProblem(error.status, 'function.product-refused', 'BReg refused the registration.', {
           outcomeUnknown: false,
         })

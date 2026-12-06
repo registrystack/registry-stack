@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { constants } from 'node:fs'
 import { cp, lstat, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
+import { createServer } from 'node:http'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -281,6 +283,13 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
     return items.filter(record => record.domainData.registrationNumber === registrationNumber)
   }
   assert.equal((await matching()).length, 0)
+  const duplicate = await actorCall(url, '/api/functions/register-business', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': randomUUID(), 'content-type': 'application/json' },
+    body: JSON.stringify({ legalName, registrationNumber: 'BR-STARTUP-2026-001' }),
+  })
+  assert.ok([409, 422].includes(duplicate.status), 'BReg must refuse the duplicate registration.')
+  assert.deepEqual([duplicate.body?.code, duplicate.body?.outcomeUnknown], ['function.product-refused', false])
   const calls = []
   await page.route('**/api/functions/register-business', async route => {
     const request = route.request()
@@ -762,6 +771,68 @@ async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch })
   return { exported: true, bundleDigest: report.bundleDigest }
 }
 
+// Drive the exported handlers against a loopback product door so the generated
+// clients see upstream failures that the live BReg journeys cannot produce.
+async function checkProductFailures(businessOutput, medicalOutput) {
+  let sendReply
+  const peer = createServer((request, response) => {
+    request.resume()
+    request.once('end', () => {
+      if (request.url === '/registry-call-pass') response.writeHead(204).end()
+      else sendReply(response)
+    })
+  })
+  peer.listen(0, '127.0.0.1')
+  await once(peer, 'listening')
+  const productsUrl = '127.0.0.1:' + peer.address().port
+  const recordId = randomUUID()
+  const failures = [
+    ['unauthorized', response => response.writeHead(401).end(), 502, 'function.upstream-failed', null],
+    ['busy', response => response.writeHead(429, { 'retry-after': '7' }).end(), 503, 'function.busy', '7'],
+    ['unvalidated', response => response.writeHead(422, { 'content-type': 'application/problem+json' }).end('{"status":422}'), 502, null, null],
+    ['incomplete', response => {
+      response.writeHead(422, { 'content-type': 'application/problem+json', 'content-length': '1024' })
+      response.write('{"status":')
+      setImmediate(() => response.destroy())
+    }, 502, null, null],
+  ]
+  const outcomes = []
+  const expected = []
+  try {
+    for (const [output, name, body] of [
+      [businessOutput, 'register-business', { legalName: 'Example Company', registrationNumber: 'BR-TEST-001' }],
+      [medicalOutput, 'renew', { licenceId: recordId, reviewedExpiresOn: '2027-06-30',
+        preconditions: { licenceId: { ifMatch: '"example-revision"' } } }],
+    ]) {
+      const manifest = JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8'))
+      const { default: handler } = await import(pathToFileURL(join(output, 'functions', name + '.mjs')).href)
+      const caller = { kind: 'person', via: 'page', person: {
+        subject: 'example', issuer: 'https://issuer.example', signInKind: 'holder', claims: {},
+      } }
+      for (const [label, write, status, code, retryAfter] of failures) {
+        sendReply = write
+        const answer = await handler.handle(new Request('http://127.0.0.1/api/functions/' + name, {
+          method: 'POST', body: JSON.stringify(body), headers: {
+            'registry-call-id': randomUUID().replaceAll('-', ''), 'registry-call-timeout': '3000',
+            'registry-call-pass': 'rsp1_abcdefgh_' + 'A'.repeat(43),
+            'registry-call-caller': Buffer.from(JSON.stringify(caller)).toString('base64url'),
+            'idempotency-key': randomUUID(), 'content-type': 'application/json',
+          },
+        }), { productsUrl, secrets: {}, connections: {}, bundleDigest: 'b'.repeat(64),
+          declarationDigest: manifest.declarationDigest, serviceId: manifest.serviceId,
+          limits: { timeoutSeconds: 3, bodyBytes: 65536 }, log() {} })
+        const problem = await answer.json()
+        outcomes.push([name, label, answer.status, problem.code ?? null, answer.headers.get('retry-after'),
+          answer.headers.get('registry-function-outcome')])
+        expected.push([name, label, status, code, retryAfter, 'unknown'])
+      }
+    }
+    assert.deepEqual(outcomes, expected)
+  } finally {
+    await new Promise(resolve => peer.close(resolve))
+  }
+}
+
 // Export the business-registration preview twice, from two copies of the
 // project at different paths and from state directories at different depths,
 // and require identical bytes, one digest, no host path in any exported file,
@@ -851,6 +922,7 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
   })
   const medicalManifest = JSON.parse(await readFile(join(medicalOutput, 'manifest.json'), 'utf8'))
   assert.equal(medicalManifest.preview.page, '/check.html')
+  await checkProductFailures(first.output, medicalOutput)
   const medicalHost = await startHost(medicalOutput, medicalReport.bundleDigest, referenceOptions)
   try {
     const page = await fetch(medicalHost.pagesOrigin, { signal: AbortSignal.timeout(2_000) })

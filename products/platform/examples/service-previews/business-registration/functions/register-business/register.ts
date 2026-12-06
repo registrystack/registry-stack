@@ -1,3 +1,4 @@
+import { RegistryError } from '@registrystack/client/core'
 import { FunctionProblem } from '@registrystack/client/functions'
 
 type RegistrationCommand = {
@@ -59,7 +60,8 @@ export function makeRegistrationHandler(
       if (!uuid.test(result.recordId)) throw new Error('BReg returned no business Record.')
       return answer({ recordId: result.recordId }, 200)
     } catch (error) {
-      if (error instanceof FunctionProblem) throw error
+      if (error instanceof FunctionProblem ||
+        error instanceof RegistryError && (error.status === 401 || error.status === 429)) throw error
       return answer({
         message: 'The registration outcome is unavailable. Check the register before trying again.',
       }, 502)
