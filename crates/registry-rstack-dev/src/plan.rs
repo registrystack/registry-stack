@@ -605,6 +605,10 @@ pub(super) struct Grant {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_profiles: Vec<String>,
 
+    /// Kind from a scope-free BReg role grant before issuing its tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub scope_free_breg_kind: Option<registry_platform_config::identity_facts::ActorKind>,
     /// Distinct scopes written into the token, at most 32, each an OAuth scope-token of 1 to 256 bytes: printable ASCII without spaces, double quotes or backslashes.
     #[serde(deserialize_with = "deserialize_scopes")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "scopes_schema"))]
