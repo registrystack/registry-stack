@@ -159,10 +159,15 @@ const answer = await renew({ body: { licenceId } })
 Keep the function that `functions.attempt` returns. Use it for one logical request per method and URL at a time.
 To send different writes in parallel, use `functions.invoke` with a separate `idempotencyKey` for each write.
 
-After an uncertain outcome, call the same `renew` again with the same inputs.
+After an uncertain outcome, call the same `renew` again with the original payload.
 It keeps its `Idempotency-Key` until that request succeeds. Other methods and URLs use separate keys.
-The page client refuses a changed body while the earlier request is unresolved.
+The client compares a fingerprint of the prepared bytes and content type. For multipart forms,
+the fingerprint covers the ordered fields, file names, media types and file contents.
+Changing the order of an object's members can change the bytes. Retry the original payload
+or explicitly send a new request.
 Pass `abandonUnresolved: true` only when the person chooses to send a new request under a fresh key.
+If you call `renew` again and get a known refusal, `outcomeUnknown: false` describes only that call.
+The client still holds the earlier key.
 The page keeps keys in memory. Reloading it starts fresh.
 
 The invoker sends `Registry-Client: page` and same-origin credentials. You can pass a `method`
@@ -173,8 +178,10 @@ empty before the service assigns one. Use it as a reference when you report an a
 
 The invoker retries once with the same key after 503 `function.not-started` or Session's
 `session.busy` with `Retry-After`, when the response confirms the call did not start.
-It waits up to two seconds and retries only when time remains. A network failure gets one retry on
-`GET` or `HEAD`. When an answer says the sign-in expired, the invoker checks
+It waits up to two seconds and retries only when time remains.
+It also retries a network interruption on `GET` or `HEAD` once with the same key if no outcome marker arrived.
+Only a successful replay settles an uncertain first send.
+When an answer says the sign-in expired, the invoker checks
 `GET /session/me`. It sets `signedOut: true` only if that check also returns 401.
 
 A preview with page functions names `preview.actor` or `preview.actors`. The gateway sends the
@@ -228,11 +235,13 @@ The handler receives `(request, ctx)`:
 - `ctx.log.debug`, `info`, `warn` and `error`: each writes every line of a message to standard
   error, with its level, the function name and the call ID.
 
-For a keyed product write, the binding derives a key from the operation and its position among
+For a keyed product write, the binding derives a stable key from the operation and its position among
 writes to that operation in the call. Use an explicit `ctx.idempotencyKey` with a stable label
 when a branch or loop can change that order. Pass `idempotencyKey: 'random'` to request a fresh
 key for one write. A page call with no incoming key uses its call ID, and the function logs
 that retries of the call are not deduplicated by a caller-supplied key.
+For writes outside the generated clients, derive a stable key with `ctx.idempotencyKey`.
+Make the system that applies the write use that key to detect repeats.
 
 The binding passes on the function's own answer headers and cookies. It removes any `Registry-*`
 and connection header, adds the call's `Registry-Call-Id`, and adds
@@ -243,8 +252,16 @@ function cannot sign a browser in or out. A function may set a cookie of its own
 `registry-`. The page's cookies reach the function handler. Both the gateway and the binding
 remove Session-owned cookies, including names with mixed case. Machine calls do not pass cookies.
 
+#### Report a known outcome
+
 Throw `FunctionProblem` with the HTTP status, code and detail you want the caller to see.
-For a validation error after reading a connection, throw `FunctionProblem` with `outcomeUnknown: false` in its extras.
+For a validation error after [reading a private connection](#use-a-private-connection),
+set `outcomeUnknown: false` in the problem's extras. The binding applies these rules:
+
+- If you only read a connection, the binding uses your `false`.
+- If the binding cannot confirm the outcome of a product write, it reports `true`.
+- If the binding knows the product write succeeded or was refused, it uses your `false`.
+
 The binding adds the call ID as `traceId`. It maps a refused, busy or unavailable product
 call to a function problem. An unexpected handler error becomes `function.failed`.
 In production, automatic exception reports omit exception details. In `rstack dev`, the binding
@@ -309,6 +326,8 @@ The binding gives each handler only the connections its function lists. Function
 share a process and a network. Treat PostgreSQL URLs as secrets.
 A failure after your handler reads any entry in `ctx.connections` reports an unknown outcome
 because the handler may have written through that connection.
+See [Report a known outcome](#report-a-known-outcome) for when you can report a validation error
+with `outcomeUnknown: false`.
 The binding scrubs known connection and secret values from problems to prevent accidental
 disclosure, and your handler can still send values it holds.
 
@@ -603,7 +622,7 @@ README lists the few answers that differ on purpose.
     clients/typescript/preview/tests/function-call.test.mjs;
     clients/typescript/preview/run.mjs;
     clients/typescript/generate-service.ts, generatePreviewFunctionBinding, generatePreviewRoutes;
-    clients/typescript/core.ts, createFunctionInvoker, UnresolvedFunctionAttemptError, sessionFailure, onceMoreWhenBusy;
+    clients/typescript/core.ts, createFunctionInvoker, UnresolvedFunctionAttemptError, functionBodyFingerprint, runPageAttempt, sessionFailure, onceMoreWhenBusy;
     clients/typescript/tests/function-invoker.test.ts;
     clients/typescript/tests/generate-preview.test.ts;
     products/platform/examples/service-previews/README.md;
