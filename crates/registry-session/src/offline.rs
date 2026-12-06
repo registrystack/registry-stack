@@ -273,28 +273,40 @@ fn receipt_diagnostics(
     let Some(absolute) = absolute_lexical(runtime) else {
         return unreadable("the runtime file path could not be made absolute");
     };
-    let loaded = if environment {
-        crate::config::RuntimeConfig::load(&absolute, posture).map(|loaded| (loaded, false))
-    } else {
-        crate::config::RuntimeConfig::load_without_substitution(&absolute, posture)
+    let (file, checked) = crate::config::read_runtime_file(&absolute, environment, posture);
+    let Some(loaded) = file.loaded.as_ref() else {
+        return (checked.diagnostics, checked.unavailable);
     };
-    let config = match loaded {
-        Ok((loaded, false)) => loaded.config,
-        Ok((_, true)) => {
-            return (
-                vec![receipt_diagnostic(
-                    "platform.session-check.receipt-needs-environment",
-                    "",
-                    "a member that decides the audiences is a `${NAME}` expression, so the runtime \
-                     file cannot be compared with the receipt as written",
-                    "Run the check with --environment and the variables set.",
-                )],
-                false,
-            );
-        }
-        Err(error) => return (error.diagnostics, error.unavailable),
-    };
-    (receipt_findings(&config, &receipt), false)
+    if checked.deferred_audiences {
+        return (
+            vec![receipt_diagnostic(
+                "platform.session-check.receipt-needs-environment",
+                "",
+                "a member that decides the audiences is a `${NAME}` expression, so the runtime \
+                 file cannot be compared with the receipt as written",
+                "Run the check with --environment and the variables set.",
+            )],
+            false,
+        );
+    }
+    let config = &loaded.config;
+    let mut findings = receipt_findings(config, &receipt);
+    if config
+        .sign_ins
+        .iter()
+        .any(|sign_in| sign_in.product_tokens.is_some())
+        && file.source_digest().is_none_or(|digest| {
+            receipt["inputs"]["sessionRuntime"]["digest"].as_str() != Some(digest)
+        })
+    {
+        findings.push(receipt_diagnostic(
+            "platform.session-check.session-runtime-digest-mismatch",
+            "/inputs/sessionRuntime/digest",
+            "the receipt does not identify this Session runtime file",
+            "Regenerate the identity configuration using --session-runtime-config and this file.",
+        ));
+    }
+    (findings, false)
 }
 
 /// The distinct audiences of a kind with the person audience first and the
@@ -339,7 +351,7 @@ fn malformed_entry(pointer: &str) -> Diagnostic {
     )
 }
 
-/// Every difference between the runtime file's audiences and the receipt's.
+/// Compare the native applications and external exchange clients to the receipt.
 /// The receipt states the person audience first and the others sorted, so the
 /// runtime file's derived set is compared in that order: the order modules are
 /// written in does not matter.
@@ -399,8 +411,26 @@ pub(crate) fn receipt_findings(
         }
     }
     for sign_in in &config.sign_ins {
-        let client_id = sign_in.client_id.as_str();
         let pointer = format!("/signIns/{}", sign_in.id.as_str());
+        if let Some(exchange) = &sign_in.product_tokens {
+            let client = &receipt["clients"][exchange.client_id.as_str()];
+            if receipt["issuer"].as_str() != Some(config.issuer.id.as_str())
+                || client["kind"].as_str() != Some("machine")
+                || client["side"].as_str() != Some("registry")
+                || client["exchange"].as_bool() != Some(true)
+                || client["signingKeyRef"].as_str() != Some(exchange.signing_key_ref.as_str())
+                || client["publicJwksFile"].as_str().is_none_or(str::is_empty)
+            {
+                findings.push(receipt_diagnostic(
+                    "platform.session-check.exchange-client-mismatch",
+                    &format!("{pointer}/productTokens"),
+                    "the receipt does not describe the configured exchange client and product token issuer",
+                    "Regenerate the identity configuration from this Session runtime file and issuer.",
+                ));
+            }
+            continue;
+        }
+        let client_id = sign_in.client_id.as_str();
         let derived = receipt_order(runtime_person, &config.audience_set(sign_in.id.as_str()));
         let Some(stated) = receipt["sessionApps"][client_id]["audiences"].as_array() else {
             findings.push(receipt_diagnostic(
@@ -668,9 +698,17 @@ mod tests {
     /// [`receipt`], with the environment flag as given, and returns the exit
     /// code and the JSON report.
     fn run_with_receipt(runtime: &str, environment: bool) -> (u8, serde_json::Value) {
+        run_with_stated_receipt(runtime, environment, &receipt())
+    }
+
+    fn run_with_stated_receipt(
+        runtime: &str,
+        environment: bool,
+        receipt: &serde_json::Value,
+    ) -> (u8, serde_json::Value) {
         let (_directory, runtime_path) = crate::config::tests::written(runtime);
         let receipt_path = runtime_path.with_file_name("identity-receipt.json");
-        std::fs::write(&receipt_path, receipt().to_string()).expect("receipt");
+        std::fs::write(&receipt_path, receipt.to_string()).expect("receipt");
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let exit = run(
@@ -689,6 +727,58 @@ mod tests {
             exit,
             serde_json::from_slice(&stdout).expect("a JSON report"),
         )
+    }
+
+    #[test]
+    fn an_external_sign_in_checks_its_runtime_digest_and_product_exchange_client() {
+        let runtime = crate::config::tests::document().replace(
+            "    scopes: [registry:read]\n",
+            concat!(
+                "    scopes: [registry:read]\n",
+                "    identityProvider:\n",
+                "      id: https://provider.example\n",
+                "      authorization: https://provider.example/authorize\n",
+                "      token: https://provider.example/token\n",
+                "      jwks: https://provider.example/jwks\n",
+                "    productTokens:\n",
+                "      clientId: portal-exchange\n",
+                "      signingKeyRef: secret:file/portal-exchange-key\n",
+                "      scopes: []\n",
+            ),
+        );
+        let mut stated = receipt();
+        stated["issuer"] = json!("https://id.example");
+        stated["sessionApps"]
+            .as_object_mut()
+            .expect("session applications")
+            .remove("citizen-app");
+        stated["inputs"]["sessionRuntime"]["digest"] =
+            json!(registry_platform_config::sha256_uri(runtime.as_bytes()));
+        stated["clients"]["portal-exchange"] = json!({
+            "kind": "machine",
+            "exchange": true,
+            "side": "registry",
+            "signingKeyRef": "secret:file/portal-exchange-key",
+            "publicJwksFile": "jwks/portal-exchange.json"
+        });
+        let (exit, report) = run_with_stated_receipt(&runtime, false, &stated);
+        assert_eq!(exit, 0, "{report}");
+
+        let changed = format!("# An authored change\n{runtime}");
+        let (exit, report) = run_with_stated_receipt(&changed, false, &stated);
+        assert_eq!(exit, 1, "{report}");
+        assert_eq!(
+            report["diagnostics"][0]["code"],
+            "platform.session-check.session-runtime-digest-mismatch"
+        );
+
+        stated["clients"]["portal-exchange"]["signingKeyRef"] = json!("secret:file/other-key");
+        let (exit, report) = run_with_stated_receipt(&runtime, false, &stated);
+        assert_eq!(exit, 1, "{report}");
+        assert_eq!(
+            report["diagnostics"][0]["code"],
+            "platform.session-check.exchange-client-mismatch"
+        );
     }
 
     #[test]
