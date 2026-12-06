@@ -26,7 +26,7 @@ test('examples archive is repeatable and contains only reviewed inputs', async (
     await packageExamples(root, join(root, 'second.tar.gz'));
     assert.deepEqual(await readFile(join(root, 'first.tar.gz')), await readFile(join(root, 'second.tar.gz')));
     const entries = [];
-    await tar.list({ file: join(root, 'first.tar.gz'), onReadEntry: entry => { entries.push(entry.path); entry.resume(); } });
+    await tar.list({ file: join(root, 'first.tar.gz'), onEntry: entry => { entries.push(entry.path); } });
     assert.deepEqual(entries, exampleFiles);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -65,7 +65,7 @@ test('source recipes archive is repeatable and excludes private local state', as
     await packageSourceRecipes(root, join(root, 'second.tar.gz'));
     assert.deepEqual(await readFile(join(root, 'first.tar.gz')), await readFile(join(root, 'second.tar.gz')));
     const entries = [];
-    await tar.list({ file: join(root, 'first.tar.gz'), onReadEntry: entry => { entries.push(entry.path); entry.resume(); } });
+    await tar.list({ file: join(root, 'first.tar.gz'), onEntry: entry => { entries.push(entry.path); } });
     assert.deepEqual(entries, sourceRecipeFiles);
   } finally {
     await rm(root, { recursive: true, force: true });
