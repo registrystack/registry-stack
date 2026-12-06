@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
+import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
 import { createCallPasses, startCallListener, functionCallHeaders, functionDoorHeaders } from '../call-pass.mjs'
 import {
   deployments, sessionFunctionNotFound, sessionFunctionOutcome, sessionFunctionPaths, sessionFunctionReadOrigins,
@@ -808,17 +809,35 @@ test('function read origins and lookup refusals follow Envoy and Session', async
 })
 
 test('the preview relays the function outcome header only on answers', async t => {
-  const { header, status, value } = sessionFunctionOutcome
+  const { header, answers } = sessionFunctionOutcome
   const { gateway, seen } = await pageFunctionParity(t, {}, (request, response) => {
-    response.writeHead(status, request.url.endsWith('/after-write') ? { [header]: value } : {}).end('Conflict')
+    const { status, value } = answers[request.url.split('/').at(-1)]
+    response.writeHead(status, value === null ? {} : { [header]: value }).end('Function refused')
   })
-  for (const [path, expected] of [['before-write', null], ['after-write', value]]) {
+  for (const [path, { status, value }] of Object.entries(answers)) {
     const answer = await fetch(gateway.origin + '/api/functions/draft/' + path, {
-      headers: { 'registry-client': 'page', [header.toUpperCase()]: value },
+      headers: { 'registry-client': 'page', [header.toUpperCase()]: value ?? 'not-written' },
     })
-    assert.deepEqual([answer.status, answer.headers.get(header), await answer.text()], [status, expected, 'Conflict'])
+    assert.deepEqual([answer.status, answer.headers.get(header), await answer.text()], [status, value, 'Function refused'])
   }
-  assert.deepEqual(seen.map(call => call.headers[header]), [undefined, undefined])
+  assert.deepEqual(seen.map(call => call.headers[header]), [undefined, undefined, undefined])
+})
+
+test('the preview function host strips an outcome header from a direct Coordinator call', async t => {
+  const { header, answers } = sessionFunctionOutcome
+  const { status, value } = answers['not-written']
+  const key = 'synthetic-preview-host-key-0123456789'
+  const seen = []
+  const host = await startFunctionHost(new Map([['draft', request => {
+    seen.push(request.headers.get(header))
+    return new Response('Function refused', { status, headers: { [header]: value } })
+  }]]), { authorize: functionHostAuthorizer(key), machineFunctions: new Set(['draft']), coordinatorOnly: new Set() })
+  t.after(() => host.close())
+  const answer = await fetch(host.origin + '/functions/draft', {
+    headers: { authorization: 'Bearer ' + key, [header.toUpperCase()]: 'unknown' },
+  })
+  assert.deepEqual([answer.status, answer.headers.get(header), await answer.text()], [status, value, 'Function refused'])
+  assert.deepEqual(seen, [null])
 })
 
 test('preview page function paths admit Session subpaths and mark an unknown function not found', async t => {

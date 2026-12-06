@@ -491,6 +491,45 @@ test('both function invokers use the verified write outcome before the status he
   }
 })
 
+test('a binding-confirmed custom 5xx releases the attempt key for a changed body', async t => {
+  const response = () => {
+    const answer = functionAnswer('upstream-failed', 502, false, { type: 'https://agency.example/problems/refused' })
+    answer.headers.set('registry-function-outcome', 'other, NoT-WrItTeN')
+    return answer
+  }
+  const { functions, seen } = invoker(t, [response, response, () => new Response(null, { status: 204 })])
+  assert.equal((await failure(functions.invoke('renew'))).outcomeUnknown, false)
+  const renew = functions.attempt('renew')
+  const refused = await renew({ body: { licence: 'original' } })
+  assert.deepEqual([refused.ok, refused.status, refused.outcomeUnknown], [false, 502, false])
+  assert.equal((await renew({ body: { licence: 'corrected' } })).ok, true)
+  assert.notEqual(seen[1]!.headers.get('idempotency-key'), seen[2]!.headers.get('idempotency-key'))
+})
+
+test('unknown takes precedence over not-written and retains the attempt key', async t => {
+  const response = () => {
+    const answer = functionAnswer('product-refused', 422, false)
+    answer.headers.append('registry-function-outcome', 'unknown')
+    answer.headers.append('registry-function-outcome', 'not-written')
+    return answer
+  }
+  const { functions, seen } = invoker(t, [response, response, () => new Response(null, { status: 204 })])
+  assert.equal((await failure(functions.invoke('renew'))).outcomeUnknown, true)
+  const renew = functions.attempt('renew')
+  const original = { body: { licence: 'original' } }
+  assert.equal((await renew(original)).outcomeUnknown, true)
+  await assert.rejects(renew({ body: { licence: 'corrected' } }), UnresolvedFunctionAttemptError)
+  assert.equal((await renew(original)).ok, true)
+  assert.equal(seen[1]!.headers.get('idempotency-key'), seen[2]!.headers.get('idempotency-key'))
+})
+
+test('the confirmed outcome survives an unreadable error body', async t => {
+  const { functions } = invoker(t, [() => new Response(new ReadableStream({
+    pull() { throw new Error('Unreadable error body') },
+  }), { status: 502, headers: { 'registry-function-outcome': 'not-written' } })])
+  assert.equal((await failure(functions.invoke('renew'))).outcomeUnknown, false)
+})
+
 test('a binding-marked 4xx reports uncertainty and keeps the key even without a function problem', async t => {
   const response = () => new Response('Please check your inputs.', {
     status: 422, headers: { 'registry-function-outcome': 'unknown' },
@@ -580,7 +619,9 @@ test('an original redirect settles the same key before reading its body', async 
 
 test('a destination response cannot settle the original keyed request', async t => {
   for (const redirected of [false, true]) {
-    const { functions, seen } = invoker(t, [() => Object.defineProperties(Response.json({ saved: true }), {
+    const { functions, seen } = invoker(t, [() => Object.defineProperties(new Response('Refused at the destination.', {
+      status: 502, headers: { 'registry-function-outcome': 'not-written' },
+    }), {
       redirected: { value: redirected },
       url: { value: origin + (redirected ? '/api/functions/renew' : '/receipt') },
     }), () => new Response(null, { status: 204 })])

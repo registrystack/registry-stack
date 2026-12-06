@@ -35,9 +35,16 @@ export const functionCallHeaders = Object.freeze({
 /** The binding's write outcome on an error response returned by a handler. */
 export const functionOutcomeHeader = 'registry-function-outcome'
 
+function markedFunctionOutcome(value: string | null | undefined): 'unknown' | 'not-written' | undefined {
+  const values = value?.split(',').map(item => item.trim().toLowerCase())
+  if (values?.includes('unknown')) return 'unknown'
+  if (values?.includes('not-written')) return 'not-written'
+  return undefined
+}
+
 /** @internal Recognizes the binding's marker, including combined header values. */
 export function hasUnknownFunctionOutcome(value: string | null | undefined): boolean {
-  return value?.split(',').some(item => item.trim().toLowerCase() === 'unknown') ?? false
+  return markedFunctionOutcome(value) === 'unknown'
 }
 
 /**
@@ -1170,15 +1177,15 @@ async function invokeOnce(attempt: FunctionAttempt, noteOutcomeMarker?: () => vo
   let response: Response | undefined
   let raw: Uint8Array | undefined
   let dispatched = false
-  let markedUnknown = false
+  let markedOutcomeUnknown: boolean | undefined
   let stage: ErrorReason = 'network'
   const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false, problem?: Record<string, unknown>,
       functionOutcome?: boolean) => {
     const status = response?.status
-    const outcomeUnknown = markedUnknown || (functionOutcome ?? (!notForwarded && dispatched && (
+    const outcomeUnknown = markedOutcomeUnknown ?? functionOutcome ?? (!notForwarded && dispatched && (
       status === undefined || status === 0 || status >= 200 && status < 300 || !mayWrite && reason === 'network' ||
       mayWrite && (status >= 500 ||
-        (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)))))
+        (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500))))
     return new RegistryError({
       kind: outcomeUnknown ? 'unreachable' : kind,
       reason: outcomeUnknown && reason === 'sign-in-expired' ? 'status' : reason,
@@ -1194,8 +1201,12 @@ async function invokeOnce(attempt: FunctionAttempt, noteOutcomeMarker?: () => vo
     response = await abortable(fetcher(url, {
       method, headers, body, redirect: 'manual', credentials: 'same-origin', signal,
     }), signal)
-    markedUnknown = hasUnknownFunctionOutcome(response.headers.get(functionOutcomeHeader))
-    if (markedUnknown) noteOutcomeMarker?.()
+    const markedOutcome = markedFunctionOutcome(response.headers.get(functionOutcomeHeader))
+    const markedUnknown = markedOutcome === 'unknown'
+    if (markedUnknown) {
+      markedOutcomeUnknown = true
+      noteOutcomeMarker?.()
+    }
     const { status } = response
     const answeredUrl = response.url ? new URL(response.url) : undefined
     if (response.redirected || (answeredUrl && (
@@ -1203,6 +1214,8 @@ async function invokeOnce(attempt: FunctionAttempt, noteOutcomeMarker?: () => vo
       void response.body?.cancel().catch(() => undefined)
       throw failure('unexpected', 'status', false, undefined, mayWrite)
     }
+    // Only the original answer can confirm that the attempt did not write.
+    if (markedOutcome === 'not-written') markedOutcomeUnknown = false
     if (!markedUnknown && (response.type === 'opaqueredirect' || status >= 300 && status < 400)) {
       void response.body?.cancel().catch(() => undefined)
       return { status, headers: response.headers, data: undefined, idempotencyKey, callId: answerCallId(response.headers), redirect: true }

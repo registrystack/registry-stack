@@ -109,6 +109,9 @@ export function sessionFunctionReadOrigins(origin) {
 // Session removes the incoming outcome header and relays a binding's own answer.
 export const sessionFunctionOutcome = {
   header: 'registry-function-outcome',
-  status: 409,
-  value: 'unknown',
+  answers: {
+    unmarked: { status: 409, value: null },
+    unknown: { status: 409, value: 'unknown' },
+    'not-written': { status: 502, value: 'not-written' },
+  },
 }

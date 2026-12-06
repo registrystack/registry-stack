@@ -42,11 +42,10 @@ const functionModule = name => `
   const gzip = bytes => new Response(gzipSync(bytes), { headers: { 'content-encoding': 'gzip', 'content-type': 'application/octet-stream' } })
   const answers = {
     echo: () => Response.json({ served: true }, { status: 201 }),
-    'before-write': () => new Response('Conflict', { status: ${sessionFunctionOutcome.status} }),
-    'after-write': () => new Response('Conflict', {
-      status: ${sessionFunctionOutcome.status},
-      headers: ${JSON.stringify({ [sessionFunctionOutcome.header]: sessionFunctionOutcome.value })},
-    }),
+    ...Object.fromEntries(Object.entries(${JSON.stringify(sessionFunctionOutcome.answers)}).map(([name, { status, value }]) =>
+      [name, () => new Response('Function refused', {
+        status, headers: value === null ? {} : { '${sessionFunctionOutcome.header}': value },
+      })])),
     own: () => new Response('kept', { headers: [
       ['set-cookie', 'function-pref=compact; Path=' + route + '; HttpOnly; Secure; SameSite=Strict'],
       ['cache-control', 'private, max-age=60'],
@@ -181,15 +180,15 @@ test("a function's answer reaches the caller as the function gave it, its own co
 })
 
 test('the reference host relays the function outcome header only on answers', async t => {
-  const { header, status, value } = sessionFunctionOutcome
+  const { header, answers } = sessionFunctionOutcome
   const host = await start(t, await fixture(t))
-  for (const [testAnswer, expected] of [['before-write', null], ['after-write', value]]) {
+  for (const [testAnswer, { status, value }] of Object.entries(answers)) {
     const answer = await call(host, '/api/functions/register-business', {
-      headers: { 'x-test-answer': testAnswer, [header.toUpperCase()]: value },
+      headers: { 'x-test-answer': testAnswer, [header.toUpperCase()]: value ?? 'not-written' },
     })
-    assert.deepEqual([answer.status, answer.headers.get(header), await answer.text()], [status, expected, 'Conflict'])
+    assert.deepEqual([answer.status, answer.headers.get(header), await answer.text()], [status, value, 'Function refused'])
   }
-  assert.deepEqual(globalThis.referenceHandled.map(call => new Map(call.headers).get(header)), [undefined, undefined])
+  assert.deepEqual(globalThis.referenceHandled.map(call => new Map(call.headers).get(header)), [undefined, undefined, undefined])
 })
 
 test('an answer past 4 MiB is 500 function.answer-too-large, with the call id', async t => {
