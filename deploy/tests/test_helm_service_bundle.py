@@ -1,0 +1,290 @@
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+from test_one_host_config import COMPOSE_SESSION, FAKE_SESSION
+
+DEPLOY = Path(__file__).resolve().parents[1]
+SCRIPT = DEPLOY / "helm_service_bundle.py"
+REFERENCE = DEPLOY.parent / "products/platform/examples/service-previews/business-registration/service.yaml"
+SERVICE = "register-business"
+PACKAGE = "sha256:" + "a" * 64
+
+FAKE_TOOL = textwrap.dedent("""\
+    #!/usr/bin/env python3
+    import json, os, pathlib, sys
+
+    tool = pathlib.Path(sys.argv[0]).name
+    args = sys.argv[1:]
+    with open(os.environ["HELM_BUNDLE_TEST_LOG"], "a") as log:
+        values = json.load(sys.stdin) if tool == "helm" else None
+        print(json.dumps([tool, args, values]), file=log)
+    if tool == "helm":
+        if os.environ.get("HELM_BUNDLE_TEST_REFUSE") == "helm":
+            print("private-fixture-value", file=sys.stderr)
+            sys.exit(1)
+        print("apiVersion: v1\\nkind: List\\nitems: []")
+    elif tool == "yq":
+        print(json.dumps({
+            "modules": [{"id": "businesses", "product": "breg", "upstream": {"cluster": "registry"}}],
+            "pages": [{"upstream": {"cluster": "pages"}}],
+            "functions": {"serviceId": "register-business"},
+        }))
+    elif "plan" in args:
+        print(pathlib.Path(os.environ["HELM_BUNDLE_TEST_PLAN"]).read_text())
+    elif "session-functions" in args and "--check" in args:
+        if os.environ.get("HELM_BUNDLE_TEST_REFUSE") == "session":
+            sys.exit(1)
+        print('{"ok": true}')
+    else:
+        sys.exit(1)
+""")
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class HelmServiceBundleTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix="helm-service-bundle-test-")
+        self.addCleanup(scratch.cleanup)
+        self.scratch = Path(scratch.name)
+        self.output = self.scratch / "output"
+        self.log = self.scratch / "tool-calls.jsonl"
+        self.service = self.scratch / "service.yaml"
+        self.plan = self.scratch / "plan.json"
+        self.values_file = self.scratch / "settings.json"
+        self.identity = self.scratch / "identity.json"
+        self.bundle = self.scratch / "preview"
+        self.report = self.scratch / "preview-report.json"
+        self.service.write_bytes(REFERENCE.read_bytes())
+        self.identity.write_text('{"privateFixture": "private-fixture-value"}', encoding="utf-8")
+        self.declaration_digest = sha256(self.service.read_bytes())
+        self.products = [{"id": "businesses", "product": "breg", "project": "/opaque/project"}]
+        self.write_plan()
+        self.values = {
+            "breg": {"package": {"expectedDigest": PACKAGE, "existingClaim": "breg-package"}},
+            "casework": {"enabled": True, "serve": True},
+            "session": {
+                "runtimeConfig": {"configMapName": "front"},
+                "gateway": {"config": {"configMapName": "front"}, "tls": {"secretName": "gateway-tls"}},
+                "upstreams": [
+                    {"cluster": "registry", "listenPort": 8100, "target": "breg"},
+                    {"cluster": "pages", "listenPort": 8200, "target": "pages"},
+                    {"cluster": "functions", "listenPort": 8300, "target": "functions"},
+                ],
+            },
+            "application": {
+                "publicOrigin": "https://127.0.0.1:8443",
+                "bundle": {"existingClaim": "application-bundle"},
+            },
+        }
+        self.bundle.mkdir()
+        (self.bundle / "web").mkdir()
+        (self.bundle / "web/index.html").write_text("<h1>Register a business</h1>", encoding="utf-8")
+        (self.bundle / "functions").mkdir()
+        (self.bundle / f"functions/{SERVICE}.mjs").write_text("export default () => {}", encoding="utf-8")
+        (self.bundle / "manifest.json").write_text(json.dumps({
+            "serviceId": SERVICE, "declarationDigest": self.declaration_digest,
+            "functions": [{"id": SERVICE, "entry": f"functions/{SERVICE}.mjs"}],
+            "staticOutput": "web",
+        }), encoding="utf-8")
+        pairs = sorted(
+            (path.relative_to(self.bundle).as_posix(), sha256(path.read_bytes()))
+            for path in self.bundle.rglob("*") if path.is_file()
+        )
+        self.preview_digest = sha256(json.dumps(pairs, separators=(",", ":")).encode())
+        self.report.write_text(json.dumps({
+            "status": "exported", "bundleDigest": self.preview_digest,
+            "declarationDigest": self.declaration_digest, "files": [name for name, _ in pairs],
+        }), encoding="utf-8")
+        for name, source in (("rstack", FAKE_TOOL), ("helm", FAKE_TOOL), ("yq", FAKE_TOOL),
+                             ("registry-session", FAKE_SESSION)):
+            executable = self.scratch / name
+            executable.write_text(source, encoding="utf-8")
+            executable.chmod(0o755)
+
+    def write_plan(self):
+        self.plan.write_text(json.dumps({
+            "service": {"publicService": SERVICE, "manifest": "manifest.yaml"},
+            "ui": {"project": "web", "output": "dist"},
+            "products": self.products, "functions": {SERVICE: f"functions/{SERVICE}/index.ts"},
+        }), encoding="utf-8")
+
+    def generate(self, *, refuse=None):
+        self.values_file.write_text(json.dumps(self.values), encoding="utf-8")
+        env = {**os.environ, "HELM_BUNDLE_TEST_LOG": str(self.log),
+               "HELM_BUNDLE_TEST_PLAN": str(self.plan), "FAKE_SESSION_LOG": str(self.scratch / "session-log")}
+        env.pop("FAKE_SESSION_REFUSE", None)
+        if refuse:
+            env["HELM_BUNDLE_TEST_REFUSE"] = refuse
+        return subprocess.run([
+            sys.executable, "-B", str(SCRIPT),
+            "--service", str(self.service), "--values", str(self.values_file),
+            "--session-runtime", str(COMPOSE_SESSION), "--identity-receipt", str(self.identity),
+            "--preview-bundle", str(self.bundle), "--preview-report", str(self.report),
+            "--namespace", "directory", "--release", "registry", "--database-id", "businesses",
+            "--output", str(self.output), "--rstack-bin", str(self.scratch / "rstack"),
+            "--session-bin", str(self.scratch / "registry-session"), "--helm-bin", str(self.scratch / "helm"),
+            "--yq-bin", str(self.scratch / "yq"),
+        ], env=env, capture_output=True, text=True, check=False)
+
+    def test_materializes_the_checked_application_and_separates_breg_operations(self):
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.output / "chart/Chart.yaml").is_file())
+        values = json.loads((self.output / "values.json").read_text())
+        self.assertTrue(values["breg"]["serve"])
+        self.assertTrue(values["casework"]["serve"])
+        self.assertTrue(values["session"]["serve"])
+        self.assertTrue(values["application"]["serve"])
+        self.assertFalse(values["breg"]["operation"]["enabled"])
+        self.assertEqual(values["application"]["bundle"]["expectedDigest"], self.preview_digest)
+        self.assertEqual(values["functions"]["manifest"], (self.bundle / "manifest.json").read_text())
+        self.assertEqual((self.output / "application/manifest.json").read_bytes(),
+                         (self.bundle / "manifest.json").read_bytes())
+        configmaps = json.loads((self.output / "configmaps.json").read_text())
+        self.assertEqual(configmaps["kind"], "List")
+        front, = configmaps["items"]
+        self.assertEqual(front["metadata"], {"name": "front", "namespace": "directory"})
+        self.assertTrue(front["immutable"])
+        self.assertEqual(set(front["data"]), {"session.yaml", "envoy.json"})
+        self.assertIn("0.0.0.0:8130", front["data"]["session.yaml"])
+        self.assertTrue((self.output / "workloads.yaml").is_file())
+        self.assertTrue((self.output / "operations/breg-plan.yaml").is_file())
+        self.assertTrue((self.output / "operations/breg-apply-initial.yaml").is_file())
+        metadata = json.loads((self.output / "bundle.json").read_text())
+        self.assertEqual(metadata["databaseId"], "businesses")
+        self.assertEqual(metadata["declarationDigest"], self.declaration_digest)
+        self.assertEqual(metadata["files"]["values.json"], sha256((self.output / "values.json").read_bytes()))
+        self.assertFalse(any(b"private-fixture-value" in path.read_bytes()
+                             for path in self.output.rglob("*") if path.is_file()))
+
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertTrue(any(tool == "rstack" and "session-functions" in args and "--check" in args
+                            for tool, args, _ in calls))
+        jobs = [v for tool, args, v in calls if tool == "helm" and "--show-only" in args]
+        self.assertEqual([v["breg"]["operation"]["kind"] for v in jobs], ["plan", "apply-initial"])
+        for job in jobs:
+            self.assertFalse(job["breg"]["serve"])
+            self.assertFalse(job["session"]["serve"])
+            self.assertFalse(job["application"]["serve"])
+            self.assertEqual(job["breg"]["package"]["expectedDigest"], PACKAGE)
+
+    def assert_rejected(self, message, **kwargs):
+        result = self.generate(**kwargs)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        self.assertNotIn("private-fixture-value", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_refuses_a_preview_export_built_from_another_service(self):
+        with self.service.open("a", encoding="utf-8") as source:
+            source.write("\n# Changed since export\n")
+        self.assert_rejected("service.yaml")
+
+    def test_refuses_a_modified_application_file(self):
+        (self.bundle / "web/index.html").write_text("Modified", encoding="utf-8")
+        self.assert_rejected("bundle digest")
+
+    def test_refuses_a_session_that_does_not_match_the_service_and_identity(self):
+        self.assert_rejected("Session functions", refuse="session")
+
+    def test_refuses_an_unsupported_product_instead_of_omitting_it(self):
+        self.products.append({"id": "scheduling", "product": "scheduling", "project": "/opaque/other"})
+        self.write_plan()
+        self.assert_rejected("scheduling")
+
+    def test_refuses_product_ingress_for_a_session_service(self):
+        self.values["breg"]["ingress"] = {"enabled": True}
+        self.assert_rejected("breg.ingress")
+
+    def test_refuses_a_session_relay_targeting_a_different_product(self):
+        self.values["session"]["upstreams"][0]["target"] = "casework"
+        self.assert_rejected("Session upstream registry must target breg")
+
+    def test_helm_refusal_leaves_no_publishable_bundle_and_hides_tool_output(self):
+        self.assert_rejected("Helm", refuse="helm")
+
+    def test_leaves_existing_output_intact(self):
+        self.output.mkdir()
+        (self.output / "keep").write_text("Existing", encoding="utf-8")
+        result = self.generate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("already exists", result.stderr)
+        self.assertEqual((self.output / "keep").read_text(), "Existing")
+        self.assertFalse(self.log.exists())
+
+    def operator(self, *extra):
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        kubectl = self.scratch / "kubectl"
+        kubectl.write_text("#!/bin/sh\nexit 10\n", encoding="utf-8")
+        kubectl.chmod(0o755)
+        digest = sha256((self.output / "bundle.json").read_bytes())
+        return [sys.executable, "-B", str(DEPLOY / "stack_operator.py"), "--kube-context", "test-context",
+                "--kubectl-bin", str(kubectl), "--bundle", str(self.output),
+                "--bundle-manifest-sha256", digest, *extra, "install"]
+
+    def test_operator_refuses_changed_bundle_bytes_before_accessing_kubernetes(self):
+        command = self.operator()
+        with (self.output / "values.json").open("a", encoding="utf-8") as values:
+            values.write("\n")
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("file hashes differ", result.stderr)
+        self.assertNotIn("Lease", result.stderr)
+
+    def test_operator_uses_the_reviewed_target(self):
+        result = subprocess.run(self.operator(), capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cannot acquire Lease registry-operator-lock", result.stderr)
+
+    def test_operator_does_not_allow_the_reviewed_target_to_be_overridden(self):
+        result = subprocess.run(self.operator("--namespace", "other"), capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Use --bundle or explicit", result.stderr)
+        self.assertNotIn("Lease", result.stderr)
+
+    def test_operator_refuses_a_change_to_the_reviewed_manifest(self):
+        command = self.operator()
+        manifest_path = self.output / "bundle.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest["namespace"] = "other"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("differs from the reviewed SHA-256", result.stderr)
+        self.assertNotIn("Lease", result.stderr)
+
+    def test_operator_applies_the_verified_configmaps_in_the_reviewed_namespace(self):
+        command = self.operator()
+        kubectl = self.scratch / "kubectl"
+        kubectl.write_text(textwrap.dedent("""\
+            #!/usr/bin/env python3
+            import json, pathlib, sys
+
+            args = sys.argv[1:]
+            if args[:4] != ["--context", "test-context", "--namespace", "directory"]:
+                sys.exit(10)
+            if args[4] == "create":
+                print('{"metadata":{"uid":"fixture-lease"}}')
+            elif args[4:] == ["apply", "--server-side", "-f", "-"]:
+                pathlib.Path(__file__).with_name("applied.json").write_text(sys.stdin.read())
+            elif args[4] != "delete":
+                sys.exit(20)
+        """), encoding="utf-8")
+        subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual((self.scratch / "applied.json").read_bytes(),
+                         (self.output / "configmaps.json").read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()
