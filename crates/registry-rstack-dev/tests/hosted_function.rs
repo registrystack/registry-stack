@@ -118,54 +118,76 @@ fn reply(mut socket: std::net::TcpStream, status: &str, extra_headers: &str, bod
 
 #[test]
 fn deployed_call_settles_a_redirect_with_an_unreadable_body() {
-    check_answer_failure(false, AnswerFailure::TruncatedRedirect, false);
+    check_answer(false, AnswerFixture::TruncatedRedirect, false);
 }
 
 #[test]
 fn preview_call_settles_a_redirect_with_an_unreadable_body() {
-    check_answer_failure(true, AnswerFailure::TruncatedRedirect, false);
+    check_answer(true, AnswerFixture::TruncatedRedirect, false);
 }
 
 #[test]
 fn deployed_call_recovers_a_lost_answer_with_the_sent_key() {
     for generated_key in [false, true] {
-        check_answer_failure(false, AnswerFailure::Missing, generated_key);
+        check_answer(false, AnswerFixture::Missing, generated_key);
     }
 }
 
 #[test]
 fn preview_call_recovers_a_lost_answer_with_the_sent_key() {
     for generated_key in [false, true] {
-        check_answer_failure(true, AnswerFailure::Missing, generated_key);
+        check_answer(true, AnswerFixture::Missing, generated_key);
     }
 }
 
 #[test]
 fn deployed_call_recovers_a_truncated_success_with_the_sent_key() {
-    check_answer_failure(false, AnswerFailure::TruncatedSuccess, false);
+    check_answer(false, AnswerFixture::TruncatedSuccess, false);
 }
 
 #[test]
 fn preview_call_recovers_a_truncated_success_with_the_sent_key() {
-    check_answer_failure(true, AnswerFailure::TruncatedSuccess, false);
+    check_answer(true, AnswerFixture::TruncatedSuccess, false);
 }
 
 #[test]
 fn deployed_call_recovers_an_oversized_success_with_the_sent_key() {
-    check_answer_failure(false, AnswerFailure::OversizedSuccess, true);
+    check_answer(false, AnswerFixture::OversizedSuccess, true);
 }
 
 #[test]
 fn preview_call_recovers_an_oversized_success_with_the_sent_key() {
-    check_answer_failure(true, AnswerFailure::OversizedSuccess, true);
+    check_answer(true, AnswerFixture::OversizedSuccess, true);
 }
 
 #[test]
 fn reflected_credentials_keep_their_distinct_rejection() {
     for preview in [false, true] {
-        check_answer_failure(preview, AnswerFailure::ReflectedCredential, false);
+        check_answer(preview, AnswerFixture::ReflectedCredential, false);
     }
 }
+
+#[test]
+fn confirmed_no_write_and_unknown_precedence_on_both_caller_paths() {
+    for preview in [false, true] {
+        for generated_key in [false, true] {
+            for (status, headers, unknown) in [
+                ("502 Bad Gateway", "Registry-Function-Outcome: other, NoT-WrItTeN \r\n", false),
+                ("403 Forbidden", "Registry-Function-Outcome: not-written\r\n", false),
+                ("502 Bad Gateway", "Registry-Function-Outcome: not-written, UNKNOWN\r\n", true),
+                ("403 Forbidden", "Registry-Function-Outcome: unknown\r\nRegistry-Function-Outcome: not-written\r\n", true),
+            ] {
+                check_answer(
+                    preview,
+                    AnswerFixture::Marked { status, headers, unknown },
+                    generated_key,
+                );
+            }
+        }
+    }
+}
+
+const CUSTOM_PROBLEM: &str = r#"{"type":"https://example.test/problems/refused"}"#;
 
 const CHILD_KEY: &str = "RSTACK_TEST_PREVIEW_CALL_KEY";
 
@@ -248,15 +270,20 @@ fn preview_run(project: &Path, state: &Path, caller_file: &Path, origin: &str) -
 }
 
 #[derive(Clone, Copy)]
-enum AnswerFailure {
+enum AnswerFixture {
     Missing,
     TruncatedRedirect,
     TruncatedSuccess,
     OversizedSuccess,
     ReflectedCredential,
+    Marked {
+        status: &'static str,
+        headers: &'static str,
+        unknown: bool,
+    },
 }
 
-fn check_answer_failure(preview: bool, failure: AnswerFailure, generated_key: bool) {
+fn check_answer(preview: bool, failure: AnswerFixture, generated_key: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let scratch = tempfile::tempdir().unwrap();
@@ -284,17 +311,23 @@ fn check_answer_failure(preview: bool, failure: AnswerFailure, generated_key: bo
             .find_map(|line| line.strip_prefix("idempotency-key: "))
             .unwrap();
         match failure {
-            AnswerFailure::Missing => {}
-            AnswerFailure::TruncatedRedirect => socket
+            AnswerFixture::Missing => {}
+            AnswerFixture::TruncatedRedirect => socket
                 .write_all(b"HTTP/1.1 303 See Other\r\nLocation: /confirmation\r\nContent-Length: 10\r\nConnection: close\r\n\r\nshort")
                 .unwrap(),
-            AnswerFailure::TruncatedSuccess => socket
+            AnswerFixture::TruncatedSuccess => socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\npartial-body-canary")
                 .unwrap(),
-            AnswerFailure::OversizedSuccess => socket
+            AnswerFixture::OversizedSuccess => socket
                 .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 4194305\r\nConnection: close\r\n\r\n")
                 .unwrap(),
-            AnswerFailure::ReflectedCredential => reply(socket, "200 OK", "", credential),
+            AnswerFixture::ReflectedCredential => reply(socket, "200 OK", "", credential),
+            AnswerFixture::Marked { status, headers, .. } => write!(
+                socket,
+                "HTTP/1.1 {status}\r\n{headers}Content-Type: application/problem+json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{CUSTOM_PROBLEM}",
+                CUSTOM_PROBLEM.len()
+            )
+            .unwrap(),
         }
         observed_key.send(key.to_owned()).unwrap();
     });
@@ -331,9 +364,25 @@ fn check_answer_failure(preview: bool, failure: AnswerFailure, generated_key: bo
         (exit_code(result), stdout, stderr)
     };
     let stderr = String::from_utf8(stderr).unwrap();
-    let redirect = matches!(failure, AnswerFailure::TruncatedRedirect);
-    assert_eq!(actual, if redirect { 0 } else { 3 }, "{stderr}");
-    assert!(stdout.is_empty());
+    let redirect = matches!(failure, AnswerFixture::TruncatedRedirect);
+    if let AnswerFixture::Marked {
+        status, unknown, ..
+    } = failure
+    {
+        assert_eq!(
+            actual,
+            if !unknown && status.starts_with('4') {
+                1
+            } else {
+                3
+            },
+            "{stderr}"
+        );
+        assert_eq!(stdout, CUSTOM_PROBLEM.as_bytes());
+    } else {
+        assert_eq!(actual, if redirect { 0 } else { 3 }, "{stderr}");
+        assert!(stdout.is_empty());
+    }
     let sent_key = recorded_key
         .recv_timeout(Duration::from_secs(5))
         .expect("the function request reached the server");
@@ -350,16 +399,24 @@ fn check_answer_failure(preview: bool, failure: AnswerFailure, generated_key: bo
     const UNAVAILABLE: &str =
         "the function answer could not be read within the 4 MiB response bound";
     match failure {
-        AnswerFailure::TruncatedRedirect => assert_eq!(
+        AnswerFixture::TruncatedRedirect => assert_eq!(
             stderr,
             format!("HTTP 303\nLocation: {origin}\nrstack: redirect response body unavailable. {UNAVAILABLE}\n")
         ),
-        AnswerFailure::ReflectedCredential => {
+        AnswerFixture::ReflectedCredential => {
             assert_eq!(stderr, "rstack: the function answer contained the caller credential\n");
+        }
+        AnswerFixture::Marked { unknown: false, .. } => {
+            let key_line = if generated_key {
+                format!("Idempotency-Key: {sent_key}\n")
+            } else {
+                String::new()
+            };
+            assert_eq!(stderr, format!("{key_line}rstack: nothing was written.\n"));
         }
         _ => {
             let mut diagnostic = format!("Idempotency-Key: {sent_key}\nrstack: function outcome unknown. The write may have happened. Retry the same command with --key set to the Idempotency-Key shown above.\n");
-            if !matches!(failure, AnswerFailure::Missing) {
+            if !matches!(failure, AnswerFixture::Missing | AnswerFixture::Marked { .. }) {
                 diagnostic.push_str(&format!("rstack: {UNAVAILABLE}\n"));
             }
             assert_eq!(stderr, diagnostic);
