@@ -253,7 +253,7 @@ const validation = defineFunction('assess', (_request, ctx) => {
   throw new FunctionProblem(422, 'application.invalid', 'Check the input', { outcomeUnknown: false })
 })
 const invalid = await validation.handle(request(), host)
-assert.equal(invalid.headers.get('registry-function-outcome'), null)
+assert.equal(invalid.headers.get('registry-function-outcome'), 'not-written')
 assert.equal((await invalid.json()).outcomeUnknown, false)
 `, compiled)
 })
@@ -1561,7 +1561,9 @@ const explicitRefusal = async (_request, ctx) => {
   } catch (error) {
     assert.equal(error.name, 'RegistryError')
   }
-  throw new FunctionProblem(422, 'application.invalid', 'Check the input', { outcomeUnknown: false })
+  throw new FunctionProblem(502, 'application.invalid', 'Check the input', {
+    type: 'https://app.example/problems/invalid', outcomeUnknown: false,
+  })
 }
 for (const [productAnswer, unknown] of [
   [reply, false],
@@ -1571,9 +1573,11 @@ for (const [productAnswer, unknown] of [
 ]) {
   reply = productAnswer
   const explicitlyRefused = await call(explicitRefusal)
-  assert.equal(explicitlyRefused.status, 422)
-  assert.equal(explicitlyRefused.headers.get('registry-function-outcome'), unknown ? 'unknown' : null)
-  assert.equal((await explicitlyRefused.json()).outcomeUnknown, unknown)
+  assert.equal(explicitlyRefused.status, 502)
+  assert.equal(explicitlyRefused.headers.get('registry-function-outcome'), unknown ? 'unknown' : 'not-written')
+  const body = await explicitlyRefused.json()
+  assert.equal(body.type, 'https://app.example/problems/invalid')
+  assert.equal(body.outcomeUnknown, unknown)
 }
 for (const productAnswer of [
   () => Response.json({ status: 422 }, { status: 422, headers: { 'content-type': 'application/problem+json' } }),
@@ -1590,7 +1594,7 @@ for (const productAnswer of [
   assert.equal(ordinary.headers.get('registry-function-outcome'), 'unknown')
   assert.equal(await ordinary.text(), 'Check the input')
   const explicitlyRefused = await call(explicitRefusal)
-  assert.equal(explicitlyRefused.status, 422)
+  assert.equal(explicitlyRefused.status, 502)
   assert.equal(explicitlyRefused.headers.get('registry-function-outcome'), 'unknown')
   assert.equal((await explicitlyRefused.json()).outcomeUnknown, true)
 }
@@ -1634,7 +1638,7 @@ const checkExplicitOutcome = async effect => {
 }
 const rawWrite = () => fetch('https://outbound.example', { method: 'POST' })
 const unresolved = ['unknown', true]
-const known = [null, false]
+const known = ['not-written', false]
 const effects = [
   ['product write pending', async (ctx, hold, received) => {
     reply = hold
@@ -1681,7 +1685,7 @@ for (const pending of [false, true]) {
       senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
     } }).catch(() => undefined)
     await (pending ? sent.promise : write)
-    return new Response('Check the input', { status: 422 })
+    return new Response('Check the input', { status: 422, headers: { 'registry-function-outcome': 'not-written' } })
   })
   release.resolve(new Response(null, { status: 204 }))
   await write
@@ -1899,7 +1903,7 @@ try {
       }), hostCall({ productsUrl }))
       results.push([answer.status, answer.headers.get('registry-function-outcome'), (await answer.json()).outcomeUnknown])
     }
-    assert.deepEqual(results, [[422, null, false], [422, 'unknown', true]], transport)
+    assert.deepEqual(results, [[422, 'not-written', false], [422, 'unknown', true]], transport)
     for (const status of [422, 429]) {
       const handler = defineFunction('renew', async () => {
         await send(origin + '/marked')
@@ -2779,4 +2783,331 @@ const answer = await process.handle(new Request('http://127.0.0.1:8080/api/funct
 assert.equal(answer.status, 204)
 assert.deepEqual(references.sort(), JSON.parse(globalThis.process.argv[3]).sort())
 `, compiled, JSON.stringify(products.map(entry => entry.split(':')[0])))
+})
+
+// Generate a short-lived certificate for loopback HTTPS only.
+function loopbackTls(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'registry-loopback-tls-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const key = join(dir, 'key.pem')
+  const cert = join(dir, 'cert.pem')
+  const run = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+    '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1',
+    '-addext', 'subjectAltName=IP:127.0.0.1'], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr)
+  return [key, cert]
+}
+
+test('CONNECT proxy tunnels are transparent and an Upgrade is a potential write', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, request } from 'node:http'
+import * as https from 'node:https'
+import { readFileSync } from 'node:fs'
+import { connect } from 'node:net'
+import { pathToFileURL } from 'node:url'
+import { Agent, ProxyAgent, setGlobalDispatcher, upgrade } from 'undici'
+
+const key = readFileSync(process.argv[3])
+const cert = readFileSync(process.argv[4])
+const methods = []
+let received, release
+const peer = https.createServer({ key, cert }, (incoming, response) => {
+  methods.push(incoming.method)
+  const reply = () => response.writeHead(204).end()
+  if (incoming.method === 'POST') {
+    release = reply
+    received.resolve()
+  } else reply()
+})
+peer.on('upgrade', (_request, socket) => {
+  socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: fixture\r\n\r\n')
+})
+const releaseHost = createServer((_request, response) => response.writeHead(204).end())
+const tunnels = []
+const tunnelSockets = new Set()
+const proxy = createServer()
+proxy.on('connect', (incoming, client, head) => {
+  tunnels.push(incoming.url)
+  assert.equal(incoming.url, '127.0.0.1:' + peer.address().port)
+  const upstream = connect(peer.address().port, '127.0.0.1', () => {
+    client.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+    upstream.write(head)
+    upstream.pipe(client).pipe(upstream)
+  })
+  tunnelSockets.add(client)
+  client.on('close', () => {
+    tunnelSockets.delete(client)
+    upstream.destroy()
+  })
+  upstream.on('close', () => client.destroy())
+})
+for (const server of [peer, proxy, releaseHost]) await once(server.listen(0, '127.0.0.1'), 'listening')
+const productsUrl = '127.0.0.1:' + releaseHost.address().port
+const target = '127.0.0.1:' + peer.address().port
+const origin = 'https://' + target
+const proxyUrl = 'http://127.0.0.1:' + proxy.address().port
+const direct = new Agent()
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const call = handler => defineFunction('renew', handler).handle(new Request(origin + '/api/functions/renew', {
+  headers: platformHeaders(),
+}), hostCall({ productsUrl }))
+try {
+  const results = []
+  for (const transport of ['fetch', 'https']) {
+    for (const mode of ['plain', 'explicit', 'pending', 'upgrade']) {
+      if (transport === 'fetch' && mode === 'upgrade') continue
+      received = Promise.withResolvers()
+      release = undefined
+      const dispatcher = new ProxyAgent({ uri: proxyUrl, requestTls: { ca: cert } })
+      // Use Undici's global dispatcher compatibility adapter for Node's bundled fetch.
+      setGlobalDispatcher({
+        dispatch(options, handler) {
+          return (String(options.origin) === origin ? dispatcher : direct).dispatch(options, handler)
+        },
+      })
+      const agent = new https.Agent({ ca: cert, proxyEnv: { HTTPS_PROXY: proxyUrl } })
+      const send = method => transport === 'fetch' ? fetch(origin, { method }).then(answer => answer.status) :
+        new Promise((resolve, reject) => {
+          https.request(origin, { method, agent }, answer => answer.resume().on('end', () => resolve(answer.statusCode)))
+            .on('error', reject).end()
+        })
+      const before = tunnels.length
+      let pending
+      try {
+        const answer = await call(async () => {
+          if (mode === 'upgrade') {
+            const request = https.get(origin, { agent, headers: { connection: 'Upgrade', upgrade: 'fixture' } })
+            const [reply, socket] = await once(request, 'upgrade')
+            socket.destroy()
+            assert.equal(reply.statusCode, 101)
+          } else if (mode === 'pending') {
+            pending = send('POST')
+            await received.promise
+          } else {
+            assert.equal(await send('GET'), 204)
+          }
+          if (mode === 'explicit') {
+            throw new FunctionProblem(422, 'application.refused', 'Fixture refusal', { outcomeUnknown: false })
+          }
+          return new Response(null, { status: 422 })
+        })
+        assert.deepEqual(tunnels.slice(before), [target], transport + ' ' + mode)
+        results.push([transport, mode, answer.status, answer.headers.get('registry-function-outcome')])
+        if (mode === 'explicit') results.at(-1).push((await answer.json()).outcomeUnknown)
+      } finally {
+        release?.()
+        if (pending) assert.equal(await pending, 204)
+        agent.destroy()
+        await dispatcher.destroy()
+      }
+    }
+  }
+  const dispatcher = new ProxyAgent({ uri: proxyUrl, requestTls: { ca: cert } })
+  try {
+    const answer = await call(async () => {
+      const { socket } = await upgrade(origin, { protocol: 'fixture', dispatcher })
+      socket.destroy()
+      return new Response(null, { status: 422 })
+    })
+    results.push(['undici', 'upgrade', answer.status, answer.headers.get('registry-function-outcome')])
+  } finally {
+    await dispatcher.destroy()
+  }
+  const before = tunnels.length
+  const manual = await call(async () => {
+    const outgoing = request(proxyUrl, { method: 'CONNECT', path: target, agent: false })
+    const connected = once(outgoing, 'connect')
+    outgoing.end()
+    const [reply, socket] = await connected
+    socket.destroy()
+    assert.equal(reply.statusCode, 200)
+    return new Response(null, { status: 422 })
+  })
+  assert.deepEqual(tunnels.slice(before), [target])
+  results.push(['http', 'connect', manual.status, manual.headers.get('registry-function-outcome')])
+  assert.deepEqual(methods, ['GET', 'GET', 'POST', 'GET', 'GET', 'POST'])
+  assert.deepEqual(results, [
+    ['fetch', 'plain', 422, null],
+    ['fetch', 'explicit', 422, 'not-written', false],
+    ['fetch', 'pending', 422, 'unknown'],
+    ['https', 'plain', 422, null],
+    ['https', 'explicit', 422, 'not-written', false],
+    ['https', 'pending', 422, 'unknown'],
+    ['https', 'upgrade', 422, 'unknown'],
+    ['undici', 'upgrade', 422, 'unknown'],
+    ['http', 'connect', 422, null],
+  ])
+} finally {
+  setGlobalDispatcher(direct)
+  await direct.destroy()
+  for (const socket of tunnelSockets) socket.destroy()
+  await Promise.all([peer, proxy, releaseHost].map(server => new Promise(resolve => server.close(resolve))))
+}
+`, compile(), ...loopbackTls(t))
+})
+
+test('native HTTP and HTTPS observe marked and definitive replies at headers', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { channel } from 'node:diagnostics_channel'
+import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import * as http from 'node:http'
+import * as https from 'node:https'
+import { pathToFileURL } from 'node:url'
+const key = readFileSync(process.argv[3])
+const cert = readFileSync(process.argv[4])
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+for (const [transport, protocol, tls] of [[http, 'http', {}], [https, 'https', { key, cert }]]) {
+  let release
+  const serve = (incoming, response) => {
+    if (incoming.url === '/closed') {
+      incoming.socket.destroy()
+      return
+    }
+    const marked = incoming.url === '/marked'
+    response.writeEarlyHints({ link: '</fixture>; rel=preload' })
+    response.writeHead(429, marked ? { 'registry-function-outcome': 'other, UnKnOwN' } : {})
+    release = () => response.end('tail')
+    response.write('head')
+  }
+  const peer = protocol === 'http' ? transport.createServer(serve) : transport.createServer(tls, serve)
+  await once(peer.listen(0, '127.0.0.1'), 'listening')
+  const origin = protocol + '://127.0.0.1:' + peer.address().port
+  try {
+    for (const [path, method, mode, marker] of [
+      ...['discarded', 'destroyed', 'undrained', 'drained'].map(mode => ['/marked', 'GET', mode, 'unknown']),
+      ['/known', 'POST', 'undrained', 'not-written'],
+      ['/closed', 'GET', 'discarded', null],
+    ]) {
+      let outgoing, response, closed, ended
+      const headers = Promise.withResolvers()
+      const observe = ({ request, response }) => {
+        if (request === outgoing) headers.resolve(response)
+      }
+      const diagnostics = channel('http.client.response.finish')
+      diagnostics.subscribe(observe)
+      release = undefined
+      try {
+        const handler = defineFunction('renew', async () => {
+          outgoing = transport.request(origin + path, { method, ca: cert, agent: false })
+          outgoing.on('error', error => {
+            if (path === '/closed') assert.equal(error.code, 'ECONNRESET')
+            else headers.reject(error)
+          })
+          closed = new Promise(resolve => outgoing.once('close', resolve))
+          if (mode !== 'discarded') outgoing.on('response', answer => {
+            response = answer
+            if (mode === 'destroyed') answer.destroy()
+            if (mode === 'drained') ended = once(answer.resume(), 'end')
+          })
+          outgoing.end()
+          if (path === '/closed') await closed
+          else {
+            const answer = await headers.promise
+            assert.equal(answer.statusCode, 429)
+            assert.equal(answer.complete, false)
+            if (mode === 'drained') {
+              release()
+              await ended
+            }
+            if (mode === 'discarded') assert.equal(outgoing.listenerCount('response'), 0)
+          }
+          if (method === 'POST') throw new FunctionProblem(422, 'application.refused', 'Fixture refusal', { outcomeUnknown: false })
+          return new Response(null, { status: 422 })
+        })
+        const answer = await handler.handle(new Request(origin + '/api/functions/renew', {
+          headers: platformHeaders(),
+        }), hostCall())
+        assert.equal(answer.status, 422)
+        assert.equal(answer.headers.get('registry-function-outcome'), marker, protocol + ' ' + path + ' ' + mode)
+        if (method === 'POST') assert.equal((await answer.json()).outcomeUnknown, false)
+      } finally {
+        diagnostics.unsubscribe(observe)
+        release?.()
+        response?.resume()
+        await closed
+      }
+    }
+  } finally {
+    await new Promise(resolve => peer.close(resolve))
+  }
+}
+`, compile(), ...loopbackTls(t))
+})
+
+test('direct Undici and native HTTP track pending writes and definitive 429 replies', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, request } from 'node:http'
+import { pathToFileURL } from 'node:url'
+import { Pool } from 'undici'
+let received, release
+const peer = createServer((incoming, response) => {
+  if (incoming.method !== 'POST') return response.writeHead(204).end()
+  release = () => response.writeHead(429).end()
+  received.resolve()
+})
+await once(peer.listen(0, '127.0.0.1'), 'listening')
+const origin = 'http://127.0.0.1:' + peer.address().port
+const pool = new Pool(origin)
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const clients = [
+  async () => {
+    const { statusCode, body } = await pool.request({ path: '/', method: 'POST' })
+    await body.dump()
+    return statusCode
+  },
+  () => new Promise((resolve, reject) => {
+    request(origin, { method: 'POST' }, response => response.resume().on('end', () => resolve(response.statusCode)))
+      .on('error', reject).end()
+  }),
+]
+try {
+  for (const send of clients) {
+    for (const [mode, expected] of [
+      ['plain', [422, 'unknown']], ['explicit', [422, 'unknown']], ['limited', [503, 'unknown']],
+      ['answered', [422, 'not-written']],
+    ]) {
+      received = Promise.withResolvers()
+      release = undefined
+      let pending
+      try {
+        const handler = defineFunction('renew', async () => {
+          pending = send()
+          await received.promise
+          if (mode === 'answered') {
+            release()
+            assert.equal(await pending, 429)
+          }
+          if (mode === 'explicit' || mode === 'answered') {
+            throw new FunctionProblem(422, 'application.refused', 'Fixture refusal', { outcomeUnknown: false })
+          }
+          return new Response(null, { status: mode === 'limited' ? 429 : 422 })
+        })
+        const answer = await handler.handle(new Request(origin + '/api/functions/renew', {
+          headers: platformHeaders(),
+        }), hostCall({ productsUrl: new URL(origin).host }))
+        assert.deepEqual([answer.status, answer.headers.get('registry-function-outcome')], expected, mode)
+        if (mode !== 'plain') assert.equal((await answer.json()).outcomeUnknown, mode !== 'answered')
+      } finally {
+        if (mode !== 'answered') release?.()
+        await pending
+      }
+    }
+  }
+} finally {
+  await pool.destroy()
+  await new Promise(resolve => peer.close(resolve))
+}
+`, compile())
 })
