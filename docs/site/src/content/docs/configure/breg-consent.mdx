@@ -155,7 +155,7 @@ The compiler holds these rules:
 Every Action that creates consent rows declares `consentIssuer`:
 
 - `self`: the subject decides through their own principal.
-  The Action uses fixed effects, sets the subject from an input `S`, and requires a link input `L` with `{input: L, field: <link subject>, equalsInput: S}` and `{input: L, field: <link active>, equals: true}`.
+  The Action uses fixed effects, sets the subject from an input `S`, and requires a link input `L` with `{input: L, field: <link subject>, equalsFromInput: S}` and `{input: L, field: <link active>, equals: true}`.
   Every permission that admits the Action bounds `L`'s target to the caller's principal.
 - `steward`: a registry officer records the decision, as in assisted capture, invalidation, or an import from a prior system.
   The steward acts without the subject's principal, so these Actions deserve the same review as any other privileged write.

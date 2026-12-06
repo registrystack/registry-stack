@@ -817,7 +817,7 @@ pub(crate) fn validate_action(
         errors.push(Diagnostic::error(
             "breg.consent.issuer-self-binding",
             "actions[].consentIssuer",
-            "a self issuer uses fixed effects, sets the subject from an input S, requires {input: L, field: <link subject>, equalsInput: S} and {input: L, field: <link active>, equals: true}, and every permission bounds L's target to the caller's principal",
+            "a self issuer uses fixed effects, sets the subject from an input S, requires {input: L, field: <link subject>, equalsFromInput: S} and {input: L, field: <link active>, equals: true}, and every permission bounds L's target to the caller's principal",
         ));
     }
 }

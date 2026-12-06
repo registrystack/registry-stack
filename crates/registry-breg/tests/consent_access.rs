@@ -348,7 +348,17 @@ fn self_issued_consent_binds_the_subject_through_the_principal_link() {
     let mut value = self_issued_project();
     value["actions"]["withdraw-consent"]["commitGuards"]["targets"] =
         json!([{"input": "link", "field": "active", "equals": true}]);
-    assert_refused(&value, "breg.consent.issuer-self-binding");
+    let failure = compile(&value).expect_err("the link guard must bind the subject");
+    let binding = failure
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "breg.consent.issuer-self-binding")
+        .expect("the diagnostic names the missing self-issuer binding");
+    assert!(
+        binding.message.contains("equalsFromInput: S"),
+        "{}",
+        binding.message
+    );
 
     // The link must be active.
     let mut value = self_issued_project();
