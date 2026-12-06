@@ -187,12 +187,11 @@
   page's, and only the actors holding one of its page roles may call it.
   Coordinator may call only a function with a machine or Coordinator caller,
   and plays every such caller under `rstack dev`. A call stops at the
-  function's declared timeout. `rstack dev` does not serve a function with
-  `asService` yet, and refuses it in `service.yaml`. It also refuses a
-  function that reaches a product the preview does not route, naming the
-  product: Messaging, Scheduling, a second BReg, or Casework and Coordinator
-  outside an actors preview. `preview.secrets` maps each secret name a served
-  function declares to a `secret:file/<file>` reference under `fixture/`.
+  function's declared timeout. In an actors preview, `rstack dev` binds each
+  function's `asService` role to the products the function declares.
+  The preview reports any product it cannot route in a `service.yaml` error.
+  `preview.secrets` maps each secret name a served function declares to a
+  `secret:file/<file>` reference under `fixture/`.
   `rstack dev` copies each value into an owner-only run file, which only the
   functions that declare the secret receive. A declared secret without a
   value refuses the preview, naming the function and the secret.
