@@ -40,6 +40,19 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     runtime["properties"]["kind"]["const"] = json!(RUNTIME_KIND);
     set_audit_destination_constraints(&mut runtime);
     set_rewrite_slash_constraints(&mut runtime);
+    let sign_in = &mut runtime["properties"]["signIns"]["additionalProperties"];
+    sign_in["oneOf"] = json!([
+        {"required": ["clientSecretRef"]},
+        {"required": ["clientSigningKeyRef"]}
+    ]);
+    for member in ["clientSecretRef", "clientSigningKeyRef"] {
+        let property = &mut sign_in["properties"][member];
+        let schema = property.as_object_mut().expect("secret property");
+        schema.remove("anyOf");
+        schema.remove("default");
+        property["$ref"] = json!("#/$defs/SecretReference");
+    }
+    sign_in["properties"]["clientSigningKeyRef"]["pattern"] = json!("^secret:file/");
     let modules = &mut runtime["$defs"]["ModuleConfig"];
     modules["allOf"] = json!([
         {
@@ -835,6 +848,22 @@ mod tests {
                 "clientSecretRef: inline",
                 false,
             ),
+            (
+                "clientSecretRef: secret:file/citizen-secret",
+                "clientSigningKeyRef: secret:file/citizen-key",
+                true,
+            ),
+            (
+                "clientSecretRef: secret:file/citizen-secret",
+                "clientSigningKeyRef: secret:env/CITIZEN_KEY",
+                false,
+            ),
+            (
+                "clientSecretRef: secret:file/citizen-secret",
+                "clientSecretRef: secret:file/citizen-secret\n    clientSigningKeyRef: secret:file/citizen-key",
+                false,
+            ),
+            ("    clientSecretRef: secret:file/citizen-secret\n", "", false),
             ("audience: person", "audience: 'urn:a b'", false),
             (
                 "publicOrigin: https://app.example",
