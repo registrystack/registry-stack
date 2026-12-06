@@ -1166,6 +1166,22 @@ const eagerPull = await defineFunction('renew', (_request, ctx) => new Response(
 }), { status: 422 })).handle(request(), hostCall())
 assert.equal(eagerPull.status, 503)
 assert.equal(eagerPull.headers.get('registry-function-outcome'), 'unknown')
+const eagerAsyncPull = await defineFunction('renew', async (_request, ctx) => {
+  const produced = Promise.withResolvers()
+  const response = new Response(new ReadableStream({
+    async pull(controller) {
+      await write(ctx)
+      controller.enqueue(encoder.encode('Refused'))
+      controller.close()
+      produced.resolve()
+    },
+  }), { status: 422 })
+  await produced.promise
+  return response
+}).handle(request(), hostCall())
+assert.ok([422, 503].includes(eagerAsyncPull.status))
+assert.equal(eagerAsyncPull.headers.get('registry-function-outcome'), 'unknown')
+await eagerAsyncPull.body?.cancel()
 const disconnect = new AbortController()
 let reads = 0
 let disconnectedBody = false
@@ -1798,7 +1814,7 @@ try {
 `, compiled, root)
 })
 
-test('affirmative outcome markers count on outbound reads across HTTP transports', t => {
+test('outbound reads count while pending or when marked across HTTP transports', t => {
   const { generate, compile } = previewProject(t)
   assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
   runScript(callFixtures + String.raw`
@@ -1807,7 +1823,14 @@ import { once } from 'node:events'
 import { createServer, get } from 'node:http'
 import { pathToFileURL } from 'node:url'
 import { request } from 'undici'
+const readStarted = Promise.withResolvers()
+let releaseRead
 const peer = createServer((incoming, response) => {
+  if (incoming.method === 'GET' && incoming.url === '/held') {
+    releaseRead = () => response.writeHead(204).end()
+    readStarted.resolve()
+    return
+  }
   if (incoming.url === '/marked') response.setHeader('Registry-Function-Outcome', ['other', ' UnKnOwN '])
   response.writeHead(204).end()
 })
@@ -1824,6 +1847,27 @@ const methods = {
   }),
 }
 try {
+  let pendingRead
+  try {
+    const handler = defineFunction('renew', async () => {
+      pendingRead = fetch(origin + '/held')
+      await readStarted.promise
+      return new Response('Check the input', { status: 422 })
+    })
+    const answer = await handler.handle(new Request(origin + '/api/functions/renew', {
+      headers: platformHeaders(),
+    }), hostCall({ productsUrl }))
+    assert.equal(answer.status, 422)
+    assert.equal(answer.headers.get('registry-function-outcome'), 'unknown')
+    assert.equal(await answer.text(), 'Check the input')
+  } finally {
+    releaseRead?.()
+    const outbound = await pendingRead
+    if (outbound) {
+      assert.equal(outbound.status, 204)
+      assert.equal(outbound.headers.get('registry-function-outcome'), null)
+    }
+  }
   for (const [transport, send] of Object.entries(methods)) {
     const results = []
     for (const marked of [false, true]) {
