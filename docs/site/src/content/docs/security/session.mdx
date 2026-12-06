@@ -83,12 +83,14 @@ An already-issued product token remains valid until it expires, including after 
 A registry-side client with the exchange grant and a live token for the person can obtain another token in its own client name.
 Repeated exchanges can outlast the first product token.
 Bind the people profile to the Session exchange client through `requesterClients` and declare that client's human kind in the issuer entry.
-Use a distinct profile for each provider so records keyed by `sub` stay within that provider's client boundary.
+Limit each provider's client-bound profile to a disjoint set of Records when ownership uses `sub`.
+If profiles reach the same Record, the same subject string can match its owner under either profile.
 
 {/* Evidence: crates/registry-session/src/config.rs SignInConfig;
     crates/registry-session/src/issuer.rs redeem, access_token_accepted;
     crates/registry-session/src/store.rs Session;
     crates/registry-thunderid-tooling/src/identity_generate.rs;
+    crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
     products/platform/conformance/tokens/expected.yaml. */}
 
 ### Casework source reads
