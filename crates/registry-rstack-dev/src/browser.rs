@@ -14,7 +14,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     net::TcpListener,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -35,6 +35,7 @@ use super::{
 
 const FORM_LIMIT: usize = 16 * 1024;
 const MAXIMUM_PENDING: usize = 256;
+const MAXIMUM_REFRESH_GRANTS: usize = 256;
 const REQUEST_LIFETIME: u64 = 300;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
@@ -90,6 +91,47 @@ struct RefreshGrant {
 
 type RefreshDigest = [u8; 32];
 
+#[derive(Default)]
+struct RefreshStore {
+    // Successful issuance or rotation appends to the back under the store lock.
+    grants: VecDeque<(RefreshDigest, RefreshGrant)>,
+}
+
+impl RefreshStore {
+    fn get(&self, digest: &RefreshDigest) -> Option<&RefreshGrant> {
+        self.grants
+            .iter()
+            .find(|(key, _)| key == digest)
+            .map(|(_, grant)| grant)
+    }
+
+    fn remove(&mut self, digest: &RefreshDigest) -> Option<RefreshGrant> {
+        let index = self.grants.iter().position(|(key, _)| key == digest)?;
+        self.grants.remove(index).map(|(_, grant)| grant)
+    }
+
+    fn insert(
+        &mut self,
+        digest: RefreshDigest,
+        previous: Option<RefreshDigest>,
+        grant: RefreshGrant,
+    ) -> Result<(), StoreRefreshError> {
+        if self.get(&digest).is_some() {
+            return Err(StoreRefreshError::Unavailable);
+        }
+        if let Some(previous) = previous {
+            // A competing exchange or revocation may have removed it during signing.
+            if self.remove(&previous).is_none() {
+                return Err(StoreRefreshError::InvalidGrant);
+            }
+        } else if self.grants.len() == MAXIMUM_REFRESH_GRANTS {
+            self.grants.pop_front();
+        }
+        self.grants.push_back((digest, grant));
+        Ok(())
+    }
+}
+
 struct BrowserState {
     input: Arc<RunInput>,
     issuer: Weak<Issuer>,
@@ -103,7 +145,7 @@ struct BrowserState {
     pending: Mutex<BTreeMap<String, Pending>>,
     codes: Mutex<BTreeMap<String, Code>>,
     // The store belongs to this run's one authenticated client.
-    refresh: Mutex<BTreeMap<RefreshDigest, RefreshGrant>>,
+    refresh: Mutex<RefreshStore>,
 }
 
 pub(super) struct BrowserServer {
@@ -190,7 +232,7 @@ impl BrowserServer {
             sessions: Mutex::new(BTreeMap::new()),
             pending: Mutex::new(BTreeMap::new()),
             codes: Mutex::new(BTreeMap::new()),
-            refresh: Mutex::new(BTreeMap::new()),
+            refresh: Mutex::new(RefreshStore::default()),
         });
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
@@ -782,18 +824,7 @@ fn store_refresh(
     if state.expires.load(Ordering::Acquire) <= now {
         return Err(StoreRefreshError::InvalidGrant);
     }
-    if tokens.contains_key(&digest) {
-        return Err(StoreRefreshError::Unavailable);
-    }
-    if let Some(previous) = previous {
-        // A competing exchange or revocation may have removed it during signing.
-        if tokens.remove(&previous).is_none() {
-            return Err(StoreRefreshError::InvalidGrant);
-        }
-    } else if tokens.len() >= MAXIMUM_PENDING {
-        return Err(StoreRefreshError::Unavailable);
-    }
-    tokens.insert(digest, grant);
+    tokens.insert(digest, previous, grant)?;
     Ok(token)
 }
 
@@ -1711,21 +1742,33 @@ mod tests {
                 post("/token", format!("{auth}&grant_type=authorization_code&code={code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&code_verifier={verifier}&resource=registry-service")).await.unwrap()
             };
             // The Casework and switched-person refresh tokens are still live.
-            for _ in 2..MAXIMUM_PENDING {
+            for _ in 2..MAXIMUM_REFRESH_GRANTS {
                 assert_eq!(acquire().await.status(), StatusCode::OK);
             }
-            assert_eq!(acquire().await.status(), StatusCode::SERVICE_UNAVAILABLE);
             let casework_refresh = second_tokens["refresh_token"].as_str().unwrap();
             let at_capacity = post("/token", grant(casework_refresh)).await.unwrap();
             assert_eq!(at_capacity.status(), StatusCode::OK);
-            assert_eq!(acquire().await.status(), StatusCode::SERVICE_UNAVAILABLE);
             let capacity_tokens: Value = at_capacity.json().await.unwrap();
-            let revoked = post("/revoke", revoke(capacity_tokens["refresh_token"].as_str().unwrap())).await.unwrap();
-            assert_eq!(revoked.status(), StatusCode::OK);
-            assert_eq!(acquire().await.status(), StatusCode::OK);
+
+            let admitted = acquire().await;
+            assert_eq!(admitted.status(), StatusCode::OK);
+            let newest: Value = admitted.json().await.unwrap();
+            let oldest = switched_tokens["refresh_token"].as_str().unwrap();
+            for token in [oldest, casework_refresh, current, refresh] {
+                let refused = post("/token", grant(token)).await.unwrap();
+                assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+                assert_eq!(refused.json::<Value>().await.unwrap()["error"], "invalid_grant");
+            }
+            let mut live_refresh = String::new();
+            for tokens in [&capacity_tokens, &newest] {
+                let accepted = post("/token", grant(tokens["refresh_token"].as_str().unwrap())).await.unwrap();
+                assert_eq!(accepted.status(), StatusCode::OK);
+                let rotated: Value = accepted.json().await.unwrap();
+                live_refresh = rotated["refresh_token"].as_str().unwrap().to_owned();
+            }
 
             server.activate(clock().unwrap());
-            let expired = post("/token", grant(switched_tokens["refresh_token"].as_str().unwrap())).await.unwrap();
+            let expired = post("/token", grant(&live_refresh)).await.unwrap();
             assert_eq!(expired.status(), StatusCode::BAD_REQUEST);
             assert_eq!(expired.json::<Value>().await.unwrap()["error"], "invalid_grant");
         });

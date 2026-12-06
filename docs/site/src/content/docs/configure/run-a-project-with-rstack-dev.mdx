@@ -1657,6 +1657,7 @@ One browser session can obtain a second product grant for the same person, and `
 The authored BReg and Casework profiles still decide which client and person can use each operation.
 Declare the browser client in the relevant BReg requester profiles; the runner adds it to the runtime's accepted-client list but does not change the authored package.
 Browser and CLI tokens last up to one hour and expire sooner when the run ends.
+The run issuer keeps the 256 most recently issued or rotated refresh grants, and an older session signs in again.
 
 The run declares each command-line or browser client used by someone whose BReg role grants a scope-free profile. The start output lists those clients and profiles.
 Roles of the same actor kind can share a declared client, and the run refuses mixed kinds on a declared client at startup.
@@ -1670,7 +1671,8 @@ On a host, declare `clientActorKinds` on the BReg issuer entry for the client th
     crates/registry-platform-config/src/caller_issuers.rs ClientActorKinds. */}
 
 {/* Evidence: crates/registry-rstack-dev/src/browser.rs S256, prompt;
-    crates/registry-rstack-dev/src/issuer.rs BROWSER_TOKEN_LIFETIME_SECONDS, TOKEN_LIFETIME_SECONDS. */}
+    crates/registry-rstack-dev/src/issuer.rs BROWSER_TOKEN_LIFETIME_SECONDS, TOKEN_LIFETIME_SECONDS;
+    crates/registry-rstack-dev/src/browser.rs RefreshStore, MAXIMUM_REFRESH_GRANTS. */}
 
 ### Bind an existing Casework producer to a run
 
