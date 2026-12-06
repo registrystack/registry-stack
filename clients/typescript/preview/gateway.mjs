@@ -235,6 +235,25 @@ async function readResponseBody(response) {
   return Buffer.concat(chunks)
 }
 
+const eventsPath = '/_rstack/events'
+const reloadScriptPath = '/_rstack/reload.js'
+const reloadScript = `(() => {
+  const generation = Number(new URL(document.currentScript.src).searchParams.get('generation'));
+  async function check() {
+    try {
+      const response = await fetch('/_rstack/events', { headers: { 'Registry-Client': 'page' } });
+      if (response.ok && await response.json() !== generation) {
+        location.reload();
+        return;
+      }
+    } catch {
+      // Retry if the local gateway was temporarily unavailable.
+    }
+    setTimeout(check, 500);
+  }
+  setTimeout(check, 500);
+})();`
+
 const responseSecurity = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
 const sessionProblemSecurity = { ...responseSecurity, 'content-security-policy': "default-src 'none'; frame-ancestors 'none'" }
 
@@ -373,6 +392,7 @@ export async function startPreviewGateway({
   preview,
   functionKey,
   generations,
+  reloadPage = false,
   // The run's live call passes, shared with its internal listener.
   passes = createCallPasses(),
   // The product IDs each function declares, by function name.
@@ -415,8 +435,8 @@ export async function startPreviewGateway({
   const callerKey = caller === undefined ? undefined
     : createHash('sha256').update(JSON.stringify([person.issuer, person.subject])).digest('hex')
   const devUi = devUiUrl === undefined ? undefined : createDevUiForwarder(devUiUrl, timeout)
-  const files = devUi ? undefined : await collectStaticFiles(publicDirectory)
-  if (files && !files.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
+  const initialFiles = devUi || generations?.current()?.staticFiles ? undefined : await collectStaticFiles(publicDirectory)
+  if (initialFiles && !initialFiles.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
   let origin = initialOrigin
   // The gateway owns the passes it mints, and holds a bounded number at once.
   const passOwner = Symbol('gateway')
@@ -683,15 +703,21 @@ export async function startPreviewGateway({
       response.writeHead(204, responseSecurity).end()
       return
     }
-    // The actor this origin serves, so one built page can show its controls.
-    // It carries no credential and answers only the page.
-    if (actor !== null && method === 'GET' && rawTarget === '/_rstack/actor') {
+    const active = generations?.current()
+    const built = !devUi && active?.staticFiles !== undefined
+    const actorRequest = actor !== null && method === 'GET' && rawTarget === '/_rstack/actor'
+    if (actorRequest || (built && rawTarget === eventsPath)) {
       if (headers['registry-client'] !== 'page' || (headers.origin !== undefined && headers.origin !== origin)
         || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')) {
         throw new RequestError(403, 'Open the service page to make this request')
       }
+      if (method !== 'GET') throw new RequestError(404, 'Unknown preview route')
       response.writeHead(200, { ...responseSecurity, 'content-type': 'application/json' })
-        .end(JSON.stringify({ actor }))
+        .end(JSON.stringify(actorRequest ? { actor } : active.id))
+      return
+    }
+    if (built && reloadPage && method === 'GET' && rawPath === reloadScriptPath) {
+      response.writeHead(200, { ...responseSecurity, 'content-type': 'text/javascript; charset=utf-8' }).end(reloadScript)
       return
     }
     const isApi = isApiPath(rawPath)
@@ -767,6 +793,7 @@ export async function startPreviewGateway({
       return
     }
 
+    const files = active?.staticFiles ?? initialFiles
     if (files && !isApi && method === 'GET') {
       const file = files.get(rawPath === '/' ? policy.page : rawPath)
       if (file) {
@@ -774,7 +801,13 @@ export async function startPreviewGateway({
           ...responseSecurity,
           'content-type': file.type,
           'content-security-policy': "default-src 'self'; base-uri 'none'; frame-ancestors 'none'",
-        }).end(file.data)
+        })
+        if (built && reloadPage && file.type === 'text/html; charset=utf-8') {
+          response.write(file.data)
+          response.end('<script src="' + reloadScriptPath + '?generation=' + active.id + '"></script>')
+        } else {
+          response.end(file.data)
+        }
         return
       }
       if (rawPath === '/favicon.ico') {

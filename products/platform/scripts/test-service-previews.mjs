@@ -1089,7 +1089,67 @@ async function installReferenceHost(host) {
   return import(pathToFileURL(join(host, 'host.mjs')).href)
 }
 
-async function builtUiPreview(project, scratch, dev) {
+async function checkBuiltReload(browser, dev, report, source, versions, broken, { watched = true } = {}) {
+  const page = await browser.newPage()
+  const origin = new URL(report.application)
+  const events = '/_rstack/events'
+  const generation = async () => {
+    const result = await actorCall(origin, events)
+    assert.equal(result.status, 200)
+    return result.body
+  }
+  const original = await readFile(source, 'utf8')
+  try {
+    for (const options of [{}, { headers: { 'Registry-Client': 'page', Origin: 'https://other.example' } }]) {
+      assert.equal((await fetch(new URL(events, origin), options)).status, 403)
+    }
+    let loads = 0
+    page.on('load', () => { loads++ })
+    async function title(text) {
+      await page.waitForFunction(expected => document.title === expected, text, { timeout: 30_000 })
+      await page.waitForLoadState('load')
+    }
+    await page.goto(origin.href)
+    await title(versions[0])
+    assert.equal(await generation(), 1)
+    await writeFile(source, original.replace(versions[0], versions[1]))
+    if (!watched) {
+      assert.equal(await page.locator('script[src^="/_rstack/reload.js"]').count(), 0)
+      await page.waitForTimeout(1700)
+      assert.equal(await generation(), 1)
+      assert.equal(await page.title(), versions[0])
+      assert.equal(loads, 1)
+      return
+    }
+    await title(versions[1])
+    assert.equal(await generation(), 2)
+    const goodLoads = loads
+    await writeFile(source, broken)
+    let failed
+    for (let attempt = 0; attempt < 60 && !failed; attempt++) {
+      const status = await dev('status', report.run_id)
+      failed = status.functionReload?.buildError
+      if (!failed) await page.waitForTimeout(500)
+    }
+    assert.ok(failed, 'The broken build never appeared in dev status.')
+    assert.equal(await generation(), 2)
+    assert.equal(await page.title(), versions[1])
+    assert.equal(loads, goodLoads)
+    await writeFile(source, original.replace(versions[0], versions[2]))
+    await title(versions[2])
+    assert.equal(await generation(), 4)
+    assert.equal((await dev('status', report.run_id)).functionReload.buildError, undefined)
+    const recoveredLoads = loads
+    await page.waitForTimeout(1700)
+    assert.equal(await generation(), 4)
+    assert.equal(loads, recoveredLoads)
+  } finally {
+    await page.close()
+    await writeFile(source, original)
+  }
+}
+
+async function builtUiPreview(project, scratch, browser, dev) {
   const ui = join(project, 'web')
   const service = join(project, 'service.yaml')
   const original = await readFile(service, 'utf8')
@@ -1112,17 +1172,24 @@ async function builtUiPreview(project, scratch, dev) {
   const build = '  build: [node, build-ui.cjs, "literal argument"]\n'
   const frontend = command => `  dev:\n    command: [node, ${command}]\n    url: http://127.0.0.1:5173/\n`
   const author = extra => writeFile(service, original.replace('  output: dist\n', '  output: dist\n' + build + extra))
+  const entry = join(ui, 'src/page.ts')
+  const originalEntry = await readFile(entry, 'utf8')
+  await writeFile(entry, originalEntry + '\ndocument.title = "Built original"\n')
   const builtIn = await dev('start', project, '--ttl', '5m')
   try {
     const page = await fetch(builtIn.application, { signal: AbortSignal.timeout(5_000) })
     assert.equal(page.status, 200)
     assert.match(page.headers.get('content-security-policy'), /default-src 'self'/u)
     assert.match(await page.text(), /app\.js/u)
+    await registryGet(new URL('/registry/businesses/v1/records/businesses', builtIn.application))
+    await checkBuiltReload(browser, dev, builtIn, entry, ['Built original', 'Built edited', 'Built recovered'], 'const broken = ;')
   } finally {
     await dev('stop', builtIn.run_id, '--clean')
   }
   await rm(join(ui, 'src'), { recursive: true })
   await rm(join(ui, 'public'), { recursive: true })
+  const declaredSource = join(ui, 'title.txt')
+  await writeFile(declaredSource, 'Declared original')
   await writeFile(join(ui, 'build-ui.cjs'), `
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -1130,7 +1197,9 @@ assert.equal(process.cwd(), __dirname)
 assert.deepEqual(Object.keys(process.env).sort(), ['HOME', 'PATH'])
 assert.equal(process.argv[2], 'literal argument')
 fs.mkdirSync('dist', { recursive: true })
-fs.writeFileSync('dist/index.html', '<p>Declared preview build</p><link rel="stylesheet" href="/test.css">')
+const title = fs.readFileSync('title.txt', 'utf8')
+fs.writeFileSync('dist/index.html', '<title>' + title + '</title><p>Declared preview build</p><link rel="stylesheet" href="/test.css">')
+if (title === 'broken') process.exit(1)
 fs.writeFileSync('dist/test.css', 'p { color: green }')
 for (const name of ${JSON.stringify(fonts.map(([file]) => file))}) fs.writeFileSync('dist/' + name, name)
 if (fs.existsSync('add-unserved')) {
@@ -1140,7 +1209,7 @@ if (fs.existsSync('add-unserved')) {
   fs.writeFileSync('dist/invalid path/valid.css', 'unserved')
 }
 `)
-  async function checkStart(...options) {
+  async function checkStart({ pageOnly = false } = {}, ...options) {
     const report = await dev('start', project, '--ttl', '5m', ...options)
     try {
       const page = await fetch(report.application, { signal: AbortSignal.timeout(5_000) })
@@ -1152,12 +1221,18 @@ if (fs.existsSync('add-unserved')) {
       assert.match(await css.text(), /green/u)
       await registryGet(new URL('/registry/businesses/v1/records/businesses', report.application))
       await checkAssets(report.application)
+      if (pageOnly) {
+        const origin = new URL(report.application)
+        assert.equal((await actorCall(origin, '/api/functions/register-business')).status, 404)
+      }
+      await checkBuiltReload(browser, dev, report, declaredSource,
+        ['Declared original', 'Declared edited', 'Declared recovered'], 'broken', { watched: !options.includes('--no-watch') })
     } finally {
       await dev('stop', report.run_id, '--clean')
     }
   }
   await author(frontend('must-not-launch.cjs'))
-  await checkStart('--strict')
+  await checkStart({}, '--strict')
   const exports = []
   for (const [index, extra] of [frontend('must-not-launch.cjs'), frontend('changed.cjs'), ''].entries()) {
     await author(extra)
@@ -1182,6 +1257,7 @@ if (fs.existsSync('add-unserved')) {
   })
   try {
     await checkAssets(host.pagesOrigin)
+    assert.doesNotMatch(await (await fetch(host.pagesOrigin)).text(), /_rstack\/reload/u)
   } finally {
     await host.close()
   }
@@ -1189,7 +1265,11 @@ if (fs.existsSync('add-unserved')) {
   const changed = await dev('export-preview', project, '--output', join(scratch, 'built-export-changed'))
   assert.notEqual(changed.declarationDigest, exports[0][1])
   assert.notEqual(changed.bundleDigest, exports[0][0])
-  await checkStart()
+  await checkStart({}, '--no-watch')
+  await rm(join(project, 'functions'), { recursive: true })
+  await replaceIn(service, /^functions:\n(?: {2}.*\n)+/mu, '')
+  await checkStart({ pageOnly: true })
+  console.log('Both built paths reloaded and recovered in Chromium. The page-only run kept its protected reads, and --no-watch kept the initial page.')
   console.log('Built previews and the reference host served the same fonts, and unserved assets left the export unchanged.')
 }
 
@@ -1296,7 +1376,7 @@ async function main() {
     await mkdir(state, { mode: 0o700 })
     if ((!managed && !devUiOnly) || builtUiOnly) {
       keepScratch = true
-      await builtUiPreview(await installProject('business-registration', 'built-ui-business'), scratch, dev)
+      await builtUiPreview(await installProject('business-registration', 'built-ui-business'), scratch, browser, dev)
       keepScratch = false
       if (builtUiOnly) return
     }

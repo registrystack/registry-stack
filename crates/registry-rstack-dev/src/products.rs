@@ -1217,38 +1217,8 @@ impl<'a> ProductRunner<'a> {
             .as_ref()
             .context("missing preview build")?;
         if self.dev_ui_url.is_none() {
-            if let Some(arguments) = &preview.plan.ui.build {
-                let ui = &preview.plan.ui;
-                for path in ui.output.ancestors().take_while(|path| *path != ui.project) {
-                    match fs::symlink_metadata(path) {
-                        Ok(metadata) => ensure!(metadata.is_dir(), "ui.output must name a directory inside ui.project without symbolic links"),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(error).context("cannot inspect ui.output"),
-                    }
-                }
-                let name = "ui-build";
-                let mut command = self.ui_command(name, &ui.project, arguments)?;
-                let mut child = command
-                    .spawn()
-                    .context(
-                        "cannot start ui.build; check the executable and arguments in service.yaml",
-                    )
-                    .map_err(operational)?;
-                let deadline = Instant::now() + Duration::from_secs(120);
-                let status = wait_for_guarded_tool(&mut child, || {
-                    self.ensure_active()?;
-                    ensure!(
-                        Instant::now() < deadline,
-                        "ui.build timed out{}",
-                        failure_detail(&log_path(self.root, name))
-                    );
-                    Ok(())
-                })?;
-                ensure!(
-                    status.success(),
-                    "ui.build failed; check the command in service.yaml{}",
-                    failure_detail(&log_path(self.root, name))
-                );
+            if preview.plan.ui.build.is_some() {
+                self.build_declared_ui(&preview.plan.ui, None)?;
             } else {
                 ensure!(preview.plan.ui.project.join("src/page.ts").is_file()
                     && preview.plan.ui.project.join("public").is_dir(),
@@ -1258,7 +1228,58 @@ impl<'a> ProductRunner<'a> {
         self.build_preview_into(&preview.plan, root, None, export)
     }
 
-    pub(super) fn build_function_generation(
+    pub(super) fn build_declared_ui(
+        &self,
+        ui: &registry_platform_config::service_compiler::UiReference,
+        generation: Option<(u64, Instant)>,
+    ) -> Result<()> {
+        let arguments = ui.build.as_ref().context("missing ui.build command")?;
+        for path in ui.output.ancestors().take_while(|path| *path != ui.project) {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) => ensure!(
+                    metadata.is_dir(),
+                    "ui.output must name a directory inside ui.project without symbolic links"
+                ),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("cannot inspect ui.output"),
+            }
+        }
+        let name = generation.map_or_else(
+            || "ui-build".to_owned(),
+            |(number, _)| format!("ui-build-generation-{number}"),
+        );
+        let mut command = self.ui_command(&name, &ui.project, arguments)?;
+        let mut child = command
+            .spawn()
+            .context("cannot start ui.build; check the executable and arguments in service.yaml")
+            .map_err(operational)?;
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let status = wait_for_guarded_tool(&mut child, || {
+            if let Some((_, run_deadline)) = generation {
+                ensure!(
+                    !stopping(self.root, self.terminate),
+                    "development run was stopped"
+                );
+                ensure!(Instant::now() < run_deadline, "development run expired");
+            } else {
+                self.ensure_active()?;
+            }
+            ensure!(
+                Instant::now() < deadline,
+                "ui.build timed out{}",
+                failure_detail(&log_path(self.root, &name))
+            );
+            Ok(())
+        })?;
+        ensure!(
+            status.success(),
+            "ui.build failed; check the command in service.yaml{}",
+            failure_detail(&log_path(self.root, &name))
+        );
+        Ok(())
+    }
+
+    pub(super) fn build_generation(
         &self,
         plan: &super::preview::BuildPlan,
         directory: &Path,
@@ -1333,12 +1354,11 @@ impl<'a> ProductRunner<'a> {
             );
         }
         write_private(&source, &serde_json::to_vec(&build)?)?;
-        let verb = if generation.is_some() {
-            "build-functions"
-        } else if self.dev_ui_url.is_some() {
-            "build-dev-ui"
-        } else {
-            "build"
+        let verb = match (generation.is_some(), self.dev_ui_url.is_some()) {
+            (true, true) => "build-functions",
+            (true, false) => "build-generation",
+            (false, true) => "build-dev-ui",
+            (false, false) => "build",
         };
         let mut command = self.application_tool_command(
             &name,

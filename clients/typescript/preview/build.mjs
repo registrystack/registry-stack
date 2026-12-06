@@ -107,7 +107,7 @@ async function runGenerator(plan, staged) {
   }
 }
 
-function typecheck(page, functions, staged, collectOnly = false) {
+function typecheck(page, functions, staged) {
   const generated = join(staged, 'generated', 'server.ts')
   const program = ts.createProgram([...(page ? [page] : []), ...functions.map(([, path]) => path), ...(ts.sys.fileExists(generated) ? [generated] : [])], {
     noEmit: true,
@@ -119,7 +119,6 @@ function typecheck(page, functions, staged, collectOnly = false) {
     skipLibCheck: true,
   })
   const inputs = program.getSourceFiles().map(source => relative(staged, source.fileName))
-  if (collectOnly) return inputs
   const errors = ts.getPreEmitDiagnostics(program)
   if (errors.length > 0) {
     const details = errors.slice(0, 10).map(({ file, start, code }) => {
@@ -256,7 +255,7 @@ export function previewManifest(plan, functions, staticOutput) {
   }) + '\n'
 }
 
-export async function buildPreview(plan, directory, { functionsOnly = false, devUi = false } = {}) {
+export async function buildPreview(plan, directory, { generation = false, devUi = false } = {}) {
   if (!isAbsolute(directory) || !localId.test(plan.product?.id) || typeof plan.product.profile !== 'string') {
     throw new Error('The preview build needs a checked plan and absolute artifact directory.')
   }
@@ -269,15 +268,12 @@ export async function buildPreview(plan, directory, { functionsOnly = false, dev
     }
     await checkedSource(run, plan.sourceProject)
   }
-  const buildPage = !functionsOnly && !devUi && plan.ui.build === undefined
+  const buildPage = !devUi && plan.ui.build === undefined
   const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory, buildPage)
   await runGenerator(plan, staged)
-  if (pageEntry) typecheck(pageEntry, entries, staged)
-  // Type-only imports are absent from esbuild's emitted modules, but editing
-  // one can still change whether the next function generation builds.
-  const sourceInputs = pageEntry && !entries.length ? []
-    : typecheck(undefined, entries, staged, Boolean(pageEntry))
-  if (devUi) await mkdir(staticOutput, { recursive: true })
+  // Include type-only inputs as well as modules emitted by the bundler.
+  const sourceInputs = typecheck(pageEntry, entries, staged)
+  if (devUi && !generation) await mkdir(staticOutput, { recursive: true })
   if (buildPage) {
     await copySource(publicInput, staticOutput, { staticAssets: true })
 
@@ -295,12 +291,13 @@ export async function buildPreview(plan, directory, { functionsOnly = false, dev
     if (Object.keys(browser.metafile.inputs).some(path => path === 'generated/server.ts' || path.startsWith('functions/'))) {
       throw new Error('The preview page can import generated/service.ts and generated/routes.ts. Keep function code server-side.')
     }
+    sourceInputs.push(...Object.keys(browser.metafile.inputs))
     await writeFile(join(staticOutput, 'app.js'), browser.outputFiles[0].contents, { flag: 'wx' })
     if (!(await collectStaticFiles(staticOutput)).has(policy.page)) {
       throw new Error('The preview output is missing the configured HTML page.')
     }
   }
-  if (!functionsOnly && !devUi && plan.ui.build !== undefined) {
+  if (!devUi && plan.ui.build !== undefined) {
     const output = await checkedSource(plan.ui.project, plan.ui.output)
     await copySource(output, staticOutput, { staticAssets: true })
     if (!(await collectStaticFiles(staticOutput)).has(policy.page)) {
@@ -315,7 +312,7 @@ export async function buildPreview(plan, directory, { functionsOnly = false, dev
     await writeFile(entry, "import './server.ts'\nexport { default } from '../functions/" + name + "/index.ts'\n", { flag: 'wx' })
     return ['functions/' + name, entry]
   }))
-  const compiled = (!functionsOnly || functionEntries.length) ? await bundle({
+  const compiled = (!generation || functionEntries.length) ? await bundle({
     // Resolve paths from the staged project, and keep the staged
     // node_modules link rather than its target, so the module comments name
     // only staged paths: the same wherever the run directory and the project
@@ -330,7 +327,7 @@ export async function buildPreview(plan, directory, { functionsOnly = false, dev
       },
     }],
     entryPoints: {
-      ...(!functionsOnly && {
+      ...(!generation && {
         run: join(artifactDirectory, 'run.mjs'),
         configure: join(artifactDirectory, 'configure.mjs'),
         'function-child': join(artifactDirectory, 'function-child.mjs'),

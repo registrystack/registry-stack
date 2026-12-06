@@ -939,12 +939,12 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     writeln!(output, "Run {run} {status}")?;
     if let Some(reload) = report.get("functionReload") {
         if reload["watching"] == false {
-            writeln!(output, "  Function reload disabled")?;
+            writeln!(output, "  Build reload disabled")?;
         } else {
-            writeln!(output, "  Function generation {}", reload["generation"])?;
+            writeln!(output, "  Build generation {}", reload["generation"])?;
         }
         if let Some(at) = reload["lastReload"].as_u64() {
-            writeln!(output, "  Last function reload at Unix time {at}")?;
+            writeln!(output, "  Last build reload at Unix time {at}")?;
         }
         if let Some(message) = reload["restartNeeded"].as_str() {
             writeln!(output, "  {message}")?;
@@ -955,7 +955,7 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
         {
             writeln!(
                 output,
-                "  Function reload failed at {}:{} {}",
+                "  Build reload failed at {}:{} {}",
                 error["file"].as_str().unwrap_or("service.yaml"),
                 error["line"],
                 error["message"].as_str().unwrap_or("Build failed")

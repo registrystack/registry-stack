@@ -51,7 +51,6 @@ and BReg routes in `dev.yaml` under `preview`. Key `audiences` by project ID and
 With the built-in page, Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
 Each `functions/<id>/index.ts` exports its handler through `defineFunction` from `generated/server.ts`.
-Restart the run to rebuild a built-in page after editing its sources.
 
 For a local framework preview, declare its development server in `service.yaml`:
 
@@ -83,6 +82,15 @@ To build a framework UI for a preview or export, add `build` under `ui`, for exa
 Stack launches the argument list in `ui.project` with only `PATH` and `HOME`.
 When `ui.dev` is absent, `start` serves the build directly. If you also declare `ui.dev`, use
 `rstack dev start PROJECT --strict` to serve the built files with the built preview's page policy.
+
+When you edit a built page, the run rebuilds it and reloads the open page after the build succeeds.
+Built pages and functions share one build generation. If a build fails, the last good page and
+functions keep serving. Run `rstack dev status RUN_ID` to see the generation and any build error.
+Use `rstack dev start PROJECT --no-watch` to keep the initial build throughout the run.
+
+{/* Evidence: crates/registry-rstack-dev/src/reload.rs Watcher, add_status. */}
+{/* Evidence: clients/typescript/preview/gateway.mjs startPreviewGateway. */}
+{/* Evidence: products/platform/scripts/test-service-previews.mjs checkBuiltReload. */}
 
 {/* Evidence: crates/registry-rstack-dev/src/products.rs build_preview, ui_command. */}
 {/* Evidence: products/platform/scripts/test-service-previews.mjs builtUiPreview. */}

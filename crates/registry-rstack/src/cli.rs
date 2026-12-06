@@ -359,7 +359,7 @@ enum DevCommand {
         /// Serve the built preview with its page policy, ignoring ui.dev.
         #[arg(long)]
         strict: bool,
-        /// Disable function reloads for this development run.
+        /// Disable built page and function reloads for this development run.
         #[arg(long)]
         no_watch: bool,
     },

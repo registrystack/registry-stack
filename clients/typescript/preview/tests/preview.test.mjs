@@ -236,6 +236,36 @@ test('the preview gateway serves fonts and refuses unknown built assets', async 
   }
 })
 
+test('built pages expose only the accepted generation through the protected reload route', async t => {
+  const page = text => new Map([['/index.html', { type: 'text/html; charset=utf-8', data: Buffer.from(text) }]])
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-reload-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>First</p>')
+  let active = { id: 1, staticFiles: page('<p>First</p>') }
+  const gateway = await startPreviewGateway({
+    port: 0, productId: 'registry', profile: null, breg: 'http://127.0.0.1:8000',
+    preview: { page: '/', functions: [], breg: {} },
+    publicDirectory: root, generations: { current: () => active }, reloadPage: true,
+  })
+  t.after(gateway.close)
+  const request = (path, options) => fetch(gateway.origin + path, options)
+  const marker = { 'Registry-Client': 'page', Origin: gateway.origin, 'Sec-Fetch-Site': 'same-origin' }
+  const events = '/_rstack/events'
+  assert.equal((await request(events)).status, 403)
+  for (const headers of [{ ...marker, Origin: 'https://other.example' }, { ...marker, 'Sec-Fetch-Site': 'cross-site' }]) {
+    assert.equal((await request(events, { headers })).status, 403)
+  }
+  assert.equal((await request(events, { headers: marker, method: 'POST' })).status, 404)
+  assert.equal(await (await request(events, { headers: marker })).json(), 1)
+  const first = await request('/')
+  assert.match(first.headers.get('content-security-policy'), /default-src 'self'/u)
+  assert.match(await first.text(), /First.*\/_rstack\/reload\.js\?generation=1/u)
+  active = { id: 2, staticFiles: page('<p>Second</p>') }
+  assert.equal(await (await request(events, { headers: marker })).json(), 2)
+  assert.match(await (await request('/')).text(), /Second.*\/_rstack\/reload\.js\?generation=2/u)
+  assert.equal((await request('/_rstack/reload.js?generation=2')).status, 200)
+})
+
 test('static output preserves its allowlist and aggregate byte limit', async t => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-static-'))
   t.after(() => rm(root, { recursive: true }))
@@ -519,7 +549,11 @@ test('preview build and run serve a page only page functions, and Coordinator on
         handle(_request: Request, host: { limits: Budget }) {
           return new Response(label + host.limits.timeoutSeconds)
         } }`)
-      await buildPreview(nextPlan, generation, { functionsOnly: true })
+      await assert.rejects(buildPreview(nextPlan, join(root, 'failed-built-generation'), { generation: true }), /TS1005/u)
+      await buildPreview(nextPlan, join(root, 'forwarded-function-generation'), { generation: true, devUi: true })
+      await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Updated preview"')
+      await writeFile(join(ui, 'public', 'index.html'), '<p>Updated preview</p><script src="/app.js"></script>')
+      await buildPreview(nextPlan, generation, { generation: true })
     } finally {
       process.execPath = originalExec
     }
@@ -541,10 +575,14 @@ test('preview build and run serve a page only page functions, and Coordinator on
     assert.ok(receipt?.lastReload > 0)
     assert.equal(await (await pageCall()).text(), 'new 2')
     assert.equal(await (await pageCall({ 'x-registry-preview-generation': '1' })).text(), 'new 2')
+    const events = async () => (await fetch(origin + '/_rstack/events', { headers: { 'Registry-Client': 'page' } })).json()
+    assert.equal(await events(), 2)
+    assert.match(await (await fetch(origin)).text(), /Updated preview.*generation=2/u)
     assert.deepEqual(JSON.parse(await readFile(join(generation, 'function-inputs.json'), 'utf8')),
-      ['functions/draft/index.ts', 'functions/publish/index.ts', 'web/src/budget.ts', 'web/src/label.ts'])
+      ['functions/draft/index.ts', 'functions/publish/index.ts', 'web/src/budget.ts', 'web/src/label.ts', 'web/src/page.ts'])
     const brokenGeneration = join(root, 'generation-3')
     await cp(generation, brokenGeneration, { recursive: true, verbatimSymlinks: true })
+    await writeFile(join(brokenGeneration, manifest.staticOutput, 'index.html'), '<p>Unaccepted preview</p>')
     await writeFile(join(brokenGeneration, 'functions', 'draft.mjs'), 'export default {')
     await publish({ generation: 3 })
     for (let attempt = 0; attempt < 200 && receipt.attempted !== 3; attempt++) {
@@ -554,6 +592,8 @@ test('preview build and run serve a page only page functions, and Coordinator on
     assert.equal(receipt.attempted, 3)
     assert.equal(receipt.generation, 2)
     assert.equal(receipt.startupFailed, true)
+    assert.equal(await events(), 2)
+    assert.match(await (await fetch(origin)).text(), /Updated preview.*generation=2/u)
     assert.equal(await (await pageCall()).text(), 'new 2')
     const error = 'serving the last good build: functions/draft/index.ts:7 TS1005'
     await publish({ generation: 4, error: { file: 'functions/draft/index.ts', line: 7, message: 'TS1005' } })
