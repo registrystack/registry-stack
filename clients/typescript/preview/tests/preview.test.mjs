@@ -241,6 +241,10 @@ test('gateway permits exact paths and sends a function a call pass, never the ac
       assert.equal(request.headers.get('x-registry-preview-function'), null)
       assert.match(request.headers.get('registry-call-pass'), /^rsp1_[a-z2-7]{8}_[A-Za-z0-9_-]{43}$/u)
       assert.equal(callerVia(request.headers.get('registry-call-caller')), 'page')
+      assert.equal(request.headers.get('registry-function-outcome'), null)
+      if (request.headers.get('x-fixture-refusal') === '1') {
+        return new Response('Nothing was written', { status: 502, headers: { 'registry-function-outcome': 'not-written' } })
+      }
       return new Response('renewed')
     }],
   ]), {
@@ -294,7 +298,13 @@ test('gateway permits exact paths and sends a function a call pass, never the ac
   assert.equal(await (await fetch(endpoint, { method: 'POST', headers })).text(), 'renewed')
   token = 'Bearer synthetic.rotated.token'
   assert.equal(await (await fetch(endpoint, { method: 'POST', headers })).text(), 'renewed')
-  assert.equal(upstreamCount, 2)
+  const refused = await fetch(endpoint, { method: 'POST', headers: {
+    ...headers, 'registry-function-outcome': 'unknown', 'x-fixture-refusal': '1',
+  } })
+  assert.equal(refused.status, 502)
+  assert.equal(refused.headers.get('registry-function-outcome'), 'not-written')
+  assert.equal(await refused.text(), 'Nothing was written')
+  assert.equal(upstreamCount, 3)
 })
 
 test('build refuses a changed declaration or a linked function before staging', async (t) => {

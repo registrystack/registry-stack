@@ -715,7 +715,7 @@ const dispatchContextKey = Symbol.for("@registrystack/client/functions/dispatch"
 const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: OutboundTracking }
 
 type DiagnosticRequest = {
-  method?: string; headers?: unknown; getHeader?(name: string): unknown; once?(event: "close", listener: () => void): void
+  method?: string; headers?: unknown; upgrade?: string; getHeader?(name: string): unknown; once?(event: "close", listener: () => void): void
 }
 type RequestEvent = { request?: DiagnosticRequest; response?: { statusCode?: number; headers?: unknown } }
 type ObservedRequest = { dispatches: Dispatch[]; write: boolean; status?: number; marked: boolean }
@@ -736,14 +736,14 @@ function diagnosticOutcomeUnknown(headers: unknown): boolean {
       .some(item => hasUnknownFunctionOutcome(asText(item))))
 }
 
-function diagnosticTrace(request: DiagnosticRequest): unknown {
-  if (request.getHeader !== undefined) return request.getHeader("traceparent")
+function diagnosticHeader(request: DiagnosticRequest, header: string): unknown {
+  if (request.getHeader !== undefined) return request.getHeader(header)
   const { headers } = request
   // Undici publishes the outgoing header names and values in a flat array.
   if (!Array.isArray(headers)) return undefined
   for (let index = 0; index + 1 < headers.length; index += 2) {
     const name: unknown = headers[index]
-    if (typeof name === "string" && name.toLowerCase() === "traceparent") return headers[index + 1]
+    if (typeof name === "string" && name.toLowerCase() === header) return headers[index + 1]
   }
   return undefined
 }
@@ -806,14 +806,17 @@ function installOutboundTracking(): OutboundTracking | undefined {
   }
   const start = ({ request }: RequestEvent) => {
     if (request?.method === undefined || pending.has(request)) return
-    const trace = diagnosticTrace(request)
+    // A proxy tunnel and the request inside it are reported separately.
+    if (request.method.toUpperCase() === "CONNECT") return
+    const trace = diagnosticHeader(request, "traceparent")
     const owner = typeof trace === "string" ? ownedTraces.get(trace) : undefined
     if (typeof trace === "string" && owner !== undefined) ownedTraces.delete(trace)
     if (owner === null || (owner === undefined && active.size === 0)) return
     // A pool can dispatch a queued request in a different handler's context.
     // Charge every handler active when Node first reports the request.
     const dispatches = owner === undefined ? [...active] : [owner]
-    const write = owner === undefined && isWriteMethod(request.method)
+    const write = owner === undefined && (isWriteMethod(request.method)
+      || Boolean(request.upgrade || diagnosticHeader(request, "upgrade")))
     pending.set(request, { dispatches, write, marked: false })
     for (const dispatch of dispatches) {
       dispatch.pending++
@@ -1363,8 +1366,9 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         const status = requestedStatus === 429 && unknown ? 503 : requestedStatus
         // Append the binding's fields without running the author's JSON hooks again.
         const finalBody = body.slice(0, -1) + ',"status":' + status + ',"outcomeUnknown":' + unknown + "}"
-        answer = new Response(finalBody,
-          { status, headers: answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId, unknown) })
+        const headers = answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId, unknown)
+        if (status >= 400 && declaredOutcome === false && !unknown) headers.set(functionOutcomeHeader, "not-written")
+        answer = new Response(finalBody, { status, headers })
         if (status !== requestedStatus) log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
       } catch {
         log.error("The function problem could not be encoded as JSON.")
