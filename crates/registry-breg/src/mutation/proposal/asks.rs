@@ -287,6 +287,7 @@ pub(crate) struct ProposalReadDisclosure {
     pub(crate) asks: bool,
     pub(crate) message_text_count: usize,
     pub(crate) ask_download: Option<(Uuid, Uuid)>,
+    pub(crate) record_references: Option<Vec<String>>,
 }
 const ASK_REFERENCE: &str = "proposal-review-ask";
 impl ProposalReadDisclosure {
@@ -313,20 +314,16 @@ impl ProposalReadDisclosure {
                         .count()
                 }),
             ask_download: None,
+            record_references: None,
         }
     }
-    pub(crate) fn for_list(value: &Value, action: &str) -> Self {
+    pub(crate) fn for_list<'a>(items: impl IntoIterator<Item = &'a Value>) -> Self {
         let mut disclosure = Self::default();
-        if let Some(items) = value["items"].as_array() {
-            for item in items
-                .iter()
-                .filter(|item| item["actionId"].as_str() == Some(action))
-            {
-                let next = Self::for_value(item);
-                disclosure.asks |= next.asks;
-                disclosure.field_set_reference =
-                    disclosure.field_set_reference.or(next.field_set_reference);
-            }
+        for item in items {
+            let next = Self::for_value(item);
+            disclosure.asks |= next.asks;
+            disclosure.field_set_reference =
+                disclosure.field_set_reference.or(next.field_set_reference);
         }
         disclosure
     }
@@ -345,6 +342,9 @@ impl ProposalReadDisclosure {
         if self.message_text_count != 0 {
             record["messageFieldSetReference"] = json!("proposal-messages");
             record["messageTextCount"] = json!(self.message_text_count);
+        }
+        if let Some(references) = &self.record_references {
+            record["recordReferences"] = json!(references);
         }
         if let Some((ask, file)) = self.ask_download {
             record["reviewAskId"] = json!(ask);

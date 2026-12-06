@@ -128,6 +128,7 @@ export interface Operation {
   requestMediaType?: string
   requestMediaTypes?: string[]
   commaQuery?: string[]
+  nonEmptyQuery?: string[]
   problemValidators?: Record<string, (value: unknown, headers: Headers) => boolean>
   tracedProblems?: string[]
   emptyRefusals?: readonly (404 | 410)[]
@@ -319,6 +320,9 @@ function endpoint(base: string, operation: Operation, values: RequestValues, pro
     return encodeURIComponent(value)
   }))
   for (const [key, value] of Object.entries(values.query ?? {})) {
+    if (Array.isArray(value) && value.length === 0 && operation.nonEmptyQuery?.includes(key)) {
+      throw new InputError('This query parameter requires at least one value')
+    }
     const entries = Array.isArray(value) ? operation.commaQuery?.includes(key) ? [value.join(',')] : value : [value]
     for (const entry of entries) {
       if (entry !== undefined) url.searchParams.append(key, String(entry))

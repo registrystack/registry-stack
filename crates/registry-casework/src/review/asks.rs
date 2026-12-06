@@ -225,7 +225,9 @@ impl PostgresStore {
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
             audit.commit(transaction).await?;
-            return serde_json::from_value(response).map_err(ReviewRuntimeError::from);
+            let mut asked: ReviewTaskAsked = serde_json::from_value(response)?;
+            asked.task.held_by_caller = true;
+            return Ok(asked);
         }
         let row = transaction
             .query_one(
@@ -320,6 +322,7 @@ impl PostgresStore {
         let task = ReviewTask {
             subject: record.subject.clone(),
             requester_reference: record.requester_reference.clone(),
+            title: record.title.clone(),
             deadline_at: metadata.get(0),
             created_at: metadata.get(1),
             display_reference: None,
@@ -330,6 +333,7 @@ impl PostgresStore {
             queue: row.get(2),
             revision: expected_revision + 1,
             eligible_profiles: stage.deciding_profiles.clone(),
+            held_by_caller: true,
             state: ReviewTaskState::Held {
                 holder: actor.principal.clone(),
             },

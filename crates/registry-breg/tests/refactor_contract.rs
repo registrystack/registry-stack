@@ -509,9 +509,24 @@ fn proposal_commands_declare_the_rejected_conflict_and_documents_require_turn() 
         .iter()
         .find(|parameter| parameter["name"] == "limit")
         .unwrap();
-    assert!(limit["description"]
-        .as_str()
-        .is_some_and(|text| text.contains("keep paging while `nextCursor` is present")));
+    let limit_description = limit["description"].as_str().unwrap();
+    for guidance in [
+        "Defaults to 50",
+        "submitted ID count for an ID lookup",
+        "short page may have a continuation at the authorization or byte ceiling",
+    ] {
+        assert!(limit_description.contains(guidance), "{limit_description}");
+    }
+    let page = &list["responses"]["200"]["content"]["application/json"]["schema"];
+    let cursor = &page["properties"]["nextCursor"];
+    assert_eq!(cursor["format"], "uuid");
+    let cursor_description = cursor["description"].as_str().unwrap();
+    assert!(cursor_description.contains("authorized Proposal ID after which to continue"));
+    assert!(!page["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|property| property == "nextCursor"));
 }
 
 #[test]

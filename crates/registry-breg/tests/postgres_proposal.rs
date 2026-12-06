@@ -486,7 +486,7 @@ async fn pending_manual_application_filter_precedes_pagination_and_keeps_authori
         drafts.push(start(&fixture, "Queue", &format!("queue-{index}")).await);
     }
     drafts.sort_by(|left, right| left.id().cmp(right.id()));
-    // More nonmatching rows than the eight-row scan bound sort before all
+    // More nonmatching rows than the requested page's budget sort before all
     // required-review matches. UUID randomness cannot mask post-scan filtering.
     for (index, draft) in drafts.iter().enumerate().skip(12) {
         let submit = client
@@ -1636,6 +1636,53 @@ async fn proposal_list_pages_valid_large_inputs_without_losing_later_proposals()
     }
     assert_eq!(sizes, [2, 2]);
     assert_eq!(seen, created);
+    let absent_first = uuid::Uuid::nil().to_string();
+    let absent_last = uuid::Uuid::from_u128(u128::MAX).to_string();
+    let requested = created
+        .into_iter()
+        .chain([absent_first.clone(), absent_last.clone()])
+        .collect::<BTreeSet<_>>();
+    let ids = requested
+        .iter()
+        .map(|id| format!("id={id}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let path = format!(
+        "{}/v1/proposals?accessProfile=clerk&{ids}",
+        fixture.http.base_url
+    );
+    let mut cursor = None::<String>;
+    let mut accounted_for = BTreeSet::new();
+    for index in 0..2 {
+        let path = cursor
+            .as_ref()
+            .map_or_else(|| path.clone(), |cursor| format!("{path}&cursor={cursor}"));
+        let response = reqwest::get(path).await.unwrap();
+        let status = response.status();
+        let bytes = response.bytes().await.unwrap();
+        assert_eq!(status, reqwest::StatusCode::OK);
+        assert!(bytes.len() <= 4 * 1024 * 1024);
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let absent = if index == 0 {
+            &absent_first
+        } else {
+            &absent_last
+        };
+        assert_eq!(page["notFound"], json!([absent]));
+        for outcome in items
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .chain([absent.as_str()])
+        {
+            assert!(accounted_for.insert(outcome.to_owned()));
+        }
+        cursor = page["nextCursor"].as_str().map(str::to_owned);
+        assert_eq!(cursor.is_some(), index == 0);
+    }
+    assert_eq!(accounted_for, requested);
+
     fixture.finish().await;
 }
 
@@ -2313,7 +2360,7 @@ async fn proposal_turn_filter_pages_a_bounded_scan_without_gaps_or_duplicates() 
         .select_action("correct-name", "clerk")
         .unwrap();
     let mut expected = BTreeSet::new();
-    for index in 0..70 {
+    for index in 0..20 {
         let input = BRegActionInvocationRequest::new(
             &action,
             map(json!({"target":record.value.data.record_id,"value":"After"})),
@@ -2325,7 +2372,7 @@ async fn proposal_turn_filter_pages_a_bounded_scan_without_gaps_or_duplicates() 
             .await
             .unwrap()
             .value;
-        if index % 23 == 0 {
+        if index % 5 == 0 {
             let submit = client
                 .prepare_proposal(
                     &draft,
@@ -2349,7 +2396,7 @@ async fn proposal_turn_filter_pages_a_bounded_scan_without_gaps_or_duplicates() 
                 &collection,
                 &BRegProposalQuery {
                     cursor,
-                    limit: Some(100),
+                    limit: Some(1),
                     turn: Some(BRegProposalTurn::Official),
                     ..Default::default()
                 },
@@ -2368,9 +2415,9 @@ async fn proposal_turn_filter_pages_a_bounded_scan_without_gaps_or_duplicates() 
         if cursor.is_none() {
             break;
         }
-        assert!(pages < 12, "turn-filter pagination must make progress");
+        assert!(pages < 16, "turn-filter pagination must make progress");
     }
-    assert!(pages > 1, "the turn filter must stop at its scan budget");
+    assert!(pages >= 10, "each page authorizes at most two Proposals");
     assert_eq!(seen, expected);
     fixture.finish().await;
 }
@@ -2438,6 +2485,363 @@ async fn list_all(
 }
 
 #[tokio::test]
+async fn proposal_id_filter_returns_readable_ids_and_conceals_the_rest() {
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
+    let first = start(&fixture, "First", "id-filter-first").await;
+    let second = start(&fixture, "Second", "id-filter-second").await;
+    let other = fixture.client_for(claims("other", "zone-a")).await;
+    let concealed = start_action_as(
+        &other.client,
+        "correct-name",
+        "Private",
+        "id-filter-private",
+    )
+    .await;
+    let unknown = uuid::Uuid::new_v4().to_string();
+    let mut readable = [first.id(), second.id()];
+    readable.sort_unstable();
+    let path = format!("{}/v1/proposals?accessProfile=clerk", fixture.http.base_url);
+    let params = format!(
+        "id={}&id={}&id={}&id={}",
+        readable[1],
+        concealed.id(),
+        unknown,
+        readable[0]
+    );
+    let before = fixture.audit_capture.entries().len();
+    let response = reqwest::get(format!("{path}&{params}")).await.unwrap();
+    let status = response.status();
+    let page: Value = response.json().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "{page}");
+    let returned = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(returned, readable);
+    let missing = page["notFound"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(missing, BTreeSet::from([unknown.as_str(), concealed.id()]));
+    assert!(page.get("nextCursor").is_none());
+    let entries = fixture.audit_capture.entries();
+    let terminal = entries[before..]
+        .iter()
+        .map(|entry| &entry["record"])
+        .find(|record| {
+            record["operationId"] == "proposals.correct-name.list" && record["phase"] == "terminal"
+        })
+        .unwrap();
+    let references = terminal["recordReferences"].as_array().unwrap().clone();
+    assert_eq!(references.len(), 2);
+    for id in readable {
+        let response = reqwest::get(format!(
+            "{}/v1/proposals/{id}?accessProfile=clerk",
+            fixture.http.base_url
+        ))
+        .await
+        .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+    }
+    let entries = fixture.audit_capture.entries();
+    let exact = entries[before..]
+        .iter()
+        .map(|entry| &entry["record"])
+        .filter(|record| {
+            record["operationId"] == "proposals.correct-name.get" && record["phase"] == "terminal"
+        })
+        .map(|record| record["recordReference"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(references, exact);
+
+    let too_many = (0..101)
+        .map(|id| format!("id={}", uuid::Uuid::from_u128(id)))
+        .collect::<Vec<_>>()
+        .join("&");
+    for invalid in [
+        too_many,
+        format!("id={0}&id={0}", first.id()),
+        "id=".to_owned(),
+    ] {
+        let response = reqwest::get(format!("{path}&{invalid}")).await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+        let problem: Value = response.json().await.unwrap();
+        assert_eq!(problem["code"], "query.invalid");
+    }
+    let client = &fixture.http.client;
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let native = client
+        .list_proposals(
+            &metadata.select_proposals("clerk").unwrap(),
+            &BRegProposalQuery {
+                ids: Some(vec![
+                    readable[1].to_owned(),
+                    concealed.id().to_owned(),
+                    unknown,
+                    readable[0].to_owned(),
+                ]),
+                limit: Some(1),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(native.items[0].id(), readable[0]);
+    assert_eq!(native.next_cursor.as_deref(), Some(readable[0]));
+    assert!(!native.not_found.unwrap().iter().any(|id| id == readable[1]));
+    drop(other);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn proposal_target_titles_require_the_selected_record_get_grant() {
+    let mut source = registry_source(false);
+    source["recordTypes"]["target"]["display"] = json!({"titleField":"name"});
+    source["recordTypes"]["target"]["accessLog"] = json!({"subjectField":"jurisdiction"});
+    source["actions"]["correct-name"]["inputs"].as_array_mut().unwrap().push(
+        json!({"id":"secondary","type":"reference","target":"target","classification":"internal"})
+    );
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"] =
+        json!(["target", "secondary", "value"]);
+    let mut no_get = source["accessProfiles"]["clerk"].clone();
+    no_get["default"] = json!(false);
+    no_get["permissions"]["records"][0]["operations"] = json!(["create", "list"]);
+    let mut no_title = source["accessProfiles"]["clerk"].clone();
+    no_title["default"] = json!(false);
+    no_title["permissions"]["records"][0]["readableFields"] = json!(["jurisdiction"]);
+    let mut outside = source["accessProfiles"]["clerk"].clone();
+    outside["default"] = json!(false);
+    outside["permissions"]["records"][0]["rowBoundaries"] =
+        json!([{"field":"jurisdiction","claim":"sub","operator":"equals"}]);
+    source["accessProfiles"]["observer"] = no_get;
+    source["accessProfiles"]["limited"] = no_title;
+    source["accessProfiles"]["outside"] = outside;
+    let fixture =
+        client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await;
+    let client = &fixture.http.client;
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let BRegDirectWrite::Create(create) = metadata
+        .select_direct_write("records.target.create", "clerk")
+        .unwrap()
+    else {
+        panic!("create");
+    };
+    let mut ids = Vec::new();
+    for title in ["First", "Second"] {
+        let record = client
+            .create_record(
+                &create,
+                &BRegCreateRequest::new(map(json!({"name":title,"jurisdiction":"zone-a"})))
+                    .unwrap(),
+                &key(title),
+                BRegRecordFormat::Json,
+            )
+            .await
+            .unwrap()
+            .value;
+        ids.push(record.data.record_id);
+    }
+    let action = metadata.select_action("correct-name", "clerk").unwrap();
+    let input = BRegActionInvocationRequest::new(
+        &action,
+        map(json!({"target":ids[0],"secondary":ids[1],"value":"After"})),
+        None,
+    )
+    .unwrap();
+    let draft = client
+        .start_proposal(&action, &input, &key("proposal-title-draft"))
+        .await
+        .unwrap()
+        .value;
+    for (profile, titles) in [
+        ("observer", false),
+        ("limited", false),
+        ("outside", false),
+        ("clerk", true),
+    ] {
+        let response = reqwest::get(format!(
+            "{}/v1/proposals?accessProfile={profile}&include=targets",
+            fixture.http.base_url
+        ))
+        .await
+        .unwrap();
+        let status = response.status();
+        let page: Value = response.json().await.unwrap();
+        assert_eq!(status, reqwest::StatusCode::OK, "{page}");
+        assert_eq!(page["items"][0]["id"], draft.id());
+        let targets = page["items"][0]["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|target| (target["input"].as_str().unwrap(), target.clone()))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(targets.len(), 2);
+        for (index, input) in ["target", "secondary"].into_iter().enumerate() {
+            let mut expected = json!({"input":input,"recordType":"target","id":ids[index]});
+            if titles {
+                expected["title"] = json!(["First", "Second"][index]);
+            }
+            assert_eq!(targets[input], expected);
+        }
+        let count: i64 = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT count(*) FROM registry_internal.registry_subject_access_log",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(count, if titles { 2 } else { 0 });
+    }
+    let metadata = client
+        .registry_contract(Some("limited"))
+        .await
+        .unwrap()
+        .value;
+    let native = client
+        .list_proposals(
+            &metadata.select_proposals("limited").unwrap(),
+            &BRegProposalQuery {
+                include_targets: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(native.items[0].targets().unwrap().len(), 2);
+    assert!(native.items[0]
+        .targets()
+        .unwrap()
+        .iter()
+        .all(|target| target.title.is_none()));
+    let table = &fixture.registry.entities()["target"].physical_table;
+    let tombstoned = uuid::Uuid::parse_str(&ids[0]).unwrap();
+    fixture.database.admin.execute(
+        &format!("UPDATE registry_data.\"{table}\" SET record_lifecycle='tombstoned' WHERE record_id=$1"),
+        &[&tombstoned],
+    ).await.unwrap();
+    let response = reqwest::get(format!(
+        "{}/v1/proposals?accessProfile=clerk&include=targets",
+        fixture.http.base_url
+    ))
+    .await
+    .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let page: Value = response.json().await.unwrap();
+    assert_eq!(
+        page["items"],
+        json!([]),
+        "a missing input target conceals the Proposal itself"
+    );
+    let count: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_subject_access_log",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 2, "concealed Proposals initiate no title reads");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn proposal_target_filter_fills_a_sparse_page() {
+    let fixture =
+        client_http::ClientFixture::start(registry(false), claims("author", "zone-a")).await;
+    let client = &fixture.http.client;
+    let draft = start(&fixture, "Match", "sparse-target").await;
+    let id = uuid::Uuid::parse_str(draft.id()).unwrap();
+    let unrelated = start(&fixture, "Unrelated", "sparse-unrelated").await;
+    let unrelated_id = uuid::Uuid::parse_str(unrelated.id()).unwrap();
+    let input: Value = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT input FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    // Clone genuine drafts with deterministic IDs to place the unrelated rows
+    // ahead of all matches, without hundreds of HTTP writes during setup.
+    fixture
+        .database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_proposal_state
+             (action_id, proposal_id, owner_reference, state, submission_version,
+              workflow_revision, action_revision, input, input_targets)
+         SELECT action_id, lpad(to_hex(n), 32, '0')::uuid, owner_reference, state,
+                submission_version, workflow_revision, action_revision, input, input_targets
+           FROM generate_series(1, 324) AS n
+           JOIN registry_internal.registry_proposal_state p
+             ON p.proposal_id=CASE WHEN n <= 300 THEN $1::uuid ELSE $2::uuid END",
+            &[&unrelated_id, &id],
+        )
+        .await
+        .unwrap();
+    let mut matching = (301..=324)
+        .map(|n| uuid::Uuid::from_u128(n).to_string())
+        .collect::<Vec<_>>();
+    matching.push(draft.id().to_owned());
+    matching.sort();
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let collection = metadata.select_proposals("clerk").unwrap();
+    let page = client
+        .list_proposals(
+            &collection,
+            &BRegProposalQuery {
+                target: Some(input["target"].as_str().unwrap().to_owned()),
+                limit: Some(25),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        page.items.iter().map(|item| item.id()).collect::<Vec<_>>(),
+        matching
+    );
+    assert!(page.next_cursor.is_none());
+    let ids = (1..=51)
+        .map(|id| uuid::Uuid::from_u128(id).to_string())
+        .collect::<Vec<_>>();
+    let lookup = client
+        .list_proposals(
+            &collection,
+            &BRegProposalQuery {
+                ids: Some(ids),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        lookup.items.len(),
+        51,
+        "ID lookup defaults to the requested count"
+    );
+    assert_eq!(lookup.not_found, Some(Vec::new()));
+    assert!(lookup.next_cursor.is_none());
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn proposal_list_action_and_state_filters_narrow_the_scan_before_its_budget() {
     let mut source = registry_source(false);
     let action = source["actions"]["correct-name"].clone();
@@ -2458,8 +2862,8 @@ async fn proposal_list_action_and_state_filters_narrow_the_scan_before_its_budge
         let draft = start(&fixture, "Before", &format!("narrow-draft-{index}")).await;
         all.push(draft.id().to_owned());
     }
-    // The last Proposal of each kind sorts behind more than the eight
-    // Proposals one request scans.
+    // The last Proposal of each kind sorts behind enough unrelated
+    // Proposals to exhaust a small page's budget.
     let before_alternates = all.len();
     let alternate = start_sorted_after(
         &fixture,
@@ -2493,7 +2897,7 @@ async fn proposal_list_action_and_state_filters_narrow_the_scan_before_its_budge
     )
     .await;
     assert_eq!(ids, alternates);
-    assert_eq!(pages, alternates.len().div_ceil(8), "no empty pages");
+    assert_eq!(pages, 1, "no empty pages");
 
     let (ids, pages) = list_all(
         client,
@@ -10078,4 +10482,130 @@ async fn standing_officer_grant_revises_only_named_inputs_and_withdraws_exact_re
     assert!(!audit.contains("must-not-leak-canary"));
     drop(officer);
     fixture.finish().await;
+}
+
+#[tokio::test]
+async fn target_title_page_counts_only_returned_titles() {
+    let mut source = registry_source(false);
+    let entity = &mut source["recordTypes"]["target"];
+    entity["display"] = json!({"titleField":"label"});
+    entity["fields"].as_array_mut().unwrap().push(
+        json!({"id":"label","type":"text","maximumLength":220_000,"classification":"internal"}),
+    );
+    entity["accessLog"] = json!({"subjectField":"jurisdiction"});
+    for field in ["readableFields", "writableFields"] {
+        source["accessProfiles"]["clerk"]["permissions"]["records"][0][field]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("label"));
+    }
+    source["actions"]["correct-name"]["inputs"].as_array_mut().unwrap().push(
+        json!({"id":"memo","type":"text","required":true,"maximumLength":320_000,"classification":"internal"})
+    );
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"] =
+        json!(["target", "value", "memo"]);
+    let fixture =
+        client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await;
+    let client = &fixture.http.client;
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let BRegDirectWrite::Create(create) = metadata
+        .select_direct_write("records.target.create", "clerk")
+        .unwrap()
+    else {
+        panic!("create");
+    };
+    let action = metadata.select_action("correct-name", "clerk").unwrap();
+    let mut expected = BTreeSet::new();
+    for index in 0..2 {
+        let rec = client
+            .create_record(
+                &create,
+                &BRegCreateRequest::new(map(
+                    json!({"name":"label","label":"t".repeat(220_000),"jurisdiction":"zone-a"}),
+                ))
+                .unwrap(),
+                &key(&format!("title-{index}")),
+                BRegRecordFormat::Json,
+            )
+            .await
+            .unwrap()
+            .value;
+        let input = BRegActionInvocationRequest::new(&action, map(json!({"target":rec.data.record_id,"value":"After","memo":"\u{0001}".repeat(320_000)})), None).unwrap();
+        let draft = client
+            .start_proposal(&action, &input, &key(&format!("proposal-{index}")))
+            .await
+            .unwrap()
+            .value;
+        expected.insert(draft.id().to_owned());
+    }
+    let count = || async {
+        fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT count(*) FROM registry_internal.registry_subject_access_log",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let before = count().await;
+    let ids = expected
+        .iter()
+        .map(|id| format!("id={id}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let path = format!(
+        "{}/v1/proposals?accessProfile=clerk&include=targets&{ids}",
+        fixture.http.base_url
+    );
+    let first = reqwest::get(&path).await.unwrap();
+    assert_eq!(first.status(), reqwest::StatusCode::OK);
+    let first: Value = first.json().await.unwrap();
+    let first_items = first["items"].as_array().unwrap().len();
+    let first_reads = count().await - before;
+    let cursor = first["nextCursor"].as_str().unwrap();
+    let second = reqwest::get(format!("{path}&cursor={cursor}"))
+        .await
+        .unwrap();
+    assert_eq!(second.status(), reqwest::StatusCode::OK);
+    let second: Value = second.json().await.unwrap();
+    let second_items = second["items"].as_array().unwrap().len();
+    let total_reads = count().await - before;
+    assert_eq!(first_items, 1);
+    assert_eq!(second_items, 1);
+    for page in [first, second] {
+        assert_eq!(
+            page["items"][0]["targets"][0]["title"]
+                .as_str()
+                .unwrap()
+                .len(),
+            220_000
+        );
+        assert!(expected.remove(page["items"][0]["id"].as_str().unwrap()));
+        assert_eq!(page["notFound"], json!([]));
+    }
+    assert!(expected.is_empty());
+    fixture
+        .database
+        .admin
+        .batch_execute(&format!(
+            "REVOKE INSERT ON registry_internal.registry_subject_access_log FROM {}",
+            format_args!(r#""{}""#, fixture.database.runtime_role.as_str()),
+        ))
+        .await
+        .unwrap();
+    let refused = reqwest::get(&path).await.unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(refused["code"], "service.unavailable");
+    assert!(refused.get("items").is_none());
+    assert_eq!(count().await - before, 2);
+    fixture.finish().await;
+    assert_eq!(total_reads, 2, "one access event per returned title");
+    assert_eq!(
+        first_reads, 1,
+        "deferred title generated a lookahead access event"
+    );
 }

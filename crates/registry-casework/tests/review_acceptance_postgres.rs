@@ -267,6 +267,7 @@ impl Fixture {
                 digest: ContentDigest::for_bytes(id.as_bytes()),
             },
             requester_reference: format!("ref-{id}"),
+            title: None,
             initiator: Some(HumanIdentity {
                 issuer: "https://issuer.test".into(),
                 principal_claim: "sub".into(),

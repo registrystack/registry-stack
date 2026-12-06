@@ -23,6 +23,9 @@ const taskPath = `/v1/review-tasks/${taskId}`
 const traceId = '0123456789abcdef0123456789abcdef'
 const traceparent = `00-${traceId}-0123456789abcdef-01`
 const officer = { issuer: 'https://identity.example.test', subject: 'officer-2' }
+const transferred = (revision: number): ReviewTask => ({
+  ...held, revision: revision + 1, state: { held: { holder: officer } }, heldByCaller: false,
+})
 // The headers that carry a person's credentials or select the source profile. The session part adds them.
 const credentialHeaders = ['authorization', 'registry-source-authorization', 'registry-source-profile']
 
@@ -171,11 +174,11 @@ test('claim sends the task revision as the precondition and a key derived from t
 
 test('delegate and assign name the person and an optional reason', async () => {
   const { commands, seen } = server({
-    [`POST ${taskPath}/delegate`]: json(held),
-    [`POST ${taskPath}/assign`]: json(held),
+    [`POST ${taskPath}/delegate`]: json(transferred(held.revision)),
+    [`POST ${taskPath}/assign`]: json(transferred(9)),
   })
-  await commands.delegate(held, officer, { reason: 'Leave from Monday.' })
-  await commands.assign({ taskId, revision: 9 }, officer)
+  assert.deepEqual(await commands.delegate(held, officer, { reason: 'Leave from Monday.' }), transferred(held.revision))
+  assert.deepEqual(await commands.assign({ taskId, revision: 9 }, officer), transferred(9))
   assert.deepEqual(seen.map(({ path, headers, body }) => [path, headers.get('if-match'), JSON.parse(body)]), [
     [`${taskPath}/delegate`, `"${held.revision}"`, { delegate: officer, reason: 'Leave from Monday.' }],
     [`${taskPath}/assign`, '"9"', { assignee: officer }],
@@ -184,7 +187,7 @@ test('delegate and assign name the person and an optional reason', async () => {
 
 test('assign takes a supervision row as the task', async () => {
   const row = (supervisionPage as { items: { taskId: string; revision: number }[] }).items[0]!
-  const { commands, seen } = server({ [`POST ${taskPath}/assign`]: json(held) })
+  const { commands, seen } = server({ [`POST ${taskPath}/assign`]: json(transferred(row.revision)) })
   await commands.assign(row, officer, { reason: 'Cover.' })
   assert.equal(seen[0]!.headers.get('if-match'), `"${row.revision}"`)
 })
@@ -287,7 +290,7 @@ test('every write sends the revision of the copy it is given, older or newer', a
 })
 
 test('a retry after a lost answer sends the same key, and a different request a different key', async () => {
-  const { commands, seen } = server({ [`POST ${taskPath}/claim`]: [lost(), json(held)], [`POST ${taskPath}/delegate`]: json(held) })
+  const { commands, seen } = server({ [`POST ${taskPath}/claim`]: [lost(), json(held)], [`POST ${taskPath}/delegate`]: json(transferred(held.revision)) })
   const error = await commands.claim(open).then(() => assert.fail('expected a lost answer'), (e: unknown) => e)
   assert.ok(error instanceof RegistryError)
   assert.equal(error.kind, 'unreachable')
@@ -425,8 +428,8 @@ test('no helper sends a credential or source profile header, and none can be pas
     [`GET ${taskPath}/context`]: json(context),
     [`GET ${taskPath}/draft`]: json(draft),
     [`POST ${taskPath}/claim`]: json(held),
-    [`POST ${taskPath}/delegate`]: json(held),
-    [`POST ${taskPath}/assign`]: json(held),
+    [`POST ${taskPath}/delegate`]: json(transferred(held.revision)),
+    [`POST ${taskPath}/assign`]: json(transferred(held.revision)),
     [`POST ${taskPath}/asks`]: json(asked),
     [`PUT ${taskPath}/draft`]: json(draft),
     [`DELETE ${taskPath}/draft`]: empty(204),

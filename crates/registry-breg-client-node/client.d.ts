@@ -1012,6 +1012,7 @@ export declare class BaseRegistryClient {
   /** Download one record attachment slot. The bytes are returned only when they match the service's `Repr-Digest`. */
   downloadRecordAttachment(recordRoute: string, recordId: string, slot: string, accessProfile?: string | null): Promise<RawOutcome>
   getRecordRevision(recordRoute: string, recordId: string, revision: SafeInteger, options?: RecordProjectionOptions | null, request?: ReadRequestOptions): Promise<RawOutcome>
+  getRecords(recordRoute: string, recordIds: ReadonlyArray<string>, accessProfile?: string | null, accessReason?: string | null, request?: ReadRequestOptions): Promise<CompleteOutcome<ReadonlyArray<BatchGetItem>>>
   getRecord(recordRoute: string, recordId: string, options?: RecordOptions | null, request?: ReadRequestOptions): Promise<CompleteOutcome<RecordEnvelope>>
   listRecords(recordRoute: string, options?: ListOptions | null, request?: ReadRequestOptions): Promise<PageOutcome>
   continueList(continuation: ListContinuation, request?: ReadRequestOptions): Promise<PageOutcome>
@@ -1078,6 +1079,7 @@ export declare class BaseRegistryClient {
   ingestionChunkReceipt(recordRoute: string, runId: string, chunkIndex: SafeInteger, profileId: string, accessReason?: string | null): Promise<CompleteOutcome<BRegIngestionChunkReceipt>>
   tombstoneRecord(binding: BRegTombstoneBinding, recordId: string, etag: string, idempotencyKey: string, format?: RecordFormat | null): Promise<CompleteOutcome<RecordEnvelope>>
   tombstoneRecordJson(binding: BRegTombstoneBinding, recordId: string, etag: string, idempotencyKey: string, format?: RecordFormat | null): Promise<JsonOutcome>
+  getRecordsJson(recordRoute: string, recordIds: ReadonlyArray<string>, accessProfile?: string | null, accessReason?: string | null, request?: ReadRequestOptions): Promise<JsonOutcome>
   getRecordJson(recordRoute: string, recordId: string, options?: RecordOptions | null, request?: ReadRequestOptions): Promise<JsonOutcome>
   listRecordsJson(recordRoute: string, options?: ListOptions | null, request?: ReadRequestOptions): Promise<JsonOutcome>
   continueListJson(continuation: ListContinuation, request?: ReadRequestOptions): Promise<JsonOutcome>
@@ -1203,7 +1205,13 @@ export interface BRegProposalSubmission {
   readonly handoffRefusal?: BRegProposalHandoffRefusal
   readonly submitGuards?: ReadonlyArray<BRegProposalSubmitGuard>
 }
-export interface BRegProposalDocument { readonly id: string; readonly actionId: string; readonly actionRevision: string; readonly submissionVersion: number; readonly revision: number; readonly state: 'draft' | 'submitted' | 'cancelled' | 'applied' | 'rejected'; readonly createdAt?: string; readonly partyRole?: BRegProposalPartyRole; readonly turn?: BRegProposalTurn; readonly status?: BRegProposalStatus; readonly decision?: BRegProposalDecision; readonly handoffRefusal?: BRegProposalHandoffRefusal; readonly title?: string; readonly input?: JsonObject; readonly blockedReason?: 'package-changed'; readonly effectDigest?: string; readonly application?: BRegProposalApplication; readonly applicationStatus?: BRegProposalApplicationStatus; readonly links: Readonly<Partial<Record<BRegProposalTransition | 'self' | 'reviewContext' | 'reviewStatus', BRegProposalLink>>>; readonly attachments?: Readonly<Record<string, BRegProposalAttachment>>; readonly additions?: Readonly<Record<string, BRegProposalAdditionSlot>>; readonly additionalForms?: Readonly<Record<string, BRegProposalForm>>; readonly formEntryId?: string; readonly messages?: BRegProposalMessages; readonly asks?: ReadonlyArray<BRegProposalAsk> }
+export interface BRegProposalTarget {
+  readonly input: string
+  readonly recordType: string
+  readonly id: string
+  readonly title?: string
+}
+export interface BRegProposalDocument { readonly id: string; readonly actionId: string; readonly actionRevision: string; readonly submissionVersion: number; readonly revision: number; readonly state: 'draft' | 'submitted' | 'cancelled' | 'applied' | 'rejected'; readonly createdAt?: string; readonly partyRole?: BRegProposalPartyRole; readonly turn?: BRegProposalTurn; readonly status?: BRegProposalStatus; readonly decision?: BRegProposalDecision; readonly handoffRefusal?: BRegProposalHandoffRefusal; readonly title?: string; readonly input?: JsonObject; readonly targets?: ReadonlyArray<BRegProposalTarget>; readonly blockedReason?: 'package-changed'; readonly effectDigest?: string; readonly application?: BRegProposalApplication; readonly applicationStatus?: BRegProposalApplicationStatus; readonly links: Readonly<Partial<Record<BRegProposalTransition | 'self' | 'reviewContext' | 'reviewStatus', BRegProposalLink>>>; readonly attachments?: Readonly<Record<string, BRegProposalAttachment>>; readonly additions?: Readonly<Record<string, BRegProposalAdditionSlot>>; readonly additionalForms?: Readonly<Record<string, BRegProposalForm>>; readonly formEntryId?: string; readonly messages?: BRegProposalMessages; readonly asks?: ReadonlyArray<BRegProposalAsk> }
 export declare class BRegProposal { private constructor(); private readonly __opaque: void; readonly responseEtag: string | null; readonly identifier: string; readonly actionIdentifier: string; readonly documentJson: string; readonly inputJson?: string | null }
 export declare class BRegProposalGetBinding { private constructor(); private readonly __opaque: void }
 export declare class BRegProposalReviewBinding { private constructor(); private readonly __opaque: void }
@@ -1223,7 +1231,11 @@ export interface BRegProposalReviewAttachment {
   }
 }
 export declare class BRegProposalCollection { private constructor(); private readonly __opaque: void }
-export interface BRegProposalPage { readonly items: ReadonlyArray<BRegProposal>; readonly nextCursor?: string }
+export type BatchGetItem =
+  | { readonly id: string; readonly record: RecordEnvelope }
+  | { readonly id: string; readonly problem: { readonly code: 'resource.not-found' } }
+
+export interface BRegProposalPage { readonly items: ReadonlyArray<BRegProposal>; readonly nextCursor?: string; readonly notFound?: ReadonlyArray<string> }
 export declare class BRegPreparedProposal { private constructor(); private readonly __opaque: void; static fromBytes(bytes: Buffer): BRegPreparedProposal; toBytes(): Buffer }
 
 

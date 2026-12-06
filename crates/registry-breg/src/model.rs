@@ -13,7 +13,7 @@ use crate::contract::{
     ManifestProjectionDatasetSource, ManifestProjectionDistributionSource,
     ManifestProjectionEntitySource, ManifestProjectionPublicServiceSource,
     ManifestProjectionVocabularySource, MutationMode, NormalizationStep, Operation,
-    PackageIdentitySource, ProvenanceFieldSource, RecipientGroupSource,
+    PackageIdentitySource, ProvenanceFieldSource, RandomIdentifierAlphabet, RecipientGroupSource,
     RecipientOrganizationSource, RowBoundarySource, TemporalSource, ValidTimeRole,
 };
 use crate::diagnostics::Diagnostic;
@@ -90,8 +90,14 @@ pub struct CompiledGeneratedIdentifier {
     rename_all_fields = "camelCase"
 )]
 pub enum CompiledGeneratedIdentifierStrategy {
-    Sequence { minimum_digits: u32 },
-    Random { length: u32 },
+    Sequence {
+        minimum_digits: u32,
+    },
+    Random {
+        length: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alphabet: Option<RandomIdentifierAlphabet>,
+    },
 }
 
 /// Binary slot policy, separate from scalar fields and physical SQL columns.
@@ -1794,6 +1800,15 @@ pub struct CompiledRoute {
     pub access_profiles: Vec<String>,
     /// Absent when callers must explicitly select among multiple eligible profiles.
     pub default_access_profile: Option<String>,
+}
+
+impl CompiledRoute {
+    pub(crate) fn batch_get_path(&self) -> Option<String> {
+        (self.operation == Operation::Get)
+            .then(|| self.path.strip_suffix("/{record_id}"))
+            .flatten()
+            .map(|collection| format!("{collection}:get"))
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -91,6 +91,14 @@ impl RequestCorrelation {
         &self.trace.trace_id
     }
 
+    pub(crate) fn read_item(&self) -> Self {
+        Self {
+            request_id: Uuid::new_v4(),
+            trace: self.trace.clone(),
+            declared_scope: self.declared_scope.clone(),
+        }
+    }
+
     pub(crate) fn declared_scope_slot(&self) -> DeclaredScopeSlot {
         self.declared_scope.clone()
     }

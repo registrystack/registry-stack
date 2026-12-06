@@ -149,7 +149,7 @@ fn review_wire_examples() -> Result<BTreeMap<&'static str, Vec<Value>>, serde_js
             typed_examples::<ReviewCreateRequest>(vec![
                 json!({"policy":{"id":"address-review"},"subject":subject,"requesterReference":"case-current-policy","context":{"mode":"submitted","snapshot":{"field":"value"}}}),
                 json!({"policy":policy,"subject":subject,"requesterReference":"case-1","context":{"mode":"submitted","snapshot":{"field":"value"}},"resultConstraints":{"type":"object"}}),
-                json!({"policy":policy,"subject":subject,"requesterReference":"case-1","initiator":{"issuer":"https://issuer.example","principalClaim":"sub","subject":"person-1"},"context":{"mode":"current-source","binding":{"reference":"source-ref"}}}),
+                json!({"policy":policy,"subject":subject,"requesterReference":"case-1","title":"Review address correction","initiator":{"issuer":"https://issuer.example","principalClaim":"sub","subject":"person-1"},"context":{"mode":"current-source","binding":{"reference":"source-ref"}}}),
             ])?,
         ),
         (
@@ -210,7 +210,7 @@ fn review_wire_examples() -> Result<BTreeMap<&'static str, Vec<Value>>, serde_js
         (
             "OwnReviewDecisionPage",
             typed_examples::<OwnReviewDecisionPage>(vec![json!({
-                "items":[{"taskId":"00000000-0000-4000-8000-000000000005","requestId":"00000000-0000-4000-8000-000000000002","queue":"review","requesterReference":"BATCH-0042","decisionReceipt":receipt}],
+                "items":[{"taskId":"00000000-0000-4000-8000-000000000005","requestId":"00000000-0000-4000-8000-000000000002","queue":"review","requesterReference":"BATCH-0042","title":"Review case batch","decisionReceipt":receipt}],
                 "status":"complete"
             })])?,
         ),

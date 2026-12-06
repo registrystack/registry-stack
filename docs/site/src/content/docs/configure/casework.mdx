@@ -509,6 +509,24 @@ The bounded `insufficient-distinct-approvers` task notice identifies a staffing 
     crates/registry-casework/tests/support/distinct_approvers.rs;
     crates/registry-casework/src/review.rs insufficient-distinct-approvers */}
 
+### Check who can claim a later stage
+
+The inbox shows tasks under the caller's queue and disclosure rules.
+Claim, assignment and decision also check eligibility for the stage.
+To exercise `excludePreviousStageReviewers`, staff two distinct reviewers on the same profile and queue, and set it to `true` on the second stage.
+
+1. Have the first reviewer approve the first stage. Both reviewers can see the open second-stage task if the queue and disclosure rules admit them.
+2. Claim that task as the first reviewer. Casework returns HTTP 403 with `operation.not-authorized`.
+3. Claim the same task as the second reviewer. The claim succeeds when that reviewer meets the other stage rules.
+
+Use the two claim responses to check distinct-person eligibility. Queue or disclosure rules can also produce an empty inbox.
+When a review resumes at a returning stage, the exclusion also applies to the relevant earlier-round decisions.
+
+{/* Evidence: crates/registry-casework/src/review.rs claim_review_task, assign_review_task;
+    crates/registry-casework/src/http.rs claim_review_task;
+    crates/registry-casework/tests/review_postgres.rs c2_sod2_returning_stage_reviewers_stay_out_of_later_stages_across_rounds;
+    products/casework/contracts/security-invariant-matrix.yaml CASEWORK-SEC-44. */}
+
 ### Matching versions
 
 Deploy the BReg context provider and BReg at exactly the same Registry Stack version.

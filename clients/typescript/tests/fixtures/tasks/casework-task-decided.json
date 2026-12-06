@@ -17,6 +17,7 @@
     "version": "1",
     "digest": "sha256:9cf80a7de69b290284614c1e3d72cca9fd5acbafa0859e3033fbde652999dc1a"
   },
+  "heldByCaller": false,
   "state": "decided",
   "revision": 7,
   "decidedByCaller": true,

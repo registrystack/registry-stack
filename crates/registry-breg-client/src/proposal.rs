@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Distinct Proposal resources and exact, caller-controlled transition attempts.
 
-use crate::{client::ProblemContext, *};
+use crate::{
+    client::{validate_record_uuid, ProblemContext},
+    *,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use zeroize::Zeroizing;
@@ -620,6 +623,18 @@ impl BRegProposalAttachment {
     }
 }
 
+/// A visible reference input with an optional currently readable Record title.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BRegProposalTarget {
+    pub input: String,
+    pub record_type: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
 /// A Proposal is independently versioned and never decoded as a Record subtype.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Serialize, Deserialize)]
@@ -630,6 +645,8 @@ pub struct BRegProposal {
     action_revision: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     input: Option<serde_json::Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    targets: Option<Vec<BRegProposalTarget>>,
     submission_version: u32,
     revision: u64,
     state: BRegProposalState,
@@ -687,6 +704,11 @@ pub enum BRegProposalPartyRole {
 }
 
 impl BRegProposal {
+    /// Optional target references requested with the list query.
+    pub fn targets(&self) -> Option<&[BRegProposalTarget]> {
+        self.targets.as_deref()
+    }
+
     /// The party a party-bound grant admitted the caller as. `None` for an
     /// officer's read and from a server that predates the member.
     #[must_use]
@@ -1094,6 +1116,9 @@ pub struct BRegProposalPage {
     pub items: Vec<BRegProposal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// Requested IDs in this page's interval that did not produce an item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_found: Option<Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -1309,6 +1334,8 @@ impl BRegProposalCollection {
 #[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct BRegProposalQuery {
+    /// Optional set of up to 100 distinct UUIDs, sent as repeated id parameters.
+    pub ids: Option<Vec<String>>,
     pub action: Option<String>,
     pub owner_is_caller: bool,
     pub target: Option<String>,
@@ -1316,6 +1343,8 @@ pub struct BRegProposalQuery {
     pub turn: Option<BRegProposalTurn>,
     /// Restrict to manual application whose current application status is pending.
     pub pending_manual_application: bool,
+    /// Include currently readable Record titles alongside visible references.
+    pub include_targets: bool,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
 }
@@ -1877,7 +1906,25 @@ impl BaseRegistryClient {
         {
             return Err(refusal());
         }
+        let requested_ids = if let Some(ids) = &query.ids {
+            if !(1..=100).contains(&ids.len()) {
+                return Err(refusal());
+            }
+            let unique = ids
+                .iter()
+                .map(|id| Uuid::parse_str(id).map_err(|_| refusal()))
+                .collect::<Result<BTreeSet<_>, _>>()?;
+            if unique.len() != ids.len() {
+                return Err(refusal());
+            }
+            unique
+        } else {
+            BTreeSet::new()
+        };
         let mut pairs = vec![("accessProfile".to_owned(), collection.profile.clone())];
+        for id in &requested_ids {
+            pairs.push(("id".to_owned(), id.to_string()));
+        }
         if let Some(action) = &query.action {
             pairs.push(("action".to_owned(), action.clone()));
         }
@@ -1889,6 +1936,9 @@ impl BaseRegistryClient {
         }
         if let Some(target) = &query.target {
             pairs.push(("target".to_owned(), target.clone()));
+        }
+        if query.include_targets {
+            pairs.push(("include".to_owned(), "targets".to_owned()));
         }
         if let Some(state) = query.state {
             pairs.push((
@@ -1922,16 +1972,42 @@ impl BaseRegistryClient {
         let invalid = || invalid_response(&response.metadata);
         let mut page: BRegProposalPage =
             response::decode(response.value.as_bytes(), response::page).map_err(|_| invalid())?;
-        if page.items.len() > query.limit.unwrap_or(50) as usize
+        let default_limit = if requested_ids.is_empty() {
+            50
+        } else {
+            requested_ids.len()
+        };
+        if page.items.len() > query.limit.map_or(default_limit, |limit| limit as usize)
             || page.next_cursor.as_ref().is_some_and(|cursor| {
                 !valid_cursor(cursor) || query.cursor.as_ref() == Some(cursor)
             })
         {
             return Err(refusal());
         }
+        validate_proposal_id_page(&page, &requested_ids, query.cursor.as_deref())
+            .map_err(|_| invalid())?;
         for item in &mut page.items {
             item.validate().map_err(|_| invalid())?;
             item.require_current_turn().map_err(|_| invalid())?;
+            if let Some(targets) = &item.targets {
+                let mut inputs = BTreeSet::new();
+                for target in targets {
+                    if !query.include_targets
+                        || !identifier(&target.input)
+                        || !identifier(&target.record_type)
+                        || validate_record_uuid(&target.id).is_err()
+                        || !inputs.insert(&target.input)
+                        || target.title.as_ref().is_some_and(String::is_empty)
+                        || item.input.as_ref().is_none_or(|input| {
+                            !input
+                                .values()
+                                .any(|value| value.as_str() == Some(target.id.as_str()))
+                        })
+                    {
+                        return Err(invalid());
+                    }
+                }
+            }
             if item.discloses_application_actor()
                 || query
                     .action
@@ -2574,6 +2650,49 @@ fn valid_availability(
                 _ => matches!(state, State::Draft | State::Submitted),
             })
 }
+fn validate_proposal_id_page(
+    page: &BRegProposalPage,
+    requested: &BTreeSet<Uuid>,
+    cursor: Option<&str>,
+) -> Result<(), ()> {
+    if requested.is_empty() {
+        return page.not_found.is_none().then_some(()).ok_or(());
+    }
+    let missing = page.not_found.as_ref().ok_or(())?;
+    let after = cursor.map(Uuid::parse_str).transpose().map_err(|_| ())?;
+    let next = page
+        .next_cursor
+        .as_deref()
+        .map(Uuid::parse_str)
+        .transpose()
+        .map_err(|_| ())?;
+    let returned = page
+        .items
+        .iter()
+        .map(|item| Uuid::parse_str(item.id()).map_err(|_| ()))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !returned.windows(2).all(|pair| pair[0] < pair[1])
+        || next.is_some_and(|next| returned.last() != Some(&next))
+    {
+        return Err(());
+    }
+    let mut accounted_for = returned.iter().copied().collect::<BTreeSet<_>>();
+    for id in missing {
+        if !accounted_for.insert(Uuid::parse_str(id).map_err(|_| ())?) {
+            return Err(());
+        }
+    }
+    let expected = requested
+        .iter()
+        .copied()
+        .filter(|id| after.is_none_or(|after| *id > after) && next.is_none_or(|next| *id <= next));
+    accounted_for
+        .into_iter()
+        .eq(expected)
+        .then_some(())
+        .ok_or(())
+}
+
 fn valid_cursor(cursor: &str) -> bool {
     !cursor.is_empty()
         && cursor.len() <= 512

@@ -3544,6 +3544,13 @@ async fn discovery_surfaces_share_caller_filtered_routes_and_fields() {
     assert!(public_openapi["paths"].get("/v1/records/cases").is_some());
     assert!(public_openapi["paths"].get("/v1/records/notes").is_none());
     assert_eq!(
+        public_openapi["paths"]["/v1/records/cases:get"]["post"]["x-registry-accessProfile"],
+        "public"
+    );
+    assert!(public_openapi["paths"]
+        .get("/v1/records/notes:get")
+        .is_none());
+    assert_eq!(
         public_openapi["paths"]["/v1/records/cases"]["get"]["x-registry-queryKind"],
         "list"
     );
@@ -3819,6 +3826,7 @@ async fn caller_filtered_discovery_conceals_counts_vocabularies_events_queries_a
         BTreeSet::from([
             "/v1/records/public-records",
             "/v1/records/public-records/{record_id}",
+            "/v1/records/public-records:get",
         ])
     );
     assert_eq!(
@@ -3908,7 +3916,7 @@ async fn caller_filtered_discovery_conceals_counts_vocabularies_events_queries_a
             .as_object()
             .expect("caseworker paths")
             .len(),
-        6
+        8
     );
     for path in [
         "/v1/records/classified-records",
@@ -3919,6 +3927,15 @@ async fn caller_filtered_discovery_conceals_counts_vocabularies_events_queries_a
         assert!(protected_openapi["paths"].get(path).is_some(), "{path}");
         assert_eq!(
             protected_openapi["paths"][path]["get"]["x-registry-accessProfile"],
+            "caseworker"
+        );
+    }
+    for path in [
+        "/v1/records/classified-records:get",
+        "/v1/records/public-records:get",
+    ] {
+        assert_eq!(
+            protected_openapi["paths"][path]["post"]["x-registry-accessProfile"],
             "caseworker"
         );
     }
@@ -4593,9 +4610,19 @@ async fn problem_shape(response: axum::response::Response) -> Value {
 }
 
 fn assert_no_mutation_methods(document: &Value) {
-    for path in document["paths"].as_object().unwrap().values() {
-        let methods = path.as_object().unwrap();
-        assert!(methods.get("post").is_none());
+    let paths = document["paths"].as_object().unwrap();
+    for (path, operations) in paths {
+        let methods = operations.as_object().unwrap();
+        if let Some(post) = methods.get("post") {
+            let collection = path.strip_suffix(":get").expect("POST is a batch Get");
+            let get = &paths[&format!("{collection}/{{record_id}}")]["get"];
+            assert_eq!(post["x-registry-operation"], "get_many");
+            assert!(get.is_object());
+            assert_eq!(
+                post["x-registry-accessProfile"],
+                get["x-registry-accessProfile"]
+            );
+        }
         assert!(methods.get("patch").is_none());
         assert!(methods.get("delete").is_none());
     }

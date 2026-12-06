@@ -106,7 +106,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.respond({
                 "items": [{
                     "taskId": ITEM_ID, "requestId": OTHER_ITEM_ID,
-                    "queue": "reviews", "requesterReference": "BATCH-0042",
+                    "queue": "reviews", "requesterReference": "BATCH-0042", "title": "Review batch",
                     "decisionReceipt": {
                         "policy": {"id": "registry-correction", "version": "1", "digest": POLICY_DIGEST},
                         "decision": "answer", "outcome": "confirm", "outcomeLabel": "Confirm",
@@ -147,6 +147,7 @@ class _Handler(BaseHTTPRequestHandler):
                 },
                 "asks": [{**ask, "taskId": ITEM_ID} for ask in DIRECT_RESPONSES["asks"]],
                 "requesterReference": "correction-42",
+                "title": "Review licence correction",
                 "policy": {
                     "id": "registry-correction",
                     "version": "1",
@@ -611,6 +612,7 @@ class NativeRequestTests(unittest.TestCase):
             context["value"]["context"]["projection"]["displayReference"],
             "Correction 42",
         )
+        self.assertEqual(context["value"]["title"], "Review licence correction")
         ask = context["value"]["asks"][0]
         self.assertEqual(ask["wants"], [{"kind": "answer"}, {"kind": "document"}])
         self.assertEqual(ask["answer"]["text"], "Synthetic answer")
@@ -666,7 +668,7 @@ class NativeRequestTests(unittest.TestCase):
             "staff-token", "staff", {"queue": "reviews", "cursor": SUPERVISORY_CURSOR, "limit": 10}, "source-one",
         )
         row = page["value"]["items"][0]
-        self.assertEqual(set(row), {"taskId", "requestId", "queue", "requesterReference", "decisionReceipt"})
+        self.assertEqual(set(row), {"taskId", "requestId", "queue", "requesterReference", "decisionReceipt", "title"})
         self.assertEqual(row["requesterReference"], "BATCH-0042")
         self.assertEqual(row["decisionReceipt"]["outcome"], "confirm")
         self.assertEqual(row["decisionReceipt"]["outcomeLabel"], "Confirm")

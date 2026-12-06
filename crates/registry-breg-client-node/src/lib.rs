@@ -286,6 +286,7 @@ pub struct ProposalReviewBinding {
 pub struct ProposalPage {
     pub items: Vec<Proposal>,
     pub next_cursor: Option<String>,
+    pub not_found: Option<Vec<String>>,
 }
 
 #[napi]
@@ -3188,6 +3189,32 @@ impl BaseRegistryClient {
     }
 
     #[napi]
+    pub async fn get_records(
+        &self,
+        record_route: String,
+        record_ids: Vec<String>,
+        access_profile: Option<String>,
+        access_reason: Option<Utf16String>,
+        cancellation: Option<&ReadCancellation>,
+    ) -> Result<CompleteOutcome> {
+        read_cancellation::read(cancellation, async {
+            let reason = parse_access_reason(access_reason.as_deref())?;
+            let BRegComplete { value, metadata } = self
+                .inner
+                .get_records(
+                    &record_route,
+                    &record_ids,
+                    access_profile.as_deref(),
+                    reason.as_ref(),
+                )
+                .await
+                .map_err(client_error)?;
+            complete_value(value, metadata)
+        })
+        .await
+    }
+
+    #[napi]
     pub async fn list_records(
         &self,
         record_route: String,
@@ -3905,6 +3932,7 @@ impl BaseRegistryClient {
                         })
                         .collect(),
                     next_cursor: response.value.next_cursor,
+                    not_found: response.value.not_found,
                 })
                 .map_err(client_error)
         })
@@ -4483,6 +4511,32 @@ impl BaseRegistryClient {
                     &record_route,
                     &record_id,
                     &record_options(options.as_ref())?,
+                )
+                .await
+                .map_err(client_error)?;
+            complete_json_value(value, metadata)
+        })
+        .await
+    }
+
+    #[napi]
+    pub async fn get_records_json(
+        &self,
+        record_route: String,
+        record_ids: Vec<String>,
+        access_profile: Option<String>,
+        access_reason: Option<Utf16String>,
+        cancellation: Option<&ReadCancellation>,
+    ) -> Result<JsonOutcome> {
+        read_cancellation::read(cancellation, async {
+            let reason = parse_access_reason(access_reason.as_deref())?;
+            let BRegComplete { value, metadata } = self
+                .inner
+                .get_records(
+                    &record_route,
+                    &record_ids,
+                    access_profile.as_deref(),
+                    reason.as_ref(),
                 )
                 .await
                 .map_err(client_error)?;

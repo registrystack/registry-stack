@@ -674,8 +674,27 @@ Every Proposal document carries `createdAt`, the UTC time its draft was started 
 It does not change when the Proposal is submitted, revised or applied, so it orders attempts on the same target chronologically; the list itself is ordered by Proposal id, not by time.
 A command receipt stored before this member was served replays without it.
 
-The `action` and `state` filters narrow the candidate Proposals before a request spends its scan budget, so a filtered page is not emptied by Proposals of other Actions or states.
-The `owner`, `target` and `turn` filters apply to each authorised Proposal after that, so a page filtered only by those may still hold fewer than `limit` items.
+The `action` and `state` filters narrow candidates before BReg spends the authorization budget.
+For owner and unbound grants, `target` also narrows candidates through the stored reference inputs.
+For subject grants, BReg spends the authorization budget before matching the target against each Proposal's readable reference inputs.
+A regular page authorizes up to twice its `limit` and can return fewer items when it reaches that budget or the 4 MiB page ceiling.
+
+To look up known Proposals, repeat `id` for each of 1 to 100 distinct UUIDs.
+The default `limit` is the number of submitted IDs for lookup and 50 for other lists.
+Each lookup page's `notFound` lists the requested IDs that the page did not return. Missing and concealed IDs have the same result.
+It covers IDs after the incoming cursor up to and including `nextCursor`.
+The final page accounts for all remaining requested IDs.
+An explicit smaller `limit` or the 4 MiB ceiling can defer IDs to a later page.
+
+Use `include=targets` to return the reference inputs visible in each list item's `input`.
+Each target names the input, Record type and Record ID.
+Its title comes from the first title field the selected profile can read through ordinary Record Get.
+If that read yields no title, BReg omits the member.
+The access log records each title read released with the page.
+
+{/* Evidence: crates/registry-breg/src/postgres/proposal.rs list_proposals_in;
+    crates/registry-breg/tests/postgres_proposal_subject.rs owner_target_page_in_a_dual_party_profile;
+    crates/registry-breg/tests/postgres_proposal.rs proposal_list_pages_valid_large_inputs_without_losing_later_proposals and target_title_page_counts_only_returned_titles. */}
 
 Use `GET /v1/proposals?pendingManualApplication=true` for a work queue of submitted manual Proposals that the caller may see and whose local application status is pending.
 The filter includes review-free submissions and required-review submissions with a current, approved, unexpired, and non-withdrawn result.

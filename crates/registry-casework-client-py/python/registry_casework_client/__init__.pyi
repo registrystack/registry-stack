@@ -472,6 +472,7 @@ class ReviewSourceCreateContext(TypedDict):
     binding: SourceContextBinding
 ReviewContext: TypeAlias = ReviewSubmittedCreateContext | ReviewSourceCreateContext
 class _ReviewCreateRequestOptional(TypedDict, total=False):
+    title: str
     initiator: HumanIdentity
     resultConstraints: JsonObject | None
 
@@ -579,6 +580,7 @@ class OwnReviewDecision(TypedDict):
     requestId: Uuid
     queue: str
     requesterReference: str
+    title: NotRequired[str]
     decisionReceipt: ReviewDecisionReceipt
 class _OwnReviewDecisionPageOptional(TypedDict, total=False):
     nextCursor: Uuid
@@ -586,6 +588,7 @@ class OwnReviewDecisionPage(_OwnReviewDecisionPageOptional):
     items: list[OwnReviewDecision]
     status: PageStatus
 class _ReviewTaskOptional(TypedDict, total=False):
+    title: str
     staffingDiagnostic: StaffingDiagnostic
     deadlineAt: str | None
     displayReference: str
@@ -605,6 +608,7 @@ class ReviewTask(_ReviewTaskOptional):
     revision: SafeInteger
     eligibleProfiles: list[str]
     state: ReviewTaskState
+    heldByCaller: bool
 class _ReviewTaskPageOptional(TypedDict, total=False):
     nextCursor: Uuid
 class ReviewTaskPage(_ReviewTaskPageOptional):
@@ -704,6 +708,7 @@ class ReviewContextAsk(_ReviewContextAskOptional):
     askedAt: str
     state: ReviewAskState
 class _ReviewTaskContextOptional(TypedDict, total=False):
+    title: str
     resultConstraints: JsonObject
     asks: list[ReviewContextAsk]
 class ReviewTaskContext(_ReviewTaskContextOptional):

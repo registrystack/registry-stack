@@ -364,7 +364,7 @@ impl PostgresStore {
                         t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
                         r.lifecycle,r.result_available_until,r.result_erased_at,
                         d.decision,d.outcome,d.decided_at,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  JOIN casework_queue_service q ON q.queue_id=t.queue_id
@@ -405,7 +405,7 @@ impl PostgresStore {
             {
                 continue;
             }
-            let mut task = reviewer_task_from_row(&row, &policy)?;
+            let mut task = reviewer_task_from_row(&row, &policy, &actor.principal)?;
             // Only the caller's own decision is compared, so the read confirms a
             // lost decide response without naming any other reviewer.
             if !active_only && !supervisory && task.state == ReviewTaskState::Decided {
@@ -482,7 +482,7 @@ impl PostgresStore {
             .query(
                 &format!("SELECT t.task_id,t.request_id,t.stage_index,t.stage_id,t.queue_id,t.state,
                         t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  WHERE NOT $6 AND r.result_erased_at IS NULL
@@ -527,7 +527,7 @@ impl PostgresStore {
             .into_iter()
             .map(|row| {
                 let policy = crate::store::stored_policy(row.get(9))?;
-                reviewer_task_from_row(&row, &policy)
+                reviewer_task_from_row(&row, &policy, &actor.principal)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let next_cursor = (items.len() > limit).then(|| items[limit - 1].task_id);

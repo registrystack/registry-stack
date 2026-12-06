@@ -561,6 +561,23 @@ where
     }
 }
 
+struct ReviewCreateJson(ReviewCreateRequest);
+
+impl<S: Send + Sync> FromRequest<S> for ReviewCreateJson {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let StrictJson(body) =
+            StrictJson::<serde_json::Value>::from_request(request, state).await?;
+        if body.get("title").is_some_and(|title| !title.is_string()) {
+            return Err(problem_response(ProblemCode::RequestInvalid, None, None));
+        }
+        serde_path_to_error::deserialize(body)
+            .map(Self)
+            .map_err(|error| shape_rejection(&error))
+    }
+}
+
 /// The longest member name echoed back in a shape refusal.
 const MAXIMUM_SHAPE_MEMBER_BYTES: usize = 64;
 
@@ -763,7 +780,7 @@ async fn create_review_request(
     RequestState(state): RequestState,
     headers: HeaderMap,
     OptionalAccessProfile(profile): OptionalAccessProfile,
-    StrictJson(request): StrictJson<ReviewCreateRequest>,
+    ReviewCreateJson(request): ReviewCreateJson,
 ) -> Result<Response, HttpError> {
     reject_source_profile(&headers)?;
     let (actor, _) = authenticate(&state, &headers, profile.as_deref(), REVIEW_ROLES).await?;

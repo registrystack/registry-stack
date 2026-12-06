@@ -108,6 +108,17 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
       decision_receipts_disclose_only_the_callers_retained_pinned_outcome_over_http;
       crates/registry-casework/tests/review_postgres.rs,
       decided_current_source_context_is_retained_only_for_its_author. */}
+- Task titles and holder equality: configure the BReg Action label as static text suitable for
+  every eligible reviewer. BReg submits the Proposal's stored label as its optional title.
+  Casework validates the title, binds it to the submission digest and erases it with the retained
+  result. Eligible task and own-decision answers read the title from Casework storage and follow
+  the existing source disclosure rules. A task's `heldByCaller` compares the stored holder's
+  issuer and subject with the authenticated human. For a delegated read, Casework uses the
+  represented human's identity. Holder visibility remains subject to each route's authorization.
+  {/* Evidence: crates/registry-casework/tests/breg_review_journey.rs,
+      native_proposal_requires_pinned_casework_approval_before_breg_apply;
+      crates/registry-casework/tests/review_http.rs,
+      delegated_cursor_is_partitioned_by_reader_policy_during_client_rotation. */}
 - Supervisory reads: supervisory discovery omits holder identities and due dates and grants no
   reviewer content access.
   The audited accountability read is released only after its audit entry is accepted

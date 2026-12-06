@@ -24,6 +24,11 @@ use crate::postgres::{PostgresRecordMutationService, PostgresRevisionReadService
 use crate::record_profile::RecordRepresentation;
 
 pub type ServiceFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+type ExactReadSelector<'a> =
+    dyn FnMut(usize, Option<&HeldReadResponse>) -> Result<bool, ReadServiceError> + Send + 'a;
+
+/// Internal selection for an exact read group whose audit has yet to complete.
+pub struct ExactReadSelection<'a>(pub(crate) Box<ExactReadSelector<'a>>);
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct HeldReadResponse {
@@ -785,6 +790,48 @@ pub trait RecordReadService: Send + Sync {
         &self,
         request: RecordReadRequest,
     ) -> ServiceFuture<'_, Result<Option<HeldReadResponse>, ReadServiceError>>;
+
+    /// Execute a bounded set of exact reads with the ordinary Get projection,
+    /// concealment, and audit for every item.
+    fn get_many(
+        &self,
+        requests: Vec<RecordReadRequest>,
+    ) -> ServiceFuture<'_, Result<Vec<Option<HeldReadResponse>>, ReadServiceError>> {
+        Box::pin(async move {
+            use super::record_batch_read::{MAXIMUM_BATCH_IDS, MAXIMUM_BATCH_RESPONSE_BYTES};
+            if requests.is_empty()
+                || requests.len() > MAXIMUM_BATCH_IDS
+                || requests
+                    .iter()
+                    .any(|request| !matches!(request.kind, RecordReadKind::Get { .. }))
+            {
+                return Err(ReadServiceError::Unavailable);
+            }
+            let mut items = Vec::with_capacity(requests.len());
+            // Reserve room for the envelope, item IDs and concealed outcomes.
+            let mut remaining = MAXIMUM_BATCH_RESPONSE_BYTES - 128 * requests.len();
+            for request in requests {
+                let item = self.get(request).await?;
+                if let Some(record) = &item {
+                    remaining = remaining
+                        .checked_sub(record.body().len())
+                        .ok_or(ReadServiceError::Unavailable)?;
+                }
+                items.push(item);
+            }
+            Ok(items)
+        })
+    }
+
+    /// Project exact reads provisionally. Complete access logging only when
+    /// the caller retains the group, and before returning success.
+    fn get_many_if<'a>(
+        &'a self,
+        _requests: Vec<RecordReadRequest>,
+        _retain: ExactReadSelection<'a>,
+    ) -> ServiceFuture<'a, Result<bool, ReadServiceError>> {
+        Box::pin(async { Err(ReadServiceError::Unavailable) })
+    }
 
     /// Download one exact retained Proposal attachment under current GET authority.
     fn attachment(

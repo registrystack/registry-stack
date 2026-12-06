@@ -91,8 +91,9 @@ Action write or a Proposal Apply with `403 write.outside-boundary`.
 
 Placeholders use the router's snake_case form. `{route}` is the Record type's configured route,
 `{record_id}` a record UUID, `{read_path}` a declared read path, `{action}` an Action ID, and
-`{transition}` one of the promoted Proposal transitions. Read routes answer GET only; only the
-probes also answer HEAD.
+`{transition}` one of the promoted Proposal transitions.
+Record lookups and batch Record Get take a request body over `POST`.
+The liveness and readiness probes also answer `HEAD`.
 
 <ApiReferenceTable id="routes" />
 
@@ -102,6 +103,8 @@ that served it, the value `breg --version` prints. The concealed 404 does not ca
 {/* Evidence: crates/registry-breg/src/api/mod.rs, route_set(), probe_routes(), record_schema() (the /v1/schemas handler), registry_metadata();
     crates/registry-breg/src/compiler.rs, route_shape();
     crates/registry-breg/src/api/proposals.rs, list() and ProposalListQuery;
+    crates/registry-breg/src/api/record_batch_read.rs, dispatch() and parse_ids();
+    crates/registry-breg/tests/postgres_access_log.rs, batch_get_preserves_get_concealment_order_and_access_logging;
     crates/registry-breg/src/postgres/proposal.rs, list_proposals_in();
     crates/registry-breg/src/api/actions.rs; crates/registry-breg/src/immediate_actions.rs;
     crates/registry-breg/src/api/attachments.rs, mutate();
