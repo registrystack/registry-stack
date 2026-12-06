@@ -1186,6 +1186,67 @@ mod tests {
     }
 
     #[test]
+    fn offline_evidence_check_preserves_integers_and_validates_the_report() {
+        let scratch = tempfile::tempdir().unwrap();
+        let tool = scratch.path().join("offline-report");
+        let terminate = AtomicBool::new(false);
+        let body = r#"{"ok":true,"command":"check","status":"complete",
+            "kind":"EvidenceCtlReport","apiVersion":"id.registrystack.org/formats/evidence/ctl-report/v1alpha1",
+            "sources":[{"facts":{"properties":{"sequence":{"maximum":9223372036854775807}}}}]}"#;
+        let read = |body: &str| {
+            crate::write_executable_fixture(&tool, &format!("#!/bin/sh\nprintf '%s' '{body}'\n"))
+                .unwrap();
+            checked_report(&tool, Product::Evidence, "check", &[], &terminate, true)
+        };
+        let report = read(body).unwrap();
+        assert_eq!(
+            report["sources"][0]["facts"]["properties"]["sequence"]["maximum"].as_i64(),
+            Some(i64::MAX)
+        );
+        let duplicate = body.replace("9223372036854775807", "0,\"maximum\":1");
+        assert_eq!(
+            read(&duplicate).unwrap_err().to_string(),
+            "evidence check did not emit a JSON report"
+        );
+        for (original, wrong) in [
+            ("EvidenceCtlReport", "BRegCtlReport"),
+            ("evidence/ctl-report", "breg/ctl-report"),
+            ("\"check\"", "\"explain\""),
+            ("\"complete\"", "\"domain-refusal\""),
+            ("\"ok\":true", "\"ok\":false"),
+        ] {
+            assert_eq!(
+                read(&body.replace(original, wrong))
+                    .unwrap_err()
+                    .to_string(),
+                "the owning tool did not return the expected offline report"
+            );
+        }
+    }
+
+    #[test]
+    fn offline_evidence_identity_report_keeps_the_strict_numeric_policy() {
+        let scratch = tempfile::tempdir().unwrap();
+        let tool = scratch.path().join("offline-report");
+        let terminate = AtomicBool::new(false);
+        let read = |count: &str| {
+            let body = format!(
+                r#"{{"ok":true,"command":"generate identity-facts","status":"complete",
+                "kind":"EvidenceCtlReport","apiVersion":"id.registrystack.org/formats/evidence/ctl-report/v1alpha1",
+                "product":"evidence","accessProfiles":{count},"claims":0,"assertionIssuers":0}}"#
+            );
+            crate::write_executable_fixture(&tool, &format!("#!/bin/sh\nprintf '%s' '{body}'\n"))
+                .unwrap();
+            checked_report(&tool, Product::Evidence, "generate", &[], &terminate, true)
+        };
+        assert_eq!(read("1").unwrap()["accessProfiles"], 1);
+        assert_eq!(
+            read("9223372036854775807").unwrap_err().to_string(),
+            "evidence generate did not emit a JSON report"
+        );
+    }
+
+    #[test]
     fn offline_owner_report_correlates_exact_output_and_facts() {
         let product = Product::Messaging;
         let output = Path::new("/fixture/facts.yaml");
