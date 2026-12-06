@@ -100,7 +100,7 @@
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",
     "starlight-llms-txt": "^0.12.0",
-    "tar": "^7.5.23",
+    "tar": "^8.0.2",
     "turndown": "7.2.5",
     "turndown-plugin-gfm": "1.0.2",
     "typescript": "^6.0.3",
@@ -110,7 +110,7 @@
   "overrides": {
     "url-template": "^3.1.1",
     "brace-expansion": "^5.0.12",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.0",
     "fast-uri": "^3.1.9",
     "form-data": "^4.0.6",
     "js-yaml": "^4.3.1",

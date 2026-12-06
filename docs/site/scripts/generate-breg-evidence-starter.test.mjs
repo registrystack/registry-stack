@@ -22,7 +22,7 @@ test('starter archive is repeatable and contains only reviewed inputs', async ()
     await packageStarter(root, join(root, 'second.tar.gz'));
     assert.deepEqual(await readFile(join(root, 'first.tar.gz')), await readFile(join(root, 'second.tar.gz')));
     const entries = [];
-    await tar.list({ file: join(root, 'first.tar.gz'), onReadEntry: entry => { entries.push(entry.path); entry.resume(); } });
+    await tar.list({ file: join(root, 'first.tar.gz'), onEntry: entry => { entries.push(entry.path); } });
     assert.deepEqual(entries, starterFiles);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -37,11 +37,9 @@ test('maintained starter archive includes the complete digest-pinned Adapter pac
     const output = join(root, 'starter.tar.gz');
     await packageStarter(source, output);
     const entries = new Map();
-    await tar.list({ file: output, onReadEntry(entry) {
-      const chunks = [];
-      entry.on('data', chunk => chunks.push(chunk));
-      entry.on('end', () => entries.set(entry.path, Buffer.concat(chunks)));
-    } });
+    for await (const entry of tar.entries(await readFile(output))) {
+      entries.set(entry.path, Buffer.from(await entry.bytes()));
+    }
     const packRoot = 'offline-starter/adapter-packs/record-status-extract/';
     const pack = parse(entries.get(packRoot + 'pack.yaml').toString());
     const references = [];
