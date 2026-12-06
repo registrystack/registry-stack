@@ -1129,7 +1129,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   let pendingMutations = 0
   let mutationOutcomeUnknown = false
   const unresolvedEffect = () => pendingMutations > 0 || mutationOutcomeUnknown || dispatch.unconfirmedWrites > 0 ||
-    dispatch.outboundMarked || pendingWork > 0
+    dispatch.outboundMarked || dispatch.pending > 0 || pendingWork > 0
   const observeMutation = (requestSignal: AbortSignal) => {
     pendingMutations++
     countWrite(dispatch)

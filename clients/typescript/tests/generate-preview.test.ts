@@ -1981,6 +1981,69 @@ try {
   runScript(script, compiled, 'without-finish')
 })
 
+test('an explicit known problem keeps the page key while an outbound read is pending', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { pathToFileURL } from 'node:url'
+const held = Promise.withResolvers()
+let releaseRead
+const peer = createServer((incoming, response) => {
+  if (incoming.method === 'GET' && incoming.url === '/held') {
+    releaseRead = () => {
+      releaseRead = undefined
+      response.writeHead(204).end()
+    }
+    held.resolve()
+  } else response.writeHead(204).end()
+})
+peer.listen(0, '127.0.0.1')
+await once(peer, 'listening')
+const productsUrl = '127.0.0.1:' + peer.address().port
+const origin = 'http://' + productsUrl
+const root = pathToFileURL(process.argv[2] + '/')
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', root))
+const { createFunctionInvoker } = await import(new URL('../node_modules/@registrystack/client/dist/core.js', root))
+globalThis.location = { origin }
+let pendingRead
+let marker
+const handler = defineFunction('renew', async () => {
+  pendingRead = fetch(origin + '/held')
+  await held.promise
+  throw new FunctionProblem(422, 'application.invalid', 'Check the input', { outcomeUnknown: false })
+})
+const keys = []
+const attempt = createFunctionInvoker({ renew: '/api/functions/renew' }, {
+  fetch: async (url, init) => {
+    const key = new Headers(init.headers).get('idempotency-key')
+    keys.push(key)
+    if (keys.length > 1) return new Response(null, { status: 204 })
+    const answer = await handler.handle(new Request(url, {
+      method: init.method, headers: platformHeaders({ 'idempotency-key': key }),
+    }), hostCall({ productsUrl }))
+    marker = answer.headers.get('registry-function-outcome')
+    return answer
+  },
+}).attempt('renew')
+try {
+  const refused = await attempt()
+  releaseRead()
+  const outbound = await pendingRead
+  assert.equal(outbound.headers.get('registry-function-outcome'), null)
+  assert.equal((await attempt()).ok, true)
+  assert.ok(keys[0])
+  assert.deepEqual([refused.status, marker, refused.outcomeUnknown, refused.problem?.outcomeUnknown, keys[1] === keys[0]],
+    [422, 'unknown', true, true, true])
+} finally {
+  releaseRead?.()
+  await new Promise(resolve => peer.close(resolve))
+}
+`, compile())
+})
+
 test('a queued Undici write charges every handler still in flight', t => {
   const { generate, compile } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
