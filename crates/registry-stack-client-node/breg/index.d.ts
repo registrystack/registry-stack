@@ -34,6 +34,7 @@ export declare class BaseRegistryClient {
    */
   eventRecordCreationRevision(recordRoute: string, recordId: string, accessProfile?: string | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<string | null>
   getRecord(recordRoute: string, recordId: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<CompleteOutcome>
+  getRecords(recordRoute: string, recordIds: Array<string>, accessProfile?: string | undefined | null, accessReason?: string | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<CompleteOutcome>
   listRecords(recordRoute: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<PageOutcome>
   continueList(value: any, cancellation?: ReadCancellation | undefined | null): Promise<PageOutcome>
   getGeoJsonRecord(recordRoute: string, recordId: string, options?: any | undefined | null): Promise<CompleteOutcome>
@@ -149,6 +150,7 @@ export declare class BaseRegistryClient {
   /** Tombstone one record against its current strong ETag. */
   tombstoneRecord(binding: BRegTombstoneBinding, recordId: string, etag: string, idempotencyKey: string, formatValue?: string | undefined | null): Promise<CompleteOutcome>
   getRecordJson(recordRoute: string, recordId: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<JsonOutcome>
+  getRecordsJson(recordRoute: string, recordIds: Array<string>, accessProfile?: string | undefined | null, accessReason?: string | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<JsonOutcome>
   listRecordsJson(recordRoute: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<JsonOutcome>
   continueListJson(value: any, cancellation?: ReadCancellation | undefined | null): Promise<JsonOutcome>
   getGeoJsonRecordJson(recordRoute: string, recordId: string, options?: any | undefined | null): Promise<JsonOutcome>
@@ -420,6 +422,7 @@ export interface PageOutcome {
 export interface ProposalPage {
   items: Array<BRegProposal>
   nextCursor?: string
+  notFound?: Array<string>
 }
 
 export interface RawOutcome {

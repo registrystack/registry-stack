@@ -15,6 +15,26 @@ use crate::{
     BRegRecordOptions, BRegRequestError,
 };
 
+/// One outcome of a bounded exact Record read.
+#[derive(Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum BRegBatchGetItem {
+    Record {
+        id: String,
+        record: Box<registry_record::RegistryRecordSingleResponse>,
+    },
+    Concealed {
+        id: String,
+        problem: BRegBatchGetProblem,
+    },
+}
+
+/// An unavailable item gives the ordinary Record Get concealment code.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct BRegBatchGetProblem {
+    pub code: &'static str,
+}
+
 const INVALID_AS_OF: &str =
     "the Base Registry Engine as-of value must be a calendar date or a canonical UTC RFC 3339 instant";
 const INVALID_SNAPSHOT: &str = "the Base Registry Engine snapshot reference is invalid";

@@ -108,15 +108,23 @@ projection!(pub(super) proposal {
     "handoffRefusal" => optional(handoff_refusal),
 });
 projection!(pub(super) page {
-    "items" => array(list_item), "nextCursor" => string,
+    "items" => array(list_item), "nextCursor" => string, "notFound" => array(string),
 });
 
 fn list_item(value: &mut Value) -> Result<(), ()> {
     if let Some(thread) = value.get("messages") {
         thread_summary(thread)?;
     }
-    proposal(value)
+    let targets = value.as_object_mut().ok_or(())?.remove("targets");
+    proposal(value)?;
+    if let Some(mut targets) = targets {
+        array(target)(&mut targets)?;
+        value["targets"] = targets;
+    }
+    Ok(())
 }
+
+projection!(target { "input", "recordType", "id", "title" });
 
 fn thread_summary(value: &Value) -> Result<(), ()> {
     let object = value.as_object().ok_or(())?;

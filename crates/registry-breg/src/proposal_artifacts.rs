@@ -342,6 +342,16 @@ pub(crate) fn append_proposal_openapi(
         );
         if operation == ProposalOperation::List {
             let parameters = document["parameters"].as_array_mut().unwrap();
+            let uuid = json!({"type":"string","format":"uuid"});
+            parameters.push(json!({
+                "name":"id","in":"query","style":"form","explode":true,
+                "description":"Restrict to 1 to 100 distinct Proposal UUIDs, repeated as id parameters.",
+                "schema":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":uuid}
+            }));
+            parameters.push(json!({
+                "name":"include","in":"query","schema":{"const":"targets"},
+                "description":"Serve target references present in the visible input, with titles independently authorized under the selected Record Get profile."
+            }));
             for name in [
                 "action",
                 "owner",
@@ -354,7 +364,7 @@ pub(crate) fn append_proposal_openapi(
             ] {
                 let schema = match name {
                     "pendingManualApplication" => json!({"type":"boolean","default":false}),
-                    "limit" => json!({"type":"integer","minimum":1,"maximum":100,"default":50}),
+                    "limit" => json!({"type":"integer","minimum":1,"maximum":100}),
                     "owner" => json!({"const":"caller"}),
                     "target" => json!({"type":"string","format":"uuid"}),
                     "state" => {
@@ -365,11 +375,26 @@ pub(crate) fn append_proposal_openapi(
                 };
                 let mut parameter = json!({"name":name,"in":"query","schema":schema});
                 if name == "limit" {
-                    parameter["description"] = json!("The most items a page holds. A page may hold fewer than `limit` items, so keep paging while `nextCursor` is present.");
+                    parameter["description"] = json!("The maximum items per page. Defaults to 50, or to the submitted ID count for an ID lookup. A short page may have a continuation at the authorization or byte ceiling.");
                 }
                 parameters.push(parameter);
             }
-            document["responses"]["200"]["content"]["application/json"]["schema"] = json!({"type":"object","additionalProperties":false,"required":["items"],"properties":{"items":{"type":"array","maxItems":100,"items":proposal_schema_with_additions(additions_enabled)},"nextCursor":{"type":"string"}}});
+            let mut item = proposal_schema_with_additions(additions_enabled);
+            item["properties"]["targets"] = json!({
+                "type":"array","items":{"type":"object","additionalProperties":false,
+                    "required":["input","recordType","id"],
+                    "properties":{"input":{"type":"string"},"recordType":{"type":"string"},
+                        "id":uuid,"title":{"type":"string","minLength":1}}}
+            });
+            document["responses"]["200"]["content"]["application/json"]["schema"] = json!({
+                "type":"object","additionalProperties":false,"required":["items"],
+                "properties":{
+                    "items":{"type":"array","maxItems":100,"items":item},
+                    "nextCursor":{"type":"string","format":"uuid","description":"An authorized Proposal ID after which to continue."},
+                    "notFound":{"type":"array","maxItems":100,"uniqueItems":true,"items":uuid,
+                        "description":"With id filters, requested IDs not returned in this page's cursor interval. A final page accounts for all remaining IDs."}
+                }
+            });
         } else if matches!(
             operation,
             ProposalOperation::GetReviewStatus | ProposalOperation::GetReviewContext

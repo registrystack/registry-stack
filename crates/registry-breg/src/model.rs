@@ -1796,6 +1796,15 @@ pub struct CompiledRoute {
     pub default_access_profile: Option<String>,
 }
 
+impl CompiledRoute {
+    pub(crate) fn batch_get_path(&self) -> Option<String> {
+        (self.operation == Operation::Get)
+            .then(|| self.path.strip_suffix("/{record_id}"))
+            .flatten()
+            .map(|collection| format!("{collection}:get"))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledRouteInventory {

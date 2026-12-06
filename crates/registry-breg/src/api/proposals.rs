@@ -13,8 +13,10 @@ use crate::model::{
 use crate::postgres::{ProposalAuthority, ProposalAuthorityOperation, RowBoundaryContext};
 pub(super) use answers::answer;
 mod forms;
+mod target_titles;
 pub(super) use forms::add_form;
 pub(crate) use forms::FormMutation;
+pub(crate) use target_titles::ProposalTargetRead;
 
 pub(super) fn proposal_problem(error: MutationError) -> Response {
     match error {
@@ -62,6 +64,8 @@ pub(crate) struct ProposalMutationInput<'a> {
 
 #[derive(Default)]
 pub(crate) struct ProposalListQuery {
+    pub ids: BTreeSet<Uuid>,
+    pub include_targets: bool,
     pub action: Option<String>,
     pub owner: Option<String>,
     pub state: Option<String>,
@@ -2314,6 +2318,7 @@ pub(super) async fn list(
     Extension(correlation): Extension<RequestCorrelation>,
     Authenticated(claims): Authenticated,
     RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
 ) -> Response {
     let Some(mutations) = &service.mutations else {
         return concealed(FailedCheck::Visibility);
@@ -2407,8 +2412,13 @@ pub(super) async fn list(
         Err(QueryParseError::Invalid) => return invalid_query_at("query"),
         Err(error) => return error.problem(),
     };
+    let titles = query.include_targets.then_some(ProposalTargetRead {
+        service: &service,
+        headers: &headers,
+        claims: &claims,
+    });
     match mutations
-        .list_proposals(&authorities, &query, &claims, &correlation)
+        .list_proposals(&authorities, &query, &claims, &correlation, titles)
         .await
     {
         Ok(value) => json_response(value, None),
@@ -2446,6 +2456,8 @@ fn proposal_admission_profile(raw: Option<&str>) -> Result<Option<String>, ()> {
 fn proposal_list_parameter(name: &str) -> Option<&'static str> {
     match name {
         "accessProfile" => Some("accessProfile"),
+        "id" => Some("id"),
+        "include" => Some("include"),
         "action" => Some("action"),
         "owner" => Some("owner"),
         "state" => Some("state"),
@@ -2479,6 +2491,13 @@ fn parse_proposal_list_query(raw: Option<&str>) -> Result<ProposalListQuery, Que
             return Err(QueryParseError::InvalidAt("top"));
         }
         let value = percent_decode(value).map_err(|_| proposal_list_error(&name))?;
+        if name == "id" {
+            let id = Uuid::parse_str(&value).map_err(|_| QueryParseError::InvalidAt("id"))?;
+            if query.ids.len() == 100 || !query.ids.insert(id) {
+                return Err(QueryParseError::InvalidAt("id"));
+            }
+            continue;
+        }
         if !seen.insert(name.clone()) {
             return Err(proposal_list_error(&name));
         }
@@ -2488,6 +2507,7 @@ fn parse_proposal_list_query(raw: Option<&str>) -> Result<ProposalListQuery, Que
                     return Err(QueryParseError::InvalidAt("accessProfile"));
                 }
             }
+            "include" if value == "targets" => query.include_targets = true,
             "action" => query.action = Some(value),
             "owner" if value == "caller" => query.owner = Some(value),
             "state"
@@ -2524,6 +2544,9 @@ fn parse_proposal_list_query(raw: Option<&str>) -> Result<ProposalListQuery, Que
             }
             _ => return Err(QueryParseError::Invalid),
         }
+    }
+    if !query.ids.is_empty() && !seen.contains("limit") {
+        query.limit = query.ids.len();
     }
     Ok(query)
 }

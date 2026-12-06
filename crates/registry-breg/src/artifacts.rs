@@ -2660,21 +2660,23 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
                 openapi_entity_input_schema(entity, Some(&writable_fields)),
             );
         }
+        let spec = OpenApiOperationSpec {
+            registry_identifier: registry_id,
+            route,
+            entity,
+            response_entity,
+            query,
+            schema_ref: &response_entity.id,
+            request_schema_ref: &request_schema_ref,
+            readable_fields: None,
+            access_profiles: OpenApiAccessProfiles::All,
+            proposal_links: has_proposal_actions,
+        };
         operations.insert(
             method_name(route.method).to_owned(),
-            openapi_operation(OpenApiOperationSpec {
-                registry_identifier: registry_id,
-                route,
-                entity,
-                response_entity,
-                query,
-                schema_ref: &response_entity.id,
-                request_schema_ref: &request_schema_ref,
-                readable_fields: None,
-                access_profiles: OpenApiAccessProfiles::All,
-                proposal_links: has_proposal_actions,
-            }),
+            openapi_operation(spec),
         );
+        append_batch_get_openapi(&mut paths, spec);
         if route.operation == Operation::Get
             && read_path_for_route(route, entity).is_none()
             && entity.access_log.is_some()
@@ -2798,6 +2800,69 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
         "paths": paths,
         "components": openapi_components(component_schemas, has_immediate_actions)
     }))
+}
+
+pub(crate) fn append_batch_get_openapi(
+    paths: &mut Map<String, Value>,
+    spec: OpenApiOperationSpec<'_>,
+) {
+    let Some(path) = spec.route.batch_get_path() else {
+        return;
+    };
+    let id = json!({"type":"string","format":"uuid"});
+    let record = single_response_schema(spec, record_member_schema(spec), false);
+    let response = json!({"type":"object","additionalProperties":false,"required":["items"],
+    "properties":{"items":{"type":"array","minItems":1,"maxItems":100,"items":{"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["id","record"],
+            "properties":{"id":id,"record":record}},
+        {"type":"object","additionalProperties":false,"required":["id","problem"],
+            "properties":{"id":id,"problem":{"type":"object","additionalProperties":false,
+                "required":["code"],"properties":{"code":{"const":"resource.not-found"}}}}}
+    ]}}}});
+    let mut responses = operation_responses(spec);
+    responses["200"] = success_response(
+        "Exact reads returned in request order",
+        StatusResponseHeaders::NoStore,
+        response,
+    );
+    responses["415"] = record_profile_problem_response(
+        "Send the request body as application/json.",
+        "415",
+        ProblemExample {
+            code: "unsupported.media-type",
+            detail: "The request media type is not supported.",
+        },
+    );
+    let parameters = [
+        header_parameter("traceparent", false, traceparent_schema(),
+            "Optional W3C trace context. Responses carry Registry trace context for the request."),
+        access_profile_parameter(),
+        header_parameter("Registry-Access-Reason", false,
+            json!({"type":"string","minLength":1,"maxLength":684,"pattern":"^[A-Za-z0-9_-]+$"}),
+            "Access reason as unpadded base64url UTF-8. Supply it when the selected profile requires a reason."),
+    ];
+    let mut operation = json!({
+        "operationId": format!("{}.many", spec.route.id),
+        "description":"Read up to 100 distinct Records under the selected Get grant. Missing and concealed Records share one per-item problem code.",
+        "security":bearer_security(),
+        "x-registry-recordType":spec.entity.id,
+        "x-registry-operation":"get_many",
+        "parameters":parameters,
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{
+            "type":"object","additionalProperties":false,"required":["ids"],
+            "properties":{"ids":{"type":"array","items":id,"minItems":1,"maxItems":100,"uniqueItems":true}}
+        }}}},
+        "responses":responses
+    });
+    match spec.access_profiles {
+        OpenApiAccessProfiles::All => {
+            operation["x-registry-accessProfiles"] = json!(spec.route.access_profiles)
+        }
+        OpenApiAccessProfiles::Selected(profile) => {
+            operation["x-registry-accessProfile"] = json!(profile)
+        }
+    }
+    paths.entry(path).or_insert_with(|| json!({}))["post"] = operation;
 }
 
 pub(crate) const ACCESS_LOG_RESPONSE_SCHEMA_ID: &str = "SubjectAccessLogPage";

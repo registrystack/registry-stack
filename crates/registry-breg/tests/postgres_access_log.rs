@@ -472,6 +472,83 @@ async fn direct_client_is_distinguished_in_allowed_and_refused_request_audit() {
 }
 
 #[tokio::test]
+async fn batch_get_preserves_get_concealment_order_and_access_logging() {
+    let mut source = access_source(false);
+    let grant = &mut source["accessProfiles"]["reader"]["permissions"]["records"][0];
+    grant["operations"] = json!(["get"]);
+    grant.as_object_mut().unwrap().remove("lookups");
+    grant["rowBoundaries"] = json!([{"field":"subject","claim":"sub","operator":"equals"}]);
+    let (db, app, idp) = setup_registry(compile_access_source(source)).await;
+    let bearer = token(&idp, "portal", SUBJECT);
+    let (status, api) = send(
+        &app,
+        &bearer,
+        Method::GET,
+        "/openapi.json?accessProfile=reader",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let operation = &api["paths"]["/v1/records/entries:get"]["post"];
+    assert_eq!(operation["x-registry-accessProfile"], "reader");
+    assert_eq!(
+        operation["requestBody"]["content"]["application/json"]["schema"]["properties"]["ids"]
+            ["maxItems"],
+        100
+    );
+    assert!(api["paths"].get("/v1/records/entries").is_none());
+    let unknown = "00000000-0000-4000-8000-000000000099";
+    let path = "/v1/records/entries:get?accessProfile=reader";
+    let (status, page) = send(
+        &app,
+        &bearer,
+        Method::POST,
+        path,
+        Some(json!({"ids":[RECORD_B, RECORD_A, unknown]})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(
+        page["items"][0],
+        json!({"id": RECORD_B, "problem":{"code":"resource.not-found"}})
+    );
+    assert_eq!(page["items"][1]["id"], RECORD_A);
+    assert_eq!(page["items"][1]["record"]["data"]["recordId"], RECORD_A);
+    assert_eq!(
+        page["items"][1]["record"]["data"]["domainData"],
+        json!({"label":"protected-label"})
+    );
+    assert_eq!(
+        page["items"][2],
+        json!({"id": unknown, "problem":{"code":"resource.not-found"}})
+    );
+    assert_eq!(page["items"].as_array().unwrap().len(), 3);
+    for ids in [
+        vec![RECORD_A.to_owned(); 2],
+        (0..101)
+            .map(|id| uuid::Uuid::from_u128(id).to_string())
+            .collect(),
+        vec![],
+    ] {
+        let (status, problem) = send(
+            &app,
+            &bearer,
+            Method::POST,
+            path,
+            Some(json!({"ids":ids})),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+        assert_eq!(problem["code"], "request.invalid");
+    }
+    assert_eq!(access_log_rows(&db).await, 1);
+    db.cleanup().await;
+}
+
+#[tokio::test]
 async fn subject_access_log_requires_current_record_ownership_and_records_each_read_hit() {
     let (db, app, idp) = setup().await;
     let agency = token(&idp, "agency", "officer");

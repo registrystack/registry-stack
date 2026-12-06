@@ -65,6 +65,9 @@ pub(crate) async fn install(
                  detail_erased_at IS NULL OR state IN ('cancelled','applied','rejected')
              )
          );
+         CREATE INDEX IF NOT EXISTS registry_proposal_input_targets
+             ON registry_internal.registry_proposal_state
+             USING gin (jsonb_path_query_array(input_targets, '$[*][1]') jsonb_path_ops);
          DO $proposal_state_blocked_reason$
          BEGIN
              IF EXISTS (

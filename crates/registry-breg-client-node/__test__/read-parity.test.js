@@ -23,6 +23,30 @@ function respond(response, mediaType, document, includeLink = false, etag = fals
   response.end(typeof document === 'string' ? document : JSON.stringify(document));
 }
 
+test('batch Get preserves ordered results and rejects duplicates before sending', async () => {
+  const concealed = { id: snapshot.slice(6), problem: { code: 'resource.not-found' } };
+  const expected = [concealed, { id, record: { data: record, meta } }];
+  const requests = [];
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    requests.push({ method: request.method, url: request.url, body: JSON.parse(Buffer.concat(chunks)) });
+    respond(response, 'application/json', { items: expected });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const client = new BaseRegistryClient({ baseUrl: `http://127.0.0.1:${server.address().port}` });
+    assert.deepEqual((await client.getRecords('companies', [concealed.id, id], 'reader')).value, expected);
+    await assert.rejects(client.getRecords('companies', [id, id]), error => error.kind === 'invalid-request');
+    assert.deepEqual(requests, [{
+      method: 'POST', url: '/v1/records/companies:get?accessProfile=reader',
+      body: { ids: [concealed.id, id] },
+    }]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('specialized read methods keep routes, cursors, snapshots, exact JSON and option boundaries', async () => {
   const requests = [];
   const server = http.createServer((request, response) => {

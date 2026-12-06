@@ -137,6 +137,20 @@ class ReadParityTests(unittest.TestCase):
                     not revision_detail,
                 )
 
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers["content-length"])
+                document = json.loads(self.rfile.read(length))
+                requests.append((self.path, document))
+                self.respond(
+                    {"items": [
+                        {"id": document["ids"][0], "problem": {"code": "resource.not-found"}},
+                        {"id": RECORD_ID, "record": {"data": record_data(), "meta": metadata()}},
+                    ]},
+                    "application/json",
+                    False,
+                    False,
+                )
+
             def respond(
                 self,
                 value: dict,
@@ -170,6 +184,25 @@ class ReadParityTests(unittest.TestCase):
         self.server.shutdown()
         self.thread.join()
         self.server.server_close()
+
+    def test_batch_get_returns_ordered_outcomes(self) -> None:
+        concealed = SNAPSHOT.removeprefix("breg1_")
+        result = self.client.get_records(
+            "companies", [concealed, RECORD_ID], access_profile="reader"
+        )
+        self.assertEqual(
+            result["value"],
+            [
+                {"id": concealed, "problem": {"code": "resource.not-found"}},
+                {"id": RECORD_ID, "record": {"data": record_data(), "meta": metadata()}},
+            ],
+        )
+        with self.assertRaises(BaseRegistryClientError):
+            self.client.get_records("companies", [RECORD_ID, RECORD_ID])
+        self.assertEqual(
+            self.requests,
+            [("/v1/records/companies:get?accessProfile=reader", {"ids": [concealed, RECORD_ID]})],
+        )
 
     def test_geojson_bbox_and_typed_continuation(self) -> None:
         single = self.client.get_geojson_record("companies", RECORD_ID)
