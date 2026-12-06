@@ -365,6 +365,23 @@ async fn immediate_action_catalog_localizes_its_conditional_internal_index() {
         "the restored Action-bearing catalog has no named drift"
     );
 
+    database
+        .admin
+        .batch_execute(
+            "BEGIN;
+             DROP INDEX registry_internal.registry_proposal_input_targets",
+        )
+        .await
+        .expect("the test administrator removes the Proposal input target index");
+    let named_drift = catalog_drift_objects(&database.admin, &registry, &catalog)
+        .await
+        .unwrap();
+    database.admin.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(
+        named_drift,
+        ["registry_internal.registry_proposal_input_targets".to_owned()]
+    );
+
     migration_task.abort();
     database.cleanup().await;
 }

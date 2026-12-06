@@ -145,6 +145,7 @@ const MANAGED_INTERNAL_INDEXES: &[&str] = &[
     "registry_internal.registry_proposal_evidence_uses_expiry",
     "registry_internal.registry_proposal_form_entries_form",
     "registry_internal.registry_proposal_idempotency_by_request",
+    "registry_internal.registry_proposal_input_targets",
     "registry_internal.registry_proposal_pending_targets",
     "registry_internal.registry_proposal_queue",
     "registry_internal.registry_proposal_results_by_target",

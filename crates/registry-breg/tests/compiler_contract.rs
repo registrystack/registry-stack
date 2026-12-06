@@ -6719,7 +6719,10 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
         .expect("paths is an object")
         .values()
         .flat_map(|entry| entry.as_object().expect("path item is an object").values())
-        .filter(|operation| operation.get("x-registry-recordType").is_some())
+        .filter(|operation| {
+            operation.get("x-registry-recordType").is_some()
+                && operation["x-registry-operation"] != "get_many"
+        })
         .map(|operation| {
             operation["operationId"]
                 .as_str()
@@ -6733,6 +6736,38 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
         .map(|route| route.id.as_str())
         .collect::<BTreeSet<_>>();
     assert_eq!(generated_compiled_operation_ids, compiled_operation_ids);
+    // Batch reads derive from Get routes and retain their Record type and access profiles.
+    let mut expected_batch_reads = std::collections::BTreeMap::new();
+    for route in &compiled.routes().routes {
+        if route.operation == Operation::Get {
+            if let Some(collection) = route.path.strip_suffix("/{record_id}") {
+                expected_batch_reads.insert(
+                    (format!("{collection}:get"), "post".to_owned()),
+                    json!([
+                        format!("{}.many", route.id),
+                        route.entity_id,
+                        route.access_profiles
+                    ]),
+                );
+            }
+        }
+    }
+    let mut generated_batch_reads = std::collections::BTreeMap::new();
+    for (path, entry) in value["paths"].as_object().unwrap() {
+        for (method, operation) in entry.as_object().unwrap() {
+            if operation["x-registry-operation"] == "get_many" {
+                generated_batch_reads.insert(
+                    (path.clone(), method.clone()),
+                    json!([
+                        operation["operationId"],
+                        operation["x-registry-recordType"],
+                        operation["x-registry-accessProfiles"],
+                    ]),
+                );
+            }
+        }
+    }
+    assert_eq!(generated_batch_reads, expected_batch_reads);
     let review_completion = &value["paths"]["/v1/review-completions"]["post"];
     assert_eq!(review_completion["operationId"], "receiveReviewCompletion");
     assert_eq!(

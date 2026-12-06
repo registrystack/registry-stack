@@ -43,8 +43,7 @@ const PROPOSAL_LIST_CANDIDATES: &str = "SELECT p.proposal_id,p.action_id,p.workf
                   AND ($5::text IS NULL OR p.action_id=$5)
                   AND ($6::text IS NULL OR p.state=$6)
                   AND ($10::uuid[] IS NULL OR p.proposal_id=ANY($10))
-                  AND ($8::jsonb IS NULL
-                    OR jsonb_path_query_array(p.input_targets, '$[*][1]') @> $8{subject_target})
+                  AND {target_candidates}
                   AND EXISTS (SELECT 1 FROM unnest($1::text[],$4::text[],$7::text[]) AS a(action_id,owner_reference,subject_reference)
                     WHERE a.action_id=p.action_id
                       AND ((a.owner_reference IS NULL AND a.subject_reference IS NULL)
@@ -65,14 +64,29 @@ const PROPOSAL_LIST_CANDIDATES: &str = "SELECT p.proposal_id,p.action_id,p.workf
                 ORDER BY p.proposal_id LIMIT $9";
 
 fn proposal_list_candidates_sql(has_subject_authority: bool) -> String {
-    let subject_target = if has_subject_authority {
-        " OR p.subject_reference = ANY($7::text[])"
+    let target_candidates = if has_subject_authority {
+        // Keep the stored-target branch indexable independently of the
+        // per-document exception for candidates governed by a subject grant.
+        "p.proposal_id IN (
+            SELECT t.proposal_id FROM registry_internal.registry_proposal_state t
+            WHERE t.action_id=ANY($1)
+              AND ($2::uuid IS NULL OR t.proposal_id>$2)
+              AND jsonb_path_query_array(t.input_targets, '$[*][1]') @> $8::jsonb
+            UNION ALL
+            SELECT t.proposal_id FROM registry_internal.registry_proposal_state t
+            JOIN unnest($1::text[], $11::text[], $12::text[])
+                AS subject(action_id, subject_reference, overriding_owner)
+              ON subject.action_id=t.action_id
+             AND subject.subject_reference=t.subject_reference
+             AND subject.overriding_owner IS DISTINCT FROM t.owner_reference
+            WHERE $2::uuid IS NULL OR t.proposal_id>$2
+        )"
     } else {
-        ""
+        "($8::jsonb IS NULL OR jsonb_path_query_array(p.input_targets, '$[*][1]') @> $8)"
     };
     PROPOSAL_LIST_CANDIDATES
         .replace("{open_ask}", proposal_store::OPEN_ASK_SQL)
-        .replace("{subject_target}", subject_target)
+        .replace("{target_candidates}", target_candidates)
 }
 
 impl PostgresRecordMutationService {
@@ -1807,7 +1821,32 @@ impl PostgresRecordMutationService {
                 })
             })
             .collect::<Vec<_>>();
-        let sql = proposal_list_candidates_sql(subject_references.iter().any(Option::is_some));
+        // An admitted subject entry can bypass stored-target matching only
+        // where it governs this Action and profile. An owner entry can shadow it
+        // even when that owner entry lacks List.
+        let (subject_exceptions, overriding_owners): (Vec<_>, Vec<_>) = authorities
+            .iter()
+            .zip(&subject_references)
+            .map(|(authority, subject)| {
+                let Some(subject) = subject.as_ref().filter(|_| authority.person) else {
+                    return (None, None);
+                };
+                let action = authority.common.action_id();
+                let subject_governs = |owner: &str| {
+                    self.governing_list_authority(authorities, action, owner, Some(subject))
+                        .is_some_and(|grant| grant.party == Some(ProposalParty::Subject))
+                };
+                if !subject_governs("") {
+                    return (None, None);
+                }
+                let owner = self.coordinator.proposal_owner_of(&authority.common);
+                let overriding_owner = (!subject_governs(&owner)).then_some(owner);
+                (Some(subject), overriding_owner)
+            })
+            .unzip();
+        let has_subject_exception =
+            target_candidate.is_some() && subject_exceptions.iter().any(Option::is_some);
+        let sql = proposal_list_candidates_sql(has_subject_exception);
         let mut after = query.after;
         let mut items = Vec::new();
         let mut has_more = false;
@@ -1819,22 +1858,24 @@ impl PostgresRecordMutationService {
             }
             // The collection authority restricts Actions before any caller
             // filter. Row/ownership concealment precedes filtering and counts.
+            let mut parameters: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
+                &action_ids,
+                &after,
+                &query.pending_manual_application,
+                &owner_references,
+                &query.action,
+                &query.state,
+                &subject_references,
+                &target_candidate,
+                &PROPOSAL_CANDIDATE_BATCH,
+                &ids,
+            ];
+            if has_subject_exception {
+                parameters.push(&subject_exceptions);
+                parameters.push(&overriding_owners);
+            }
             let candidates = client
-                .query(
-                    &sql,
-                    &[
-                        &action_ids,
-                        &after,
-                        &query.pending_manual_application,
-                        &owner_references,
-                        &query.action,
-                        &query.state,
-                        &subject_references,
-                        &target_candidate,
-                        &PROPOSAL_CANDIDATE_BATCH,
-                        &ids,
-                    ],
-                )
+                .query(&sql, &parameters)
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
             if candidates.is_empty() {

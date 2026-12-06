@@ -24,12 +24,10 @@ impl ProposalTargetRead<'_> {
         let mut bytes_remaining = maximum_bytes;
         for index in 0..items.len() {
             let item = &mut items[index];
-            self.add_targets(item, authorities, correlation).await?;
-            let bytes = serde_json::to_vec(item)
-                .map_err(|_| MutationError::Unavailable)?
-                .len()
-                + 1;
-            let Some(remaining) = bytes_remaining.checked_sub(bytes) else {
+            if !self
+                .add_targets(item, authorities, correlation, &mut bytes_remaining)
+                .await?
+            {
                 let Some(previous) = index.checked_sub(1) else {
                     return Err(MutationError::Unavailable);
                 };
@@ -37,8 +35,7 @@ impl ProposalTargetRead<'_> {
                 items.truncate(index);
                 page["nextCursor"] = cursor;
                 return Ok(());
-            };
-            bytes_remaining = remaining;
+            }
         }
         Ok(())
     }
@@ -48,7 +45,8 @@ impl ProposalTargetRead<'_> {
         item: &mut Value,
         authorities: &[ProposalAuthority],
         correlation: &RequestCorrelation,
-    ) -> Result<(), MutationError> {
+        bytes_remaining: &mut usize,
+    ) -> Result<bool, MutationError> {
         let action_id = item["actionId"]
             .as_str()
             .ok_or(MutationError::Unavailable)?;
@@ -85,33 +83,56 @@ impl ProposalTargetRead<'_> {
             }
             targets.push(json!({"input":input.id,"recordType":target,"id":id}));
         }
-        let maximum_ids = super::super::record_batch_read::MAXIMUM_BATCH_IDS;
-        let mut fields = title_fields.into_iter();
-        while !reads.is_empty() {
-            let count = reads.len().min(maximum_ids);
-            let records = self
-                .service
-                .records
-                .get_many(reads.drain(..count).collect())
-                .await
-                .map_err(|_| MutationError::Unavailable)?;
-            if records.len() != count {
-                return Err(MutationError::Unavailable);
-            }
-            for (record, (index, field)) in records.into_iter().zip(fields.by_ref()) {
-                let Some(record) = record else { continue };
-                let value: Value = serde_json::from_slice(record.body())
-                    .map_err(|_| MutationError::Unavailable)?;
-                if let Some(title) = value["data"]["domainData"][field]
-                    .as_str()
-                    .filter(|title| !title.is_empty())
-                {
-                    targets[index]["title"] = json!(title);
-                }
-            }
-        }
         item["targets"] = json!(targets);
-        Ok(())
+        let bytes = serde_json::to_vec(item)
+            .map_err(|_| MutationError::Unavailable)?
+            .len()
+            + 1;
+        let Some(mut remaining) = bytes_remaining.checked_sub(bytes) else {
+            return Ok(false);
+        };
+        let retained = if reads.is_empty() {
+            true
+        } else {
+            self.service
+                .records
+                .get_many_if(
+                    reads,
+                    ExactReadSelection(Box::new(|index, record| {
+                        let Some(record) = record else {
+                            return Ok(true);
+                        };
+                        let (target_index, field) = title_fields[index];
+                        let value: Value = serde_json::from_slice(record.body())
+                            .map_err(|_| ReadServiceError::Unavailable)?;
+                        let Some(title) = value["data"]["domainData"][field]
+                            .as_str()
+                            .filter(|title| !title.is_empty())
+                        else {
+                            return Ok(true);
+                        };
+                        let target = &mut item["targets"][target_index];
+                        let before = serde_json::to_vec(target)
+                            .map_err(|_| ReadServiceError::Unavailable)?
+                            .len();
+                        target["title"] = json!(title);
+                        let after = serde_json::to_vec(target)
+                            .map_err(|_| ReadServiceError::Unavailable)?
+                            .len();
+                        let Some(next) = remaining.checked_sub(after - before) else {
+                            return Ok(false);
+                        };
+                        remaining = next;
+                        Ok(true)
+                    })),
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?
+        };
+        if retained {
+            *bytes_remaining = remaining;
+        }
+        Ok(retained)
     }
 
     fn title_read(

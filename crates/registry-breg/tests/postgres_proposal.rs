@@ -10483,3 +10483,129 @@ async fn standing_officer_grant_revises_only_named_inputs_and_withdraws_exact_re
     drop(officer);
     fixture.finish().await;
 }
+
+#[tokio::test]
+async fn target_title_page_counts_only_returned_titles() {
+    let mut source = registry_source(false);
+    let entity = &mut source["recordTypes"]["target"];
+    entity["display"] = json!({"titleField":"label"});
+    entity["fields"].as_array_mut().unwrap().push(
+        json!({"id":"label","type":"text","maximumLength":220_000,"classification":"internal"}),
+    );
+    entity["accessLog"] = json!({"subjectField":"jurisdiction"});
+    for field in ["readableFields", "writableFields"] {
+        source["accessProfiles"]["clerk"]["permissions"]["records"][0][field]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("label"));
+    }
+    source["actions"]["correct-name"]["inputs"].as_array_mut().unwrap().push(
+        json!({"id":"memo","type":"text","required":true,"maximumLength":320_000,"classification":"internal"})
+    );
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableInputs"] =
+        json!(["target", "value", "memo"]);
+    let fixture =
+        client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await;
+    let client = &fixture.http.client;
+    let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let BRegDirectWrite::Create(create) = metadata
+        .select_direct_write("records.target.create", "clerk")
+        .unwrap()
+    else {
+        panic!("create");
+    };
+    let action = metadata.select_action("correct-name", "clerk").unwrap();
+    let mut expected = BTreeSet::new();
+    for index in 0..2 {
+        let rec = client
+            .create_record(
+                &create,
+                &BRegCreateRequest::new(map(
+                    json!({"name":"label","label":"t".repeat(220_000),"jurisdiction":"zone-a"}),
+                ))
+                .unwrap(),
+                &key(&format!("title-{index}")),
+                BRegRecordFormat::Json,
+            )
+            .await
+            .unwrap()
+            .value;
+        let input = BRegActionInvocationRequest::new(&action, map(json!({"target":rec.data.record_id,"value":"After","memo":"\u{0001}".repeat(320_000)})), None).unwrap();
+        let draft = client
+            .start_proposal(&action, &input, &key(&format!("proposal-{index}")))
+            .await
+            .unwrap()
+            .value;
+        expected.insert(draft.id().to_owned());
+    }
+    let count = || async {
+        fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT count(*) FROM registry_internal.registry_subject_access_log",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+    };
+    let before = count().await;
+    let ids = expected
+        .iter()
+        .map(|id| format!("id={id}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let path = format!(
+        "{}/v1/proposals?accessProfile=clerk&include=targets&{ids}",
+        fixture.http.base_url
+    );
+    let first = reqwest::get(&path).await.unwrap();
+    assert_eq!(first.status(), reqwest::StatusCode::OK);
+    let first: Value = first.json().await.unwrap();
+    let first_items = first["items"].as_array().unwrap().len();
+    let first_reads = count().await - before;
+    let cursor = first["nextCursor"].as_str().unwrap();
+    let second = reqwest::get(format!("{path}&cursor={cursor}"))
+        .await
+        .unwrap();
+    assert_eq!(second.status(), reqwest::StatusCode::OK);
+    let second: Value = second.json().await.unwrap();
+    let second_items = second["items"].as_array().unwrap().len();
+    let total_reads = count().await - before;
+    assert_eq!(first_items, 1);
+    assert_eq!(second_items, 1);
+    for page in [first, second] {
+        assert_eq!(
+            page["items"][0]["targets"][0]["title"]
+                .as_str()
+                .unwrap()
+                .len(),
+            220_000
+        );
+        assert!(expected.remove(page["items"][0]["id"].as_str().unwrap()));
+        assert_eq!(page["notFound"], json!([]));
+    }
+    assert!(expected.is_empty());
+    fixture
+        .database
+        .admin
+        .batch_execute(&format!(
+            "REVOKE INSERT ON registry_internal.registry_subject_access_log FROM {}",
+            format_args!(r#""{}""#, fixture.database.runtime_role.as_str()),
+        ))
+        .await
+        .unwrap();
+    let refused = reqwest::get(&path).await.unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(refused["code"], "service.unavailable");
+    assert!(refused.get("items").is_none());
+    assert_eq!(count().await - before, 2);
+    fixture.finish().await;
+    assert_eq!(total_reads, 2, "one access event per returned title");
+    assert_eq!(
+        first_reads, 1,
+        "deferred title generated a lookahead access event"
+    );
+}
