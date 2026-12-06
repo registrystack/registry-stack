@@ -451,6 +451,8 @@ fn main_entry_with_posture_resolver(
     };
     let kind = command_kind(&command);
     let report_command = command.report_command();
+    let explicit_bregctl_check =
+        matches!(&command, Command::Check(args) if args.bregctl_bin.is_some());
     if report_command == "internal" {
         return match run(command, command_posture) {
             Ok(_) => ExitCode::SUCCESS,
@@ -483,7 +485,23 @@ fn main_entry_with_posture_resolver(
             (value, if failed { DOMAIN_REFUSAL_EXIT } else { 0 })
         }
         Err(error) => {
-            let (exit, diagnostic) = classify_failure(kind, &error);
+            let (exit, mut diagnostic) = classify_failure(kind, &error);
+            if let Some(launch) = error
+                .downcast_ref::<provider_pair::BregctlLaunch>()
+                .filter(|_| explicit_bregctl_check)
+            {
+                let helper = selected_binary::BREGCTL;
+                diagnostic["path"] = json!(helper.explicit_source);
+                diagnostic["message"] = json!(format!(
+                    "Could not start {} at {} selected by {}.",
+                    helper.binary,
+                    launch.path.display(),
+                    helper.explicit_source,
+                ));
+                diagnostic["suggestedAction"] = json!(
+                    "Select an executable from the same Registry Stack release with --bregctl-bin, or omit --bregctl-bin when invoking caseworkctl through managed rstack to use the matching helper."
+                );
+            }
             let (exit, diagnostics) = if let Some(activation) = activation_failure(&error) {
                 activation
             } else {

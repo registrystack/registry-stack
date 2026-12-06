@@ -80,20 +80,36 @@ impl std::fmt::Display for PairingFailure {
 }
 impl std::error::Error for PairingFailure {}
 
+#[derive(Debug)]
+pub(super) struct BregctlLaunch {
+    pub(super) path: std::path::PathBuf,
+    operation: &'static str,
+}
+
+impl std::fmt::Display for BregctlLaunch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.operation)
+    }
+}
+
 fn verify(package: &Path, bregctl: &Path) -> Result<(Value, VerifiedPackage)> {
-    let version = Command::new(bregctl)
-        .arg("--version")
-        .output()
-        .context("starting bregctl")?;
+    let run_helper = |command: &mut Command, operation| {
+        command.output().with_context(|| BregctlLaunch {
+            path: bregctl.to_owned(),
+            operation,
+        })
+    };
+    let version = run_helper(Command::new(bregctl).arg("--version"), "starting bregctl")?;
     let version = std::str::from_utf8(&version.stdout)?.trim();
     if !version.ends_with(registry_platform_buildinfo::DISPLAY_VERSION) {
         return Err(PairingFailure::VersionMismatch.into());
     }
-    let output = Command::new(bregctl)
-        .args(["--format", "json", "check", "--package"])
-        .arg(package)
-        .output()
-        .context("checking the native BReg package")?;
+    let output = run_helper(
+        Command::new(bregctl)
+            .args(["--format", "json", "check", "--package"])
+            .arg(package),
+        "checking the native BReg package",
+    )?;
     if !output.status.success() {
         return Err(crate::child_report_failure(
             output.status,
@@ -1014,11 +1030,14 @@ mod tests {
     fn native_package_check_preserves_the_peer_exit_class() {
         let temporary = crate::canonical_tempdir();
         let bregctl = temporary.path().join("bregctl");
-        for (child_exit, expected_exit) in [
-            (crate::DOMAIN_REFUSAL_EXIT, crate::DOMAIN_REFUSAL_EXIT),
+        for (child_exit, expected_code) in [
+            (
+                crate::DOMAIN_REFUSAL_EXIT,
+                "casework.provider-pair.native-package-refused",
+            ),
             (
                 crate::OPERATIONAL_FAILURE_EXIT,
-                crate::OPERATIONAL_FAILURE_EXIT,
+                "caseworkctl.peer-operational-failure",
             ),
         ] {
             crate::write_executable_stub(
@@ -1031,7 +1050,8 @@ mod tests {
             let error = verify(temporary.path(), &bregctl)
                 .expect_err("the child package check was refused");
             let (exit, diagnostic) = crate::classify_failure(crate::CommandKind::Authoring, &error);
-            assert_eq!(exit, expected_exit, "child exit {child_exit}: {diagnostic}");
+            assert_eq!(exit, child_exit, "child exit {child_exit}: {diagnostic}");
+            assert_eq!(diagnostic["code"], expected_code);
         }
     }
 

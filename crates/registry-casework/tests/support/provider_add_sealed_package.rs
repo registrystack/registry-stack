@@ -291,6 +291,27 @@ fn sealed_authority_and_runtime_bindings_agree_with_the_inspected_project() {
         assert_eq!(files(&output), output_before);
     }
 
+    let compared = caseworkctl(&[
+        "--format",
+        "json",
+        "check",
+        root.join("absolute-review").to_str().unwrap(),
+        "--against-breg-package",
+        matching_package.to_str().unwrap(),
+        "--bregctl-bin",
+        bregctl.to_str().unwrap(),
+    ]);
+    assert!(
+        compared.status.success(),
+        "explicit helper comparison must succeed"
+    );
+    let report: Value = serde_json::from_slice(&compared.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(
+        report["bregPackage"]["agreements"][0]["providerId"],
+        "correct-address-context"
+    );
+
     let blocked_parent = root.join("blocked-output");
     fs::write(&blocked_parent, b"preserve this file").unwrap();
     let refused_project = root.join("refused-external-review");
