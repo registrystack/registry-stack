@@ -685,6 +685,38 @@ rows:
       mcp-edge: { main: none, basis: observed, target: admitted, changedBy: caller-contract, landed: true, reason: "observed: the edge serves one MCP path, so the token's literal audience, which is not an /mcp URL, cannot be configured" }
       evidence-oid4vci: { main: admitted, basis: observed, target: admitted, changedBy: none }
       evidence-oid4vp: { main: admitted, basis: observed, target: admitted, changedBy: none }
+  - fixture: thunderid-1-0-3-exchanged-holder
+    against: human-only-profile
+    configuration: recipe-declared-kind
+    products:
+      breg: { main: admitted/human, basis: observed, target: admitted/human, changedBy: none }
+      casework: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      messaging: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      scheduling: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      documents: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      coordinator: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      adapter: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      evidence: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      render: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      mcp-edge: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      evidence-oid4vci: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      evidence-oid4vp: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+  - fixture: thunderid-1-0-3-reexchanged-holder
+    against: human-only-profile
+    configuration: recipe-declared-kind
+    products:
+      breg: { main: refused/profile, basis: observed, target: refused/profile, changedBy: none }
+      casework: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      messaging: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      scheduling: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      documents: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      coordinator: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      adapter: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      evidence: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      render: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      mcp-edge: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      evidence-oid4vci: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
+      evidence-oid4vp: { main: n-a, basis: inferred, target: n-a, changedBy: none, reason: "this row exercises the BReg people profile" }
   - fixture: thunderid-exchanged-holder-no-scope
     against: plain-read
     configuration: default

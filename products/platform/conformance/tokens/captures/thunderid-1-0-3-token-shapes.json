@@ -1,0 +1,153 @@
+{
+  "version": "1.0.3",
+  "image": "ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6",
+  "observedOn": "2026-12-06",
+  "tokens": [
+    {
+      "alg": "RS256",
+      "claims": {
+        "aud": "string",
+        "client_id": "string",
+        "exp": "number",
+        "grant_type": "string",
+        "iat": "number",
+        "idp": "string",
+        "iss": "string",
+        "jti": "string",
+        "nbf": "number",
+        "registry_assertion_issuer": "string",
+        "sub": "string"
+      },
+      "expiryOffsetSeconds": 300,
+      "grant": "external-id-exchange",
+      "header": {
+        "alg": "string",
+        "kid": "string",
+        "typ": "string"
+      },
+      "typ": "at+jwt"
+    },
+    {
+      "alg": "RS256",
+      "claims": {
+        "aud": "string",
+        "client_id": "string",
+        "exp": "number",
+        "grant_type": "string",
+        "iat": "number",
+        "idp": "string",
+        "iss": "string",
+        "jti": "string",
+        "nbf": "number",
+        "registry_assertion_issuer": "string",
+        "sub": "string"
+      },
+      "expiryOffsetSeconds": 300,
+      "grant": "second-client-exchange",
+      "header": {
+        "alg": "string",
+        "kid": "string",
+        "typ": "string"
+      },
+      "typ": "at+jwt"
+    },
+    {
+      "alg": "RS256",
+      "claims": {
+        "aud": "string",
+        "client_id": "string",
+        "exp": "number",
+        "grant_type": "string",
+        "iat": "number",
+        "iss": "string",
+        "jti": "string",
+        "nbf": "number",
+        "registry_actor_kind": "string",
+        "scope": "string",
+        "sub": "string"
+      },
+      "expiryOffsetSeconds": 300,
+      "grant": "client-credentials",
+      "header": {
+        "alg": "string",
+        "kid": "string",
+        "typ": "string"
+      },
+      "typ": "at+jwt"
+    },
+    {
+      "alg": "RS256",
+      "claims": {
+        "aci": "string",
+        "aud": "string",
+        "client_id": "string",
+        "exp": "number",
+        "grant_type": "string",
+        "iat": "number",
+        "iss": "string",
+        "jti": "string",
+        "nbf": "number",
+        "registry_actor_kind": "string",
+        "scope": "string",
+        "sub": "string",
+        "tfid": "string"
+      },
+      "expiryOffsetSeconds": 300,
+      "grant": "authorization-code-access",
+      "header": {
+        "alg": "string",
+        "kid": "string",
+        "typ": "string"
+      },
+      "typ": "at+jwt"
+    },
+    {
+      "alg": "RS256",
+      "claims": {
+        "aud": "string",
+        "auth_time": "number",
+        "exp": "number",
+        "iat": "number",
+        "iss": "string",
+        "jti": "string",
+        "nbf": "number",
+        "nonce": "string",
+        "sub": "string"
+      },
+      "expiryOffsetSeconds": 3600,
+      "grant": "authorization-code-id",
+      "header": {
+        "alg": "string",
+        "kid": "string",
+        "typ": "string"
+      },
+      "typ": "JWT"
+    },
+    {
+      "alg": "RS256",
+      "claims": {
+        "access_token_aud": "array",
+        "access_token_sub": "string",
+        "aci": "string",
+        "aud": "string",
+        "exp": "number",
+        "grant_type": "string",
+        "iat": "number",
+        "iss": "string",
+        "jti": "string",
+        "nbf": "number",
+        "scope": "string",
+        "sub": "string",
+        "tfid": "string"
+      },
+      "expiryOffsetSeconds": 86400,
+      "grant": "authorization-code-refresh",
+      "header": {
+        "alg": "string",
+        "kid": "string",
+        "typ": "string"
+      },
+      "typ": "rt+jwt"
+    }
+  ]
+}

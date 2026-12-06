@@ -8,13 +8,14 @@
   "subjectKind": "unspecified",
   "source": {
     "basis": "observed",
-    "observedFrom": "issuer",
-    "observedOn": "2026-11-27",
-    "version": "ThunderID 1.1.0",
-    "note": "Observed from a ThunderID 1.1.0 issuer on 27 November 2026. Header members and claim names are the observed ones. Claim values are synthetic. Signed by the corpus test key. ThunderID's refresh token is a JWT, not an opaque string."
+    "observedFrom": "capture",
+    "observedOn": "2026-12-06",
+    "version": "1.0.3",
+    "image": "ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6",
+    "captureFile": "thunderid-1-0-3-token-shapes.json"
   },
   "header": {
-    "alg": "ES256",
+    "alg": "RS256",
     "typ": "rt+jwt",
     "kid": {
       "generated": true
@@ -52,5 +53,5 @@
     "azp",
     "registry_actor_kind"
   ],
-  "notes": "sub is the client, and the user is in access_token_sub. aud is the issuer. The lifetime, 86400 seconds, is the observed one. The grant_type value is inferred, only the claim name was observed."
+  "notes": "The authorization-code response carries an rt+jwt refresh token. Its sub names the client, access_token_sub names the user and aud names the issuer. Values in the fixture are synthetic. The lifetime is the observed 86400 seconds."
 }

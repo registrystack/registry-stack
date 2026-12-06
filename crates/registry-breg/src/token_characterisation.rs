@@ -10,7 +10,7 @@
 
 #![cfg(feature = "runtime")]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::api::{
@@ -39,6 +39,8 @@ const ISSUER: &str = "https://issuer.example.test";
 const AUDIENCE: &str = "urn:breg:test";
 const RECORD_ID: &str = "00000000-0000-4000-8000-000000000001";
 const BREG_GRANT_FIXTURE: &str = "development-breg-task-grant";
+const PORTAL_EXCHANGE_CLIENT: &str = "portal-exchange";
+const PEOPLE_EXCHANGE_CLIENTS: [&str; 2] = [PORTAL_EXCHANGE_CLIENT, "another-exchange"];
 /// The client a default configuration lists when the fixture names none, so a
 /// token without a client claim meets a list that does not include it.
 const LISTED_CLIENT: &str = "journey-app";
@@ -87,8 +89,15 @@ struct Shape {
 /// An actor kind the runtime file declares, and the client it is declared
 /// for: `None` declares it for every token of the issuer.
 struct DeclaredKind {
-    client: Option<String>,
+    clients: Vec<String>,
     kind: &'static str,
+}
+
+fn is_people_exchange_case(case: &FixtureCase) -> bool {
+    matches!(
+        case.fixture.id.as_str(),
+        "thunderid-1-0-3-exchanged-holder" | "thunderid-1-0-3-reexchanged-holder"
+    )
 }
 
 impl Shape {
@@ -114,10 +123,18 @@ impl Shape {
             "scope"
         };
         let client = literal_text(fixture, "client_id").or_else(|| literal_text(fixture, "azp"));
-        let clients = match (&client, recipe) {
-            (Some(client), _) => vec![client.clone()],
-            (None, true) => Vec::new(),
-            (None, false) => vec![LISTED_CLIENT.to_owned()],
+        let people_exchange = is_people_exchange_case(case);
+        let clients = if people_exchange {
+            PEOPLE_EXCHANGE_CLIENTS
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect()
+        } else {
+            match (&client, recipe) {
+                (Some(client), _) => vec![client.clone()],
+                (None, true) => Vec::new(),
+                (None, false) => vec![LISTED_CLIENT.to_owned()],
+            }
         };
         // The profile requires the fixture's first scope. A scopeless token
         // meets a scope it lacks, except on a declared-kind row: the recipe
@@ -128,7 +145,11 @@ impl Shape {
             None => format!("[{FALLBACK_SCOPE}]"),
         };
         let declared = case.declared_kind.map(|kind| DeclaredKind {
-            client: client.clone(),
+            clients: if people_exchange {
+                clients.clone()
+            } else {
+                client.into_iter().collect()
+            },
             kind: match kind {
                 ActorKind::Human => "human",
                 ActorKind::Agent => "agent",
@@ -149,15 +170,12 @@ impl Shape {
     fn declared_kind_yaml(&self) -> String {
         match &self.declared {
             None => String::new(),
-            Some(DeclaredKind {
-                client: Some(client),
-                kind,
-            }) => format!(
-                "        clientActorKinds:\n          {}: {kind}\n",
-                json!(client)
-            ),
-            Some(DeclaredKind { client: None, kind }) => {
+            Some(DeclaredKind { clients, kind }) if clients.is_empty() => {
                 format!("        actorKind: {kind}\n")
+            }
+            Some(DeclaredKind { clients, kind }) => {
+                let kinds: BTreeMap<_, _> = clients.iter().map(|client| (client, kind)).collect();
+                format!("        clientActorKinds: {}\n", json!(kinds))
             }
         }
     }
@@ -262,6 +280,11 @@ operationalTimeouts:
                 "    taskGrant: {sourceIssuer: https://authority.example.test}\n",
             ));
         }
+        if is_people_exchange_case(case) {
+            profile.push_str(&format!(
+                "    requesterClients: [{PORTAL_EXCHANGE_CLIENT}]\n"
+            ));
+        }
         format!(
             r#"
 apiVersion: id.registrystack.org/formats/breg/project/v1
@@ -322,8 +345,6 @@ async fn observe(case: FixtureCase, posture: Posture) -> Observation {
         .issuers()
         .map(|entry| entry.authenticator_issuer(Arc::clone(&keys)))
         .collect();
-    // The profiles name no requester clients, so every issuer entry the row
-    // writes can serve them.
     let authenticator = Arc::new(
         RegistryAuthenticator::with_issuers(
             &registry,
@@ -376,6 +397,10 @@ async fn observe(case: FixtureCase, posture: Posture) -> Observation {
     } else if case.fixture.id == "development-task-grant" {
         assert_eq!(check, FailedCheck::TaskGrantScope);
         &profiles["task-grant-bounds-do-not-cover-the-profile"]
+    } else if is_people_exchange_case(&case) {
+        assert_eq!(check, FailedCheck::RequesterClient);
+        assert!(authenticator.authenticate(token).await.is_ok());
+        &profiles["requester-client-not-admitted"]
     } else {
         match check.class() {
             RefusalClass::Credential => &authentication["token-not-compact"],
@@ -412,9 +437,10 @@ async fn observe(case: FixtureCase, posture: Posture) -> Observation {
         }
         FailedCheck::KeySourceUnavailable => Stage::Unavailable,
         FailedCheck::TokenClaims | FailedCheck::TaskGrantClaims => Stage::Claims,
-        FailedCheck::Scope | FailedCheck::AccessProfile | FailedCheck::TaskGrantScope => {
-            Stage::Profile
-        }
+        FailedCheck::Scope
+        | FailedCheck::AccessProfile
+        | FailedCheck::TaskGrantScope
+        | FailedCheck::RequesterClient => Stage::Profile,
         other => panic!("no corpus stage for {}", other.as_str()),
     })
     .into()
