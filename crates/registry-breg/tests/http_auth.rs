@@ -3595,6 +3595,61 @@ async fn dataset_only_client_and_standing_actor_mapping_are_checked_at_construct
 }
 
 #[tokio::test]
+async fn requester_clients_must_be_listed_by_an_issuer_that_reaches_their_profile() {
+    let first = MockIdp::start().await;
+    let second = MockIdp::start().await;
+    let mut source = dataset_only_claim_source();
+    for (profile, client) in [
+        ("publisher", "publisher-client"),
+        ("reader", "reader-client"),
+    ] {
+        source["accessProfiles"][profile]["actorKind"] = json!("service");
+        source["accessProfiles"][profile]["requesterClients"] = json!([client]);
+    }
+    let registry = compile_action_claim_source(&source);
+    let entry = |id, idp: &MockIdp, profile: &str, clients: &[&str]| {
+        let mut verifier = verifier_config(idp);
+        verifier.allowed_clients = clients.iter().map(|client| (*client).to_owned()).collect();
+        AuthenticatorIssuer::new(id, verifier, key_source(idp))
+            .with_access_profiles([profile.to_owned()])
+    };
+    let publisher = |clients: &[&str]| entry("first", &first, "publisher", clients);
+    let reader = |clients: &[&str]| entry("second", &second, "reader", clients);
+
+    let unreachable = RegistryAuthenticator::with_issuers(
+        &registry,
+        vec![publisher(&["publisher-client"])],
+        authority_claims(),
+    );
+    let misplaced = RegistryAuthenticator::with_issuers(
+        &registry,
+        vec![
+            publisher(&["publisher-client", "reader-client"]),
+            reader(&["other-client"]),
+        ],
+        authority_claims(),
+    );
+    let disjoint = RegistryAuthenticator::with_issuers(
+        &registry,
+        vec![publisher(&["publisher-client"]), reader(&["reader-client"])],
+        authority_claims(),
+    );
+    assert!(
+        unreachable.is_ok()
+            && matches!(
+                misplaced,
+                Err(AuthenticationConfigError::NamedClientNotListed)
+            )
+            && disjoint.is_ok(),
+        "unreachable={unreachable:?}, misplaced={misplaced:?}, disjoint={disjoint:?}"
+    );
+    assert!(misplaced
+        .unwrap_err()
+        .to_string()
+        .contains("entry that reaches its profile"));
+}
+
+#[tokio::test]
 async fn action_and_proposal_only_clients_are_checked_at_construction() {
     let idp = MockIdp::start().await;
     let mut action_source = action_only_claim_source();

@@ -853,7 +853,7 @@ fn expected_startup_error(error: StartupError) -> &'static str {
         }
         StartupError::Authentication => "the Registry authentication profile was refused",
         StartupError::AuthenticationClientsUnlisted => {
-            "the project names clients that no authentication.oidc.issuers entry lists in allowedClients. List each client named in requesterClients, trusted actors, or consent recipients in the allowedClients of the entry whose issuer signs its tokens"
+            "The client lists in authentication.oidc.issuers do not cover the configured client bindings. For each reached profile, list every client named in requesterClients in allowedClients on an entry that reaches its profile and whose issuer signs its tokens. List trusted actor and consent recipient clients on an entry whose issuer signs their tokens. The keyword unrestricted lists none."
         }
         StartupError::EventDestinations(_) => "the Registry event destination bindings were refused",
         StartupError::RetainedHookBindings { .. } => {

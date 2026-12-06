@@ -4321,6 +4321,66 @@ fn check_refuses_a_runtime_that_lists_none_of_the_clients_a_profile_names() {
 }
 
 #[test]
+fn check_refuses_a_requester_client_listed_only_on_the_wrong_issuer_entry() {
+    let scratch = TestProject::from_registry_source(b"");
+    minimal_project_limited_to_portal(&scratch, true);
+    let manifest = scratch.path().join("registry.yaml");
+    let mut source: serde_json::Value =
+        serde_norway::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    source["accessProfiles"]["reader"] = json!({
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["registry:directory:read"],
+        "permissions": {"records": [{
+            "recordType": "contact", "operations": ["get"],
+            "rowBoundaries": [{"field": "jurisdiction", "claim": "jurisdiction", "operator": "equals"}],
+            "readableFields": ["name"]
+        }]}
+    });
+    fs::write(manifest, serde_norway::to_string(&source).unwrap()).unwrap();
+
+    let runtime = edited_runtime_config(&scratch, |source| {
+        let start = source.find("      primary:\n").unwrap();
+        let end = source.find("  authorityClaims:\n").unwrap();
+        let first = &source[start..end];
+        let second = first
+            .replace("primary:", "partner:")
+            .replace("https://issuer.example.com", "https://partner.example.com")
+            .replace(
+                "allowedClients: [directory-client]",
+                "allowedClients: [portal]\n        accessProfiles: [reader]",
+            );
+        let primary = first.replace(
+            "allowedClients: [directory-client]",
+            "allowedClients: [directory-client]\n        accessProfiles: [directory-editor]",
+        );
+        format!("{}{primary}{second}{}", &source[..start], &source[end..])
+    });
+
+    let output = bregctl(&[
+        "--format",
+        "json",
+        "check",
+        path(scratch.path()),
+        "--runtime-config",
+        path(&runtime),
+    ]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = json_stdout(&output);
+    let diagnostics = report["diagnostics"].as_array().expect("diagnostics list");
+    assert_eq!(diagnostics.len(), 1, "{report}");
+    assert_eq!(diagnostics[0]["code"], "breg.runtime.clients-unlisted");
+    assert_eq!(diagnostics[0]["path"], "/authentication/oidc/issuers");
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("entry that reaches its profile"),
+        "{report}"
+    );
+    assert!(!report.to_string().contains("portal"), "{report}");
+}
+
+#[test]
 fn check_refuses_unlisted_clients_on_action_and_proposal_only_profiles() {
     let scratch = TestProject::from_registry_source(b"");
     minimal_project_limited_to_portal(&scratch, false);
