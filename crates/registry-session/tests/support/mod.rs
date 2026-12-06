@@ -33,6 +33,7 @@ pub const CASEWORK_AUDIENCE: &str = "https://casework.example/api";
 pub const DOCUMENTS_AUDIENCE: &str = "https://documents.example/api";
 pub const CITIZEN_CLIENT: &str = "citizen-app";
 pub const STAFF_CLIENT: &str = "staff-app";
+pub const ASSERTION_REJECTION_CANARY: &str = "synthetic-assertion-rejection-detail";
 pub const SERVICE_CLIENT: &str = "permits-functions-lookup";
 
 /// A random value for a test to use as a secret, never printed.
@@ -93,6 +94,19 @@ struct Inner {
     authorize_log: Vec<HashMap<String, String>>,
     end_session_visits: Vec<Vec<String>>,
     signed_client: Option<SignedClient>,
+    signed_code_requests: Vec<SignedCodeRequest>,
+}
+
+/// Synthetic credentials captured only for the signed browser proof.
+pub struct SignedCodeRequest {
+    pub assertion: Option<String>,
+    pub assertion_fields: usize,
+    pub assertion_type: Option<String>,
+    pub client_id: Option<String>,
+    pub code: Option<String>,
+    pub has_secret: bool,
+    pub has_authorization_header: bool,
+    pub received_at: i64,
 }
 
 struct SignedClient {
@@ -126,6 +140,7 @@ pub enum Fault {
     MultipleAccessAudiences,
     /// The access token is opaque: it has no readable audience.
     OpaqueAccessToken,
+    RejectClientAssertion,
     ServiceEndpointUnavailable,
     ServiceTokenWithoutExpiry,
 }
@@ -262,6 +277,10 @@ impl FakeIssuer {
             .expect("signed client registration")
             .used_assertions
             .len()
+    }
+
+    pub fn take_signed_code_requests(&self) -> Vec<SignedCodeRequest> {
+        std::mem::take(&mut self.shared.inner.lock().expect("lock").signed_code_requests)
     }
 
     pub fn origin(&self) -> &str {
@@ -672,9 +691,39 @@ fn issue_refresh(
     Some(token)
 }
 
-async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+async fn token(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
     shared.token_calls.fetch_add(1, Ordering::AcqRel);
     let form = form(&body);
+    if form
+        .get("grant_type")
+        .is_some_and(|kind| kind == "authorization_code")
+    {
+        let mut inner = shared.inner.lock().expect("lock");
+        if inner.signed_client.is_some() {
+            inner.signed_code_requests.push(SignedCodeRequest {
+                assertion: form.get("client_assertion").cloned(),
+                assertion_fields: url::form_urlencoded::parse(&body)
+                    .filter(|(name, _)| name == "client_assertion")
+                    .count(),
+                assertion_type: form.get("client_assertion_type").cloned(),
+                client_id: form.get("client_id").cloned(),
+                code: form.get("code").cloned(),
+                has_secret: form.contains_key("client_secret"),
+                has_authorization_header: headers.contains_key(axum::http::header::AUTHORIZATION),
+                received_at: unix_now(),
+            });
+        }
+    }
+    if *shared.fault.lock().expect("lock") == Some(Fault::RejectClientAssertion) {
+        let assertion = form.get("client_assertion").map_or("", String::as_str);
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            &json!({
+                "error": "invalid_client",
+                "error_description": format!("{ASSERTION_REJECTION_CANARY} {assertion}"),
+            }),
+        );
+    }
     if form
         .get("grant_type")
         .is_some_and(|kind| kind == "client_credentials")
