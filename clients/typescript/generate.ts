@@ -154,7 +154,7 @@ function unicodePattern(pattern: string, pointer: string): string {
 const methods = new Set(['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'])
 const record = '[a-z0-9][a-z0-9-]*'
 const bregRoutes = [
-  'records/' + record + '(?::(?:lookup|batch|snapshot|current|as-of)|/ingestion-runs' +
+  'records/' + record + '(?::(?:get|lookup|batch|snapshot|current|as-of)|/ingestion-runs' +
     '(?:/\\{run_id\\}(?:/(?:cancel|chunks(?:/\\{chunk_index\\}/receipt)?))?)?|/\\{record_id\\}' +
     '(?:/(?:' + record + '|attachments/' + record + '|revisions/\\{revision\\}))?)?',
   'actions/' + record + '(?:/(?:proposals|availability|target-conditions))?',
@@ -168,6 +168,7 @@ const bregRoutes = [
   'review-completions',
 ]
 const bregRoute = new RegExp('^/v1/(?:' + bregRoutes.join('|') + ')$')
+const bregBatchGet = new RegExp('^/v1/records/' + record + ':get$')
 const bregIngestionRunList = new RegExp('^/v1/records/' + record + '/ingestion-runs$')
 
 // BReg leaves patch values open because they can target fields of different types.
@@ -679,6 +680,8 @@ export function generate(source: string, settings: Settings = {}): string {
       const definition: Node = { method: method.toUpperCase(), path: serverPrefix + path, responses: {} }
       if (parameterMap.has('query:accessProfile')) definition.accessProfileParameter = true
       if (parameterMap.get('query:accessProfile')?.value.required === true) definition.accessProfileRequired = true
+      const proposalIds = breg && path === '/v1/proposals' && parameterMap.get('query:id')
+      if (proposalIds && proposalIds.value.schema?.minItems > 0) definition.nonEmptyQuery = ['id']
       const commaQuery = [...parameterMap.values()].filter(({ value }) =>
         value.in === 'query' && value.explode === false && value.schema?.type === 'array').map(({ value }) => value.name)
       if (commaQuery.length) definition.commaQuery = commaQuery
@@ -693,11 +696,12 @@ export function generate(source: string, settings: Settings = {}): string {
       }
       const headerKey = [...parameterMap.values()].find(({ value }) =>
         value.in === 'header' && value.name.toLowerCase() === 'idempotency-key')
+      const batchGet = breg && method === 'post' && bregBatchGet.test(path) && operation['x-registry-operation'] === 'get_many'
       const receiptLookup = listedReceipts.has(method + ' ' + path)
       if (receiptLookup) {
         if (headerKey?.value.required !== true) fail(pointer, 'listed receipt lookup does not require Idempotency-Key')
         seenReceipts.add(method + ' ' + path)
-      } else if (headerKey && (adapterReadOnly === true || looksLikeRead(id, path, operation))) {
+      } else if (headerKey && (adapterReadOnly === true || batchGet || looksLikeRead(id, path, operation))) {
         fail(pointer, 'keyed read is not a listed receipt lookup')
       }
       definition.keyed = Boolean(headerKey)
@@ -718,7 +722,7 @@ export function generate(source: string, settings: Settings = {}): string {
       }
       const govstackCapability = operation['x-govstack-digital-registries']?.capability
       const safePost = /^(target-conditions|availability)$/u.test(operation['x-registry-routeKind'] ?? '')
-        || breg && operation['x-registry-operation'] === 'lookup'
+        || batchGet || breg && operation['x-registry-operation'] === 'lookup'
         || govstackCapability === 'lookup' || govstackCapability === 'search'
         || adapterReadOnly === true
         || /^(checkDocument|createEvidence|createEvidenceRequestBatch|getTaskAssertion|preview\w+)$/u.test(id)
@@ -762,7 +766,7 @@ export function generate(source: string, settings: Settings = {}): string {
       const resultTypes = new Set<string>()
       const responseMedia = new Set<string>()
       const answerTypes = new Map<string, Set<string>>()
-      let page: { items: string; cursor: string; itemType: string } | undefined
+      let page: { items: string; cursor: string; itemType: string; notFoundType?: string } | undefined
       for (const [status, rawResponse] of members(operation.responses)) {
         const at = child(child(pointer, 'responses'), status)
         const response = deref(rawResponse, at)
@@ -826,6 +830,9 @@ export function generate(source: string, settings: Settings = {}): string {
           if (items && cursor && props[items].items) {
             const root = spec.schema.$ref ? spec.schema.$ref.slice(1) : schemaAt
             page = { items, cursor, itemType: describe(props[items].items, child(child(child(root, 'properties'), items), 'items')) }
+            if (breg && path === '/v1/proposals' && props.notFound) {
+              page.notFoundType = describe(props.notFound, child(child(root, 'properties'), 'notFound'))
+            }
           }
         }
         if (success) {
@@ -872,9 +879,11 @@ export function generate(source: string, settings: Settings = {}): string {
         const query = !cursorOnly ? '{ ...options.query, cursor }'
           : '{ ' + (parameterMap.has('query:accessProfile') ? 'accessProfile: options.query?.accessProfile, ' : '') +
             quote(cursorName) + ': cursor }'
-        pageMethods.push('  async ' + name + '(' + rest + '): Promise<Page<' + page.itemType + '>> {\n' +
+        const extraPageType = page.notFoundType ? ' & { notFound?: ' + page.notFoundType + ' }' : ''
+        const extraPageValue = page.notFoundType ? ', ...(data.notFound === undefined ? {} : { notFound: data.notFound })' : ''
+        pageMethods.push('  async ' + name + '(' + rest + '): Promise<Page<' + page.itemType + '>' + extraPageType + '> {\n' +
           '    const { data } = await this.call(' + quote(id) + ', { ...options, query: cursor === undefined ? options.query : ' + query + ' })\n' +
-          '    return { items: data.' + page.items + ', nextCursor: data.' + page.cursor + ' ?? null }\n  }')
+          '    return { items: data.' + page.items + ', nextCursor: data.' + page.cursor + ' ?? null' + extraPageValue + ' }\n  }')
       }
       const recordType = operation['x-registry-recordType']
       const listProfiles = breg && typeof recordType === 'string' && id === 'records.' + recordType + '.list'

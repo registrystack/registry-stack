@@ -22,6 +22,7 @@ export type {
   ProposalListRow,
   ProposalState,
   ProposalStatus,
+  ProposalTarget,
   ServedApplication,
   ServedApplicationStatus,
   ServedLink,
