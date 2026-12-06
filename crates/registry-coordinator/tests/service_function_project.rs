@@ -307,6 +307,21 @@ fn scenarios_record_the_step_through_the_pinned_interpretation() {
 }
 
 #[test]
+fn a_function_refusal_cannot_be_interpreted_as_accepted() {
+    let held = scenario_reports(&replaced(
+        FIXTURE_HOLDS,
+        &[(
+            "      status: 403\n      body: {}",
+            "      status: 409\n      body: {draftId: draft-001}",
+        )],
+    ))
+    .remove(0);
+    assert_eq!(held.state, "uncertain");
+    assert_eq!(held.path, ["draft"]);
+    assert_eq!(held.output, None);
+}
+
+#[test]
 fn a_function_reply_reaches_its_result_only_through_the_interpret_transform() {
     let root = tempfile::tempdir().unwrap();
     project(root.path(), &[]);

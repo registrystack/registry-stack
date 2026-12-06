@@ -17,6 +17,10 @@ use registry_coordinator::{
 };
 use registry_platform_httputil::client::StaticToken;
 use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    net::TcpListener,
+};
 use uuid::Uuid;
 use wiremock::{
     matchers::{body_json, header, header_exists, method, path},
@@ -237,6 +241,86 @@ async fn a_declared_refusal_takes_the_workflow_refusal_route() {
             "a refusal claims no effect"
         );
     }
+}
+
+#[tokio::test]
+async fn a_function_conflict_cannot_settle_a_lost_reply() {
+    let h = Harness::new().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let host = tokio::spawn(async move {
+        let mut keys = Vec::new();
+        for answer in [false, true] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut request = BufReader::new(socket);
+            let mut line = String::new();
+            request.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "POST /functions/draft-notice HTTP/1.1\r\n");
+            let mut length = None;
+            loop {
+                line.clear();
+                assert!(request.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                if name.eq_ignore_ascii_case("idempotency-key") {
+                    keys.push(value.trim().to_owned());
+                }
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = Some(value.trim().parse().unwrap());
+                }
+            }
+            let mut body = vec![0; length.expect("the command declares its length")];
+            request.read_exact(&mut body).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"reference":REFERENCE})
+            );
+            // The first command reached the host, but Coordinator gets no reply.
+            if answer {
+                let body = r#"{"draftId":"draft-001"}"#;
+                let response = format!(
+                    "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                request
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+                request.get_mut().shutdown().await.unwrap();
+            }
+        }
+        keys
+    });
+    let run = h.admit().await;
+    let worker = h.worker(&base);
+    assert!(worker.tick().await.unwrap());
+    let lost = h.store.status(run).await.unwrap();
+    assert_eq!(lost.state, "attention");
+    assert!(lost.uncertain);
+    assert_eq!(lost.failure_code.as_deref(), Some("transport-uncertain"));
+
+    h.store.retry_same(run, BINDING).await.unwrap();
+    assert!(worker.tick().await.unwrap());
+    let held = serde_json::to_value(h.store.inspect(run, BINDING).await.unwrap()).unwrap();
+    assert_eq!(held["run"]["state"], "attention");
+    assert_eq!(held["run"]["step"], "draft");
+    assert_eq!(held["run"]["uncertain"], true);
+    assert_eq!(held["run"]["failureCode"], "external-interpretation-failed");
+    assert!(held["run"]["outcome"].is_null());
+    assert!(held["run"]["output"].is_null());
+    assert_eq!(held["effects"][0]["state"], "unknown");
+    assert_eq!(held["recovery"]["retryAllowed"], true);
+    assert!(!worker.tick().await.unwrap(), "no next step was scheduled");
+
+    let keys = tokio::time::timeout(std::time::Duration::from_secs(5), host)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(keys.len(), 2);
+    assert!(keys[0] == keys[1], "recovery uses the frozen key");
 }
 
 #[tokio::test]

@@ -665,6 +665,13 @@ pub fn interpret_command(
     else {
         return uncertain(FAILED);
     };
+    // A service function's 4xx can explain a refusal, but cannot confirm
+    // that a write succeeded, including during same-command recovery.
+    let function_refusal = call.operation == crate::protocol::Operation::InvokeServiceFunction
+        && matches!(
+            response.get("status").and_then(Value::as_u64),
+            Some(400..=499)
+        );
     let inputs = serde_json::json!({"command":command,"response":response});
     let Ok(mut value) = definition.evaluate_function(interpret, &inputs, synthetic) else {
         return uncertain(FAILED);
@@ -672,7 +679,7 @@ pub fn interpret_command(
     // The accepted result and the refusal are held to the step's own
     // contracts, so no other value can take either route.
     match value.get("state").and_then(Value::as_str) {
-        Some("accepted") => match value.get_mut("result").map(Value::take) {
+        Some("accepted") if !function_refusal => match value.get_mut("result").map(Value::take) {
             Some(result) if contract.check_output(&result).is_ok() => CallOutcome::Success(result),
             _ => uncertain(FAILED),
         },
