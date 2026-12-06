@@ -1,5 +1,5 @@
 # The business register owns the authoritative record shape, uniqueness rule,
-# immediate registration Action, and registrar authority.
+# immediate registration and claim Actions, and their authority.
 apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
 project:
@@ -24,7 +24,7 @@ recordTypes:
   business:
     route: businesses
     primaryDataset: businesses
-    mutationMode: create-only
+    mutationMode: mutable
     display:
       label: Business
       titleField: legal-name
@@ -56,6 +56,20 @@ recordTypes:
         vocabulary: business-status
         required: true
         classification: internal
+      - id: claim-proof
+        type: string
+        minimumLength: 10
+        maximumLength: 10
+        pattern: '^[A-Z2-7]{10}$'
+        classification: restricted
+      # Absent before issuance or after deactivation, false while a proof
+      # is usable, true while a membership is active.
+      - id: claimed
+        type: boolean
+        classification: internal
+    lookups:
+      - id: registration-number
+        fields: [registration-number]
     constraints:
       - type: unique
         fields: [registration-number]
@@ -64,6 +78,41 @@ recordTypes:
         fields: [registration-number]
       - id: by-legal-name
         fields: [legal-name]
+
+  business-claim-membership:
+    route: business-claim-memberships
+    primaryDataset: businesses
+    mutationMode: mutable
+    classification: restricted
+    membership:
+      key: business
+      principal: principal
+      active: active
+    fields:
+      - id: business
+        apiName: businessId
+        type: reference
+        target: business
+        required: true
+        classification: internal
+      - id: principal
+        type: string
+        minimumLength: 1
+        maximumLength: 255
+        required: true
+        classification: restricted
+      - id: active
+        type: boolean
+        required: true
+        classification: internal
+    constraints:
+      - type: unique
+        fields: [business]
+        when:
+          - type: active-lifecycle
+          - type: field-equals
+            field: active
+            value: true
 
 actionPlans:
   register-business-plan:
@@ -114,6 +163,149 @@ actions:
         - code: blank-registration-number
           label: Supply a nonblank registration number
 
+  claim-business:
+    display:
+      label: Claim business
+      description: Consume an issued proof and create the link to the supplied trusted principal.
+    execution:
+      mode: immediate
+      concurrency: current-revision
+    inputs:
+      - id: business
+        apiName: businessId
+        type: reference
+        target: business
+        required: true
+        classification: internal
+      - id: proof
+        type: string
+        minimumLength: 10
+        maximumLength: 10
+        pattern: '^[A-Z2-7]{10}$'
+        required: true
+        classification: restricted
+      - id: principal
+        type: string
+        minimumLength: 1
+        maximumLength: 255
+        required: true
+        classification: restricted
+    commitGuards:
+      targets:
+        - input: business
+          field: claimed
+          equals: false
+        - input: business
+          field: claim-proof
+          equalsFromInput: proof
+    plan:
+      type: fixed
+      effects:
+        - id: business
+          target:
+            fromInput: business
+          operation: patch
+          set:
+            claimed:
+              value: true
+          clear: [claim-proof]
+        - id: membership
+          target:
+            recordType: business-claim-membership
+          operation: create
+          set:
+            business:
+              fromInput: business
+            principal:
+              fromInput: principal
+            active:
+              value: true
+
+  issue-business-claim-proof:
+    display:
+      label: Issue business claim proof
+      description: Open a claim using a fresh operator-issued code after identity proofing.
+    execution:
+      mode: immediate
+    inputs:
+      - id: business
+        apiName: businessId
+        type: reference
+        target: business
+        required: true
+        classification: internal
+      - id: proof
+        type: string
+        minimumLength: 10
+        maximumLength: 10
+        pattern: '^[A-Z2-7]{10}$'
+        required: true
+        classification: restricted
+    commitGuards:
+      targets:
+        - input: business
+          field: claimed
+          isNull: true
+    plan:
+      type: fixed
+      effects:
+        - id: business
+          target:
+            fromInput: business
+          operation: patch
+          set:
+            claim-proof:
+              fromInput: proof
+            claimed:
+              value: false
+
+  deactivate-business-claim:
+    display:
+      label: Deactivate business claim
+      description: End a live membership and make its business eligible for a fresh proof.
+    execution:
+      mode: immediate
+      concurrency: current-revision
+    inputs:
+      - id: business
+        apiName: businessId
+        type: reference
+        target: business
+        required: true
+        classification: internal
+      - id: membership
+        apiName: membershipId
+        type: reference
+        target: business-claim-membership
+        required: true
+        classification: internal
+    commitGuards:
+      targets:
+        - input: membership
+          field: business
+          equalsFromInput: business
+        - input: membership
+          field: active
+          equals: true
+        - input: business
+          field: claimed
+          equals: true
+    plan:
+      type: fixed
+      effects:
+        - id: membership
+          target:
+            fromInput: membership
+          operation: patch
+          set:
+            active:
+              value: false
+        - id: business
+          target:
+            fromInput: business
+          operation: patch
+          clear: [claimed]
+
 accessProfiles:
   business-registrar:
     actorKind: human
@@ -142,6 +334,68 @@ accessProfiles:
                   claim: registry_office
                   operator: equals
           results: [business]
+
+  business-claim-service:
+    actorKind: service
+    requesterClients: [business-claim-service]
+    principalClaim: sub
+    requiredScopes: ["registry:business:claim"]
+    permissions:
+      records:
+        - recordType: business
+          operations: [lookup]
+          rowBoundaries: unrestricted
+          lookups:
+            - selector: registration-number
+              valueOrigin: request
+      actions:
+        - action: claim-business
+          operations: [invoke]
+          targets:
+            - recordType: business
+              rowBoundaries: unrestricted
+            - recordType: business-claim-membership
+              rowBoundaries: unrestricted
+
+  business-claimant:
+    actorKind: human
+    requesterClients: [business-claimant]
+    principalClaim: sub
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - recordType: business
+          operations: [get]
+          readableFields: [legal-name, registration-number, registering-office, status]
+          rowBoundaries:
+            - field: id
+              membership: business-claim-membership
+
+  business-claim-steward:
+    actorKind: human
+    requesterClients: [business-claim-steward]
+    principalClaim: sub
+    requiredScopes: ["registry:business:claim:manage"]
+    permissions:
+      records:
+        - recordType: business-claim-membership
+          operations: [get, list]
+          readableFields: [business, principal, active]
+          filterableFields: [business]
+          rowBoundaries: unrestricted
+      actions:
+        - action: issue-business-claim-proof
+          operations: [invoke]
+          targets:
+            - recordType: business
+              rowBoundaries: unrestricted
+        - action: deactivate-business-claim
+          operations: [invoke]
+          targets:
+            - recordType: business
+              rowBoundaries: unrestricted
+            - recordType: business-claim-membership
+              rowBoundaries: unrestricted
 
 vocabularies:
   business-status:
