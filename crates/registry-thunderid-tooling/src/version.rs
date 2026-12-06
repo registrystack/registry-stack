@@ -78,7 +78,7 @@ impl ThunderIdPin {
 mod tests {
     use super::*;
 
-    const DIGEST: &str = "d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e";
+    const DIGEST: &str = "61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6";
 
     fn pin_file(version: &str, image: &str) -> String {
         format!("{{\"schema\":\"{PIN_SCHEMA}\",\"version\":\"{version}\",\"image\":\"{image}\"}}")
@@ -87,30 +87,30 @@ mod tests {
     #[test]
     fn the_maintained_pin_loads_with_an_immutable_digest() {
         let pin = ThunderIdPin::load().expect("the maintained pin is valid");
-        assert_eq!(pin.version, "1.0.1");
+        assert_eq!(pin.version, "1.0.3");
         assert_eq!(
             pin.image,
-            format!("ghcr.io/thunder-id/thunderid:1.0.1@sha256:{DIGEST}")
+            format!("ghcr.io/thunder-id/thunderid:1.0.3@sha256:{DIGEST}")
         );
     }
 
     #[test]
     fn a_floating_or_mismatched_pin_is_refused() {
         for (label, image) in [
-            ("a floating tag with no digest", "ghcr.io/thunder-id/thunderid:1.0.1"),
+            ("a floating tag with no digest", "ghcr.io/thunder-id/thunderid:1.0.3"),
             (
                 "a digest under the wrong tag",
                 "ghcr.io/thunder-id/thunderid:1.0.2@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e",
             ),
-            ("a truncated digest", "ghcr.io/thunder-id/thunderid:1.0.1@sha256:short"),
-            ("a foreign repository", "ghcr.io/other/other:1.0.1@sha256:short"),
+            ("a truncated digest", "ghcr.io/thunder-id/thunderid:1.0.3@sha256:short"),
+            ("a foreign repository", "ghcr.io/other/other:1.0.3@sha256:short"),
         ] {
-            let parsed = ThunderIdPin::parse(&pin_file("1.0.1", image));
+            let parsed = ThunderIdPin::parse(&pin_file("1.0.3", image));
             assert!(parsed.is_err(), "{label} was accepted: {image}");
         }
         assert!(ThunderIdPin::parse(&pin_file(
-            "1.0.1",
-            &format!("ghcr.io/thunder-id/thunderid:1.0.1@sha256:{DIGEST}")
+            "1.0.3",
+            &format!("ghcr.io/thunder-id/thunderid:1.0.3@sha256:{DIGEST}")
         ))
         .is_ok());
     }

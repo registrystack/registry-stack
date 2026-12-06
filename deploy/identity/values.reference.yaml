@@ -1,4 +1,4 @@
-# Values for the upstream ThunderID 1.0.1 chart. The immutable chart and image
+# Values for the upstream ThunderID 1.0.3 chart. The immutable chart and image
 # identities are recorded in chart-lock.json. This file contains no credential.
 fullnameOverride: thunderid
 
@@ -12,7 +12,7 @@ deployment:
     registry: ghcr.io/thunder-id
     repository: thunderid
     tag: ""
-    digest: sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e
+    digest: sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
     pullPolicy: IfNotPresent
   resources:
     requests:

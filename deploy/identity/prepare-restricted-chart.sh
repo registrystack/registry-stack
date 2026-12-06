@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ "$#" -ne 2 ]]; then
-	printf 'usage: %s THUNDERID_1_0_1_TGZ ABSENT_OUTPUT_DIR\n' "$0" >&2
+	printf 'usage: %s THUNDERID_1_0_3_TGZ ABSENT_OUTPUT_DIR\n' "$0" >&2
 	exit 2
 fi
 for tool in grep shasum tar perl mktemp; do
@@ -14,11 +14,11 @@ done
 
 chart_archive="$1"
 output_dir="$2"
-expected_digest="f6fd424047932405d3d8f50d6ef69798f10626563828c1d1bed186efba99dc4d"
+expected_digest="f80ffaf4da42a9580503410140f2c24d0d7ef8225c270a2a5845256c898edaad"
 actual_digest="$(shasum -a 256 "$chart_archive" | awk '{print $1}')"
 
 if [[ "$actual_digest" != "$expected_digest" ]]; then
-	printf 'ThunderID chart archive digest does not match the pinned 1.0.1 archive\n' >&2
+	printf 'ThunderID chart archive digest does not match the pinned 1.0.3 archive\n' >&2
 	exit 1
 fi
 if [[ -e "$output_dir" ]]; then
@@ -64,7 +64,7 @@ setup_template="$staging/thunderid/templates/setup-job.yaml"
 lowercase='^[[:space:]]*- all$'
 lowercase_count="$(count_matches "$lowercase" "$deployment_template" "$setup_template")" || exit 1
 if [[ "$lowercase_count" != "2" ]]; then
-	printf 'expected exactly two lowercase capability entries in chart 1.0.1, found %s\n' "$lowercase_count" >&2
+	printf 'expected exactly two lowercase capability entries in chart 1.0.3, found %s\n' "$lowercase_count" >&2
 	exit 1
 fi
 perl -pi -e 's/^(\s*)- all$/$1- ALL/' "$deployment_template" "$setup_template"
