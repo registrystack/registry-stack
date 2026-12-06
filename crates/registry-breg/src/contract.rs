@@ -3556,9 +3556,26 @@ pub const MAX_FIELD_LOOKUP_NORMALIZATION_STEPS: usize = 8;
 pub const MAX_GENERATED_IDENTIFIER_COMPONENT_LENGTH: u32 = 128;
 /// Maximum stored fields that may scope one generated identifier sequence.
 pub const MAX_GENERATED_IDENTIFIER_SCOPE_FIELDS: usize = 8;
-/// The alphabet of every random identifier. It avoids visually ambiguous
+/// The default alphabet for random identifiers. It avoids visually ambiguous
 /// characters while retaining five bits of entropy per generated character.
 pub const DEFAULT_GENERATED_IDENTIFIER_ALPHABET: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+/// An explicit alphabet for random business identifiers.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RandomIdentifierAlphabet {
+    Base32,
+}
+
+fn present_random_identifier_alphabet<'de, D>(
+    deserializer: D,
+) -> Result<Option<RandomIdentifierAlphabet>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    RandomIdentifierAlphabet::deserialize(deserializer).map(Some)
+}
 
 /// A normalization step applied to the canonical string form of an encrypted
 /// value before its blind index is derived. The vocabulary is closed.
@@ -3659,6 +3676,13 @@ pub enum FieldGenerationSource {
             schemars(with = "BoundedU32<1, MAX_GENERATED_IDENTIFIER_COMPONENT_LENGTH>")
         )]
         length: u32,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_random_identifier_alphabet"
+        )]
+        #[cfg_attr(feature = "schema", schemars(with = "RandomIdentifierAlphabet"))]
+        alphabet: Option<RandomIdentifierAlphabet>,
     },
 }
 registry_platform_yaml::tagged_union!(FieldGenerationSource);

@@ -2519,6 +2519,9 @@
         {
           "additionalProperties": false,
           "properties": {
+            "alphabet": {
+              "$ref": "#/$defs/RandomIdentifierAlphabet"
+            },
             "length": {
               "format": "uint32",
               "maximum": 128,
@@ -3530,6 +3533,13 @@
       ],
       "type": "string",
       "x-registry-member-names": true
+    },
+    "RandomIdentifierAlphabet": {
+      "description": "An explicit alphabet for random business identifiers.",
+      "enum": [
+        "base32"
+      ],
+      "type": "string"
     },
     "ReadPathPermissionSource": {
       "additionalProperties": false,

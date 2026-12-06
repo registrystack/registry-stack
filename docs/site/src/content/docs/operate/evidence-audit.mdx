@@ -308,8 +308,11 @@ segment.
 
 The system that issues the certificate generates the code and stores it on the record; Evidence does
 not.
-Use 15 bytes from the operating system's random source, encoded as base32 (RFC 4648) without padding.
-15 bytes is 120 bits and encodes to exactly 24 characters.
+Issue exactly 24 RFC 4648 base32 characters (`A` to `Z` and `2` to `7`).
+If you issue from BReg, configure [a generated string field](../../configure/breg/#generate-business-identifiers)
+with `type: random`, `alphabet: base32`, and `length: 24`. Omit the prefix.
+For other issuers, encode 15 bytes from the operating system's random source as base32 without padding.
+Both methods give 120 random bits.
 
 ```python
 import base64
@@ -322,8 +325,13 @@ assert len(check_code) == 24 and "=" not in check_code
 Do not derive the code from the certificate number or from any key.
 It is a capability the holder hands to the checker.
 A record issued before codes existed has no code and can never match.
+About four in five 24-character codes from BReg's default alphabet contain `8` or `9`.
+Evidence refuses these codes as malformed before lookup.
+If you already printed such a code on a document, issue a new code for it or check the record with
+an authenticated request.
 
 {/* Evidence: products/evidence/contracts/public-check-request.schema.yaml pattern;
+    crates/registry-breg/src/contract.rs, RandomIdentifierAlphabet;
     crates/registry-evidence/src/public_check_tests.rs a_wrong_code_is_a_miss_the_operator_sees_as_code_mismatch. */}
 
 ### Print the QR URL

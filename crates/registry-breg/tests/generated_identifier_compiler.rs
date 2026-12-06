@@ -83,6 +83,41 @@ fn compile(
 }
 
 #[test]
+fn random_identifier_accepts_only_the_optional_base32_alphabet() {
+    let mut project = project_value();
+    let path = "/recordTypes/record/fields/2/generate";
+    project.pointer_mut(path).unwrap()["alphabet"] = json!("base32");
+    let compiled = compile(&project).expect("base32 random identifiers compile");
+    let generation = compiled.entities()["record"].fields["public-token"]
+        .generate
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&generation.strategy).unwrap(),
+        json!({"type": "random", "length": 8, "alphabet": "base32"})
+    );
+
+    for invalid in [
+        json!("default"),
+        json!("BASE32"),
+        json!(""),
+        json!(null),
+        json!(32),
+    ] {
+        project.pointer_mut(path).unwrap()["alphabet"] = invalid;
+        compile(&project).expect_err("only the base32 literal is accepted");
+    }
+    project["recordTypes"]["record"]["fields"][1]["generate"]["alphabet"] = json!("base32");
+    project
+        .pointer_mut(path)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("alphabet");
+    compile(&project).expect_err("sequence does not accept an alphabet");
+}
+
+#[test]
 fn generated_identifiers_compile_storage_authority_and_scoped_uniqueness() {
     let compiled = compile(&project_value()).expect("generated identifiers compile");
     let entity = &compiled.entities()["record"];
@@ -107,7 +142,10 @@ fn generated_identifiers_compile_storage_authority_and_scoped_uniqueness() {
     assert!(random.scope.is_empty());
     assert!(matches!(
         &random.strategy,
-        CompiledGeneratedIdentifierStrategy::Random { length: 8 }
+        CompiledGeneratedIdentifierStrategy::Random {
+            length: 8,
+            alphabet: None
+        }
     ));
     assert!(entity.fields["public-token"].required);
 
@@ -333,10 +371,10 @@ fn generated_identifier_reader_refuses_unknown_and_duplicate_members() {
 }
 
 #[test]
-fn random_generation_takes_no_alphabet_or_scope() {
-    for (member, value) in [
-        ("alphabet", json!("ABCDEFGH")),
-        ("scope", json!(["jurisdiction"])),
+fn random_generation_refuses_custom_alphabets_and_scope() {
+    for (member, value, code) in [
+        ("alphabet", json!("ABCDEFGH"), "config.unknown-variant"),
+        ("scope", json!(["jurisdiction"]), "config.unknown-key"),
     ] {
         let mut project = project_value();
         project["recordTypes"]["record"]["fields"][2]["generate"][member] = value;
@@ -345,7 +383,7 @@ fn random_generation_takes_no_alphabet_or_scope() {
             failure
                 .diagnostics()
                 .iter()
-                .any(|diagnostic| diagnostic.code == "config.unknown-key"),
+                .any(|diagnostic| diagnostic.code == code),
             "{member}: {:?}",
             failure.diagnostics()
         );
