@@ -553,7 +553,9 @@ Use the [identity generator](../../operate/advanced/generate-identity-configurat
 In BReg's issuer entry, include `citizen-product-exchange` in `allowedClients` and declare its kind as `human` in `clientActorKinds`.
 Give it a profile that selects `sub` as the principal and names only this client in `requesterClients`.
 Compare the Record's owner field with `sub` in a row boundary.
-Give the issuer entry one reachable profile without required scopes, the people profile for this client.
+Give the issuer entry one reachable profile with `requiredScopes: unrestricted`, the people profile for this client.
+`bregctl generate identity-facts` omits this client-bound profile from the facts file and names it in its report.
+Keep this profile out of hosted role grants.
 When using several identity providers, limit each client-bound profile to its provider's own set of Records.
 The ownership predicate compares `sub` with the stored owner. If two providers issue the same `sub`, it can match the same Record wherever both profiles can reach it.
 
@@ -581,6 +583,7 @@ When the provider accepts a loopback callback, you can serve Session on a numeri
     crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project;
     crates/registry-platform-oidc/src/lib.rs IssuerNetworkPolicy;
     crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
+    crates/registry-bregctl/tests/identity_facts.rs a_scope_free_client_bound_profile_is_left_out_and_named;
     crates/registry-casework-core/src/config.rs required_scopes;
     crates/registry-documents-core/src/project.rs AccessProfile;
     products/platform/conformance/tokens/expected.yaml. */}

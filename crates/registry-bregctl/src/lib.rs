@@ -10201,6 +10201,11 @@ fn generate_identity_facts(
                     "The access profile `{id}` requires an agent and is left out of the identity facts: it is reached only by a delegated or task-grant token, which hosted generation does not issue, so a grant naming it is refused."
                 )
             })
+            .chain(stated.omitted_scope_free_profiles.iter().map(|id| {
+                format!(
+                    "The access profile `{id}` requires no scope and is left out of the identity facts. Keep this operator-managed profile out of hosted grants."
+                )
+            }))
             .collect(),
     })
 }
