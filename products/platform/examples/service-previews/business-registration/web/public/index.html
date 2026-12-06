@@ -12,35 +12,65 @@
   <div class="official-banner">Registry Stack demonstration</div>
   <header><span>Business registration</span></header>
   <main id="main">
-    <h1>Register a business</h1>
-    <p>Enter the business details to create its authoritative register Record.</p>
-    <p id="error" class="error" role="alert"></p>
-    <p id="status" role="status"></p>
-    <form id="registration">
-      <div class="field">
-        <label for="legal-name">Business name</label>
-        <span class="hint">Up to 160 characters</span>
-        <input id="legal-name" name="legalName" maxlength="160" required autocomplete="organization">
-      </div>
-      <div class="field">
-        <label for="registration-number">Registration number</label>
-        <span class="hint">Up to 32 characters</span>
-        <input id="registration-number" name="registrationNumber" maxlength="32" required autocomplete="off">
-      </div>
-      <button id="submit" type="submit">Register business</button>
-      <div id="retry-choices" hidden>
-        <button id="retry-unchanged" type="button">Retry unchanged</button>
-        <button id="send-new" type="button">Send as a new request</button>
-      </div>
-    </form>
-    <section id="confirmation" class="confirmation" aria-labelledby="confirmation-heading" hidden>
-      <h2 id="confirmation-heading">Business registered</h2>
-      <dl>
-        <div><dt>Business name</dt><dd id="registered-name"></dd></div>
-        <div><dt>Registration number</dt><dd id="registered-number"></dd></div>
-        <div><dt>Record ID</dt><dd id="record-id"></dd></div>
-      </dl>
-    </section>
+    <div id="registrar-view">
+      <h1>Register a business</h1>
+      <p>Enter the business details to create its authoritative register Record.</p>
+      <p id="error" class="error" role="alert"></p>
+      <p id="status" role="status"></p>
+      <form id="registration">
+        <div class="field">
+          <label for="legal-name">Business name</label>
+          <span class="hint">Up to 160 characters</span>
+          <input id="legal-name" name="legalName" maxlength="160" required autocomplete="organization">
+        </div>
+        <div class="field">
+          <label for="registration-number">Registration number</label>
+          <span class="hint">Up to 32 characters</span>
+          <input id="registration-number" name="registrationNumber" maxlength="32" required autocomplete="off">
+        </div>
+        <button id="submit" type="submit">Register business</button>
+        <div id="retry-choices" hidden>
+          <button id="retry-unchanged" type="button">Retry unchanged</button>
+          <button id="send-new" type="button">Send as a new request</button>
+        </div>
+      </form>
+      <section id="confirmation" class="confirmation" aria-labelledby="confirmation-heading" hidden>
+        <h2 id="confirmation-heading">Business registered</h2>
+        <dl>
+          <div><dt>Business name</dt><dd id="registered-name"></dd></div>
+          <div><dt>Registration number</dt><dd id="registered-number"></dd></div>
+          <div><dt>Record ID</dt><dd id="record-id"></dd></div>
+        </dl>
+      </section>
+    </div>
+    <template id="claimant-view">
+      <h1>Claim a business</h1>
+      <p id="claim-error" class="error" role="alert"></p>
+      <p id="claim-status" role="status"></p>
+      <form id="claim" method="post">
+        <div class="field">
+          <label for="claim-registration-number">Registration number</label>
+          <input id="claim-registration-number" maxlength="32" required autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="claim-proof">Claim code</label>
+          <span id="claim-proof-hint" class="hint">Enter the 10-character code issued by the registry.</span>
+          <input id="claim-proof" type="password" maxlength="10" required autocomplete="off"
+            aria-describedby="claim-proof-hint">
+        </div>
+        <button id="claim-submit" type="submit">Claim business</button>
+        <button id="claim-retry" type="button" hidden>Retry claim</button>
+      </form>
+      <section id="claim-confirmation" class="confirmation" aria-labelledby="claim-confirmation-heading" hidden>
+        <h2 id="claim-confirmation-heading">Business claimed</h2>
+        <dl>
+          <div><dt>Business name</dt><dd id="claimed-name"></dd></div>
+          <div><dt>Registration number</dt><dd id="claimed-number"></dd></div>
+          <div><dt>Registering office</dt><dd id="claimed-office"></dd></div>
+          <div><dt>Status</dt><dd id="claimed-status"></dd></div>
+        </dl>
+      </section>
+    </template>
     <form action="/session/sign-out" method="post">
       <button type="submit">Sign out</button>
     </form>

@@ -90,3 +90,100 @@ sendNew.addEventListener('click', () => {
   const body = enteredRegistration()
   if (body) void register(body, true)
 })
+
+// The mount and preview query select the view. Session and the registry
+// authorize the function and Record Get independently.
+if (location.pathname === '/claim/' ||
+    location.pathname === '/' && new URLSearchParams(location.search).get('view') === 'claim') {
+  document.title = 'Claim a business'
+  element('registrar-view').hidden = true
+  const view = element<HTMLTemplateElement>('claimant-view')
+  view.replaceWith(view.content)
+  setupClaim()
+}
+
+function setupClaim() {
+  const claimBusiness = functions.attempt('claim-business')
+  const claimForm = element<HTMLFormElement>('claim')
+  const registration = element<HTMLInputElement>('claim-registration-number')
+  const code = element<HTMLInputElement>('claim-proof')
+  const claimSubmit = element<HTMLButtonElement>('claim-submit')
+  const retry = element<HTMLButtonElement>('claim-retry')
+  const error = element('claim-error')
+  const progress = element('claim-status')
+  type Claim = { registrationNumber: string; proof: string }
+  let unresolved: Claim | undefined
+
+  const unknownOutcome = 'The earlier claim may have gone through. Retry the same attempt.'
+
+  async function showClaimedBusiness(result: unknown) {
+    progress.textContent = 'Loading the claimed business.'
+    try {
+      if (typeof result !== 'object' || result === null || !('recordId' in result) ||
+          typeof result.recordId !== 'string') throw new Error('Missing Record ID.')
+      const { data: record } = await businesses.read('business', result.recordId, {
+        accessProfile: 'business-claimant',
+      })
+      if (!record.legalName || !record.registrationNumber || !record.registeringOffice || !record.status) {
+        throw new Error('Incomplete business Record.')
+      }
+      element('claimed-name').textContent = record.legalName
+      element('claimed-number').textContent = record.registrationNumber
+      element('claimed-office').textContent = record.registeringOffice
+      element('claimed-status').textContent = record.status
+      element('claim-confirmation').hidden = false
+    } catch {
+      error.textContent = 'The business was claimed, but we could not load its details.'
+    } finally {
+      progress.textContent = ''
+    }
+  }
+
+  async function claim(body: Claim) {
+    claimSubmit.disabled = retry.disabled = true
+    registration.readOnly = code.readOnly = true
+    code.value = ''
+    error.textContent = ''
+    progress.textContent = 'Claiming the business.'
+    try {
+      const answer = await claimBusiness({ body, headers: { Accept: 'application/json' } })
+      if (answer.ok) {
+        unresolved = undefined
+        claimForm.hidden = true
+        void showClaimedBusiness(answer.data)
+      } else if (answer.outcomeUnknown || unresolved) {
+        unresolved = body
+        error.textContent = unknownOutcome
+      } else {
+        error.textContent = answer.status === 422
+          ? 'The business could not be claimed.'
+          : 'We could not confirm the claim. Try again.'
+      }
+    } catch {
+      unresolved = body
+      error.textContent = unknownOutcome
+    } finally {
+      if (!claimForm.hidden) progress.textContent = ''
+      const needsRetry = unresolved !== undefined
+      claimSubmit.hidden = needsRetry
+      retry.hidden = !needsRetry
+      claimSubmit.disabled = retry.disabled = false
+      registration.readOnly = code.readOnly = needsRetry
+    }
+  }
+
+  claimForm.addEventListener('submit', event => {
+    event.preventDefault()
+    if (claimSubmit.disabled || claimForm.hidden || unresolved) return
+    const registrationNumber = text(registration.value, 32)
+    const proof = code.value.trim().toUpperCase()
+    if (!registrationNumber || !/^[A-Z2-7]{10}$/u.test(proof)) {
+      error.textContent = 'Enter a registration number and the 10-character claim code.'
+      return
+    }
+    void claim({ registrationNumber, proof })
+  })
+  retry.addEventListener('click', () => {
+    if (!retry.disabled && unresolved) void claim(unresolved)
+  })
+}

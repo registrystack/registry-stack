@@ -26,4 +26,4 @@ dl div { display: grid; grid-template-columns: minmax(9rem, 1fr) 2fr; gap: 1rem;
 dl div:last-child { border-bottom: 0; }
 dt { font-weight: 700; }
 dd { margin: 0; overflow-wrap: anywhere; }
-[hidden], #error:empty, #status:empty { display: none; }
+[hidden], [role="alert"]:empty, [role="status"]:empty { display: none; }
