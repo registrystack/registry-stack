@@ -1,6 +1,6 @@
+{{- $functionsDoor := include "registry-stack.functionsDoorEnabled" . }}
 {{- if and .Values.session.enabled .Values.session.serve .Values.session.networkPolicy.enabled }}
 {{- $root := . }}
-{{- $functionsDoor := and .Values.application.enabled .Values.application.serve }}
 {{- $reviewDoor := .Values.session.reviewDoor.enabled }}
 {{- /* Egress to each served component the Session upstreams name, at its Pod port. */}}
 {{- $targets := dict }}
@@ -134,6 +134,7 @@ spec:
         - protocol: TCP
           port: 53
     {{- end }}
+    {{- if $functionsDoor }}
     - to:
         - podSelector:
             matchLabels:
@@ -141,6 +142,7 @@ spec:
       ports:
         - protocol: TCP
           port: 8130
+    {{- end }}
     {{- range $name, $mapping := .Values.functions.connections }}
     - to:
         - podSelector:
