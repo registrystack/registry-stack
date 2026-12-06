@@ -715,7 +715,7 @@ const dispatchContextKey = Symbol.for("@registrystack/client/functions/dispatch"
 const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: OutboundTracking }
 
 type DiagnosticRequest = {
-  method?: string; headers?: unknown; upgrade?: string; getHeader?(name: string): unknown; once?(event: "close", listener: () => void): void
+  method?: string; headers?: unknown; upgrade?: string; res?: { statusCode?: number }; getHeader?(name: string): unknown; once?(event: "close", listener: () => void): void
 }
 type RequestEvent = { request?: DiagnosticRequest; response?: { statusCode?: number; headers?: unknown } }
 type ObservedRequest = { dispatches: Dispatch[]; write: boolean; status?: number; marked: boolean }
@@ -799,8 +799,15 @@ function installOutboundTracking(): OutboundTracking | undefined {
     pending.delete(request)
     observeMarker(entry, response?.headers)
     const known = answered && !entry.marked && knownOutboundAnswer(response?.statusCode ?? entry.status)
+    // Node bypasses response diagnostics on a 101 handoff. Its close event still
+    // exposes the reply, even for headers unavailable at request creation.
+    const switched = !answered && request.res?.statusCode === 101
     for (const dispatch of entry.dispatches) {
       dispatch.pending--
+      if (switched && !entry.write) {
+        countWrite(dispatch)
+        dispatch.unconfirmedWrites++
+      }
       if (entry.write && known) dispatch.unconfirmedWrites--
     }
   }
