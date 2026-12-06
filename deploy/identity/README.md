@@ -1,6 +1,6 @@
 # Reference ThunderID identity prerequisite
 
-This reference pins the upstream ThunderID 1.0.1 OCI chart and image and
+This reference pins the upstream ThunderID 1.0.3 OCI chart and image and
 prepares them for Restricted admission and recovery for any registry
 project's `identity-deployment.yaml`. That covers browser apps, `sessionApps`,
 users and machine clients, including a deployment with zero machine clients.
@@ -17,9 +17,9 @@ issues one machine token against the same-release BReg.
 | Browser client | `app-kit`, confidential, exact callback `/auth/callback` |
 | Synthetic user | `qualification-officer` |
 | Machine client | `qualification-client`, ES256 `private_key_jwt` |
-| Chart | `oci://ghcr.io/thunder-id/helm-charts/thunderid`, version `1.0.1` |
-| Chart manifest | `sha256:f54599dc3715fe054576c4a8351b7346f153205d17f6b553f82fab11c4536218` |
-| Image | `ghcr.io/thunder-id/thunderid@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e` |
+| Chart | `oci://ghcr.io/thunder-id/helm-charts/thunderid`, version `1.0.3` |
+| Chart manifest | `sha256:664333847cedad62c8d9911b54a36f79a2ce3e567edc6fb8d790e8d488f11895` |
+| Image | `ghcr.io/thunder-id/thunderid@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6` |
 | PostgreSQL role | `registry_identity` |
 | PostgreSQL databases | `thunderid_config`, `thunderid_runtime_transient`, `thunderid_entity`, `thunderid_runtime_persistent` |
 
@@ -94,11 +94,11 @@ references them and never creates their values.
   the `postgres-ca.pem` member of both `registry-identity-material` and
   `registry-identity-postgres-ca`.
 - The database owner has applied each matching upstream schema from ThunderID
-  commit `12f517c4384004e360e26eb7eb1ab0501b678bb2`: `backend/dbscripts/configdb/postgres.sql`
+  commit `4781138cc2fad783db6a5287358a5aed4987eb53`: `backend/dbscripts/configdb/postgres.sql`
   to `thunderid_config`, `backend/dbscripts/runtime_transient/postgres.sql` to
   `thunderid_runtime_transient`, `backend/dbscripts/entitydb/postgres.sql` to
   `thunderid_entity`, and `backend/dbscripts/runtime_persistent/postgres.sql`
-  to `thunderid_runtime_persistent`. The ThunderID 1.0.1 chart's database
+  to `thunderid_runtime_persistent`. The ThunderID 1.0.3 chart's database
   init container covers SQLite. Apply the PostgreSQL schemas separately, as
   below.
 - DNS, or hosts entries for the test only, mapping the issuer hostname and
@@ -111,7 +111,7 @@ The pinned image ships the same schemas at
 with Docker:
 
 ```bash
-image=ghcr.io/thunder-id/thunderid@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e
+image=ghcr.io/thunder-id/thunderid@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
 schemas=/absolute/private/thunderid-schemas
 install -d -m 0700 "$schemas"
 for db in configdb runtime_transient entitydb runtime_persistent; do
@@ -375,18 +375,18 @@ create its destination folder, so create it first:
 ```bash
 install -d -m 0700 /absolute/private/chart
 /usr/local/lib/registry-stack/helm pull oci://ghcr.io/thunder-id/helm-charts/thunderid \
-  --version 1.0.1 --destination /absolute/private/chart
+  --version 1.0.3 --destination /absolute/private/chart
 printf '%s  %s\n' \
-  f6fd424047932405d3d8f50d6ef69798f10626563828c1d1bed186efba99dc4d \
-  /absolute/private/chart/thunderid-1.0.1.tgz | shasum -a 256 -c -
-/usr/local/lib/registry-stack/helm template thunderid /absolute/private/chart/thunderid-1.0.1.tgz \
+  f80ffaf4da42a9580503410140f2c24d0d7ef8225c270a2a5845256c898edaad \
+  /absolute/private/chart/thunderid-1.0.3.tgz | shasum -a 256 -c -
+/usr/local/lib/registry-stack/helm template thunderid /absolute/private/chart/thunderid-1.0.3.tgz \
   --namespace "$IDENTITY_NAMESPACE" \
   --values deploy/identity/values.reference.yaml \
   --values /absolute/private/identity-k8s-material/helm/values.deployment.yaml \
   >/absolute/private/thunderid-rendered.yaml
 ```
 
-ThunderID chart 1.0.1 spells the dropped capability as lowercase `all`.
+ThunderID chart 1.0.3 spells the dropped capability as lowercase `all`.
 Restricted Pod Security requires canonical `ALL`. Helm 4 no longer accepts an
 executable post-renderer, so prepare a reviewed local chart directory. The
 script first verifies the exact upstream content digest, then changes only the
@@ -396,7 +396,7 @@ the output and moves it into place only on success.
 
 ```bash
 deploy/identity/prepare-restricted-chart.sh \
-  /absolute/private/chart/thunderid-1.0.1.tgz \
+  /absolute/private/chart/thunderid-1.0.3.tgz \
   /absolute/private/chart-restricted
 /usr/local/lib/registry-stack/helm template thunderid /absolute/private/chart-restricted/thunderid \
   --namespace "$IDENTITY_NAMESPACE" \
@@ -445,7 +445,7 @@ both stages on a fresh database fails because an application references that
 flow before it exists.
 
 The generator's `registry-schema/` output needs one additional stateful setup
-that the 1.0.1 chart does not run. Stop serving, mount the generated agent
+that the 1.0.3 chart does not run. Stop serving, mount the generated agent
 documents alongside ThunderID's shipped bootstrap bundle, run the pinned
 upstream `setup.sh` Job once, then resume one replica. The prepare script
 stores the generated public agent documents under `agent.yaml`, `agent-2.yaml`

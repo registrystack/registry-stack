@@ -20,22 +20,30 @@ ENVOY = "docker.io/envoyproxy/envoy@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1ca
 class ReferenceIdentityContract(unittest.TestCase):
     def test_release_pin_matches_the_chart_lock(self) -> None:
         lock = json.loads((ROOT / "chart-lock.json").read_text())
-        self.assertEqual(lock["chart"]["version"], "1.0.1")
+        pin_path = ROOT.parents[1] / "crates/registry-thunderid-tooling/thunderid-version.json"
+        pin = json.loads(pin_path.read_text())
+        self.assertEqual(lock["chart"]["version"], "1.0.3")
+        self.assertEqual(lock["image"]["version"], pin["version"])
         self.assertEqual(
             lock["chart"]["digest"],
-            "sha256:f54599dc3715fe054576c4a8351b7346f153205d17f6b553f82fab11c4536218",
+            "sha256:664333847cedad62c8d9911b54a36f79a2ce3e567edc6fb8d790e8d488f11895",
         )
         self.assertEqual(
             lock["image"]["digest"],
-            "sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e",
+            "sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6",
         )
         self.assertEqual(
-            lock["source"]["commit"], "12f517c4384004e360e26eb7eb1ab0501b678bb2"
+            pin["image"],
+            f"{lock['image']['reference']}:{lock['image']['version']}@{lock['image']['digest']}",
+        )
+        self.assertEqual(lock["source"]["commit"], pin["source"]["commit"])
+        self.assertEqual(
+            lock["source"]["commit"], "4781138cc2fad783db6a5287358a5aed4987eb53"
         )
 
     def test_reference_values_use_existing_secrets_and_durable_state(self) -> None:
         values = (ROOT / "values.reference.yaml").read_text()
-        self.assertIn("digest: sha256:d3c0613f", values)
+        self.assertIn("digest: sha256:61bbc3b6", values)
         self.assertIn("sslmode: verify-full", values)
         self.assertEqual(values.count("name: registry-identity-postgres"), 4)
         self.assertNotIn("password: ", values)
@@ -205,12 +213,12 @@ class ReferenceIdentityContract(unittest.TestCase):
             "runtime_persistent",
         ):
             self.assertIn(f"backend/dbscripts/{database}/postgres.sql", runbook)
-        self.assertIn("12f517c4384004e360e26eb7eb1ab0501b678bb2", runbook)
+        self.assertIn("4781138cc2fad783db6a5287358a5aed4987eb53", runbook)
 
     def test_schema_one_shot_uses_upstream_setup_bundle_while_non_serving(self) -> None:
         job = (ROOT / "schema-bootstrap-job.yaml").read_text()
         self.assertIn('registry.stack/bootstrap-requires-serving-replicas: "0"', job)
-        self.assertIn("@sha256:d3c0613f", job)
+        self.assertIn("@sha256:61bbc3b6", job)
         self.assertIn('command: ["./setup.sh"]', job)
         self.assertIn("initContainers:", job)
         self.assertIn("wait-for-postgres", job)
@@ -226,7 +234,7 @@ class ReferenceIdentityContract(unittest.TestCase):
     def test_chart_preparer_verifies_upstream_before_narrow_patch(self) -> None:
         preparer = (ROOT / "prepare-restricted-chart.sh").read_text()
         self.assertIn("set -euo pipefail", preparer)
-        self.assertIn("f6fd424047932405d3d8f50d6ef69798f10626563828c1d1bed186efba99dc4d", preparer)
+        self.assertIn("f80ffaf4da42a9580503410140f2c24d0d7ef8225c270a2a5845256c898edaad", preparer)
         self.assertIn("expected exactly two lowercase capability entries", preparer)
         self.assertIn("- ALL", preparer)
         self.assertNotIn("rm ", preparer)
