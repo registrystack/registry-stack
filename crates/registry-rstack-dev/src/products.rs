@@ -1318,6 +1318,7 @@ impl<'a> ProductRunner<'a> {
                     id: plan.client.clone(),
                     secret,
                     redirect_uri: format!("{origin}{}", plan.callback_path),
+                    post_logout_redirect_uris: vec![origin.clone()],
                 }),
             )
         };

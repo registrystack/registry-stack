@@ -42,6 +42,7 @@ pub(super) struct BrowserClient {
     pub(super) id: String,
     pub(super) secret: Zeroizing<String>,
     pub(super) redirect_uri: String,
+    pub(super) post_logout_redirect_uris: Vec<String>,
 }
 
 struct Session {
@@ -143,7 +144,7 @@ impl BrowserServer {
             input.run_id.len() == 32 && input.run_id.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "invalid development run ID"
         );
-        validate_client(&client.id, &client.secret, &client.redirect_uri)?;
+        validate_client(&client)?;
         // Each audience maps to one product. A person audience shared by several
         // products would need this map to hold all of them, with the sign-in
         // choosing among them. Only BReg can be a member today, so one suffices.
@@ -253,18 +254,26 @@ impl BrowserServer {
     }
 }
 
-fn validate_client(id: &str, secret: &str, redirect_uri: &str) -> Result<()> {
+fn validate_client(client: &BrowserClient) -> Result<()> {
     ensure!(
-        (1..=256).contains(&id.len())
-            && !id.chars().any(char::is_whitespace)
-            && !id.chars().any(char::is_control),
+        (1..=256).contains(&client.id.len())
+            && !client.id.chars().any(char::is_whitespace)
+            && !client.id.chars().any(char::is_control),
         "invalid browser client ID"
     );
     ensure!(
-        (32..=4096).contains(&secret.len()) && !secret.chars().any(char::is_control),
+        (32..=4096).contains(&client.secret.len()) && !client.secret.chars().any(char::is_control),
         "invalid browser client credential"
     );
-    let redirect = Url::parse(redirect_uri)?;
+    validate_redirect_uri(&client.redirect_uri, "callback")?;
+    for uri in &client.post_logout_redirect_uris {
+        validate_redirect_uri(uri, "post-logout return")?;
+    }
+    Ok(())
+}
+
+fn validate_redirect_uri(uri: &str, purpose: &str) -> Result<()> {
+    let redirect = Url::parse(uri)?;
     ensure!(
         redirect.scheme() == "http"
             && redirect.host_str() == Some("127.0.0.1")
@@ -275,7 +284,7 @@ fn validate_client(id: &str, secret: &str, redirect_uri: &str) -> Result<()> {
             && redirect.path().len() <= 256
             && redirect.query().is_none()
             && redirect.fragment().is_none(),
-        "browser callback must be an exact loopback URI"
+        "browser {purpose} must be an exact loopback URI"
     );
     Ok(())
 }
@@ -834,21 +843,22 @@ async fn logout(
     let Ok(values) = parse_form(query.as_deref().unwrap_or_default()) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    let Ok(redirect) = Url::parse(&state.client.redirect_uri) else {
-        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    let Some(return_uri) = values
+        .get("post_logout_redirect_uri")
+        .filter(|uri| state.client.post_logout_redirect_uris.contains(uri))
+    else {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    let origin = redirect.origin().ascii_serialization();
     let state_value = values.get("state");
     if values.len() != 2 + usize::from(state_value.is_some())
         || values.get("client_id") != Some(&state.client.id)
-        || values.get("post_logout_redirect_uri").map(String::as_str) != Some(origin.as_str())
         || state_value.is_some_and(|value| {
             !(1..=512).contains(&value.len()) || value.chars().any(char::is_control)
         })
     {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let Ok(mut return_to) = Url::parse(&origin) else {
+    let Ok(mut return_to) = Url::parse(return_uri) else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
     if let Some(value) = state_value {
@@ -1180,6 +1190,7 @@ mod tests {
                 id: "app".to_owned(),
                 secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
                 redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+                post_logout_redirect_uris: vec!["http://127.0.0.1:4000".to_owned()],
             },
         )
         .unwrap();
@@ -1249,6 +1260,7 @@ mod tests {
                 id: "app".to_owned(),
                 secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
                 redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+                post_logout_redirect_uris: vec!["http://127.0.0.1:4000".to_owned()],
             },
         )
         .err()
@@ -1292,25 +1304,28 @@ mod tests {
     }
 
     #[test]
-    fn browser_client_registration_refuses_credentials_in_callback_url() {
-        assert!(validate_client(
-            "app",
-            "a-secret-longer-than-thirty-two-bytes",
-            "http://127.0.0.1:4000/callback"
-        )
-        .is_ok());
-        assert!(validate_client(
-            "app",
-            "a-secret-longer-than-thirty-two-bytes",
-            "http://name@127.0.0.1:4000/callback"
-        )
-        .is_err());
-        assert!(validate_client(
-            "",
-            "a-secret-longer-than-thirty-two-bytes",
-            "http://127.0.0.1:4000/callback"
-        )
-        .is_err());
+    fn browser_client_registration_checks_callback_and_logout_urls() {
+        let mut client = BrowserClient {
+            id: "app".to_owned(),
+            secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
+            redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+            post_logout_redirect_uris: vec!["http://127.0.0.1:4000/session/signed-out".to_owned()],
+        };
+        assert!(validate_client(&client).is_ok());
+        for refused in [
+            "http://name@127.0.0.1:4000/return",
+            "http://127.0.0.1:4000/return#fragment",
+            "http://example.invalid:4000/return",
+        ] {
+            client.post_logout_redirect_uris[0] = refused.to_owned();
+            assert!(validate_client(&client).is_err(), "{refused}");
+        }
+        client.post_logout_redirect_uris[0] = "http://127.0.0.1:4000/session/signed-out".to_owned();
+        client.id.clear();
+        assert!(validate_client(&client).is_err());
+        client.id = "app".to_owned();
+        client.redirect_uri = "http://name@127.0.0.1:4000/callback".to_owned();
+        assert!(validate_client(&client).is_err());
     }
 
     #[test]
@@ -1352,6 +1367,10 @@ mod tests {
                 id: "app".to_owned(),
                 secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
                 redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+                post_logout_redirect_uris: vec![
+                    "http://127.0.0.1:4000".to_owned(),
+                    "http://127.0.0.1:4000/session/signed-out".to_owned(),
+                ],
             },
         )
         .unwrap();
@@ -1554,13 +1573,26 @@ mod tests {
             let extra_logout = http.get(format!("{}/logout?client_id=app&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A4000&next=http%3A%2F%2Fevil.invalid", server.origin))
                 .header(header::COOKIE, &switched_cookie).send().await.unwrap();
             assert_eq!(extra_logout.status(), StatusCode::BAD_REQUEST);
-            let unregistered_return = http.get(format!("{}/logout?client_id=app&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fsession%2Fsigned-out", server.origin))
+            let unregistered_return = http.get(format!("{}/logout?client_id=app&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fsession%2Fother", server.origin))
                 .header(header::COOKIE, &switched_cookie).send().await.unwrap();
             assert_eq!(unregistered_return.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(unregistered_return.json::<Value>().await.unwrap()["error"], "invalid_request");
+            for (return_uri, expected_location) in [
+                ("http://127.0.0.1:4000", "http://127.0.0.1:4000/"),
+                ("http://127.0.0.1:4000/session/signed-out", "http://127.0.0.1:4000/session/signed-out"),
+            ] {
+                let returned = http.get(format!("{}/logout", server.origin))
+                    .query(&[("client_id", "app"), ("post_logout_redirect_uri", return_uri)])
+                    .send().await.unwrap();
+                assert_eq!(returned.status(), StatusCode::SEE_OTHER);
+                assert_eq!(returned.headers()[header::LOCATION], expected_location);
+                assert_eq!(returned.headers()[header::CACHE_CONTROL], "no-store");
+            }
             let logout = http.get(format!("{}/logout?client_id=app&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A4000&state=appkit-switch.abc", server.origin))
                 .header(header::COOKIE, &switched_cookie).send().await.unwrap();
             assert_eq!(logout.status(), StatusCode::SEE_OTHER);
             assert_eq!(logout.headers().get(header::LOCATION).unwrap(), "http://127.0.0.1:4000/?state=appkit-switch.abc");
+            assert!(logout.headers()[header::SET_COOKIE].to_str().unwrap().contains("Max-Age=0"));
             let capacity_url = format!("{}/authorize?client_id=app&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&response_type=code&code_challenge={}&code_challenge_method=S256&state=capacity&nonce=capacity&scope=openid%20registry.read&resource=registry-service", server.origin, pkce_challenge(verifier));
             let acquire = || async {
                 let started = http.get(&capacity_url).header(header::COOKIE, &cookie).send().await.unwrap();
