@@ -9,10 +9,10 @@
   "source": {
     "basis": "observed",
     "observedFrom": "capture",
-    "observedOn": "2026-11-27",
-    "version": "1.0.1",
-    "image": "ghcr.io/thunder-id/thunderid:1.0.1@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e",
-    "captureFile": "thunderid-user-access.json"
+    "observedOn": "2026-12-06",
+    "version": "1.0.3",
+    "image": "ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6",
+    "captureFile": "thunderid-1-0-3-token-shapes.json"
   },
   "header": {
     "alg": "RS256",
@@ -28,7 +28,7 @@
     },
     "client_id": "journey-app",
     "exp": {
-      "offsetSeconds": 3600
+      "offsetSeconds": 300
     },
     "grant_type": "authorization_code",
     "iat": {
@@ -49,5 +49,5 @@
   "omits": [
     "azp"
   ],
-  "notes": "The capture recorded claim names and value types only. String values are synthetic. The lifetime is a test choice, the capture did not record one."
+  "notes": "An authorization-code grant with a synthetic browser client and the registry_actor_kind user attribute. Values in the fixture are synthetic. The lifetime is the observed 300 seconds."
 }

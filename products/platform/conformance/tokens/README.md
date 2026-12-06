@@ -9,6 +9,7 @@ A fixture is data. The test loader signs it in memory when a test runs. Each con
 | Path | Content |
 | --- | --- |
 | `fixtures/<id>.json` | One decoded token shape per file. |
+| `captures/thunderid-1-0-3-token-shapes.json` | Header member names, algorithms, token types, claim types and lifetimes observed on the pinned ThunderID 1.0.3 image. |
 | `expected.yaml` | The expected bearer result for each fixture, product and configuration. |
 | `browser-callback-expected.json` | The BReg Review callback column, using the same token shapes in the authorization-code response. |
 | `token-fixture.schema.json` | The JSON Schema every fixture must satisfy. |
