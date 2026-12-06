@@ -12,10 +12,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use jsonwebtoken::Algorithm;
 use registry_platform_config::SecretResolver;
+use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::client::{
-    ClientSecretClient, ClientSecretConfig, OAuthErrorCode, TokenError,
+    ClientSecretClient, ClientSecretConfig, OAuthErrorCode, PrivateKeyJwt, PrivateKeyJwtConfig,
+    TokenError,
 };
-use registry_platform_httputil::{BearerToken, PeerPolicy};
+use registry_platform_httputil::{BearerToken, FetchUrlPolicy, PeerPolicy};
 use registry_platform_oidc::{
     refuses_development_assertion, refuses_development_claim, IssuerNetworkPolicy, JwksFetcher,
     JwksFetcherConfig, OidcError, TokenVerifier, TokenVerifierConfig, POSTURE_CLAIM,
@@ -61,6 +63,33 @@ fn endpoint(text: &str) -> Result<Url, TokenError> {
     Url::parse(text).map_err(|_| TokenError::Configuration {
         reason: "an issuer endpoint is not a URL",
     })
+}
+
+/// Load a dedicated upstream signing key and bind it to a declared token
+/// endpoint and assertion audience. The returned client builds a fresh
+/// assertion for each authorization-code redemption.
+pub fn signed_code_client(
+    secrets: &SecretResolver,
+    reference: &str,
+    token: Url,
+    client_id: &str,
+    audience: &str,
+    timeout: Duration,
+    policy: FetchUrlPolicy,
+) -> Result<PrivateKeyJwt, RuntimeError> {
+    let field = "upstream client signing key";
+    let secret = secrets
+        .resolve(reference)
+        .map_err(|error| RuntimeError::Secret(describe_secret_failure(field, reference, &error)))?;
+    let key = std::str::from_utf8(secret.expose_secret())
+        .ok()
+        .and_then(|text| PrivateJwk::parse(text).ok())
+        .ok_or_else(|| RuntimeError::Secret(format!("{field} must hold a private signing JWK")))?;
+    let config = PrivateKeyJwtConfig::new(token, client_id, key)
+        .with_audience(audience)
+        .with_attempt_timeout(timeout)
+        .with_fetch_url_policy(policy);
+    PrivateKeyJwt::new(config).map_err(|error| RuntimeError::Issuer(error.to_string()))
 }
 
 impl HttpIssuer {
@@ -434,6 +463,132 @@ mod tests {
     use super::*;
 
     const PEER_POLICY: PeerPolicy = PeerPolicy::RefuseDevelopmentPeer;
+
+    #[tokio::test]
+    async fn signed_code_redemption_authenticates_each_request_with_a_fresh_assertion() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use axum::{body::Bytes, http::HeaderMap, routing::post, Router};
+        use registry_platform_config::SecretProvider;
+        use registry_platform_crypto::{generate_private_jwk, verify, GeneratedKeyAlgorithm};
+
+        let (requests, mut received) = tokio::sync::mpsc::channel(4);
+        let app = Router::new().route(
+            "/token",
+            post(move |headers: HeaderMap, body: Bytes| async move {
+                assert!(!headers.contains_key("authorization"));
+                assert_eq!(headers["content-type"], "application/x-www-form-urlencoded");
+                let form: HashMap<String, String> =
+                    url::form_urlencoded::parse(&body).into_owned().collect();
+                requests.send(form).await.expect("test receiver");
+                axum::Json(json!({
+                    "token_type": "Bearer",
+                    "access_token": "fixture-access",
+                    "id_token": "fixture-identity",
+                    "expires_in": 120
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("test listener");
+        let issuer = format!("http://{}", listener.local_addr().expect("address"));
+        let token = endpoint(&format!("{issuer}/token")).expect("token URL");
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let dir = tempfile::tempdir().expect("secret directory");
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Ed25519).expect("fixture key");
+        let path = dir.path().join("upstream-jwk");
+        let mut document = serde_json::to_value(key.public()).expect("fixture public members");
+        document["d"] = json!(key.d.as_deref().expect("fixture private member"));
+        std::fs::write(&path, document.to_string()).expect("fixture key file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("restrict fixture key");
+        let resolver = SecretResolver::new([SecretProvider::File], dir.path()).expect("resolver");
+
+        let client_id = "session-client";
+        let redirect = endpoint("https://session.example/signed-in").expect("redirect URL");
+        let verifier = "synthetic-pkce-verifier-0123456789-0123456789-0123456789";
+        let policy = IssuerNetworkPolicy::new(&issuer, false)
+            .expect("issuer network policy")
+            .declared_jwks_fetch_policy();
+        let mut seen = HashSet::new();
+        for audience in [issuer.as_str(), token.as_str()] {
+            let client = signed_code_client(
+                &resolver,
+                "secret:file/upstream-jwk",
+                token.clone(),
+                client_id,
+                audience,
+                Duration::from_secs(2),
+                policy.clone(),
+            )
+            .expect("signed upstream client");
+            for code in ["first-code", "second-code"] {
+                let started_at = time::OffsetDateTime::now_utc().unix_timestamp();
+                let result = client
+                    .redeem_authorization_code(code, &redirect, verifier)
+                    .await
+                    .expect("code redemption");
+                assert_eq!(result.id_token(), Some("fixture-identity"));
+                assert!(result.expires_at().is_some());
+
+                let mut form = received.recv().await.expect("token request");
+                let assertion = form.remove("client_assertion").expect("client assertion");
+                assert_eq!(
+                    form,
+                    HashMap::from([
+                        ("client_id".to_owned(), client_id.to_owned()),
+                        ("grant_type".to_owned(), "authorization_code".to_owned()),
+                        (
+                            "client_assertion_type".to_owned(),
+                            "urn:ietf:params:oauth:client-assertion-type:jwt-bearer".to_owned(),
+                        ),
+                        ("code".to_owned(), code.to_owned()),
+                        ("redirect_uri".to_owned(), redirect.to_string()),
+                        ("code_verifier".to_owned(), verifier.to_owned()),
+                    ]),
+                );
+
+                let header = jsonwebtoken::decode_header(&assertion).expect("assertion header");
+                assert_eq!(header.alg, Algorithm::EdDSA);
+                assert_eq!(header.kid.as_deref(), key.kid.as_deref());
+                let (input, sig) = assertion.rsplit_once('.').expect("assertion signature");
+                let sig = URL_SAFE_NO_PAD.decode(sig).expect("signature encoding");
+                assert!(verify(input.as_bytes(), &sig, &key.public()).is_ok());
+
+                let claims = jwt_claims(&assertion).expect("assertion claims");
+                assert!(claims["iss"] == client_id && claims["sub"] == client_id);
+                assert!(claims["aud"] == audience);
+                let issued = claims["iat"].as_i64().expect("iat");
+                let expires = claims["exp"].as_i64().expect("exp");
+                assert!(
+                    (started_at..=time::OffsetDateTime::now_utc().unix_timestamp())
+                        .contains(&issued)
+                );
+                assert!((1..=60).contains(&(expires - issued)));
+                let jti = claims["jti"].as_str().expect("jti");
+                assert!(!jti.is_empty() && seen.insert(jti.to_owned()));
+            }
+        }
+        // A registered public key cannot stand in for the client's private key.
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&key.public()).expect("public key"),
+        )
+        .expect("fixture key file");
+        let refused = signed_code_client(
+            &resolver,
+            "secret:file/upstream-jwk",
+            token,
+            client_id,
+            &issuer,
+            Duration::from_secs(2),
+            policy,
+        );
+        assert!(matches!(refused, Err(RuntimeError::Secret(_))));
+        server.abort();
+    }
 
     fn jwt(claims: &Value) -> BearerToken {
         let part = |value: &Value| URL_SAFE_NO_PAD.encode(value.to_string());
