@@ -30,7 +30,7 @@ const ruleLabel: string | undefined = explainedRule.label
 void policyLabel; void stageLabel; void stagePublicProgressCode; void stageOutcomes; void ruleLabel
 const submitted: ReviewCreateRequest = { policy, subject, requesterReference: 'proposal-1', context: { mode: 'submitted', snapshot: { reference: 'proposal-1' } } }
 const initiator: HumanIdentity = { issuer: 'https://issuer.example.test', principalClaim: 'sub', subject: 'person-1' }
-const initiated: ReviewCreateRequest = { ...submitted, initiator }
+const initiated: ReviewCreateRequest = { ...submitted, initiator, title: 'Review application' }
 void initiated
 // @ts-expect-error a human identity must carry the claim that gives its value meaning
 const unboundInitiator: HumanIdentity = { issuer: 'https://issuer.example.test', subject: 'person-1' }
@@ -68,7 +68,19 @@ void bareApproval
 void client.decideReviewTask(token, profile, id, 2, 'decision-1', decision)
 void client.askApplicant(token, profile, id, 2, 'ask-1', { text: 'Send the signed form.', wants: [{ kind: 'answer' }] }).then(({ value }) => { const marker: ReviewTaskMarker | undefined = value.task.marker; void marker })
 void client.reviewHistory(token, profile, id, { limit: 25 })
-void client.ownReviewDecisions(token, profile, { limit: 25 })
+void client.ownReviewDecisions(token, profile, { limit: 25 }).then(({ value }) => {
+  const title: string | undefined = value.items[0]?.title
+  void title
+})
+void client.reviewTask(token, profile, id).then(({ value }) => {
+  const held: boolean = value.heldByCaller
+  const title: string | undefined = value.title
+  void held; void title
+})
+void client.reviewTaskContext(token, profile, id).then(({ value }) => {
+  const title: string | undefined = value.title
+  void title
+})
 void client.supervisoryReviewTasks(token, 'supervisor', { requestId: id, limit: 25 })
 void client.reviewAccountability(token, 'supervisor', id)
 const movement: ReviewCaseloadMoveRequest = { from: { issuer: 'https://issuer.example', subject: 'staff-1' }, to: { issuer: 'https://issuer.example', subject: 'staff-2' }, reason: 'Cover' }

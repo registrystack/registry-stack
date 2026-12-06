@@ -769,6 +769,7 @@ struct ReviewDecisionReceiptWire {
 response_wire!(ReviewTaskWire => registry_casework_core::ReviewTask {
     subject: ResponseObject<SubjectBindingWire>,
     requester_reference: String,
+    #[serde(default)] title: Option<String>,
     #[serde(deserialize_with = "required_nullable")] deadline_at: Option<chrono::DateTime<chrono::Utc>>,
     created_at: chrono::DateTime<chrono::Utc>,
     #[serde(default)] display_reference: Option<String>,
@@ -780,6 +781,7 @@ response_wire!(ReviewTaskWire => registry_casework_core::ReviewTask {
     revision: i64,
     eligible_profiles: Vec<String>,
     state: ReviewTaskStateWire,
+    #[serde(default)] held_by_caller: bool,
     #[serde(default)] staffing_diagnostic: Option<registry_casework_core::StaffingDiagnostic>,
     #[serde(default)] decided_by_caller: Option<bool>,
     #[serde(default)] decision_receipt: Option<ReviewDecisionReceiptWire>,
@@ -920,6 +922,8 @@ struct OwnReviewDecisionWire {
     request_id: uuid::Uuid,
     queue: String,
     requester_reference: String,
+    #[serde(default)]
+    title: Option<String>,
     decision_receipt: ReviewDecisionReceiptWire,
     #[serde(
         default,
@@ -1257,6 +1261,8 @@ pub(crate) struct ReviewTaskContextWire {
     request_id: uuid::Uuid,
     subject: ResponseObject<SubjectBindingWire>,
     requester_reference: String,
+    #[serde(default)]
+    title: Option<String>,
     policy: ResponseObject<PolicyBindingWire>,
     policy_closure: GovernedClosure,
     #[serde(default)]

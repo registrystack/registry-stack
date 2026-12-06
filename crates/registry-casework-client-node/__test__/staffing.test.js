@@ -6,7 +6,7 @@ const { CaseworkClient } = require('../client');
 const id = '00000000-0000-4000-8000-000000000001';
 const previewId = '00000000-0000-4000-8000-000000000009';
 const subject = { source: 'registry', type: 'proposal', id: 'proposal-7', version: '3', digest: `sha256:${'a'.repeat(64)}` };
-const task = { taskId: id, requestId: previewId, subject, requesterReference: 'REF-7', displayReference: 'REF-7', createdAt: '2026-10-14T00:00:00Z', deadlineAt: '2026-10-20T00:00:00Z', stageId: 'review', stageIndex: 0, queue: 'review', revision: 3, eligibleProfiles: ['staff'], state: { held: { holder: { issuer: 'https://issuer.example', subject: 'staff-1' } } } };
+const task = { taskId: id, requestId: previewId, subject, requesterReference: 'REF-7', title: 'Review licence application', heldByCaller: true, displayReference: 'REF-7', createdAt: '2026-10-14T00:00:00Z', deadlineAt: '2026-10-20T00:00:00Z', stageId: 'review', stageIndex: 0, queue: 'review', revision: 3, eligibleProfiles: ['staff'], state: { held: { holder: { issuer: 'https://issuer.example', subject: 'staff-1' } } } };
 async function fixture(t, select) {
   const requests = [];
   const server = http.createServer((request, response) => {
@@ -101,7 +101,7 @@ test('staffing responses cannot substitute another subject or reference', async 
 });
 
 test('review tasks and holder-free supervision preserve the optional staffing diagnostic', async t => {
-  const blocked = { ...task, state: 'open', staffingDiagnostic: 'no-cover-available' };
+  const blocked = { ...task, heldByCaller: false, state: 'open', staffingDiagnostic: 'no-cover-available' };
   const row = { taskId: id, requestId: previewId, queue: 'review', revision: 3, state: 'open', staffingDiagnostic: 'no-cover-available' };
   let diagnostic = true;
   const { client } = await fixture(t, path => {

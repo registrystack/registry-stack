@@ -2161,6 +2161,7 @@ impl MutationTransaction {
                                 &action.id,
                                 id,
                                 frozen,
+                                document.action_title.as_deref(),
                                 &actor,
                                 input.human_identity,
                                 authorities,

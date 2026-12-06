@@ -2182,6 +2182,7 @@ pub(crate) async fn enqueue_submission(
     action_id: &str,
     proposal_id: Uuid,
     proposal: &ProposalSnapshot,
+    title: Option<&str>,
     requester_reference: &str,
     initiator: Option<&registry_review_client::HumanIdentity>,
     authorities: &ReviewAuthorityRegistry,
@@ -2213,6 +2214,7 @@ pub(crate) async fn enqueue_submission(
                 .map_err(|_| MutationError::Unavailable)?,
         },
         requester_reference: requester_reference.to_owned(),
+        title: title.map(str::to_owned),
         initiator: initiator.cloned(),
         context: registry_review_client::ReviewContext::CurrentSource {
             binding: SourceContextBinding {
@@ -3491,6 +3493,7 @@ mod tests {
                 digest: registry_review_client::ContentDigest::for_bytes(b"effect"),
             },
             requester_reference: "proposal-reference".to_owned(),
+            title: None,
             initiator: None,
             context: registry_review_client::ReviewContext::CurrentSource {
                 binding: SourceContextBinding {
