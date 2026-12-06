@@ -10,6 +10,7 @@ import {
 import {
   defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxFunctionTimeoutSeconds, maxPageFunctionTimeoutSeconds, readAuthorization,
 } from './config.mjs'
+import { createDevUiForwarder, devUiRequestPath, rejectUpgrade } from './dev-ui.mjs'
 import { coordinatorHeaders, coordinatorRun, machineTokenVerifier } from './function-identity.mjs'
 import { previewCallerHeader, previewGenerationHeader, previewMachineHeader, previewNotStartedHeader } from './host.mjs'
 import { singleLogLine } from './log.mjs'
@@ -26,6 +27,7 @@ const schedulingProfilePaths = new Set(['/v1/operational/appointments', '/v1/sou
 const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 const pageFunctionPrefix = '/api/functions'
 const machineFunctionPrefix = '/api/machine/functions'
+const isApiPath = path => ['/api', '/registry', '/_rstack'].some(prefix => path === prefix || path.startsWith(prefix + '/'))
 const csrfMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 // Envoy compares the original host and port without normalizing them. An
@@ -375,6 +377,7 @@ export async function startPreviewGateway({
   application,
   authorization,
   publicDirectory,
+  devUiUrl,
   preview,
   functionKey,
   generations,
@@ -419,8 +422,9 @@ export async function startPreviewGateway({
   const caller = applicationOrigin && person !== null ? callerHeader(pageCaller(person)) : undefined
   const callerKey = caller === undefined ? undefined
     : createHash('sha256').update(JSON.stringify([person.issuer, person.subject])).digest('hex')
-  const files = await collectStaticFiles(publicDirectory)
-  if (!files.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
+  const devUi = devUiUrl === undefined ? undefined : createDevUiForwarder(devUiUrl, timeout)
+  const files = devUi ? undefined : await collectStaticFiles(publicDirectory)
+  if (files && !files.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
   let origin = initialOrigin
   // The gateway owns the passes it mints, and holds a bounded number at once.
   const passOwner = Symbol('gateway')
@@ -665,11 +669,15 @@ export async function startPreviewGateway({
     }
   }
 
+  function ownHost(request) {
+    return request.headers.host === new URL(origin).host && request.headersDistinct.host?.length === 1
+  }
+
   async function route(request, response) {
     const arrived = performance.now()
     const { method, url: rawTarget, headers } = request
     const [rawPath, ...search] = rawTarget.split('?')
-    if (headers.host !== new URL(origin).host || request.headersDistinct.host?.length !== 1) {
+    if (!ownHost(request)) {
       throw new RequestError(403, 'Use the local preview address')
     }
     // Only the gateway sets a call header, on a call it admits to a function.
@@ -692,6 +700,12 @@ export async function startPreviewGateway({
       }
       response.writeHead(200, { ...responseSecurity, 'content-type': 'application/json' })
         .end(JSON.stringify({ actor }))
+      return
+    }
+    const isApi = isApiPath(rawPath)
+    if (devUi && !isApi && ['GET', 'HEAD'].includes(method)) {
+      if (devUiRequestPath(rawTarget) === undefined) throw new RequestError(404, 'Unknown preview route')
+      await devUi.page(request, response, origin)
       return
     }
     const functionPrefix = [pageFunctionPrefix, machineFunctionPrefix]
@@ -761,8 +775,7 @@ export async function startPreviewGateway({
       return
     }
 
-    const isApi = ['/api', '/registry', '/_rstack'].some(prefix => rawPath === prefix || rawPath.startsWith(prefix + '/'))
-    if (!isApi && method === 'GET') {
+    if (files && !isApi && method === 'GET') {
       const file = files.get(rawPath === '/' ? policy.page : rawPath)
       if (file) {
         response.writeHead(200, {
@@ -838,11 +851,24 @@ export async function startPreviewGateway({
     connectionsCheckingInterval: 1000,
   }, (request, response) => {
     route(request, response).catch((error) => {
+      if (response.destroyed || response.headersSent) return
       if (!(error instanceof RequestError)) console.error('The preview could not complete a request.')
       sendError(response, error instanceof RequestError ? error.status : 502,
         error instanceof RequestError ? error.message : 'Preview service unavailable')
     })
   })
+  if (devUi) {
+    server.on('upgrade', (request, socket, head) => {
+      const path = devUiRequestPath(request.url)
+      if (!ownHost(request) || request.headersDistinct.origin?.length !== 1 || request.headers.origin !== origin
+        || request.method !== 'GET' || request.headers.upgrade?.toLowerCase() !== 'websocket'
+        || path === undefined || isApiPath(path)) {
+        rejectUpgrade(socket, 403)
+        return
+      }
+      devUi.upgrade(request, socket, head)
+    })
+  }
   server.setTimeout(transportTimeout, socket => socket.destroy())
   await new Promise((resolve, reject) => {
     server.once('error', reject)
@@ -852,6 +878,7 @@ export async function startPreviewGateway({
   return {
     origin,
     close() {
+      devUi?.close()
       return new Promise((resolve, reject) => {
         server.close(error => error ? reject(error) : resolve())
         server.closeAllConnections()
