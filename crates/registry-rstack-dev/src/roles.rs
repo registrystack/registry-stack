@@ -381,6 +381,15 @@ pub(super) fn resolve(
         application,
         preview,
     };
+    plan.breg_client_actor_kinds().map_err(|error| {
+        document.report_with([document.diagnostic_at_value(
+            Severity::Error,
+            super::products::BREG_CLIENT_KIND_CONFLICT,
+            "/people",
+            &error.to_string(),
+            "Use clients that carry a single actor kind for each BReg project.",
+        )])
+    })?;
     super::dev_facts::validate_holders(root, &plan)?;
     let review_access =
         if plan.preview.is_some() && plan.bindings.casework_context_provider.is_some() {
@@ -443,7 +452,7 @@ fn resolve_person(
         }
         if let Some(principal) = principal_claims
             .first()
-            .filter(|name| name.as_str() != "sub")
+            .filter(|name| name.as_str() != "sub" || source.facts.claims.contains_key("sub"))
         {
             if claims
                 .insert((*principal).clone(), json!(person.subject))
@@ -524,7 +533,11 @@ fn resolve_person(
             None if authority.purposes.is_empty() => None,
             None => return Err("Choose one purpose supplied by the assigned profiles.".to_owned()),
         };
-        if let Some(fixture) = person.token_fixtures.remove(&product) {
+        let fixture = person.token_fixtures.remove(&product);
+        let scope_free_breg_kind =
+            (product == Product::Breg && authority.scopes.is_empty() && fixture.is_none())
+                .then_some(assignment.actor_kind);
+        if let Some(fixture) = fixture {
             if entry.id.is_some() {
                 return Err("A kind-based token fixture cannot select a named project.".to_owned());
             }
@@ -560,6 +573,7 @@ fn resolve_person(
         let grant = Grant {
             profile: primary,
             additional_profiles: authority.profiles.into_iter().skip(1).collect(),
+            scope_free_breg_kind,
             scopes: authority.scopes,
             claims: authority.claims.into_iter().collect(),
         };

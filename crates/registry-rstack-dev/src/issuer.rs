@@ -676,6 +676,7 @@ mod tests {
             input.plan.people.get_mut("person").unwrap().grants.insert(
                 Product::Casework,
                 plan::Grant {
+                    scope_free_breg_kind: None,
                     additional_profiles: Vec::new(),
                     profile: "viewer".to_owned(),
                     scopes: vec!["casework.read".to_owned()],
@@ -808,6 +809,7 @@ mod tests {
         input.plan.people.get_mut("person").unwrap().grants.insert(
             Product::Casework,
             plan::Grant {
+                scope_free_breg_kind: None,
                 additional_profiles: Vec::new(),
                 profile: "viewer".to_owned(),
                 scopes: vec!["casework.read".to_owned()],
@@ -837,6 +839,7 @@ mod tests {
         input.plan.people.get_mut("person").unwrap().grants.insert(
             Product::Casework,
             plan::Grant {
+                scope_free_breg_kind: None,
                 additional_profiles: Vec::new(),
                 profile: "viewer".to_owned(),
                 scopes: vec!["casework.read".to_owned()],
@@ -884,6 +887,7 @@ mod tests {
         input.plan.people.get_mut("person").unwrap().grants.insert(
             Product::Casework,
             plan::Grant {
+                scope_free_breg_kind: None,
                 additional_profiles: Vec::new(),
                 profile: "staff".to_owned(),
                 scopes: vec!["casework:staff".to_owned()],

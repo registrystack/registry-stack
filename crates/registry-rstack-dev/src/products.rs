@@ -581,6 +581,7 @@ pub(super) struct ProductRunner<'a> {
     /// The runtime configuration the run wrote for each product.
     runtime_configs: BTreeMap<String, PathBuf>,
     created_kept_keys: RefCell<Vec<PathBuf>>,
+    breg_client_actor_kinds: BTreeMap<String, BTreeMap<String, ActorKind>>,
 }
 
 impl<'a> ProductRunner<'a> {
@@ -589,6 +590,7 @@ impl<'a> ProductRunner<'a> {
         root: &'a Path,
         terminate: &'a AtomicBool,
     ) -> Result<Self> {
+        let breg_client_actor_kinds = input.plan.breg_client_actor_kinds()?;
         Ok(Self {
             input,
             root,
@@ -622,6 +624,7 @@ impl<'a> ProductRunner<'a> {
             messaging_providers: None,
             runtime_configs: BTreeMap::new(),
             created_kept_keys: RefCell::default(),
+            breg_client_actor_kinds,
         })
     }
 
@@ -2461,6 +2464,9 @@ impl<'a> ProductRunner<'a> {
                     &authority.named_clients,
                     urls.transport,
                 );
+                if let Some(kinds) = self.breg_client_actor_kinds.get(entry.key()) {
+                    oidc["clientActorKinds"] = json!(kinds);
+                }
                 oidc["allowedAlgorithm"] = json!(if plan.jwks_uri().is_some() {
                     "RS256"
                 } else {
@@ -3522,6 +3528,78 @@ fn shared_project_config(
         "audit": audit,
     });
     (config, oidc)
+}
+
+pub(super) const BREG_CLIENT_KIND_CONFLICT: &str = "rstack.dev.breg-client-kind-conflict";
+
+impl Plan {
+    pub(super) fn breg_client_actor_kinds(
+        &self,
+    ) -> Result<BTreeMap<String, BTreeMap<String, ActorKind>>> {
+        let mut projects = BTreeMap::new();
+        if self.external_jwks_uri.is_some()
+            || !(self.issuer == "run" || is_loopback_run_issuer(&self.issuer))
+        {
+            return Ok(projects);
+        }
+        for entry in self
+            .products
+            .iter()
+            .filter(|entry| entry.product == Product::Breg)
+        {
+            let browser_client = self
+                .application
+                .as_ref()
+                .filter(|_| entry.id.is_none())
+                .map(|application| application.client.as_str());
+            let mut candidates = BTreeMap::new();
+            let mut uses = Vec::new();
+            for person in self.people.values() {
+                let Some(grant) = person.grant_for(entry) else {
+                    continue;
+                };
+                for client in std::iter::once(person.client.as_str()).chain(browser_client) {
+                    if let Some(kind) = grant.scope_free_breg_kind {
+                        if candidates
+                            .insert(client, kind)
+                            .is_some_and(|prior| prior != kind)
+                        {
+                            bail!("{BREG_CLIENT_KIND_CONFLICT}: A BReg client carries incompatible role kinds.");
+                        }
+                    }
+                    uses.push((client, grant));
+                }
+            }
+            let mut ambiguous = BTreeSet::new();
+            for (client, grant) in uses {
+                let Some(kind) = candidates.get(client) else {
+                    continue;
+                };
+                if grant
+                    .claims
+                    .get(ACTOR_KIND_CLAIM)
+                    .and_then(Value::as_str)
+                    .is_some_and(|claim| claim != kind.as_str())
+                {
+                    bail!("{BREG_CLIENT_KIND_CONFLICT}: A BReg client carries incompatible role kinds.");
+                }
+                // A browser can request OpenID only. A refusal fixture may also
+                // carry no scope. A client-wide setting would admit those tokens.
+                if grant.scope_free_breg_kind.is_none() {
+                    ambiguous.insert(client);
+                }
+            }
+            let kinds: BTreeMap<_, _> = candidates
+                .into_iter()
+                .filter(|(client, _)| !ambiguous.contains(client))
+                .map(|(client, kind)| (client.to_owned(), kind))
+                .collect();
+            if !kinds.is_empty() {
+                projects.insert(entry.key().to_owned(), kinds);
+            }
+        }
+        Ok(projects)
+    }
 }
 
 /// The issuer set a product reads: the run issuer as its one entry, `main`.
@@ -8922,6 +9000,85 @@ exit 1
             no_watch: false,
             issuer_only: false,
         }
+    }
+
+    fn scopeless_breg_input() -> RunInput {
+        let mut input = breg_input(false);
+        input.plan.issuer = "http://127.0.0.1:31000".to_owned();
+        input.plan.application = Some(
+            serde_json::from_value(json!({
+                "client": "browser-client", "callbackPath": "/callback", "healthPath": "/health",
+                "entry": "dist/main.js", "prepare": "dist/prepare.js", "checker": "dist/check.js",
+                "deployment": "deployment.json", "configSchema": "example/host-run/v1",
+                "configEnvironment": "HOST_CONFIG", "prepareVersion": "example-prepare 1.0"
+            }))
+            .unwrap(),
+        );
+        input.plan.people = serde_json::from_value(json!({
+            "reader": {"subject": "reader", "client": "reader-client", "grants": {"breg": {
+                "profile": "reader", "scopes": [], "claims": {"registry_actor_kind": "human"},
+                "scope_free_breg_kind": "human"
+            }}}
+        }))
+        .unwrap();
+        input
+    }
+
+    #[test]
+    fn scopeless_breg_runtime_declares_the_person_and_browser_clients() {
+        let scratch = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let runner =
+            ProductRunner::new(Arc::new(scopeless_breg_input()), scratch.path(), &terminate)
+                .unwrap();
+        let (config, _) = breg_config(&runner, scratch.path(), "breg");
+        assert_eq!(
+            config["authentication"]["oidc"]["issuers"]["main"]["clientActorKinds"],
+            json!({"reader-client": "human", "browser-client": "human"})
+        );
+    }
+
+    #[test]
+    fn scopeless_breg_run_refuses_incompatible_browser_client_kinds() {
+        let scratch = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let mut input = scopeless_breg_input();
+        let other = serde_json::from_value(json!({
+            "subject": "other", "client": "other-client", "grants": {"breg": {
+                "profile": "other", "scopes": [], "claims": {"registry_actor_kind": "service"},
+                "scope_free_breg_kind": "service"
+            }}
+        }))
+        .unwrap();
+        input.plan.people.insert("other".to_owned(), other);
+        let error = ProductRunner::new(Arc::new(input), scratch.path(), &terminate)
+            .err()
+            .expect("the browser client cannot carry both kinds");
+        assert!(
+            format!("{error:#}").contains(BREG_CLIENT_KIND_CONFLICT),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn scopeless_breg_runtime_preserves_scoped_and_fixture_refusals() {
+        let scratch = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let mut input = scopeless_breg_input();
+        for (alias, scopes) in [("scoped", json!(["read"])), ("fixture", json!([]))] {
+            let person = serde_json::from_value(json!({
+                "subject": alias, "client": format!("{alias}-client"), "grants": {"breg": {
+                    "profile": "reader", "scopes": scopes, "claims": {"registry_actor_kind": "human"}
+                }}
+            })).unwrap();
+            input.plan.people.insert(alias.to_owned(), person);
+        }
+        let runner = ProductRunner::new(Arc::new(input), scratch.path(), &terminate).unwrap();
+        let (config, _) = breg_config(&runner, scratch.path(), "breg");
+        assert_eq!(
+            config["authentication"]["oidc"]["issuers"]["main"]["clientActorKinds"],
+            json!({"reader-client": "human"})
+        );
     }
 
     #[test]

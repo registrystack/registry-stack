@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import concurrent.futures
+import copy
 import fcntl
 import hashlib
 import json
@@ -27,8 +28,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import unquote, urlsplit
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 import yaml
 
@@ -2324,6 +2325,182 @@ def exercise_managed(root, bin_dir, project, spatial):
             remove_project_volume(root / "spatial", state)
 
 
+def browser_credential(issuer, callback, client, client_secret, audience, alias):
+    """Drive the local browser issuer's picker and code exchange without following the callback."""
+    class StopAtCallback(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    http = build_opener(ProxyHandler({}), StopAtCallback())
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode()).digest()
+    ).rstrip(b"=").decode()
+    authorization = {
+        "client_id": client, "redirect_uri": callback, "response_type": "code",
+        "code_challenge": challenge, "code_challenge_method": "S256",
+        "state": secrets.token_urlsafe(16), "nonce": secrets.token_urlsafe(16),
+        "scope": "openid", "resource": audience,
+    }
+    with http.open(f"{issuer}/authorize?{urlencode(authorization)}", timeout=5) as response:
+        picker = response.read().decode()
+    transaction = re.search(r'name="transaction" value="([^"]+)"', picker)[1]
+    try:
+        http.open(f"{issuer}/authorize", urlencode({
+            "transaction": transaction, "identity": alias,
+        }).encode(), timeout=5).close()
+    except HTTPError as redirect:
+        assert redirect.code == 303, redirect.code
+        location = urlsplit(redirect.headers["Location"])
+        assert location._replace(query="").geturl() == callback
+        query = parse_qs(location.query)
+        assert query["state"] == [authorization["state"]]
+    else:
+        raise AssertionError("The browser issuer did not redirect to the callback")
+    with http.open(f"{issuer}/token", urlencode({
+        "grant_type": "authorization_code", "client_id": client,
+        "client_secret": client_secret, "code": query["code"][0],
+        "redirect_uri": callback, "code_verifier": verifier, "resource": audience,
+    }).encode(), timeout=5) as response:
+        return {"Authorization": f"Bearer {json.load(response)['access_token']}"}
+
+
+def verify_scope_free_breg(root, bin_dir):
+    """Use one requester client for the project's browser and CLI own-record reads."""
+    project = root / "project"
+    shutil.copytree(STACK / "products/platform/conformance/projects/breg-project-dev", project)
+    client = "people-app"
+    registry_file = project / "registry/registry.yaml"
+    registry = yaml.safe_load(registry_file.read_text())
+    profile = registry["accessProfiles"]["operator"]
+    profile.update(principalClaim="sub", actorKind="human", requesterClients=[client])
+    for rule in profile["permissions"]["records"][0]["rowBoundaries"]:
+        rule["claim"] = "sub"
+    for rule in profile["permissions"]["actions"][0]["targets"][0]["rowBoundaries"]:
+        rule["claim"] = "sub"
+    registry_file.write_text(yaml.safe_dump(registry, sort_keys=False))
+    service_file = project / "service.yaml"
+    service = yaml.safe_load(service_file.read_text())
+    service["roles"]["operator"]["actorKind"] = "human"
+    service_file.write_text(yaml.safe_dump(service, sort_keys=False))
+    dev_file = project / "dev.yaml"
+    plan = yaml.safe_load(dev_file.read_text())
+    plan["issuer"] = "run"
+    plan["people"] = {alias: {"subject": alias, "client": client, "roles": ["operator"]}
+                      for alias in ("alice", "bob")}
+    plan["application"] = {
+        "client": client, "callbackPath": "/callback", "healthPath": "/health",
+        "entry": "main.cjs", "prepare": "prepare.cjs", "checker": "check.cjs",
+        "deployment": "deployment.json", "configSchema": "fixture/run/v1",
+        "configEnvironment": "FIXTURE_CONFIG", "prepareVersion": "fixture-prepare 1.0",
+    }
+    dev_file.write_text(yaml.safe_dump(plan, sort_keys=False))
+    (project / "dev-journeys.yaml").write_text("""apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: alice-record
+    steps:
+      - id: create
+        product: breg
+        as: alice
+        method: POST
+        path: /v1/actions/review-action
+        headers: {Idempotency-Key: alice-record}
+        body: {input: {name: Alice's record, owner: alice}}
+        expect: {status: 200}
+""")
+    fixtures = project / "registry/tests"
+    fixtures.mkdir()
+    (fixtures / "journeys.yaml").write_text(f"""\
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: own-records
+    steps:
+      - id: list
+        actor: alice
+        recordType: record
+        accessProfile: operator
+        claims:
+          principal: alice
+          scopes: []
+          actorKind: human
+          requesterClient: {client}
+          directClaims: {{sub: alice}}
+        request: {{type: list}}
+        expect: {{outcome: success, status: 200, count: 0}}
+""")
+    (project / "deployment.json").write_text(json.dumps({"client": client}))
+    app = root / "app"
+    app.mkdir()
+    (app / "prepare.cjs").write_text("""const fs = require('node:fs')
+const args = process.argv.slice(2)
+if (args.includes('--version')) {
+  console.log('fixture-prepare 1.0')
+} else {
+  const read = flag => JSON.parse(fs.readFileSync(args[args.indexOf(flag) + 1], 'utf8'))
+  fs.writeFileSync(args[args.indexOf('--out') + 1],
+    JSON.stringify({ ...read('--run'), ...read('--deployment') }), { mode: 0o600 })
+}
+""")
+    (app / "check.cjs").write_text("""const assert = require('node:assert/strict')
+const config = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'))
+assert.equal(config.schema, 'fixture/run/v1')
+assert.equal(config.client, 'people-app')
+""")
+    (app / "main.cjs").write_text("""const config = JSON.parse(require('node:fs').readFileSync(process.env.FIXTURE_CONFIG, 'utf8'))
+require('node:http').createServer((req, res) => {
+  res.statusCode = req.url === '/health' ? 200 : 404
+  res.end()
+}).listen(config.port, '127.0.0.1')
+""")
+    state = root / "runs"
+    env = {key: value for key, value in os.environ.items()
+           if key not in {"RSTACK_DEV_DATABASE_URL", "RSTACK_DEV_DATABASE_CA"}}
+    # A caller can supply a matching, independently built runtime.
+    env.setdefault("RSTACK_BREG_BIN", str(bin_dir / "breg"))
+    env.update(RSTACK_DEV_STATE_DIR=str(state), RSTACK_BREGCTL_BIN=str(bin_dir / "bregctl"))
+    try:
+        report = dev(bin_dir, env, project, "start", ".", "--application-root", str(app))
+        [scenario] = report["scenarios"]
+        assert scenario["result"] == "passed", scenario
+        run = report["run_id"]
+        origin = report["products"]["breg"]
+        cli = {alias: credential(bin_dir, env, project, run, alias) for alias in plan["people"]}
+        records = f"{origin}/v1/records/records"
+        _, listed = get_body(records, cli["alice"])
+        [record] = json.loads(listed)["items"]
+        target = f"{records}/{record['recordId']}"
+        assert get(target, cli["alice"]) == 200
+        assert get(target, cli["bob"]) == 404
+        secret = (state / run / "application-client-secret").read_text()
+        for alias, expected in [("alice", 200), ("bob", 404)]:
+            claims = browser_credential(
+                report["issuer"], f"{report['application']}/callback", client,
+                secret, plan["audiences"]["breg"], alias,
+            )
+            assert get(target, claims) == expected, alias
+        assert dev(bin_dir, env, project, "stop", run)["status"] == "stopped"
+        print("Scope-free BReg startup, browser and CLI: Alice read her row, Bob received 404")
+
+        machine_profile = copy.deepcopy(profile)
+        machine_profile.update(default=False, actorKind="service")
+        registry["accessProfiles"]["machine"] = machine_profile
+        registry_file.write_text(yaml.safe_dump(registry, sort_keys=False))
+        service["roles"]["machine"] = {"actorKind": "service", "accessProfiles": {"breg": ["machine"]}}
+        service_file.write_text(yaml.safe_dump(service, sort_keys=False))
+        plan["people"]["bob"]["roles"] = ["machine"]
+        dev_file.write_text(yaml.safe_dump(plan, sort_keys=False))
+        refused = dev(bin_dir, env, project, "start", ".", "--application-root", str(app), expected=1)
+        assert "error[rstack.dev.breg-client-kind-conflict]" in refused["error"]["message"], refused
+        assert not live_runs(state)
+        print("Incompatible BReg role kinds for one client were refused before allocating a run")
+    finally:
+        for run_root in live_runs(state):
+            dev(bin_dir, env, project, "stop", run_root.name)
+        remove_project_volume(project, state)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, required=True)
@@ -2336,6 +2513,8 @@ def main():
     )
     parser.add_argument("--postgres-bin-dir", type=Path)
     parser.add_argument("--scratch-parent", type=Path)
+    parser.add_argument("--scope-free-breg", action="store_true",
+                        help="verify browser and CLI own-row access on managed PostgreSQL")
     parser.add_argument("--spatial", action="store_true", help="also verify PostGIS")
     parser.add_argument("--restart", choices=("breg", "scheduling"), help="verify one managed restart with an authored edit")
     parser.add_argument(
@@ -2354,6 +2533,10 @@ def main():
         help="check generated runtimes and packages under production and development",
     )
     args = parser.parse_args()
+    if args.scope_free_breg:
+        with tempfile.TemporaryDirectory(prefix="rstack-dev-scope-free-", dir=args.scratch_parent) as directory:
+            verify_scope_free_breg(Path(directory), args.bin_dir.resolve())
+        return
     if args.production_checks:
         products = (
             (*PRODUCTION_STARTERS, "breg-placeholder", "evidence-external-issuer")
