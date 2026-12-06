@@ -272,12 +272,12 @@ fn released_session_signs_in_refreshes_and_revokes_at_the_run_issuer() {
         issuer_listener,
         Arc::new(input),
         issuer,
-        BrowserClient {
-            id: CLIENT.to_owned(),
-            secret: secret.clone(),
-            redirect_uri: format!("{public}/session/callback"),
-            post_logout_redirect_uris: vec![format!("{public}/session/signed-out")],
-        },
+        BrowserClient::for_callback(
+            CLIENT.to_owned(),
+            secret.clone(),
+            &public,
+            "/session/callback",
+        ),
     )
     .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
