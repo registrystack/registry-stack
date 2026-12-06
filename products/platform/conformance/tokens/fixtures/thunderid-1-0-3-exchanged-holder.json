@@ -1,0 +1,56 @@
+{
+  "schema": "registry.token-fixture/v1",
+  "id": "thunderid-1-0-3-exchanged-holder",
+  "class": "positive",
+  "provider": "thunderid",
+  "kind": "user-access",
+  "tokenUse": "access",
+  "subjectKind": "user",
+  "source": {
+    "basis": "observed",
+    "observedFrom": "capture",
+    "observedOn": "2026-12-06",
+    "version": "1.0.3",
+    "image": "ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6",
+    "captureFile": "thunderid-1-0-3-token-shapes.json"
+  },
+  "header": {
+    "alg": "RS256",
+    "typ": "at+jwt",
+    "kid": {
+      "generated": true
+    }
+  },
+  "claims": {
+    "aud": {
+      "bind": "audience"
+    },
+    "client_id": "portal-exchange",
+    "exp": {
+      "offsetSeconds": 300
+    },
+    "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+    "iat": {
+      "offsetSeconds": 0
+    },
+    "idp": "https://identity.example.test",
+    "iss": {
+      "bind": "issuer"
+    },
+    "jti": "synthetic-jti-0061",
+    "nbf": {
+      "offsetSeconds": 0
+    },
+    "registry_assertion_issuer": "https://identity.example.test",
+    "sub": "00000000-0000-4000-8000-000000000001"
+  },
+  "omits": [
+    "azp",
+    "scope",
+    "scp",
+    "registry_scope",
+    "registry_actor_kind",
+    "holder_ref"
+  ],
+  "notes": "The registered client exchanges an external ID token with a resource and with scope omitted. BReg uses requesterClients and the declared human kind for the people profile. All claim values are synthetic."
+}

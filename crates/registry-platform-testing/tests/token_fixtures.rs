@@ -112,13 +112,13 @@ fn read_scope_skips_openid_connect_scopes() {
 #[test]
 fn every_fixture_loads_and_validates() {
     let corpus = corpus();
-    assert_eq!(corpus.fixtures().len(), 32, "18 positive and 14 negative");
+    assert_eq!(corpus.fixtures().len(), 34, "20 positive and 14 negative");
     let positive = corpus
         .fixtures()
         .iter()
         .filter(|fixture| fixture.class == FixtureClass::Positive)
         .count();
-    assert_eq!(positive, 18);
+    assert_eq!(positive, 20);
     let ids: BTreeSet<&str> = corpus.fixtures().iter().map(|f| f.id.as_str()).collect();
     assert_eq!(ids.len(), corpus.fixtures().len(), "ids are unique");
 }
@@ -156,7 +156,7 @@ fn a_signed_token_carries_the_declared_header_and_the_bound_claims() {
     assert_eq!(claims["aud"], AUDIENCE);
     let iat = claims["iat"].as_i64().expect("iat is an integer");
     let exp = claims["exp"].as_i64().expect("exp is an integer");
-    assert_eq!(exp - iat, 3600, "the lifetime is the fixture's offset");
+    assert_eq!(exp - iat, 300, "the lifetime matches the pinned capture");
 }
 
 #[test]
@@ -411,7 +411,7 @@ fn no_fixture_file_holds_a_private_jwk_member_or_a_live_looking_token() {
         });
         checked += 1;
     }
-    assert_eq!(checked, 32);
+    assert_eq!(checked, 34);
 }
 
 #[test]
