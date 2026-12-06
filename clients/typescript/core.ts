@@ -1152,7 +1152,7 @@ async function functionBodyFingerprint(request: FunctionAttempt, body: NonNullab
 }
 
 /** One attempt of a page's function call, read as the page client reads its own calls. */
-async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
+async function invokeOnce(attempt: FunctionAttempt, noteOutcomeMarker?: () => void): Promise<FunctionAnswer> {
   const { url, method, headers, body, budget, signal: callerSignal, limit, fetcher, mayWrite, idempotencyKey } = attempt
   const deadline = new AbortController()
   const timer = setTimeout(() => deadline.abort(), budget)
@@ -1165,9 +1165,10 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
   const failure = (kind: ErrorKind, reason: ErrorReason, notForwarded = false, problem?: Record<string, unknown>,
       functionOutcome?: boolean) => {
     const status = response?.status
-    const outcomeUnknown = markedUnknown || (functionOutcome ?? (!notForwarded && mayWrite && dispatched && (
-      status === undefined || status === 0 || status >= 500 || status >= 200 && status < 300 ||
-      (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500))))
+    const outcomeUnknown = markedUnknown || (functionOutcome ?? (!notForwarded && dispatched && (
+      status === undefined || status === 0 || !mayWrite && reason === 'network' ||
+      mayWrite && (status >= 500 || status >= 200 && status < 300 ||
+        (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)))))
     // The binding's header takes precedence over an outcome claimed in an ordinary response body.
     if (markedUnknown && problem?.outcomeUnknown === false) problem = { ...problem, outcomeUnknown: true }
     return new RegistryError({
@@ -1186,6 +1187,7 @@ async function invokeOnce(attempt: FunctionAttempt): Promise<FunctionAnswer> {
     }), signal)
     markedUnknown = response.headers.get(functionOutcomeHeader)?.split(',')
       .some(value => value.trim().toLowerCase() === 'unknown') ?? false
+    if (markedUnknown) noteOutcomeMarker?.()
     const { status } = response
     const answeredUrl = response.url ? new URL(response.url) : undefined
     if (response.redirected || (answeredUrl && (
@@ -1245,20 +1247,22 @@ function isFunctionProblem(error: RegistryError, code: string, status: number): 
 
 async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttemptResult> {
   const deadline = performance.now() + attempt.budget
+  let markedUnknown = false
   const send = async (budget: number) => {
     try {
-      return await invokeOnce({ ...attempt, budget })
+      return await invokeOnce({ ...attempt, budget }, () => { markedUnknown = true })
     } catch (error) {
       if (error instanceof RegistryError) return error
       throw error
     }
   }
   let answer = await send(attempt.budget)
+  const firstOutcomeUnknown = answer instanceof RegistryError && answer.outcomeUnknown
   if (answer instanceof RegistryError) {
     const notStarted = isFunctionProblem(answer, 'not-started', 503) && answer.problem?.outcomeUnknown === false
     const sessionBusy = answer.reason === 'busy' && answer.retryAfterSeconds !== undefined
     const refusedBeforeDispatch = !answer.outcomeUnknown && (notStarted || sessionBusy)
-    const readInterrupted = !attempt.mayWrite && answer.reason === 'network'
+    const readInterrupted = !attempt.mayWrite && answer.reason === 'network' && !markedUnknown
     if ((refusedBeforeDispatch || readInterrupted) && !attempt.signal?.aborted) {
       const delay = refusedBeforeDispatch ? Math.min((answer.retryAfterSeconds ?? 0) * 1000, longestBusyWaitMs) : 0
       if (Math.floor(deadline - performance.now()) > delay) {
@@ -1276,10 +1280,12 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttempt
     return { ok: true, status: answer.status, data: answer.data, callId: answer.callId ?? '', outcomeUnknown: false,
       ...(answer.redirect && { redirect: true as const }) }
   }
+  // A refusal on the retry only describes that send. A successful replay settles the first.
+  const outcomeUnknown = firstOutcomeUnknown || answer.outcomeUnknown
   const expired = answer.reason === 'sign-in-expired' || isFunctionProblem(answer, 'sign-in-expired', 401)
   let signedOut = false
   const left = Math.floor(deadline - performance.now())
-  if (!answer.outcomeUnknown && expired && left > 0 && !attempt.signal?.aborted) {
+  if (!outcomeUnknown && expired && left > 0 && !attempt.signal?.aborted) {
     try {
       const timeout = AbortSignal.timeout(left)
       const signal = attempt.signal ? AbortSignal.any([timeout, attempt.signal]) : timeout
@@ -1297,7 +1303,7 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttempt
   return {
     ok: false, status: answer.status ?? 0, data: undefined, callId: answer.callId ?? '',
     ...(answer.problem && { problem: answer.problem }), ...(signedOut && { signedOut: true as const }),
-    outcomeUnknown: answer.outcomeUnknown,
+    outcomeUnknown,
   }
 }
 

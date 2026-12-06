@@ -211,15 +211,29 @@ test('multipart replay compares stable fields and file contents', async t => {
   assert.equal(seen[1]!.headers.get('idempotency-key'), seen[0]!.headers.get('idempotency-key'))
 })
 
-test('a page attempt retries a network failure on GET and HEAD only', async t => {
+test('a page read retries a network failure before headers and settles only on success', async t => {
   const network = () => { throw new TypeError('offline') }
-  for (const method of ['GET', 'HEAD', 'POST']) {
-    const { functions, seen } = invoker(t, [network, () => new Response(null, { status: 204 })])
-    const answer = await functions.attempt('renew')({ method })
-    assert.equal(answer.status, method === 'POST' ? 0 : 204)
-    assert.equal(seen.length, method === 'POST' ? 1 : 2)
-    assert.equal(new Set(seen.map(call => call.headers.get('idempotency-key'))).size, 1)
+  const finished = () => new Response(null, { status: 204 })
+  for (const method of ['GET', 'HEAD']) {
+    await t.test(method, async t => {
+      for (const refused of [false, true]) {
+        const { functions, seen } = invoker(t, [network, refused ? () => sessionAnswer('refused', 403) : finished, finished])
+        const renew = functions.attempt('renew')
+        const answer = await renew({ method })
+        assert.deepEqual([answer.status, answer.outcomeUnknown, seen.length], [refused ? 403 : 204, refused, 2])
+        const firstKey = seen[0]!.headers.get('idempotency-key')
+        assert.match(firstKey ?? '', uuid)
+        assert.equal(seen[1]!.headers.get('idempotency-key'), firstKey)
+        assert.equal((await renew({ method })).status, 204)
+        assert.equal(seen[2]!.headers.get('idempotency-key') === firstKey, refused)
+        assert.equal((await renew({ method })).status, 204)
+        assert.notEqual(seen[3]!.headers.get('idempotency-key'), seen[2]!.headers.get('idempotency-key'))
+      }
+    })
   }
+  const { functions, seen } = invoker(t, [network, finished])
+  const posted = await functions.attempt('renew')({ method: 'POST' })
+  assert.deepEqual([posted.status, posted.outcomeUnknown, seen.length], [0, true, 1])
 })
 
 test('an admission refusal or an unclassified 4xx cannot settle an earlier write', async t => {
@@ -584,10 +598,14 @@ test('a call that outlasts its time or is aborted stops', async t => {
   const late = await failure(invoker(t, [hang], { timeoutMs: 50 }).functions.invoke('renew', { body: {} }))
   assert.deepEqual([late.kind, late.reason, late.outcomeUnknown], ['unreachable', 'timeout', true])
   const controller = new AbortController()
-  const pending = invoker(t, [hang]).functions.invoke('renew', { method: 'GET', signal: controller.signal })
+  const { functions, seen } = invoker(t, [hang])
+  const request = { method: 'GET', signal: controller.signal }
+  const pending = functions.invoke('renew', request)
   controller.abort()
   const aborted = await failure(pending)
-  assert.deepEqual([aborted.reason, aborted.outcomeUnknown], ['aborted', false])
+  assert.deepEqual([aborted.reason, aborted.outcomeUnknown, seen.length], ['aborted', true, 1])
+  const stopped = await failure(functions.invoke('renew', request))
+  assert.deepEqual([stopped.reason, stopped.outcomeUnknown, seen.length], ['aborted', false, 1])
 })
 
 test('the invoker refuses a call it could not send as a page call', async t => {
@@ -674,20 +692,47 @@ test('overlapping page invocations keep the key of an in-flight or uncertain cal
   assert.notEqual(keys[4], keys[0])
 })
 
+test('an interrupted marked GET keeps its key through a later refusal', async t => {
+  const { functions, seen } = invoker(t, [
+    () => new Response(new ReadableStream({
+      pull(controller) { controller.error(new TypeError('answer connection closed')) },
+    }), { status: 422, headers: { 'Registry-Function-Outcome': 'unknown' } }),
+    () => sessionAnswer('refused', 403),
+    () => new Response(null, { status: 204 }),
+  ])
+  const renew = functions.attempt('renew')
+  const request = { method: 'GET' }
+  const interrupted = await renew(request)
+  assert.deepEqual([interrupted.status, interrupted.outcomeUnknown, seen.length], [422, true, 1])
+  const refused = await renew(request)
+  assert.deepEqual([refused.status, refused.outcomeUnknown, seen.length], [403, false, 2])
+  assert.equal((await renew(request)).ok, true)
+  const keys = seen.map(call => call.headers.get('idempotency-key'))
+  assert.match(keys[0] ?? '', uuid)
+  assert.deepEqual(keys, Array(3).fill(keys[0]))
+})
+
 test('a read whose answer stream fails retries once with the same key', async t => {
   const interrupted = () => new Response(new ReadableStream({
     pull(controller) { controller.error(new TypeError('answer connection closed')) },
   }), { status: 200 })
+  const finished = () => new Response(null, { status: 204 })
   for (const [method, second, status, attempts] of [
-    ['GET', () => new Response(null, { status: 204 }), 204, 2],
-    ['HEAD', () => new Response(null, { status: 204 }), 204, 2],
+    ['GET', finished, 204, 2],
+    ['HEAD', finished, 204, 2],
+    ['GET', () => sessionAnswer('refused', 403), 403, 2],
     ['GET', interrupted, 200, 2],
     ['POST', interrupted, 200, 1],
   ] as const) {
-    const { functions, seen } = invoker(t, [interrupted, second])
-    const answer = await functions.attempt('renew')({ method })
-    assert.deepEqual([answer.ok, answer.status, seen.length], [status === 204, status, attempts])
+    const { functions, seen } = invoker(t, [interrupted, second, finished])
+    const renew = functions.attempt('renew')
+    const answer = await renew({ method })
+    assert.deepEqual([answer.ok, answer.status, answer.outcomeUnknown, seen.length], [status === 204, status, status !== 204, attempts])
     assert.equal(new Set(seen.map(call => call.headers.get('idempotency-key'))).size, 1)
+    if (status === 403) {
+      assert.equal((await renew({ method })).ok, true)
+      assert.equal(seen[2]!.headers.get('idempotency-key'), seen[0]!.headers.get('idempotency-key'))
+    }
   }
   const interruptedAfterBudget = () => new Response(new ReadableStream({ pull() { return new Promise(() => {}) } }), { status: 200 })
   const expired = invoker(t, [interruptedAfterBudget, () => new Response(null, { status: 204 })], { timeoutMs: 25 })
