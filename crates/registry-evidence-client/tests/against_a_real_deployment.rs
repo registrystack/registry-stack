@@ -2480,6 +2480,7 @@ fn start_stock_token_issuer_with_authorities(authority_issuers: &[&str]) -> Stoc
                 assertion_scope: TASK_BOOTSTRAP_SCOPE.to_owned(),
                 ordinary_resource_permissions: Vec::new(),
             }),
+            identity_exchange_only: false,
         });
         for (authority_issuer, (id, name)) in authority_issuers.iter().zip(AUTHORITY_CONNECTIONS) {
             description.exchange_issuers.push(ExchangeIssuer {

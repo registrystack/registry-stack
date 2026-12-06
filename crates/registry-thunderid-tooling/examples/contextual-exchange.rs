@@ -230,6 +230,7 @@ fn description(
                     }
                 }),
                 unit: None,
+                identity_exchange_only: false,
             }
         })
         .collect();
