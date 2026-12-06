@@ -491,6 +491,40 @@ pub struct UiReference {
     pub project: PathBuf,
     /// Build output directory relative to the frontend project, such as `dist`.
     pub output: PathBuf,
+    /// An optional development-only frontend server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev: Option<UiDev>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct UiDev {
+    /// Executable followed by its arguments, run from the UI project.
+    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
+    pub command: Vec<String>,
+    /// HTTP URL on loopback. Its path may name the frontend's base path.
+    pub url: String,
+}
+
+impl UiDev {
+    pub fn loopback_url(&self) -> Option<url::Url> {
+        if self.url.contains(['?', '#', '@', '\\'])
+            || self
+                .url
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control())
+        {
+            return None;
+        }
+        let url = url::Url::parse(&self.url).ok()?;
+        let local = match url.host()? {
+            url::Host::Domain(host) => host == "localhost",
+            url::Host::Ipv4(address) => address.is_loopback(),
+            url::Host::Ipv6(address) => address.is_loopback(),
+        };
+        (url.scheme() == "http" && local && url.port() != Some(0)).then_some(url)
+    }
 }
 
 #[cfg(feature = "schema")]
@@ -722,6 +756,20 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
             ui.project = resolve(doc, directory, &workspace, &ui.project, "/ui/project", true)?;
             ui.output = build_path(&ui.project, &ui.output)
                 .ok_or_else(|| path_error(doc, "/ui/output", "directory inside the UI project"))?;
+            if let Some(dev) = &ui.dev {
+                if dev.command.first().is_none_or(|program| program.trim().is_empty())
+                    || dev.command.iter().any(|argument| argument.contains('\0'))
+                {
+                    return Err(problem(doc, "config.invalid-value", "/ui/dev/command",
+                        "The development UI needs a command argument list starting with an executable.",
+                        "Set ui.dev.command to an executable followed by any arguments."));
+                }
+                if dev.loopback_url().is_none() {
+                    return Err(problem(doc, "config.invalid-value", "/ui/dev/url",
+                        "The development UI URL must use HTTP on loopback without credentials, a query or a fragment.",
+                        "Set ui.dev.url to the local server URL, with its port and optional base path."));
+                }
+            }
             Ok::<_, Report>(ui)
         })
         .transpose()?;

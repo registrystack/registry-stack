@@ -2009,6 +2009,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         products.check()?;
         products.prepare_casework()?;
         if let Some(artifact) = &preview_artifact {
+            if let Some(preview) = &input.preview {
+                products.start_dev_ui(&preview.plan)?;
+            }
             products.build_preview(artifact)?;
             if let Some(watcher) = &mut function_reload {
                 watcher.capture_initial_inputs(artifact, &input.project)?;
@@ -2304,6 +2307,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     });
 
     let mut failure = None;
+    let mut told_parent = false;
     match prepared {
         Ok(report) => {
             if let Err(error) = reply(output, &WorkerReply::Ready { report }) {
@@ -2312,16 +2316,25 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                     true,
                 ));
             } else {
+                told_parent = true;
                 let deadline = Instant::now() + Duration::from_secs(input.ttl_seconds);
                 let mut refresh = Instant::now() + Duration::from_secs(30 * 60);
                 while Instant::now() < deadline
                     && !stopping(root, &signals)
                     && !expiry.is_some_and(|at| clock().map_or(true, |now| expired(now, at)))
                 {
-                    if !products.services_alive().unwrap_or(false)
-                        || browser
-                            .as_ref()
-                            .is_some_and(|server: &BrowserServer| !server.alive())
+                    match products.services_alive() {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(error) => {
+                            eprintln!("rstack dev: {error:#}");
+                            failure = Some(WorkerReply::failed(&error));
+                            break;
+                        }
+                    }
+                    if browser
+                        .as_ref()
+                        .is_some_and(|server: &BrowserServer| !server.alive())
                     {
                         break;
                     }
@@ -2351,11 +2364,11 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     let stopped = simple_report(&input.run_id, "stopping");
     drop(browser.take());
     let mark_stopping = write_private(&root.join(REPORT), &serde_json::to_vec(&stopped)?);
-    let mut told_parent = false;
     // Keep the exact ownership list until both the supervised processes and
     // their database resources have been released. Drop the run-scoped
     // objects before removing any managed server. Docker keeps named volumes
     // when the run's containers are removed by label.
+    let ready_reported = told_parent;
     let cleanup = retry_cleanup(
         CLEANUP_BUDGET,
         CLEANUP_PAUSE,
@@ -2368,7 +2381,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                     // An unsuccessful first start has no run ID the caller can
                     // use for stop --clean. Discard only the generation it made.
                     if let (Some(_), Some(generation), Some(state), Some(key)) = (
-                        &failure,
+                        failure.as_ref().filter(|_| !ready_reported),
                         &fresh_generation,
                         &project_state,
                         &input.project_key,

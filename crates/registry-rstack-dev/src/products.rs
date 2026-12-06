@@ -16,7 +16,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{Read, Seek, SeekFrom},
-    net::{Ipv4Addr, TcpListener},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener},
     os::fd::OwnedFd,
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
@@ -109,6 +109,7 @@ enum RuntimeKind {
     Product(Product),
     Project { id: String, name: String },
     Application,
+    DevUi,
 }
 
 impl RuntimeKind {
@@ -117,6 +118,7 @@ impl RuntimeKind {
             Self::Product(product) => product.name(),
             Self::Project { name, .. } => name,
             Self::Application => "application",
+            Self::DevUi => "ui-dev",
         }
     }
 }
@@ -582,6 +584,7 @@ pub(super) struct ProductRunner<'a> {
     runtime_configs: BTreeMap<String, PathBuf>,
     created_kept_keys: RefCell<Vec<PathBuf>>,
     breg_client_declarations: BregClientDeclarations,
+    dev_ui_url: Option<url::Url>,
 }
 
 impl<'a> ProductRunner<'a> {
@@ -625,6 +628,7 @@ impl<'a> ProductRunner<'a> {
             runtime_configs: BTreeMap::new(),
             created_kept_keys: RefCell::default(),
             breg_client_declarations,
+            dev_ui_url: None,
         })
     }
 
@@ -1114,6 +1118,90 @@ impl<'a> ProductRunner<'a> {
         })
     }
 
+    pub(super) fn start_dev_ui(&mut self, plan: &super::preview::BuildPlan) -> Result<()> {
+        let Some(dev) = &plan.ui.dev else {
+            return Ok(());
+        };
+        let url = dev.loopback_url().context("invalid captured ui.dev.url")?;
+        let port = url
+            .port_or_known_default()
+            .context("missing ui.dev.url port")?;
+        // Pin localhost to numeric loopback. Hold each address until launch,
+        // so an already running server cannot satisfy this run's probe.
+        let hosts: Vec<IpAddr> = match url.host().expect("checked loopback host") {
+            url::Host::Domain(_) => vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
+            url::Host::Ipv4(address) => vec![address.into()],
+            url::Host::Ipv6(address) => vec![address.into()],
+        };
+        let listeners = hosts.iter().map(|host| TcpListener::bind((*host, port))).collect::<std::io::Result<Vec<_>>>()
+            .context("cannot reserve ui.dev.url; stop the server using its port or choose another port in service.yaml")
+            .map_err(operational)?;
+        let targets = hosts
+            .into_iter()
+            .map(|host| {
+                let mut target = url.clone();
+                target.set_ip_host(host).expect("loopback IP");
+                target
+            })
+            .collect::<Vec<_>>();
+        let environment = ["PATH", "HOME"]
+            .into_iter()
+            .filter_map(|name| {
+                std::env::var(name)
+                    .ok()
+                    .map(|value| (name.to_owned(), value))
+            })
+            .collect();
+        let (program, arguments) = dev
+            .command
+            .split_first()
+            .context("missing ui.dev.command executable")?;
+        let kind = RuntimeKind::DevUi;
+        let mut command = guard::Command::isolated(
+            self.root,
+            kind.name(),
+            Path::new(program),
+            &plan.ui.project,
+            &environment,
+        )?;
+        let log = open_log(self.root, "ui-dev-runtime")?;
+        command.args(arguments).stdout(log.try_clone()?).stderr(log);
+        drop(listeners);
+        let child = command
+            .spawn()
+            .context(
+                "cannot start ui.dev.command; check the executable and arguments in service.yaml",
+            )
+            .map_err(operational)?;
+        self.children.push((kind.clone(), child));
+        self.record_processes()?;
+        let deadline = Instant::now() + READINESS_WAIT;
+        loop {
+            self.ensure_active()?;
+            self.ensure_alive(&kind)?;
+            for target in &targets {
+                let ready = self
+                    .runtime
+                    .block_on(async { self.http.get(target.clone()).send().await })
+                    .is_ok_and(|response| {
+                        response.status().is_success() || response.status().is_redirection()
+                    });
+                self.ensure_alive(&kind)?;
+                if ready {
+                    self.dev_ui_url = Some(target.clone());
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(operational(anyhow::anyhow!(
+                    "ui.dev.url did not become ready; check the server's listen address, port and path in service.yaml{}",
+                    self.runtime_log_tail(&kind)
+                )));
+            }
+            thread::sleep(POLL);
+        }
+    }
+
     pub(super) fn build_preview(&self, root: &Path) -> Result<()> {
         let preview = self
             .input
@@ -1172,6 +1260,8 @@ impl<'a> ProductRunner<'a> {
         write_private(&source, &serde_json::to_vec(&build)?)?;
         let verb = if generation.is_some() {
             "build-functions"
+        } else if self.dev_ui_url.is_some() {
+            "build-dev-ui"
         } else {
             "build"
         };
@@ -1268,6 +1358,9 @@ impl<'a> ProductRunner<'a> {
                 "profile": build.product.profile,
                 "declarationDigest": build.declaration_digest,
             });
+            if let Some(url) = &self.dev_ui_url {
+                run_preview["devUiUrl"] = json!(url.as_str());
+            }
             self.add_preview_function_host(&mut run_preview)?;
             if let Some(door) = &self.review_door {
                 run_preview["reviewDoor"] = json!({
@@ -3021,8 +3114,11 @@ impl<'a> ProductRunner<'a> {
     }
 
     pub(super) fn services_alive(&self) -> Result<bool> {
-        for (_, child) in &self.children {
+        for (kind, child) in &self.children {
             if child.exited()? {
+                if kind == &RuntimeKind::DevUi {
+                    bail!("ui.dev.command exited; check the development UI log and start the run again{}", self.runtime_log_tail(kind));
+                }
                 return Ok(false);
             }
         }
@@ -3418,8 +3514,8 @@ fn write_processes(root: &Path, children: &[(RuntimeKind, u32)]) -> Result<()> {
                 json!({"product": product.name(), "pid": pid, "pgid": pid})
             }
             RuntimeKind::Project { id, .. } => json!({"product": id, "pid": pid, "pgid": pid}),
-            RuntimeKind::Application => {
-                json!({"application": "application", "pid": pid, "pgid": pid})
+            RuntimeKind::Application | RuntimeKind::DevUi => {
+                json!({"application": kind.name(), "pid": pid, "pgid": pid})
             }
         })
         .collect();

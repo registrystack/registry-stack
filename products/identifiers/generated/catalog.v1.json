@@ -7631,7 +7631,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
-        "sha256": "5a231fe1b863673d6eec406fdcd11380ed356b19abafdd193991665c8a016d84",
+        "sha256": "25ef9a8b9931d8ba99a79400eafd7b69a5459aa75228182bba2ab73df84fa064",
         "mediaType": "application/schema+json"
       }
     },
