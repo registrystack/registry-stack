@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -113,6 +114,207 @@ fn reply(mut socket: std::net::TcpStream, status: &str, extra_headers: &str, bod
         "HTTP/1.1 {status}\r\n{extra_headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     ).unwrap();
+}
+
+#[test]
+fn deployed_call_settles_a_redirect_with_an_unreadable_body() {
+    check_answer_loss(false, true, false);
+}
+
+#[test]
+fn preview_call_settles_a_redirect_with_an_unreadable_body() {
+    check_answer_loss(true, true, false);
+}
+
+#[test]
+fn deployed_call_recovers_a_lost_answer_with_the_sent_key() {
+    for generated_key in [false, true] {
+        check_answer_loss(false, false, generated_key);
+    }
+}
+
+#[test]
+fn preview_call_recovers_a_lost_answer_with_the_sent_key() {
+    for generated_key in [false, true] {
+        check_answer_loss(true, false, generated_key);
+    }
+}
+
+const CHILD_KEY: &str = "RSTACK_TEST_PREVIEW_CALL_KEY";
+
+// Use a child process to select a preview via its working directory and state
+// directory without changing either setting in the test runner.
+#[test]
+fn run_preview_call_in_child() {
+    let Some(key) = std::env::var_os(CHILD_KEY) else {
+        return;
+    };
+    let key = key.to_str().unwrap();
+    let mut args = vec!["host", "hosted-function-call", "draft-notice"];
+    if !key.is_empty() {
+        args.extend(["--key", key]);
+    }
+    let host = Host::parse_from(args);
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let code = registry_rstack_dev::run(host.hosted, &mut stdout, &mut stderr);
+    fs::write("function-answer", stdout).unwrap();
+    std::io::stderr().write_all(&stderr).unwrap();
+    std::process::exit(exit_code(code));
+}
+
+fn exit_code(code: ExitCode) -> i32 {
+    [0, 1, 2, 3]
+        .into_iter()
+        .find(|&value| code == ExitCode::from(value))
+        .expect("known host exit code")
+        .into()
+}
+
+fn preview_run(project: &Path, state: &Path, caller_file: &Path, origin: &str) -> File {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let id = "a".repeat(32);
+    fs::create_dir(state).unwrap();
+    let root = state.join(&id);
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let lock = File::create(root.join("worker.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let caller = registry_thunderid_tooling::function_caller::read(
+        "function-caller.yaml",
+        &fs::read(caller_file).unwrap(),
+    )
+    .unwrap();
+    fs::copy(
+        caller_file.with_file_name(caller.signing_key_ref.name()),
+        root.join("issuer-key"),
+    )
+    .unwrap();
+    let input = serde_json::json!({
+        "run_id": id, "project": project.canonicalize().unwrap(), "ttl_seconds": 60,
+        "plan": {
+            "issuer": "https://issuer.example.test",
+            "products": [{"product": "breg", "project": ".", "audience": "registry"}],
+            "people": {}, "journeyFile": "dev-journeys.yaml"
+        },
+        "preview": {
+            "helper": "preview.mjs",
+            "plan": {
+                "file": "service.yaml", "workspaceRoot": ".", "ui": {"project": "web", "output": "dist"},
+                "functions": {}, "functionProducts": {}, "preview": {}, "machineFunctions": [],
+                "machineCallers": {"draft-notice": {"permits-functions-caller": {"kind": "service"}}},
+                "product": {"id": "registry", "member": "records", "project": ".", "audience": "registry", "profile": "reader"},
+                "serviceId": "permits", "declarationDigest": "fixture-digest"
+            }
+        },
+        "schema_people": [], "breg_authority": null, "casework_principals": {}, "binaries": {}
+    });
+    fs::write(root.join("input.json"), input.to_string()).unwrap();
+    let expires_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 300;
+    let report =
+        serde_json::json!({"status": "ready", "application": origin, "expires_at": expires_at});
+    fs::write(root.join("report.json"), report.to_string()).unwrap();
+    lock
+}
+
+fn check_answer_loss(preview: bool, redirect: bool, generated_key: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let (file, _) = caller_file(scratch.path(), &origin);
+    let (observed_key, recorded_key) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        if !preview {
+            let (socket, headers, _) = next_request(&listener);
+            assert!(headers.starts_with("POST /oauth2/token HTTP/1.1\r\n"));
+            reply(
+                socket,
+                "200 OK",
+                "",
+                &format!(r#"{{"access_token":"{BEARER}","token_type":"Bearer","expires_in":300}}"#),
+            );
+        }
+        let (mut socket, headers, _) = next_request(&listener);
+        assert!(headers.starts_with("POST /api/machine/functions/draft-notice HTTP/1.1\r\n"));
+        assert!(headers
+            .lines()
+            .any(|line| line.starts_with("authorization: Bearer ")));
+        let key = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("idempotency-key: "))
+            .unwrap();
+        if redirect {
+            socket.write_all(b"HTTP/1.1 303 See Other\r\nLocation: /confirmation\r\nContent-Length: 10\r\nConnection: close\r\n\r\nshort").unwrap();
+        }
+        observed_key.send(key.to_owned()).unwrap();
+    });
+    let key = if generated_key { "" } else { "request-key" };
+    let (actual, stdout, stderr) = if preview {
+        let state = scratch.path().join("state");
+        let _lock = preview_run(scratch.path(), &state, &file, &origin);
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "run_preview_call_in_child"])
+            .current_dir(scratch.path())
+            .env("RSTACK_DEV_STATE_DIR", &state)
+            .env(CHILD_KEY, key)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            fs::read(scratch.path().join("function-answer")).unwrap(),
+            output.stderr,
+        )
+    } else {
+        let mut args = vec![
+            "host",
+            "hosted-function-call",
+            "draft-notice",
+            "--caller",
+            file.to_str().unwrap(),
+        ];
+        if !generated_key {
+            args.extend(["--key", key]);
+        }
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let result =
+            registry_rstack_dev::run(Host::parse_from(args).hosted, &mut stdout, &mut stderr);
+        (exit_code(result), stdout, stderr)
+    };
+    let stderr = String::from_utf8(stderr).unwrap();
+    assert_eq!(actual, if redirect { 0 } else { 3 }, "{stderr}");
+    assert!(stdout.is_empty());
+    let sent_key = recorded_key
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the function request reached the server");
+    server.join().unwrap();
+    if redirect {
+        assert!(
+            stderr.contains(&format!("HTTP 303\nLocation: {origin}\n")),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("redirect response body unavailable"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("Retry"), "{stderr}");
+    } else {
+        if generated_key {
+            assert!(sent_key
+                .strip_prefix("draft-notice-")
+                .unwrap()
+                .parse::<u64>()
+                .is_ok());
+        } else {
+            assert_eq!(sent_key, key);
+        }
+        assert_eq!(
+            stderr,
+            format!("Idempotency-Key: {sent_key}\nrstack: function outcome unknown. The write may have happened. Retry the same command with --key set to the Idempotency-Key shown above.\n")
+        );
+    }
 }
 
 #[test]

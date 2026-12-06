@@ -93,7 +93,7 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
             })?;
         }
         let answer = if let Some(caller) = &args.caller {
-            invoke(caller, &request)?
+            invoke(caller, &request)
         } else {
             std::thread::scope(|scope| {
                 std::thread::Builder::new()
@@ -107,18 +107,18 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
                     .map_err(|_| CallError::Operational("cannot start the function call thread"))?
                     .join()
                     .map_err(|_| CallError::Operational("the function call thread failed"))?
-            })?
+            })
+        };
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(CallError::OutcomeUnknown) => {
+                report_unknown_outcome(stderr, &key, generated)?;
+                return Ok(3);
+            }
+            Err(error) => return Err(error.into()),
         };
         let code = if answer.outcome_unknown {
-            if !generated {
-                writeln!(stderr, "Idempotency-Key: {key}")
-                    .map_err(|_| CallError::Operational("cannot write the idempotency key"))?;
-            }
-            writeln!(
-                stderr,
-                "rstack: function outcome unknown. The write may have happened. Retry the same command with --key set to the Idempotency-Key shown above."
-            )
-            .map_err(|_| CallError::Operational("cannot write the function outcome"))?;
+            report_unknown_outcome(stderr, &key, generated)?;
             3
         } else {
             match answer.status {
@@ -137,8 +137,20 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
                 _ => 3,
             }
         };
+        let body = match answer.body {
+            Ok(body) => body,
+            Err(error) if code == 0 && (300..=399).contains(&answer.status) => {
+                writeln!(
+                    stderr,
+                    "rstack: redirect response body unavailable. {error}"
+                )
+                .map_err(|_| CallError::Operational("cannot write the redirect diagnostic"))?;
+                return Ok(code);
+            }
+            Err(error) => return Err(error.into()),
+        };
         stdout
-            .write_all(&answer.body?)
+            .write_all(&body)
             .and_then(|()| stdout.flush())
             .map_err(|_| CallError::Operational("cannot write the function answer"))?;
         Ok(code)
@@ -154,6 +166,22 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
             diagnostic(stderr, &format_args!("{error:#}"), code)
         }
     }
+}
+
+fn report_unknown_outcome(
+    stderr: &mut dyn Write,
+    key: &str,
+    generated: bool,
+) -> Result<(), CallError> {
+    if !generated {
+        writeln!(stderr, "Idempotency-Key: {key}")
+            .map_err(|_| CallError::Operational("cannot write the idempotency key"))?;
+    }
+    writeln!(
+        stderr,
+        "rstack: function outcome unknown. The write may have happened. Retry the same command with --key set to the Idempotency-Key shown above."
+    )
+    .map_err(|_| CallError::Operational("cannot write the function outcome"))
 }
 
 const NO_CALLER: CallError =
@@ -339,7 +367,7 @@ fn invoke_preview(
         let response = client
             .execute(request)
             .await
-            .map_err(|_| CallError::Operational("the machine door did not answer"))?;
+            .map_err(CallError::from_send)?;
         Ok(Answer::read(response, token.as_bytes()).await)
     })
 }

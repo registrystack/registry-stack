@@ -7,7 +7,7 @@ use std::time::Duration;
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
 use registry_platform_httputil::select::select_credential_destination;
-use registry_platform_httputil::{FetchUrlPolicy, OutboundClientBuilder};
+use registry_platform_httputil::{DestinationClientError, FetchUrlPolicy, OutboundClientBuilder};
 use registry_platform_yaml::LocalId;
 use reqwest::{header, Method, Request};
 use url::Url;
@@ -101,6 +101,18 @@ pub enum CallError {
     Usage(&'static str),
     #[error("{0}")]
     Operational(&'static str),
+    #[error("the function outcome is unknown")]
+    OutcomeUnknown,
+}
+
+impl CallError {
+    pub fn from_send(error: DestinationClientError) -> Self {
+        match error {
+            // Once a request may have been sent, a lost answer cannot settle its key.
+            DestinationClientError::Request(error) if !error.is_connect() => Self::OutcomeUnknown,
+            _ => Self::Operational("the machine door did not answer"),
+        }
+    }
 }
 
 use CallError::{Operational, Usage};
@@ -242,7 +254,7 @@ fn invoke_on_thread(caller_file: &Path, call: &Call<'_>) -> Result<Answer, CallE
         let response = client
             .execute(request)
             .await
-            .map_err(|_| Operational("the machine door did not answer"))?;
+            .map_err(CallError::from_send)?;
         let credential = &authorization.as_bytes()[b"Bearer ".len()..];
         Ok(Answer::read(response, credential).await)
     })
