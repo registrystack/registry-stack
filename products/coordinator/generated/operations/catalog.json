@@ -1811,6 +1811,14 @@
         },
         "subject": {
           "$ref": "#/$defs/SubjectBinding"
+        },
+        "title": {
+          "description": "Static producer-authored text, safe for every reviewer eligible for the task.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+          "type": "string",
+          "x-maximum-utf8-bytes": 1024
         }
       },
       "required": [
