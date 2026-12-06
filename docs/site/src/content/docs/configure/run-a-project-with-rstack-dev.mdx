@@ -42,6 +42,7 @@ rstack dev stop RUN_ID --clean
 Open the loopback application URL from `start`. The medical example renews one synthetic
 licence. The business example creates a synthetic Record in its own database.
 Use the run ID from the same output in `status` and `stop`.
+Use `rstack dev status ./medical-renewal` to list the project's live runs and their IDs.
 The `--clean` flag permanently removes that example's managed development data.
 
 Write the inventory and its functions in `service.yaml`, and select the test actor, initial page

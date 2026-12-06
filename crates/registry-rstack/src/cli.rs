@@ -387,12 +387,14 @@ enum DevCommand {
         #[arg(long, value_name = "DIRECTORY")]
         output: PathBuf,
     },
-    /// Report the state of a development environment.
-    #[command(after_help = "Example:\n  rstack dev status 0123456789abcdef0123456789abcdef")]
+    /// Report one development run or list the live runs of a project.
+    #[command(
+        after_help = "Examples:\n  rstack dev status 0123456789abcdef0123456789abcdef\n  rstack dev status ./my-service"
+    )]
     Status {
-        /// Run ID returned by rstack dev start.
-        #[arg(value_name = "RUN_ID")]
-        run_id: String,
+        /// Run ID returned by rstack dev start, or a development project directory.
+        #[arg(value_name = "RUN_ID_OR_PROJECT")]
+        target: PathBuf,
     },
     /// Issue a development token for one named synthetic person.
     #[command(
@@ -2693,10 +2695,10 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             None,
             DevNeeds::export_preview(project),
         ),
-        DevCommand::Status { run_id } => (
+        DevCommand::Status { target } => (
             "status",
             Vec::new(),
-            run_id.as_ref(),
+            target.as_os_str(),
             None,
             DevNeeds::any_host(),
         ),

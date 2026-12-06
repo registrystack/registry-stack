@@ -916,6 +916,10 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
             if interrupted:
                 raise interrupted
             assert report["status"] == "ready"
+            project_status = dev_command("status", workspace)
+            assert Path(project_status["project"]) == workspace.resolve()
+            assert project_status["runs"] == [{"run_id": run_id, "status": "ready"}]
+            assert dev_command("status", run_id)["run_id"] == run_id
             run_root = state / "state" / run_id
             rendered = read(run_root / "evidence-target/target.yaml")
             source = rendered["connections"]["registry"]["endpoints"]["registry"]
@@ -963,6 +967,7 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
                 assert dev_command("stop", run_id, "--clean")["status"] == "stopped"
             except Exception as error:
                 raise DevCleanupPending(f"run {run_id} could not be confirmed stopped") from error
+        assert dev_command("status", workspace)["runs"] == []
         assert not key.exists()
         try:
             with socket.create_connection((token.hostname, token.port), timeout=1):
