@@ -28779,8 +28779,17 @@
                       "environment": null
                     },
                     {
+                      "display": "--session-runtime-config <FILE>",
+                      "description": "Session runtime configuration for external identity provider exchange",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
                       "display": "--reuse-keys-from <DIR>",
-                      "description": "Reuse function keys from the previous complete identity bundle",
+                      "description": "Reuse generated signing keys from the previous complete identity bundle",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [],
@@ -30774,13 +30783,13 @@
             {
               "name": "status",
               "invocation": "rstack dev status",
-              "about": "Report the state of a development environment",
+              "about": "Report one development run or list the live runs of a project",
               "long_about": null,
-              "usage": "rstack dev status [OPTIONS] <RUN_ID>",
+              "usage": "rstack dev status [OPTIONS] <RUN_ID_OR_PROJECT>",
               "arguments": [
                 {
-                  "display": "<RUN_ID>",
-                  "description": "Run ID returned by rstack dev start",
+                  "display": "<RUN_ID_OR_PROJECT>",
+                  "description": "Run ID returned by rstack dev start, or a development project directory",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],

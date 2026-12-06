@@ -1,7 +1,7 @@
 # Registry Stack branding for ThunderID
 
 A theme and stylesheet for the hosted sign-in, registration, and recovery
-screens in the ThunderID 1.0.1 version pinned by
+screens in the ThunderID 1.0.3 version pinned by
 [`registry-thunderid-tooling`](../../../../crates/registry-thunderid-tooling/thunderid-version.json).
 The package uses ThunderID's existing Design resources and application metadata.
 

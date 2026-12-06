@@ -5,7 +5,6 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use registry_platform_config::SecretResolver;
-use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::{
     client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenError, TokenProvider},
     BearerToken, PeerPolicy,
@@ -18,8 +17,8 @@ use tokio::{
 };
 
 use crate::{
-    config::{describe_secret_failure, RuntimeConfig},
-    issuer::{access_token_accepted, jwt_claims},
+    config::RuntimeConfig,
+    issuer::{access_token_accepted, jwt_claims, load_signing_key},
     journal::Journal,
     runtime::RuntimeError,
 };
@@ -46,6 +45,7 @@ impl ServiceTokens {
         config: &RuntimeConfig,
         secrets: &SecretResolver,
         peer: PeerPolicy,
+        sign_in_keys: &HashMap<String, String>,
     ) -> Result<Self, RuntimeError> {
         let Some(block) = config
             .functions
@@ -65,16 +65,17 @@ impl ServiceTokens {
         let mut roles = HashMap::new();
         for (index, identity) in block.service_identities.iter().enumerate() {
             let field = format!("functions.serviceIdentities.{index}.signingKeyRef");
-            let reference = identity.signing_key_ref.as_str();
-            let secret = secrets.resolve(reference).map_err(|error| {
-                RuntimeError::Secret(describe_secret_failure(&field, reference, &error))
-            })?;
-            let key = std::str::from_utf8(secret.expose_secret())
-                .ok()
-                .and_then(|text| PrivateJwk::parse(text).ok())
-                .ok_or_else(|| {
-                    RuntimeError::Secret(format!("{field} must hold a private signing JWK"))
+            let key = load_signing_key(secrets, &field, identity.signing_key_ref.as_str())?;
+            if !sign_in_keys.is_empty() {
+                let thumbprint = key.public().jkt().map_err(|_| {
+                    RuntimeError::Secret(format!("{field} has no usable key thumbprint"))
                 })?;
+                if let Some(owner) = sign_in_keys.get(&thumbprint) {
+                    return Err(RuntimeError::Secret(format!(
+                        "{field} holds the same key as {owner}"
+                    )));
+                }
+            }
             let client = identity.client_id.as_str();
             let mut credentials = HashMap::new();
             for pair in block

@@ -165,7 +165,7 @@ enum Entry {
     Status {
         #[arg(long)]
         json: bool,
-        run_id: String,
+        target: PathBuf,
     },
     Token {
         #[arg(long = "as")]
@@ -201,6 +201,8 @@ struct RunInput {
     application_node: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preview: Option<preview::Build>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview_review_source: Option<products::PreviewReviewSource>,
     /// Captured from the service projection for the supervisor's preflight.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic_review: bool,
@@ -508,7 +510,7 @@ fn live_run_id(entry: io::Result<fs::DirEntry>) -> Result<Option<String>> {
     let Ok(id) = entry.file_name().into_string() else {
         return Ok(None);
     };
-    if !run_dir_name(&id) {
+    if !run_dir_name(&id) || !entry.file_type()?.is_dir() {
         return Ok(None);
     }
     let root = entry.path();
@@ -694,13 +696,13 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                     exit = DOMAIN_REFUSAL_EXIT;
                 }
                 return ExitCode::from(write_check_report(
-                    report, exit, json, stdout, stderr, true,
+                    report, exit, json, stdout, stderr, true, None,
                 ));
             }
             if let Err((code, message, action)) = require_development(declared(None)) {
                 let report = Report::new(vec![Diagnostic::error(code, "", message, action)]);
                 return ExitCode::from(write_check_report(
-                    report, USAGE_EXIT, json, stdout, stderr, false,
+                    report, USAGE_EXIT, json, stdout, stderr, false, None,
                 ));
             }
             return ExitCode::from(check(&project, deny_warnings, json, stdout, stderr));
@@ -759,7 +761,7 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                 .and_then(|()| export_preview(&project, &output));
             (json, outcome.map(|value| (value, 0)))
         }
-        Entry::Status { run_id, json } => (json, status(&run_id).map(|value| (value, 0))),
+        Entry::Status { target, json } => (json, status_target(&target).map(|value| (value, 0))),
         Entry::Token {
             run_id,
             person,
@@ -870,6 +872,25 @@ fn add_preview_actors(report: &mut Value, actors: &BTreeMap<String, String>) {
 fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Result<()> {
     if machine {
         return writeln!(output, "{report}");
+    }
+    if let Some(runs) = report["runs"].as_array() {
+        writeln!(
+            output,
+            "Development runs for {}",
+            report["project"].as_str().unwrap_or("?")
+        )?;
+        if runs.is_empty() {
+            writeln!(output, "  No active runs")?;
+        }
+        for run in runs {
+            writeln!(
+                output,
+                "  Run {} {}",
+                run["run_id"].as_str().expect("run ID"),
+                run["status"].as_str().expect("run status"),
+            )?;
+        }
+        return Ok(());
     }
     if report["status"] == "exported" {
         writeln!(
@@ -1081,15 +1102,15 @@ fn check(
             let terminate = signals()?;
             plan::check(&project, &terminate)
         });
-    let (report, exit) = match outcome {
-        Ok(report) => {
+    let (report, exit, review_source) = match outcome {
+        Ok((report, review_source)) => {
             let refused = report.has_errors()
                 || (deny_warnings
                     && registry_platform_config::has_denied_warnings(report.diagnostics()));
-            (report, u8::from(refused))
+            (report, u8::from(refused), review_source)
         }
         Err(error) => match error.downcast::<Report>() {
-            Ok(report) => (report, DOMAIN_REFUSAL_EXIT),
+            Ok(report) => (report, DOMAIN_REFUSAL_EXIT, None),
             Err(error) => {
                 if let Some(unavailable) = error.downcast_ref::<products::InspectionUnavailable>() {
                     let mut diagnostic = Diagnostic::error(
@@ -1107,6 +1128,7 @@ fn check(
                         stdout,
                         stderr,
                         false,
+                        None,
                     );
                 }
                 let (code, action, exit) = if error.is::<io::Error>() {
@@ -1125,11 +1147,20 @@ fn check(
                 (
                     Report::new(vec![Diagnostic::error(code, "", error.to_string(), action)]),
                     exit,
+                    None,
                 )
             }
         },
     };
-    write_check_report(report, exit, machine, stdout, stderr, false)
+    write_check_report(
+        report,
+        exit,
+        machine,
+        stdout,
+        stderr,
+        false,
+        review_source.as_ref(),
+    )
 }
 
 fn write_check_report(
@@ -1139,6 +1170,7 @@ fn write_check_report(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
     structure_only: bool,
+    review_source: Option<&products::PreviewReviewSource>,
 ) -> u8 {
     let result = if machine {
         let mut payload = json!({
@@ -1150,6 +1182,17 @@ fn write_check_report(
         if structure_only {
             payload["assessment"] = json!("owner-report-structure");
         }
+        if let Some(source) = review_source {
+            payload["previewReviewSources"] = json!(source
+                .actors
+                .iter()
+                .map(|actor| json!({
+                    "actor": actor,
+                    "action": source.action,
+                    "profile": source.profile,
+                }))
+                .collect::<Vec<_>>());
+        }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
@@ -1159,7 +1202,19 @@ fn write_check_report(
         } else {
             "Development plan is valid"
         };
-        writeln!(stdout, "{message}").and_then(|()| write!(stdout, "{}", report.render_human()))
+        (|| {
+            writeln!(stdout, "{message}")?;
+            if let Some(source) = review_source {
+                for actor in &source.actors {
+                    writeln!(
+                        stdout,
+                        "  Actor {actor} reads review context for Action {} using BReg profile {}.",
+                        source.action, source.profile
+                    )?;
+                }
+            }
+            write!(stdout, "{}", report.render_human())
+        })()
     } else {
         write!(stderr, "{}", report.render_human())
     };
@@ -1261,7 +1316,13 @@ fn start(
         _ => None,
     };
     let schema_people = products::schema_people(&project, &plan, true)?;
-    let inspection = products::inspect(&project, &plan, &signals);
+    let inspection = products::inspect(
+        &project,
+        &plan,
+        preview.as_ref().map(|build| &build.plan),
+        loaded.review_access.as_ref(),
+        &signals,
+    );
     if let Some(preview) = &preview {
         loaded
             .authored_digests
@@ -1325,6 +1386,7 @@ fn start(
         application_root,
         application_node,
         preview,
+        preview_review_source: inspection.preview_review_source,
         automatic_review: plan.automatic_review,
         plan,
         scenarios: loaded.scenarios,
@@ -1371,7 +1433,13 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         plan: build,
     };
     let application_node = Some(products::preflight_preview()?);
-    let inspection = products::inspect(&project, &plan, &signals);
+    let inspection = products::inspect(
+        &project,
+        &plan,
+        Some(&preview.plan),
+        loaded.review_access.as_ref(),
+        &signals,
+    );
     loaded
         .authored_digests
         .verify_preview_projects(&preview.plan)?;
@@ -1409,6 +1477,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         application_root: None,
         application_node,
         preview: Some(preview),
+        preview_review_source: inspection.preview_review_source,
         automatic_review: false,
         plan,
         scenarios: Vec::new(),
@@ -1497,7 +1566,7 @@ fn capture_issuer_input(
         "rstack dev issuer manages its own signing key; remove externalJwksUri from dev.yaml"
     );
     bindings::validate_issuer_clients(&plan)?;
-    let inspection = products::inspect_with(&project, &plan, signals, resolve_tool)?;
+    let inspection = products::inspect_with(&project, &plan, None, None, signals, resolve_tool)?;
     let run_id = Uuid::new_v4().simple().to_string();
     Ok(RunInput {
         authored_digests: Some(loaded.authored_digests),
@@ -1506,6 +1575,7 @@ fn capture_issuer_input(
         application_root: None,
         application_node: None,
         preview: None,
+        preview_review_source: None,
         automatic_review: false,
         plan,
         scenarios: Vec::new(),
@@ -1683,10 +1753,28 @@ fn add_run_addresses(report: &mut Value, plan: &plan::Plan, application: Option<
     }
 }
 
+const RUN_ISSUER_PORT: &str = "run-issuer-port";
+
+/// Read a saved loopback port using the same custody rules as retained keys.
+fn retained_loopback_port(file: &Path, what: &str) -> Result<Option<u16>> {
+    read_private(file)?
+        .map(|saved| {
+            let port = std::str::from_utf8(&saved)?
+                .parse::<std::num::NonZeroU16>()
+                .with_context(|| format!("the retained port of {what} is invalid"))?;
+            Ok(port.get())
+        })
+        .transpose()
+}
+
 /// Resolve the authored sentinel once. A product-only paired run has no
 /// browser server; its static JWKS and separate machine endpoint retain the
 /// existing product-only signing path while this reservation owns its URI.
-fn reserve_run_issuer(plan: &mut plan::Plan) -> Result<Option<TcpListener>> {
+fn reserve_project_issuer(
+    plan: &mut plan::Plan,
+    state: Option<&Path>,
+    clean: bool,
+) -> Result<Option<TcpListener>> {
     if plan.issuer != "run" {
         ensure!(
             plan.application.is_none()
@@ -1703,8 +1791,23 @@ fn reserve_run_issuer(plan: &mut plan::Plan) -> Result<Option<TcpListener>> {
             || plan.runs_evidence(),
         "run issuer requires an application, an exact paired binding, or Evidence"
     );
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .context("reserve run issuer loopback listener")
+    let port = match state.filter(|_| !clean) {
+        Some(state) if state.try_exists()? => {
+            ensure_private(state, false)?;
+            retained_loopback_port(&state.join(RUN_ISSUER_PORT), "the run issuer")
+                .context("cannot read the saved run issuer port. Start with --clean to delete kept data and choose a new port")?
+                .unwrap_or_default()
+        }
+        _ => 0,
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .with_context(|| {
+            if port == 0 {
+                "reserve run issuer loopback listener".to_owned()
+            } else {
+                format!("cannot bind the saved run issuer on loopback port {port}. Free the port and start again. --clean deletes kept data and chooses a new port")
+            }
+        })
         .map_err(operational)?;
     plan.issuer = format!("http://{}", listener.local_addr()?);
     Ok(Some(listener))
@@ -1792,7 +1895,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         .as_deref()
         .map(|key| lock_project(root, key))
         .transpose()?;
-    let mut issuer_listener = reserve_run_issuer(&mut restored.plan)?;
+    let mut issuer_listener =
+        reserve_project_issuer(&mut restored.plan, project_state.as_deref(), restored.clean)?;
+    let run_issuer_port = issuer_listener
+        .as_ref()
+        .map(|listener| listener.local_addr().map(|address| address.port()))
+        .transpose()?;
     let input = Arc::new(restored);
     let signals = signals()?;
     let mut products = ProductRunner::new(input.clone(), root, &signals)?;
@@ -1905,6 +2013,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 };
                 if !daemon.is_empty() {
                     write_private(&state.join("docker-daemon"), daemon.as_bytes())?;
+                }
+                if let Some(port) = run_issuer_port {
+                    write_private(&state.join(RUN_ISSUER_PORT), port.to_string().as_bytes())?;
                 }
                 let server = engine.start_server(
                     root,
@@ -2392,6 +2503,72 @@ fn status(run_id: &str) -> Result<Value> {
     status_at(&run_dir(run_id)?, run_id)
 }
 
+fn status_target(target: &Path) -> Result<Value> {
+    if let Some(run_id) = target.to_str().filter(|value| run_dir_name(value)) {
+        status(run_id)
+    } else {
+        status_project_at(target, &state_dir()?)
+    }
+}
+
+fn status_project_at(project: &Path, state: &Path) -> Result<Value> {
+    let project = project.canonicalize().map_err(|error| {
+        Usage(format!(
+            "cannot open development project {}: {error}",
+            project.display()
+        ))
+    })?;
+    ensure!(
+        project.is_dir(),
+        Usage(format!(
+            "{} is not a development project directory",
+            project.display()
+        ))
+    );
+    let live = match ensure_private(state, false) {
+        Ok(()) => live_run_ids(state)?,
+        Err(error) if missing_run_file(&error) => LiveRuns::default(),
+        Err(error) => return Err(error),
+    };
+    if let Some(error) = live.error {
+        return Err(error);
+    }
+    let mut runs = Vec::new();
+    for run_id in live.ids {
+        let root = state.join(&run_id);
+        match live_project_run(&root, &run_id, &project) {
+            Ok(Some(status)) => runs.push(json!({"run_id": run_id, "status": status})),
+            Ok(None) => {}
+            Err(error)
+                if error.is::<RecoveryNeeded>() || missing_run_file(&error) || !root.exists() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(json!({
+        "schema_version": SCHEMA,
+        "status": "complete",
+        "project": project.to_string_lossy(),
+        "runs": runs,
+    }))
+}
+
+fn missing_run_file(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+fn live_project_run(root: &Path, run_id: &str, project: &Path) -> Result<Option<String>> {
+    if read_run_input(root)?.project != project {
+        return Ok(None);
+    }
+    let report = status_at(root, run_id)?;
+    Ok(report["status"]
+        .as_str()
+        .filter(|status| matches!(*status, "ready" | "stopping"))
+        .map(str::to_owned))
+}
+
 fn status_at(root: &Path, run_id: &str) -> Result<Value> {
     if !root.exists() {
         return Err(Usage(format!(
@@ -2453,6 +2630,15 @@ fn token_from_report(root: &Path, run_id: &str, person: &str, report: &Value) ->
     ensure!(
         input.plan.jwks_uri().is_none(),
         "This run uses an external issuer. Obtain tokens from that issuer."
+    );
+    ensure!(
+        input
+            .plan
+            .bindings
+            .evidence_source
+            .as_ref()
+            .is_none_or(|binding| binding.identity != person),
+        "The Evidence source identity obtains its token through the run-local token endpoint."
     );
     let signer = Issuer::load(root)?;
     let run_expires = report["expires_at"]
@@ -3531,24 +3717,29 @@ mod tests {
 
     const RUN_ID: &str = "0123456789abcdef0123456789abcdef";
 
+    fn paired_run_issuer_plan() -> plan::Plan {
+        let mut value = serde_json::to_value(plan::paired_test_plan()).unwrap();
+        value["issuer"] = json!("run");
+        value["bindings"]["bregReviewAuthority"]["runIssuerBinding"] = json!({"producer":{"expectedIssuer":"https://issuer.example.test","expectedProfile":"requester","expectedSubject":"producer"}});
+        serde_json::from_value(value).unwrap()
+    }
+
     #[test]
     fn paired_product_only_reservation_report_and_release_need_no_application() {
-        fn source_plan() -> plan::Plan {
-            let mut value = serde_json::to_value(plan::paired_test_plan()).unwrap();
-            value["issuer"] = json!("run");
-            value["bindings"]["bregReviewAuthority"]["runIssuerBinding"] = json!({"producer":{"expectedIssuer":"https://issuer.example.test","expectedProfile":"requester","expectedSubject":"producer"}});
-            serde_json::from_value(value).unwrap()
-        }
-        let mut plan = source_plan();
+        let mut plan = paired_run_issuer_plan();
         assert!(plan.application.is_none());
-        let listener = reserve_run_issuer(&mut plan).unwrap().unwrap();
+        let listener = reserve_project_issuer(&mut plan, None, false)
+            .unwrap()
+            .unwrap();
         let address = listener.local_addr().unwrap();
         assert_eq!(plan.issuer, format!("http://{address}"));
         assert!(TcpListener::bind(address).is_err());
-        let mut second = source_plan();
-        let other = reserve_run_issuer(&mut second).unwrap().unwrap();
+        let mut second = paired_run_issuer_plan();
+        let other = reserve_project_issuer(&mut second, None, false)
+            .unwrap()
+            .unwrap();
         assert_ne!(listener.local_addr().unwrap(), other.local_addr().unwrap());
-        assert!(reserve_run_issuer(&mut plan).is_err());
+        assert!(reserve_project_issuer(&mut plan, None, false).is_err());
         let mut report = json!({"schema_version":SCHEMA,"status":"ready"});
         add_run_addresses(&mut report, &plan, None);
         let captured: Value = serde_json::from_slice(&capture_report(&report).unwrap()).unwrap();
@@ -3557,12 +3748,54 @@ mod tests {
         assert!(serde_json::to_value(&plan).unwrap()["application"].is_null());
         drop(listener);
         assert!(TcpListener::bind(address).is_ok());
-        let mut missing = source_plan();
+        let mut missing = paired_run_issuer_plan();
         missing.bindings.breg_review_authority = None;
-        assert!(reserve_run_issuer(&mut missing).is_err());
-        let mut single = source_plan();
+        assert!(reserve_project_issuer(&mut missing, None, false).is_err());
+        let mut single = paired_run_issuer_plan();
         single.products.retain(|p| p.product == Product::Breg);
-        assert!(reserve_run_issuer(&mut single).is_err());
+        assert!(reserve_project_issuer(&mut single, None, false).is_err());
+    }
+
+    #[test]
+    fn a_run_issuer_retains_its_occupied_port_until_a_clean_start() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("project-a");
+        private_directory(&state).unwrap();
+        let path = state.join(RUN_ISSUER_PORT);
+        let mut first = paired_run_issuer_plan();
+        let first = reserve_project_issuer(&mut first, Some(&state), false)
+            .unwrap()
+            .unwrap();
+        let address = first.local_addr().unwrap();
+        write_private(&path, address.port().to_string().as_bytes()).unwrap();
+        drop(first);
+
+        let mut restarted = paired_run_issuer_plan();
+        let restarted = reserve_project_issuer(&mut restarted, Some(&state), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restarted.local_addr().unwrap(), address);
+
+        let refusal =
+            reserve_project_issuer(&mut paired_run_issuer_plan(), Some(&state), false).unwrap_err();
+        let message = format!("{refusal:#}");
+        assert!(message.contains(&address.port().to_string()), "{message}");
+        assert!(message.contains("Free the port"), "{message}");
+        assert!(message.contains("--clean deletes kept data"), "{message}");
+
+        let fresh = reserve_project_issuer(&mut paired_run_issuer_plan(), Some(&state), true)
+            .unwrap()
+            .unwrap();
+        assert_ne!(fresh.local_addr().unwrap(), address);
+
+        let other_state = root.path().join("project-b");
+        private_directory(&other_state).unwrap();
+        let other =
+            reserve_project_issuer(&mut paired_run_issuer_plan(), Some(&other_state), false)
+                .unwrap()
+                .unwrap();
+        assert_ne!(other.local_addr().unwrap(), address);
+        assert_ne!(other.local_addr().unwrap(), fresh.local_addr().unwrap());
     }
 
     #[test]
@@ -3965,6 +4198,67 @@ mod tests {
         assert!(text.contains(&unknown), "{text}");
         let (_, code) = error_report(&error);
         assert_eq!(code, 2);
+    }
+
+    #[test]
+    fn project_status_lists_live_runs_from_only_the_canonical_project() {
+        let scratch = tempfile::tempdir().unwrap();
+        let state = scratch.path().join("state");
+        let project = scratch.path().join("project");
+        let other = scratch.path().join("other");
+        for path in [&state, &project, &other] {
+            private_directory(path).unwrap();
+        }
+        let project = project.canonicalize().unwrap();
+        let mut locks = Vec::new();
+        for (prefix, source, live) in [
+            ('1', &project, true),
+            ('2', &project, true),
+            ('3', &other, true),
+            ('4', &project, false),
+        ] {
+            let run_id = prefix.to_string().repeat(32);
+            let root = state.join(&run_id);
+            private_directory(&root).unwrap();
+            fake_run(
+                &root,
+                json!([{"product": "breg", "project": ".", "audience": "registry"}]),
+                false,
+            );
+            let mut input: Value = read_json(&root.join("input.json"), 1024 * 1024).unwrap();
+            input["run_id"] = json!(run_id);
+            input["project"] = json!(source);
+            write_private(&root.join("input.json"), input.to_string().as_bytes()).unwrap();
+            write_private(
+                &root.join(REPORT),
+                simple_report(&run_id, "ready").to_string().as_bytes(),
+            )
+            .unwrap();
+            let lock = File::create(root.join("worker.lock")).unwrap();
+            if live {
+                flock(&lock, FlockOperation::LockExclusive).unwrap();
+                locks.push(lock);
+            }
+        }
+        File::create(state.join("5".repeat(32))).unwrap();
+
+        let report = status_project_at(&project.join("../project"), &state).unwrap();
+        assert_eq!(report["project"], json!(project));
+        assert_eq!(
+            report["runs"],
+            json!([
+                {"run_id": "1".repeat(32), "status": "ready"},
+                {"run_id": "2".repeat(32), "status": "ready"}
+            ])
+        );
+        let mut output = Vec::new();
+        emit(&mut output, &report, false).unwrap();
+        let human = String::from_utf8(output).unwrap();
+        assert!(human.contains(&"1".repeat(32)) && human.contains(&"2".repeat(32)));
+        assert!(!human.contains(&"3".repeat(32)) && !human.contains(&"4".repeat(32)));
+
+        let empty = status_project_at(&project, &scratch.path().join("missing-state")).unwrap();
+        assert_eq!(empty["runs"], json!([]));
     }
 
     #[test]
@@ -4796,6 +5090,7 @@ EOF
             scenarios: Vec::new(),
             scenario_digest: String::new(),
             preview: None,
+            review_access: None,
             authored_digests: plan::AuthoredDigests {
                 dev: String::new(),
                 service: None,
@@ -4892,6 +5187,7 @@ EOF
             application_root: None,
             application_node: None,
             preview: None,
+            preview_review_source: None,
             automatic_review: false,
             issuer_only: false,
             plan,

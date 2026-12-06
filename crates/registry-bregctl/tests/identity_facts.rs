@@ -662,6 +662,153 @@ fn a_scopeless_agent_profile_does_not_block_the_facts() {
 }
 
 #[test]
+fn a_scope_free_client_bound_profile_is_left_out_and_named() {
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = runtime(scratch.path());
+    edit_runtime(&runtime, "principal: registry_principal", "principal: sub");
+    let project = scratch.path().join("project");
+    copy_dir(&fixture(), &project);
+    let path = project.join("registry.yaml");
+    let registry = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("principalClaim: registry_principal", "principalClaim: sub");
+    std::fs::write(&path, registry).unwrap();
+    edit_runtime(
+        &path,
+        "    requiredScopes: [registry:generic:read]\n    requiredPurposes: [registry-reporting]\n",
+        "    requiredScopes: unrestricted\n    requesterClients: [generic-registry-client]\n    actorKind: human\n",
+    );
+    edit_runtime(&path, "claim: registry_record_status", "claim: sub");
+
+    for (name, expected) in [
+        ("mixed", vec!["evidence-source", "operator"]),
+        ("exchange-only", vec![]),
+    ] {
+        if expected.is_empty() {
+            edit_runtime(
+                &runtime,
+                "        allowedClients: [generic-registry-client]\n",
+                "        allowedClients: [generic-registry-client]\n        accessProfiles: [record-reader]\n",
+            );
+        }
+        let output = scratch.path().join(format!("{name}.yaml"));
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .args(["--format", "json", "generate", "identity-facts"])
+            .arg(&project)
+            .arg("--runtime-config")
+            .arg(&runtime)
+            .arg("--output")
+            .arg(&output)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(result.stderr.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let steps = report["nextSteps"].as_array().unwrap();
+        assert!(
+            steps.iter().any(|step| {
+                let step = step.as_str().unwrap();
+                step.contains("`record-reader`") && step.contains("requires no scope")
+            }),
+            "{report}"
+        );
+        let facts = read_facts(&output);
+        assert!(!facts.claims.contains_key("sub"));
+        assert_eq!(
+            facts
+                .access_profiles
+                .iter()
+                .map(|profile| profile.id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+
+        use registry_thunderid_tooling::identity_generate::{generate, Inputs, Source};
+        let facts_bytes = std::fs::read(&output).unwrap();
+        let error = generate(&Inputs {
+            deployment: Source {
+                label: "identity-deployment.yaml",
+                bytes: b"apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
+kind: PlatformIdentityDeployment
+organizationUnit: {handle: registry, name: Registry}
+browserApps:
+  - id: generic-registry-client
+    clientSecretRef: secret:env/PORTAL_SECRET
+    origin: https://pages.example.invalid
+    redirectUris: [https://pages.example.invalid/callback]
+    product: breg
+    tokenAttributes: [registry_actor_kind]
+    roles: [reader]
+",
+            },
+            service: Source {
+                label: "service.yaml",
+                bytes: b"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  reader:
+    actorKind: human
+    accessProfiles:
+      breg: [record-reader]
+",
+            },
+            facts: &[Source {
+                label: "facts.yaml",
+                bytes: &facts_bytes,
+            }],
+            public_jwks: &Default::default(),
+        })
+        .unwrap_err();
+        let [diagnostic] = error.report().unwrap().diagnostics() else {
+            panic!("expected exactly one diagnostic: {error}");
+        };
+        assert_eq!(diagnostic.code, "identity.deployment.unknown-profile");
+        assert_eq!(diagnostic.path, "/roles/reader/accessProfiles/breg");
+    }
+}
+
+#[test]
+fn a_scope_free_profile_still_requires_an_admitted_requester_client() {
+    for (requesters, message) in [
+        ("", "requires no scope"),
+        (
+            "    requesterClients: [generic-registry-client, other-client]\n",
+            "requires no scope",
+        ),
+        ("    requesterClients: [other-client]\n", "does not admit"),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let runtime = runtime(scratch.path());
+        if requesters.contains(", ") {
+            edit_runtime(
+                &runtime,
+                "        allowedClients: [generic-registry-client]\n",
+                "        allowedClients: [generic-registry-client, other-client]\n",
+            );
+        }
+        let project = scratch.path().join("project");
+        copy_dir(&fixture(), &project);
+        edit_runtime(
+            &project.join("registry.yaml"),
+            "    requiredScopes: [registry:evidence:lookup]\n",
+            &format!("    requiredScopes: unrestricted\n{requesters}"),
+        );
+        let output = scratch.path().join("facts.yaml");
+        let (ok, stdout, stderr) = generate_for(&project, &runtime, &output);
+        assert!(!ok && !output.exists(), "{stdout}\n{stderr}");
+        let report = format!("{stdout}{stderr}");
+        assert!(report.contains("identity-facts.unstatable"), "{report}");
+        assert!(report.contains(message), "{report}");
+    }
+}
+
+#[test]
 fn a_profile_bound_by_different_claims_on_different_record_types_requires_each() {
     let scratch = tempfile::tempdir().unwrap();
     let runtime = runtime(scratch.path());

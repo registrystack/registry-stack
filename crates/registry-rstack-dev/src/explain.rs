@@ -26,10 +26,14 @@ pub(super) struct BregFacts {
     /// Whether any record type declares an encrypted field.
     pub encrypts_fields: bool,
     pub access_profiles: BTreeSet<String>,
+    /// Profiles whose only permissions are exact Record lookups.
+    pub evidence_lookup_profiles: BTreeSet<String>,
     pub actions: BTreeSet<String>,
     pub review_authorities: BTreeSet<String>,
     /// Required scopes for compiled status grants, keyed by Action, review authority, and profile.
     pub review_status_scopes: ReviewStatusScopes,
+    /// Profiles granting current review context, keyed by Action.
+    pub review_context_profiles: ReviewContextProfiles,
 }
 
 /// The owning tool refused the project. `findings` carries its own diagnostics
@@ -41,15 +45,23 @@ pub(super) struct InvalidBregProject {
     pub actions: String,
 }
 
-/// Runs `bregctl explain access` and `bregctl explain model` on `project`.
+/// Reads the owning explanations, reusing the access report if role resolution read it.
 pub(super) fn breg_facts(
     bregctl: &Path,
     project: &Path,
+    access: Option<&Value>,
     terminate: &AtomicBool,
 ) -> Result<BregFacts> {
-    let access = explain(bregctl, "access", project, terminate)?;
+    let own_access;
+    let access = match access {
+        Some(access) => access,
+        None => {
+            own_access = explain(bregctl, "access", project, terminate)?;
+            &own_access
+        }
+    };
     let model = explain(bregctl, "model", project, terminate)?;
-    facts_from_reports(&access, &model)
+    facts_from_reports(access, &model)
 }
 
 fn explain(bregctl: &Path, view: &str, project: &Path, terminate: &AtomicBool) -> Result<Value> {
@@ -146,6 +158,7 @@ fn facts_from_reports(access: &Value, model: &Value) -> Result<BregFacts> {
                         .any(|field| field["encrypted"] == true),
             )
         })?;
+    let (review_status_scopes, review_context_profiles) = review_permissions(access)?;
     Ok(BregFacts {
         principal_claims: strings(&contract["principalClaims"])
             .context("bregctl explain access did not report claimContract.principalClaims")?,
@@ -158,14 +171,56 @@ fn facts_from_reports(access: &Value, model: &Value) -> Result<BregFacts> {
             .context("bregctl explain model did not report requiresPostgis")?,
         encrypts_fields,
         access_profiles: ids(model, "accessProfiles")?,
+        evidence_lookup_profiles: evidence_lookup_profiles(access),
         actions: ids(model, "actions")?,
         review_authorities: ids(model, "reviewAuthorities")?,
-        review_status_scopes: review_status_scopes(access)?,
+        review_status_scopes,
+        review_context_profiles,
     })
 }
 
-fn review_status_scopes(access: &Value) -> Result<ReviewStatusScopes> {
-    let mut grants = BTreeMap::new();
+fn evidence_lookup_profiles(access: &Value) -> BTreeSet<String> {
+    fn entries(value: &Value) -> impl Iterator<Item = &Value> {
+        value.as_array().into_iter().flatten()
+    }
+
+    let mut lookup = BTreeSet::new();
+    let mut other = BTreeSet::new();
+    for profile in entries(&access["recordTypes"]).flat_map(|record| entries(&record["profiles"])) {
+        let Some(id) = profile["id"].as_str() else {
+            continue;
+        };
+        if profile["operations"] == serde_json::json!(["lookup"])
+            && profile["lookups"].as_array().is_some_and(|lookups| {
+                !lookups.is_empty()
+                    && lookups
+                        .iter()
+                        .all(|lookup| lookup["valueOrigin"] == "request")
+            })
+            && entries(&profile["readPaths"]).next().is_none()
+        {
+            lookup.insert(id.to_owned());
+        } else {
+            other.insert(id);
+        }
+    }
+    let datasets = entries(&access["statisticalDatasets"])
+        .flat_map(|dataset| entries(&dataset["accessProfiles"]));
+    let actions = entries(&access["actions"]["actions"]).flat_map(|action| {
+        entries(&action["permissions"])
+            .chain(entries(&action["execution"]["proposal"]["permissions"]))
+    });
+    other.extend(datasets.filter_map(|profile| profile["id"].as_str()));
+    other.extend(actions.filter_map(|profile| profile["profileId"].as_str()));
+    lookup.retain(|id| !other.contains(id.as_str()));
+    lookup
+}
+
+type ReviewContextProfiles = BTreeMap<String, BTreeSet<String>>;
+
+fn review_permissions(access: &Value) -> Result<(ReviewStatusScopes, ReviewContextProfiles)> {
+    let mut status_grants = BTreeMap::new();
+    let mut context_profiles = BTreeMap::<_, BTreeSet<_>>::new();
     for action in access["actions"]["actions"]
         .as_array()
         .into_iter()
@@ -176,13 +231,16 @@ fn review_status_scopes(access: &Value) -> Result<ReviewStatusScopes> {
             .into_iter()
             .flatten()
         {
-            let Some(authority) = permission["reviewAuthority"].as_str() else {
-                continue;
+            let permits = |operation: &str| {
+                permission["operations"]
+                    .as_array()
+                    .is_some_and(|operations| operations.iter().any(|op| op == operation))
             };
-            if !permission["operations"]
-                .as_array()
-                .is_some_and(|operations| operations.iter().any(|op| op == "get-review-status"))
-            {
+            let status_authority = permission["reviewAuthority"]
+                .as_str()
+                .filter(|_| permits("get-review-status"));
+            let reads_context = permits("get-review-context");
+            if status_authority.is_none() && !reads_context {
                 continue;
             }
             let action = action["id"]
@@ -190,16 +248,24 @@ fn review_status_scopes(access: &Value) -> Result<ReviewStatusScopes> {
                 .context("an explained BReg Action has no ID")?;
             let profile = permission["profileId"]
                 .as_str()
-                .context("an explained BReg status grant has no profile")?;
-            let scopes = strings(&permission["requiredScopes"])
-                .context("an explained BReg status grant has no required scope list")?;
-            grants.insert(
-                (action.to_owned(), authority.to_owned(), profile.to_owned()),
-                scopes,
-            );
+                .context("an explained BReg review permission has no profile")?;
+            if reads_context {
+                context_profiles
+                    .entry(action.to_owned())
+                    .or_default()
+                    .insert(profile.to_owned());
+            }
+            if let Some(authority) = status_authority {
+                let scopes = strings(&permission["requiredScopes"])
+                    .context("an explained BReg status grant has no required scope list")?;
+                status_grants.insert(
+                    (action.to_owned(), authority.to_owned(), profile.to_owned()),
+                    scopes,
+                );
+            }
         }
     }
-    Ok(grants)
+    Ok((status_grants, context_profiles))
 }
 
 fn strings(value: &Value) -> Option<BTreeSet<String>> {
@@ -250,7 +316,7 @@ mod tests {
                     "id": "correct-status",
                     "execution": {"mode": "proposal", "proposal": {"permissions": [
                         {"profileId": "operator", "operations": ["get"]},
-                        {"profileId": "reviewer", "operations": ["get-review-status"]},
+                        {"profileId": "reviewer", "operations": ["get-review-status", "get-review-context"]},
                         {"profileId": "status-reader", "reviewAuthority": "casework",
                          "operations": ["get-review-status"], "requiredScopes": ["read-status"]}
                     ]}}
@@ -287,8 +353,13 @@ mod tests {
                 requires_postgis: true,
                 encrypts_fields: true,
                 access_profiles: set(&["operator", "reviewer"]),
+                evidence_lookup_profiles: BTreeSet::new(),
                 actions: set(&["correct-status"]),
                 review_authorities: set(&["casework"]),
+                review_context_profiles: BTreeMap::from([(
+                    "correct-status".to_owned(),
+                    set(&["reviewer"])
+                )]),
                 review_status_scopes: BTreeMap::from([(
                     (
                         "correct-status".to_owned(),
@@ -299,6 +370,28 @@ mod tests {
                 )]),
             }
         );
+    }
+
+    #[test]
+    fn evidence_source_profile_has_only_request_selected_lookups() {
+        let lookup = serde_json::json!({"id": "source", "operations": ["lookup"],
+            "lookups": [{"selector": "by-code", "valueOrigin": "request"}]});
+        let mut access = serde_json::json!({"recordTypes": [{"profiles": [lookup]}]});
+        assert_eq!(evidence_lookup_profiles(&access), set(&["source"]));
+        access["actions"] =
+            serde_json::json!({"actions": [{"permissions": [{"profileId": "source"}]}]});
+        assert!(evidence_lookup_profiles(&access).is_empty());
+        access["actions"] = Value::Null;
+        access["statisticalDatasets"] = serde_json::json!([{"accessProfiles": [{"id": "source"}]}]);
+        assert!(evidence_lookup_profiles(&access).is_empty());
+        access["statisticalDatasets"] = Value::Null;
+        access["recordTypes"][0]["profiles"][0]["operations"] =
+            serde_json::json!(["lookup", "patch"]);
+        assert!(evidence_lookup_profiles(&access).is_empty());
+        access["recordTypes"][0]["profiles"][0]["operations"] = serde_json::json!(["lookup"]);
+        access["recordTypes"][0]["profiles"][0]["lookups"][0]["valueOrigin"] =
+            serde_json::json!("verified-claim");
+        assert!(evidence_lookup_profiles(&access).is_empty());
     }
 
     #[test]

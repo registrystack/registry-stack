@@ -2821,11 +2821,14 @@ impl AuthenticationConfig {
         let verifiers = self
             .oidc
             .issuers()
-            .map(OidcVerifierConfig::token_verifier_config)
+            .map(|entry| (entry.token_verifier_config(), entry.access_profiles()))
             .collect::<Vec<_>>();
         crate::auth::check_claim_mapping(
             registry,
-            &verifiers.iter().collect::<Vec<_>>(),
+            &verifiers
+                .iter()
+                .map(|(verifier, profiles)| (verifier, *profiles))
+                .collect::<Vec<_>>(),
             &self.authority_claim_config(),
         )
     }
@@ -2887,16 +2890,19 @@ impl AuthenticationConfig {
         if self.oidc.issuers().count() > 1 {
             let mut reported_pairs = BTreeSet::<(String, String)>::new();
             for (profile_id, facts) in &profile_facts {
-                if hook_profiles.contains(profile_id) {
-                    continue;
-                }
                 if !facts.needs_issuer_boundary() {
                     continue;
                 }
                 let reaching = self
                     .oidc
                     .issuers()
-                    .filter(|entry| entry.reaches_profile(profile_id))
+                    .filter(|entry| {
+                        crate::auth::issuer_reaches_profile(
+                            entry.access_profiles(),
+                            &hook_profiles,
+                            profile_id,
+                        )
+                    })
                     .collect::<Vec<_>>();
                 if reaching.len() < 2 {
                     continue;
@@ -2958,14 +2964,15 @@ impl AuthenticationConfig {
         let hook_profiles = crate::auth::proposing_hook_profiles(registry);
         let mut settings = Vec::new();
         for (profile_id, facts) in &profile_facts {
-            if hook_profiles.contains(profile_id) {
-                continue;
-            }
             if facts.has_subject_row_rule {
                 continue;
             }
             let admitted = self.oidc.issuers().any(|entry| {
-                if !entry.reaches_profile(profile_id) {
+                if !crate::auth::issuer_reaches_profile(
+                    entry.access_profiles(),
+                    &hook_profiles,
+                    profile_id,
+                ) {
                     return false;
                 }
                 match entry.declared_kinds() {

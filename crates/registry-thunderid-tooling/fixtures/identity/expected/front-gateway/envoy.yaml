@@ -1,4 +1,4 @@
-# Generated for ThunderID 1.0.1 by the Registry Stack identity generator.
+# Generated for ThunderID 1.0.3 by the Registry Stack identity generator.
 #
 # Place the front gateway in front of the identity provider. Route nothing
 # to the provider directly. The provider must publish no host port.

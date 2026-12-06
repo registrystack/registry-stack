@@ -40,6 +40,36 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     runtime["properties"]["kind"]["const"] = json!(RUNTIME_KIND);
     set_audit_destination_constraints(&mut runtime);
     set_rewrite_slash_constraints(&mut runtime);
+    let sign_in = &mut runtime["properties"]["signIns"]["additionalProperties"];
+    sign_in["oneOf"] = json!([
+        {"required": ["clientSecretRef"]},
+        {"required": ["clientSigningKeyRef"]}
+    ]);
+    for member in ["clientSecretRef", "clientSigningKeyRef"] {
+        let property = &mut sign_in["properties"][member];
+        let schema = property.as_object_mut().expect("secret property");
+        schema.remove("anyOf");
+        schema.remove("default");
+        property["$ref"] = json!("#/$defs/SecretReference");
+    }
+    sign_in["properties"]["clientSigningKeyRef"]["pattern"] = json!("^secret:file/");
+    sign_in["dependentRequired"] = json!({
+        "clientSigningKeyRef": ["identityProvider", "productTokens"],
+        "identityProvider": ["productTokens"],
+        "productTokens": ["identityProvider"]
+    });
+    for (member, definition) in [
+        ("identityProvider", "IdentityProviderConfig"),
+        ("productTokens", "ProductTokensConfig"),
+    ] {
+        let property = &mut sign_in["properties"][member];
+        let schema = property.as_object_mut().expect("external sign-in property");
+        schema.remove("anyOf");
+        schema.remove("default");
+        property["$ref"] = json!(format!("#/$defs/{definition}"));
+    }
+    runtime["$defs"]["ProductTokensConfig"]["properties"]["signingKeyRef"]["pattern"] =
+        json!("^secret:file/");
     let modules = &mut runtime["$defs"]["ModuleConfig"];
     modules["allOf"] = json!([
         {
@@ -265,12 +295,17 @@ pub(crate) fn route_prefix_schema(_generator: &mut SchemaGenerator) -> Schema {
 }
 
 pub(crate) fn scopes_schema(generator: &mut SchemaGenerator) -> Schema {
+    let mut schema = product_token_scopes_schema(generator);
+    schema.insert("not".to_owned(), json!({"contains": {"const": "openid"}}));
+    schema
+}
+
+pub(crate) fn product_token_scopes_schema(generator: &mut SchemaGenerator) -> Schema {
     json_schema!({
         "type": "array",
         "items": generator.subschema_for::<ScopeToken>(),
         "maxItems": 16,
         "uniqueItems": true,
-        "not": {"contains": {"const": "openid"}},
     })
 }
 
@@ -799,6 +834,37 @@ mod tests {
     }
 
     #[test]
+    fn schema_refuses_native_signing_key() {
+        let native = document();
+        let signed = native.replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/citizen-key",
+        );
+        let schema = validator();
+        assert!(schema.is_valid(&as_json(&native)));
+        assert!(!schema.is_valid(&as_json(&signed)));
+    }
+
+    #[test]
+    fn external_client_credentials_are_judged_alike_by_schema_and_reader() {
+        let external = crate::config::tests::external_sign_in(
+            &document(),
+            "citizen",
+            "https://identity.example",
+        );
+        let schema = validator();
+        for (reference, accepted) in [
+            ("clientSecretRef: secret:file/citizen-secret", true),
+            ("clientSigningKeyRef: secret:file/citizen-key", true),
+            ("clientSigningKeyRef: secret:env/CITIZEN_KEY", false),
+        ] {
+            let text = external.replace("clientSecretRef: secret:file/citizen-secret", reference);
+            assert_eq!(schema.is_valid(&as_json(&text)), accepted);
+            assert_eq!(reader_accepts(&text), accepted);
+        }
+    }
+
+    #[test]
     fn runtime_members_are_judged_alike_by_schema_and_reader() {
         let validator = validator();
         for (from, to, accepted) in [
@@ -835,6 +901,12 @@ mod tests {
                 "clientSecretRef: inline",
                 false,
             ),
+            (
+                "clientSecretRef: secret:file/citizen-secret",
+                "clientSecretRef: secret:file/citizen-secret\n    clientSigningKeyRef: secret:file/citizen-key",
+                false,
+            ),
+            ("    clientSecretRef: secret:file/citizen-secret\n", "", false),
             ("audience: person", "audience: 'urn:a b'", false),
             (
                 "publicOrigin: https://app.example",

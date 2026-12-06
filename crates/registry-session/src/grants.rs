@@ -116,6 +116,13 @@ impl fmt::Debug for Redeemed {
     }
 }
 
+/// A verified external identity, with the original ID token held only for exchange.
+pub struct ExternalIdentity {
+    pub(crate) id_token: zeroize::Zeroizing<String>,
+    pub(crate) subject: String,
+    pub(crate) claims: Map<String, Value>,
+}
+
 /// Redeeming an authorization code and verifying the ID token it returns.
 /// [`GrantError::Refused`] covers a code the issuer refused and an ID token
 /// that failed verification.
@@ -124,6 +131,25 @@ pub trait Redeemer: Send + Sync + 'static {
         &self,
         redemption: &Redemption<'_>,
     ) -> impl Future<Output = Result<Redeemed, GrantError>> + Send;
+
+    /// Redeem a code at an external provider and verify its ID token.
+    fn redeem_identity(
+        &self,
+        _redemption: &Redemption<'_>,
+    ) -> impl Future<Output = Result<ExternalIdentity, GrantError>> + Send {
+        std::future::ready(Err(GrantError::Refused))
+    }
+
+    /// Exchange the verified ID token for one product credential.
+    fn exchange_identity(
+        &self,
+        _kind: &str,
+        _resource: &str,
+        _identity: &ExternalIdentity,
+        _now: Instant,
+    ) -> impl Future<Output = Result<(BearerToken, Instant), GrantError>> + Send {
+        std::future::ready(Err(GrantError::Refused))
+    }
 }
 
 impl<G: Redeemer> Redeemer for Arc<G> {
@@ -132,6 +158,23 @@ impl<G: Redeemer> Redeemer for Arc<G> {
         redemption: &Redemption<'_>,
     ) -> impl Future<Output = Result<Redeemed, GrantError>> + Send {
         (**self).redeem(redemption)
+    }
+
+    fn redeem_identity(
+        &self,
+        redemption: &Redemption<'_>,
+    ) -> impl Future<Output = Result<ExternalIdentity, GrantError>> + Send {
+        (**self).redeem_identity(redemption)
+    }
+
+    fn exchange_identity(
+        &self,
+        kind: &str,
+        resource: &str,
+        identity: &ExternalIdentity,
+        now: Instant,
+    ) -> impl Future<Output = Result<(BearerToken, Instant), GrantError>> + Send {
+        (**self).exchange_identity(kind, resource, identity, now)
     }
 }
 

@@ -427,18 +427,27 @@ struct PreviewReviewDoor {
     profile: String,
 }
 
-impl PreviewReviewDoor {
-    fn reserve(input: &RunInput) -> Result<Option<Self>> {
-        let plan = &input.plan;
-        let Some(preview) = input
-            .preview
-            .as_ref()
-            .filter(|_| plan.bindings.casework_context_provider.is_some())
-        else {
+/// The one source profile shared by the preview's human Casework actors.
+#[derive(Deserialize, Serialize)]
+pub(super) struct PreviewReviewSource {
+    pub action: String,
+    pub profile: String,
+    pub actors: BTreeSet<String>,
+}
+
+impl PreviewReviewSource {
+    fn select(
+        plan: &Plan,
+        preview: &super::preview::BuildPlan,
+        facts: &BregFacts,
+    ) -> plan::SemanticResult<Option<Self>> {
+        let Some(binding) = &plan.bindings.casework_context_provider else {
             return Ok(None);
         };
-        let mut actors = BTreeMap::new();
-        let mut profiles = BTreeSet::new();
+        let action = &binding.action;
+        let allowed = facts.review_context_profiles.get(action);
+        let mut actors = BTreeSet::new();
+        let mut shared = None;
         for (actor, routes) in plan
             .preview
             .iter()
@@ -454,29 +463,82 @@ impl PreviewReviewDoor {
             };
             let reaches_casework = routes.reaches_casework()
                 || preview
-                    .plan
                     .actor_function_products(actor.as_str(), plan)
                     .any(|entry| entry.product == Product::Casework);
-            if reaches_casework && human(Product::Casework).is_some() {
-                let source = human(Product::Breg);
-                actors.insert(actor.as_str().to_owned(), source.is_some());
-                if let Some(grant) = source {
-                    profiles.insert(grant.profile.clone());
-                }
+            if !reaches_casework || human(Product::Casework).is_none() {
+                continue;
             }
+            let authored: BTreeSet<_> = human(Product::Breg)
+                .into_iter()
+                .flat_map(|grant| std::iter::once(&grant.profile).chain(&grant.additional_profiles))
+                .map(String::as_str)
+                .collect();
+            let candidates: Vec<_> = authored
+                .iter()
+                .copied()
+                .filter(|profile| allowed.is_some_and(|profiles| profiles.contains(*profile)))
+                .collect();
+            let field = &super::bindings::roles_field(actor.as_str());
+            let remedy = "Give this actor one BReg profile granting get-review-context on the paired Action.";
+            let profile = match candidates.as_slice() {
+                [profile] => *profile,
+                [] => return Err(plan::SemanticRefusal::new(
+                    field,
+                    format!("Actor {actor} cannot read review context for Action {action}: none grants get-review-context among the actor's BReg profiles {authored:?}."),
+                    remedy,
+                )),
+                _ => return Err(plan::SemanticRefusal::new(
+                    field,
+                    format!("Actor {actor} cannot select a review source for Action {action}: multiple profiles grant get-review-context {candidates:?}."),
+                    remedy,
+                )),
+            };
+            if let Some((first_actor, first_profile)) = shared {
+                plan::require(
+                    first_profile == profile,
+                    field,
+                    format!("Action {action} needs one shared BReg review source profile. Actor {actor} selects {profile} and actor {first_actor} selects {first_profile}."),
+                    "Assign the same eligible BReg profile to both actors.",
+                )?;
+            } else {
+                shared = Some((actor, profile));
+            }
+            actors.insert(actor.as_str().to_owned());
         }
-        ensure!(
-            profiles.len() == 1,
-            "A current-source Casework preview needs human Casework actors with a shared BReg access profile."
-        );
+        let (_, profile) = shared.ok_or_else(|| plan::SemanticRefusal::new(
+            "/preview/actors",
+            "A current-source Casework preview needs human Casework actors with a shared BReg access profile.",
+            "Give the reviewers a Casework route or function and the shared BReg review source profile.",
+        ))?;
+        Ok(Some(Self {
+            action: action.clone(),
+            profile: profile.to_owned(),
+            actors,
+        }))
+    }
+}
+
+impl PreviewReviewDoor {
+    fn reserve(input: &RunInput) -> Result<Option<Self>> {
+        let Some(source) = &input.preview_review_source else {
+            ensure!(
+                input.preview.is_none() || input.plan.bindings.casework_context_provider.is_none(),
+                "The run input has no checked BReg review source profile."
+            );
+            return Ok(None);
+        };
         let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("reserve the preview review door")
             .map_err(operational)?;
         Ok(Some(Self {
             origin: format!("http://{}", reservation.local_addr()?),
             listener: reservation,
-            actors,
-            profile: profiles.pop_first().expect("one review profile"),
+            actors: source
+                .actors
+                .iter()
+                .map(|actor| (actor.clone(), true))
+                .collect(),
+            profile: source.profile.clone(),
         }))
     }
 }
@@ -664,6 +726,11 @@ impl<'a> ProductRunner<'a> {
             }
             let project = self.product_project(entry);
             if entry.product == Product::Evidence {
+                if self.input.plan.bindings.evidence_source.is_some() {
+                    // Inspection checks a private target with the binding filled in.
+                    // Activation checks the target with the actual listener and key references.
+                    continue;
+                }
                 // Evidence checks a project against a target. The project's
                 // `local-target.yaml` names its development connections.
                 let target = project.join("local-target.yaml");
@@ -1247,11 +1314,12 @@ impl<'a> ProductRunner<'a> {
                     &client_secret_file,
                     recovery_file.as_deref(),
                 ),
-                Some(BrowserClient {
-                    id: plan.client.clone(),
+                Some(BrowserClient::for_callback(
+                    plan.client.clone(),
                     secret,
-                    redirect_uri: format!("{origin}{}", plan.callback_path),
-                }),
+                    &origin,
+                    &plan.callback_path,
+                )),
             )
         };
         let run_file = self.root.join("application-run.json");
@@ -2961,13 +3029,7 @@ fn retained_loopback_listener(state: Option<&Path>, name: &str, what: &str) -> R
         return Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
     };
     let file = state.join(name);
-    let port = match super::read_private(&file)? {
-        Some(saved) => std::str::from_utf8(&saved)?
-            .parse::<std::num::NonZeroU16>()
-            .with_context(|| format!("the retained port of {what} is invalid"))?
-            .get(),
-        None => 0,
-    };
+    let port = super::retained_loopback_port(&file, what)?.unwrap_or_default();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
         format!("cannot bind {what} on loopback port {port}, which is kept for resumable workflow connections. Start with --clean")
     })?;
@@ -3502,6 +3564,7 @@ fn copy_project(source: &Path, target: &Path) -> Result<()> {
 }
 
 pub(super) struct ProductInspection {
+    pub(super) preview_review_source: Option<PreviewReviewSource>,
     pub(super) breg_projects: BTreeMap<LocalId, BregAuthority>,
     pub(super) breg_authority: Option<BregAuthority>,
     pub(super) casework_principals: BTreeMap<String, String>,
@@ -3617,18 +3680,30 @@ pub(super) fn needs_mailpit(root: &Path, plan: &Plan) -> Result<bool> {
 pub(super) fn inspect(
     root: &Path,
     plan: &Plan,
+    preview: Option<&super::preview::BuildPlan>,
+    review_access: Option<&Value>,
     terminate: &AtomicBool,
 ) -> Result<ProductInspection> {
-    inspect_with(root, plan, terminate, super::product_tool)
+    inspect_with(
+        root,
+        plan,
+        preview,
+        review_access,
+        terminate,
+        super::product_tool,
+    )
 }
 
 pub(super) fn inspect_with(
     root: &Path,
     plan: &Plan,
+    preview: Option<&super::preview::BuildPlan>,
+    review_access: Option<&Value>,
     terminate: &AtomicBool,
     tool: impl Fn(Product) -> Result<PathBuf>,
 ) -> Result<ProductInspection> {
     let mut breg_authority = None;
+    let mut preview_review_source = None;
     let mut breg_projects = BTreeMap::new();
     for (index, entry) in plan
         .products
@@ -3637,7 +3712,21 @@ pub(super) fn inspect_with(
         .filter(|(_, entry)| entry.product == Product::Breg)
     {
         let project = select_product_root(root, index, entry)?;
-        let authority = breg_authority_for(plan, entry, &project, terminate, &tool)?;
+        let primary = entry.key() == plan.product(Product::Breg).key();
+        let source_preview = preview.filter(|_| primary);
+        let access = review_access.filter(|_| primary);
+        let (authority, source) = breg_authority_for(
+            plan,
+            entry,
+            &project,
+            source_preview,
+            access,
+            terminate,
+            &tool,
+        )?;
+        if source.is_some() {
+            preview_review_source = source;
+        }
         if let Some(id) = &entry.id {
             breg_projects.insert(id.clone(), authority);
         } else {
@@ -3655,7 +3744,19 @@ pub(super) fn inspect_with(
         let coordinator = select_product_root(root, index, entry)?;
         checked_coordinator_breg_client(plan, &coordinator.root)?;
     }
+    if let Some(binding) = &plan.bindings.evidence_source {
+        let evidence = product_root(root, plan, Product::Evidence)?
+            .context("missing bound Evidence project")?;
+        super::dev_facts::check_evidence_source(
+            &tool(Product::Evidence)?,
+            &evidence.root,
+            plan,
+            binding,
+            terminate,
+        )?;
+    }
     Ok(ProductInspection {
+        preview_review_source,
         breg_authority,
         breg_projects,
         casework_principals,
@@ -3721,9 +3822,11 @@ fn breg_authority_for(
     plan: &Plan,
     entry: &plan::ProductPlan,
     project: &SelectedProduct,
+    preview: Option<&super::preview::BuildPlan>,
+    review_access: Option<&Value>,
     terminate: &AtomicBool,
     resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
-) -> Result<BregAuthority> {
+) -> Result<(BregAuthority, Option<PreviewReviewSource>)> {
     let tool = resolve_tool(Product::Breg).map_err(|_| {
         InspectionUnavailable::new(
             &project.field,
@@ -3731,7 +3834,7 @@ fn breg_authority_for(
             "Install the matching BReg tools or provide RSTACK_BREGCTL_BIN, then run the check again.",
         )
     })?;
-    let facts = match breg_facts(&tool, &project.root, terminate) {
+    let facts = match breg_facts(&tool, &project.root, review_access, terminate) {
         Ok(facts) => facts,
         Err(error) => match error.downcast::<InvalidBregProject>() {
             Ok(invalid) => return Err(breg_validation_refusal(&project.field, &invalid).into()),
@@ -3747,6 +3850,15 @@ fn breg_authority_for(
         },
     };
     validate_breg_binding_ids(&plan.bindings, &facts)?;
+    if let Some(binding) = &plan.bindings.evidence_source {
+        let grant = &plan.people[&binding.identity].grants[&Product::Breg];
+        plan::require(
+            facts.evidence_lookup_profiles.contains(&grant.profile),
+            &super::bindings::roles_field(&binding.identity),
+            "The Evidence source role must grant only exact BReg lookups using request selectors.",
+            "Assign a BReg lookup-only access profile with the selectors used by the Evidence Source.",
+        )?;
+    }
     if let Some(external) = &plan.external_breg {
         if let Some(review) = &external.review_authority {
             plan::require(
@@ -3777,13 +3889,18 @@ fn breg_authority_for(
     check_breg_grants_for(&facts, &plan.people, Some(entry))?;
     validate_automatic_review_status(plan, &facts)?;
     let principal = breg_principal_for(plan, &facts.principal_claims, Some(entry))?;
-    Ok(BregAuthority {
+    let source = match preview {
+        Some(preview) => PreviewReviewSource::select(plan, preview, &facts)?,
+        None => None,
+    };
+    let authority = BregAuthority {
         principal,
         purpose: facts.purpose_required,
         named_clients: facts.named_clients,
         requires_postgis: facts.requires_postgis,
         encrypts_fields: facts.encrypts_fields,
-    })
+    };
+    Ok((authority, source))
 }
 
 /// The refusal for a BReg project its owning tool rejected. It carries the
@@ -6134,6 +6251,7 @@ mod tests {
             }),
             coordinator_review_producer: None,
             coordinator_breg_client: None,
+            evidence_source: None,
         }
     }
 
@@ -7284,6 +7402,16 @@ mod tests {
             helper: PathBuf::from("registry-preview"),
             plan: serde_json::from_value(build).unwrap(),
         });
+        let facts = BregFacts {
+            review_context_profiles: BTreeMap::from([(
+                "review".to_owned(),
+                BTreeSet::from(["reviewer".to_owned()]),
+            )]),
+            ..BregFacts::default()
+        };
+        input.preview_review_source =
+            PreviewReviewSource::select(&input.plan, &input.preview.as_ref().unwrap().plan, &facts)
+                .unwrap();
         let door = PreviewReviewDoor::reserve(&input).unwrap().unwrap();
         assert_eq!(door.actors, BTreeMap::from([("reviewer".to_owned(), true)]));
         assert_eq!(door.profile, "reviewer");
@@ -8681,6 +8809,7 @@ exit 1
             application_root: None,
             application_node: None,
             preview: None,
+            preview_review_source: None,
             automatic_review: false,
             plan: serde_json::from_value(json!({
                 "issuer": "https://issuer.example.invalid",

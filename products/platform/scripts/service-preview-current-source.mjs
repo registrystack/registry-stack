@@ -293,3 +293,41 @@ export async function currentSourceReview(browser, _url, _journey, report) {
     await page.close()
   }
 }
+
+// Keep both authored profiles on both reviewers while changing only their
+// authority on the paired Action. The ineligible profile sorts first.
+export async function checkCurrentSourceProfiles(project, check) {
+  const service = join(project, 'service.yaml')
+  const roles = await readFile(service, 'utf8')
+  await writeFile(service, roles.replace('breg: [proposal-reviewer]', 'breg: [alternate-reviewer, proposal-reviewer]'))
+  const registry = join(project, 'facility/registry.yaml')
+  const source = await readFile(registry, 'utf8')
+  const reviewer = source.match(/^  proposal-reviewer:\n[\s\S]*?(?=^  casework-review-status:)/mu)?.[0]
+  assert.ok(reviewer)
+  const recordsOnly = reviewer.slice(0, reviewer.indexOf('      proposals:'))
+  const alternate = 'alternate-reviewer'
+  const withProfiles = (first, second) =>
+    source.replace(reviewer, first.replace('proposal-reviewer:', alternate + ':') + second)
+
+  for (const [first, second, refusal] of [
+    [recordsOnly, recordsOnly, /none grants get-review-context/u],
+    [reviewer, reviewer, /multiple profiles grant get-review-context/u],
+  ]) {
+    await writeFile(registry, withProfiles(first, second))
+    await assert.rejects(check(), error => {
+      assert.equal(error.code, 1)
+      const report = JSON.parse(error.stdout)
+      const message = report.diagnostics.map(diagnostic => diagnostic.message).join('\n')
+      assert.match(message, refusal)
+      for (const name of ['function-reviewer', 'correct-address', alternate, 'proposal-reviewer']) {
+        assert.ok(message.includes(name), message)
+      }
+      return true
+    })
+  }
+  await writeFile(registry, withProfiles(recordsOnly, reviewer))
+  const result = await check()
+  assert.deepEqual(result.previewReviewSources, ['function-reviewer', 'reviewer'].map(actor => ({
+    actor, action: 'correct-address', profile: 'proposal-reviewer',
+  })))
+}

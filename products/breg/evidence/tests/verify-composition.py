@@ -8,15 +8,19 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from copy import deepcopy
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
+import socket
+import time
 import subprocess
 import tempfile
 from urllib.error import HTTPError
+from urllib.parse import urlparse
 from urllib.request import build_opener, ProxyHandler, Request
 
 import yaml
@@ -747,12 +751,242 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
     }
 
 
+def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
+                      preview_client: Path | None) -> dict:
+    """Start one native run with the maintained lookup-only profile."""
+    environment = dict(os.environ)
+    environment.pop("RSTACK_DEV_DATABASE_URL", None)
+    environment.pop("RSTACK_DEV_DATABASE_CA", None)
+    for name in ("breg", "bregctl", "evidence", "evidencectl"):
+        environment[f"RSTACK_{name.upper()}_BIN"] = str(binaries[name])
+    environment["EVIDENCE_BIN"] = str(binaries["evidence"])
+    environment["REGISTRY_STACK_POSTURE"] = "development"
+    registry, project = workspace / "registry", workspace / "evidence"
+    target, export = workspace / "target", workspace / "export"
+    shutil.copytree(INPUTS / "registry", registry)
+    run(binaries["evidencectl"], "init", project, "--starter", INPUTS / "offline-starter",
+        "--profile", "local", environment=environment)
+    run(binaries["bregctl"], "generate", "evidence-source", registry,
+        "--access-profile", "evidence-source", "--record-type", "record",
+        "--selector", "by-code", "--selector", "by-registration-number",
+        "--fields", "status", "--source-id", "registry-status", "--connection", "registry",
+        "--authentication", "oauth2-private-key-jwt", "--output", export, environment=environment)
+    run(binaries["evidencectl"], "source", "import", export, "--project", project,
+        environment=environment)
+    authored = read(project / "evidence.yaml")
+    fragment = read(INPUTS / "starter/definitions.yaml.fragment")
+    authored["sources"].pop("record-status")
+    authored["assertionDefinitions"] = fragment["assertionDefinitions"]
+    authored["derivations"] = fragment["derivations"]
+    write(project / "evidence.yaml", authored)
+    for directory in ("functions", "fixtures"):
+        shutil.copytree(INPUTS / "starter" / directory, project / directory, dirs_exist_ok=True)
+
+    run(binaries["evidencectl"], "target", "new", target, "--local", "--project", project,
+        environment=environment)
+    settings = read(target / "target.yaml")
+    settings.pop("extracts", None)
+    settings["signer"] = read(project / "local-target.yaml")["signer"]
+    settings["connections"] = {"registry": {"endpoints": {"registry": {
+        "origin": "https://registry.example.invalid",
+        "authentication": {
+            "type": "oauth2-private-key-jwt",
+            "clientIdRef": "secret:file/deployed-client-id",
+            "clientAssertionKeyRef": "secret:file/deployed-client-key",
+            "clientAssertionAudience": "https://identity.example.invalid",
+            "scope": "deployment:placeholder",
+            "resource": "urn:deployment:placeholder",
+            "maximumCacheSeconds": 600,
+        },
+    }}}}
+    authority = read(target / settings["authority"])
+    for name, profile in authority["accessProfiles"].items():
+        profile["requesterTags"] = [name]
+    caller_profile = next(name for name, profile in authority["accessProfiles"].items()
+                          if any(grant["definition"] == "record-active"
+                                 for grant in profile["grants"]))
+    settings["authority"] = "dev-authority.yaml"
+    write(project / "dev-authority.yaml", authority)
+    target_file = project / "local-target.yaml"
+    write(target_file, settings)
+
+    dev = read(registry / "dev.yaml")
+    dev.pop("products")
+    dev["issuer"] = "run"
+    dev["audiences"]["evidence"] = "urn:example:audience:local-evidence"
+    dev["bindings"] = {"evidenceSource": {"connection": "registry", "identity": "source"}}
+    dev["people"]["caller"] = {
+        "subject": "synthetic-caller", "client": "synthetic-caller", "roles": ["evidence-caller"],
+        "claims": {"evidence": {"evidence_audience": "urn:example:audience:local-evidence"}},
+    }
+    write(workspace / "dev.yaml", dev)
+    shutil.copyfile(registry / "dev-journeys.yaml", workspace / "dev-journeys.yaml")
+    service = read(registry / "service.yaml")
+    service["products"] = {
+        product: {"projects": {product: {"path": path}}}
+        for product, path in (("breg", "registry"), ("evidence", "evidence"))
+    }
+    service["roles"]["evidence-caller"] = {
+        "actorKind": "service", "claims": ["evidence_audience"],
+        "accessProfiles": {"evidence": [caller_profile]},
+    }
+    if preview_client:
+        subprocess.run(["npm", "install", "--no-audit", "--no-fund", "--ignore-scripts", str(preview_client)],
+                       cwd=workspace, check=True, stdout=subprocess.DEVNULL, timeout=120)
+        preview_root = workspace / "web"
+        (preview_root / "src").mkdir(parents=True)
+        (preview_root / "public").mkdir()
+        (preview_root / "src/page.ts").write_text('document.title = "Bound Evidence source";\n')
+        (preview_root / "public/index.html").write_text('<!doctype html><title>Evidence</title>\n')
+        write(workspace / "manifest.yaml", {
+            "public_services": [{"id": "record-verification", "title": "Check record status"}],
+        })
+        service["service"] = {"manifest": "manifest.yaml", "publicService": "record-verification"}
+        service["ui"] = {"project": "web", "output": "dist"}
+        second = dict(deepcopy(dev["people"]["operator"]), subject="second-operator", client="second-operator")
+        dev["people"]["second-operator"] = second
+        dev["preview"] = {"page": "/", "actors": {
+            name: {"breg": {"post": ["/v1/records/records"]}}
+            for name in ("operator", "second-operator")
+        }}
+        write(workspace / "dev.yaml", dev)
+    write(workspace / "service.yaml", service)
+    shutil.copytree(project, workspace / "second-evidence")
+
+    def snapshot() -> tuple:
+        return (
+            authored_snapshot(registry), authored_snapshot(project),
+            *((workspace / name).read_bytes() for name in ("dev.yaml", "service.yaml", "dev-journeys.yaml")),
+        )
+
+    with dev_workspace(workspace) as state:
+        environment["RSTACK_DEV_STATE_DIR"] = str(state / "state")
+        stack = ["--install-root", state / "install", "--format", "json", "dev"]
+        def dev_command(action: str, *args: object, refused: bool = False) -> dict:
+            return json.loads(run(binaries["rstack"], *stack, action, *args,
+                                  environment=environment, refused=refused))
+
+        original_target = target_file.read_bytes()
+        original_dev = (workspace / "dev.yaml").read_bytes()
+        original_service = (workspace / "service.yaml").read_bytes()
+        binding = dev["bindings"]["evidenceSource"]
+        endpoint = settings["connections"]["registry"]["endpoints"]["registry"]
+        for file, document, original, mapping, key, value, diagnostic in [
+            (target_file, settings, original_target, endpoint, "authentication",
+             {"type": "bearer", "tokenRef": "secret:file/token"}, "oauth2-private-key-jwt"),
+            (workspace / "dev.yaml", dev, original_dev, binding, "connection",
+             "absent", "no HTTP endpoints"),
+            (workspace / "dev.yaml", dev, original_dev, binding, "identity",
+             "absent", "does not name a test person"),
+            (workspace / "dev.yaml", dev, original_dev, dev["people"]["operator"], "client",
+             dev["people"]["source"]["client"], "client must be dedicated"),
+            (workspace / "service.yaml", service, original_service, service["products"]["evidence"],
+             "projects", {"evidence": {"path": "evidence"}, "second": {"path": "second-evidence"}},
+             "exactly one Evidence"),
+        ]:
+            previous = mapping[key]
+            mapping[key] = value
+            write(file, document)
+            if key == "projects":
+                dev["audiences"]["second"] = "urn:example:second-evidence"
+                write(workspace / "dev.yaml", dev)
+            try:
+                refusal = dev_command("check", workspace, refused=True)
+                assert diagnostic in json.dumps(refusal), refusal
+            finally:
+                mapping[key] = previous
+                file.write_bytes(original)
+                if key == "projects":
+                    del dev["audiences"]["second"]
+                    (workspace / "dev.yaml").write_bytes(original_dev)
+
+        before = snapshot()
+        dev_command("check", workspace)
+        assert before == snapshot()
+        started, interrupted = start_development(
+            [str(binaries["rstack"]), *map(str, stack), "start", str(workspace), "--ttl", "15m"],
+            environment,
+        )
+        report = json.loads(started.stdout)
+        if started.returncode:
+            raise DevCleanupPending(f"development start refused: {report.get('error', {})}")
+        run_id = report["run_id"]
+        try:
+            if interrupted:
+                raise interrupted
+            assert report["status"] == "ready"
+            project_status = dev_command("status", workspace)
+            assert Path(project_status["project"]) == workspace.resolve()
+            assert project_status["runs"] == [{"run_id": run_id, "status": "ready"}]
+            assert dev_command("status", run_id)["run_id"] == run_id
+            run_root = state / "state" / run_id
+            rendered = read(run_root / "evidence-target/target.yaml")
+            source = rendered["connections"]["registry"]["endpoints"]["registry"]
+            assert source["origin"] == report["products"]["breg"]
+            token = urlparse(source["authentication"]["tokenEndpoint"])
+            secret_root = Path(rendered["secretProviders"]["file"]["root"])
+            assert secret_root == run_root / "evidence-project/.generated/secrets"
+            key = secret_root / source["authentication"]["clientAssertionKeyRef"].removeprefix("secret:file/")
+            assert key.stat().st_mode & 0o777 == 0o600
+            assert secret_root.stat().st_mode & 0o777 == 0o700
+            assert key.is_file()
+            assert source["authentication"]["scope"] == "registry:evidence:lookup"
+            assert source["authentication"]["resource"] == dev["audiences"]["breg"]
+
+            refused = dev_command("token", run_id, "--as", "source", refused=True)
+            assert "run-local token endpoint" in json.dumps(refused)
+            headers = dev_command("token", run_id, "--as", "caller")["credentials"][0]["header_file"]
+            origin = report["products"]["evidence"]
+            runtime = report["runtimeConfigs"]["evidence"]
+            for name in ["record-active", "record-active-renewed"] if renewal else ["record-active"]:
+                if name.endswith("-renewed"):
+                    # Run-local machine tokens have a five-minute lifetime.
+                    time.sleep(301)
+                prepared = project / ".evidence" / "requests" / name
+                ctl = binaries["evidencectl"]
+                response = state / f"{name}.jws.json"
+                verified = state / f"{name}.verified.json"
+                command = [
+                    str(ctl), "request", "prepare", "record-active",
+                    "--evidence-url", origin, "--header", f"@{headers}", "--runtime-config", runtime,
+                    "--purpose", "record-verification", "--name", name,
+                    "--subject", "subject@breg-8-registry-6-record-7-by-code:code=SYNTHETIC-ACTIVE",
+                ]
+                subprocess.run(command, cwd=project, env=environment, check=True,
+                               stdout=subprocess.DEVNULL, timeout=120)
+                run(ctl, "api", "/v1/evidence", "--url", origin, "--header", f"@{headers}",
+                    "--input", prepared / "request.json", "--accept", "application/jose+json",
+                    "--output", response, environment=environment)
+                proof = run(ctl, "verify", response, "--context", prepared / "verification.json",
+                            "--output", verified, environment=environment)
+                assert "VERIFIED" in proof
+                assert json.loads(verified.read_text())["supportedValues"][0]["value"] is True
+        finally:
+            try:
+                assert dev_command("stop", run_id, "--clean")["status"] == "stopped"
+            except Exception as error:
+                raise DevCleanupPending(f"run {run_id} could not be confirmed stopped") from error
+        assert dev_command("status", workspace)["runs"] == []
+        assert not key.exists()
+        try:
+            with socket.create_connection((token.hostname, token.port), timeout=1):
+                raise AssertionError("the run token socket is still listening after stop")
+        except ConnectionRefusedError:
+            pass
+        assert before == snapshot()
+    return {"checkRefusals": 5, "signedAnswerVerified": True, "renewalVerified": renewal, "preview": preview_client is not None}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ["bregctl", "evidencectl", "evidence"]:
         parser.add_argument(f"--{name}", type=Path, default=shutil.which(name))
     parser.add_argument("--breg", type=Path, help="native BReg runtime for the served licence check")
     parser.add_argument("--rstack", type=Path, help="native launcher for the served licence check")
+    parser.add_argument("--dev-source-binding", action="store_true", help="test one bound BReg and Evidence run")
+    parser.add_argument("--preview-client", type=Path,
+                        help="matching @registrystack/client tarball for a multi-actor preview")
+    parser.add_argument("--renewal", action="store_true", help="wait for the bound source token to expire")
     parser.add_argument("--work-dir", type=Path, help="new private directory retaining synthetic outputs")
     args = parser.parse_args()
     binaries = {}
@@ -766,14 +1000,22 @@ def main() -> None:
         if path is None or not path.is_file():
             parser.error(f"provide --{name} with a matching native executable")
         binaries[name] = path.resolve()
+    if (args.dev_source_binding and not args.breg) or ((args.renewal or args.preview_client) and not args.dev_source_binding):
+        parser.error("--dev-source-binding needs --breg and --rstack, and --renewal or --preview-client needs --dev-source-binding")
+
+    def verify_selected(workspace: Path) -> dict:
+        if args.dev_source_binding:
+            return verify_dev_source(workspace, binaries, args.renewal, args.preview_client.resolve() if args.preview_client else None)
+        return verify_live_public_check(workspace, binaries) if args.breg else verify(workspace, binaries)
+
     if args.work_dir:
         workspace = args.work_dir.resolve()
         workspace.mkdir(mode=0o700)
-        report = verify_live_public_check(workspace, binaries) if args.breg else verify(workspace, binaries)
+        report = verify_selected(workspace)
     else:
         with tempfile.TemporaryDirectory(prefix="breg-evidence-composition-") as directory:
             workspace = Path(directory).resolve()
-            report = verify_live_public_check(workspace, binaries) if args.breg else verify(workspace, binaries)
+            report = verify_selected(workspace)
     print(json.dumps(report, indent=2))
 
 

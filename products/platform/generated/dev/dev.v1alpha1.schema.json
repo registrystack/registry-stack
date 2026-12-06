@@ -307,6 +307,10 @@
         "coordinatorReviewProducer": {
           "$ref": "#/$defs/CoordinatorReviewProducer",
           "description": "Connects the Coordinator to Casework as one trusted review producer. The Coordinator authenticates to Casework as a machine identity, and Casework wakes its waiting run through a completion hook. Development runs only."
+        },
+        "evidenceSource": {
+          "$ref": "#/$defs/EvidenceSource",
+          "description": "Connects Evidence to the run's BReg with a dedicated lookup-only machine identity."
         }
       },
       "type": "object"
@@ -425,6 +429,25 @@
         "pattern": "[  ‪-‮⁦-⁩﻿﷐-﷯￾￿]|🿾|🿿|𯿾|𯿿|𿿾|𿿿|񏿾|񏿿|񟿾|񟿿|񯿾|񯿿|񿿾|񿿿|򏿾|򏿿|򟿾|򟿿|򯿾|򯿿|򿿾|򿿿|󏿾|󏿿|󟿾|󟿿|󯿾|󯿿|󿿾|󿿿|􏿾|􏿿"
       },
       "type": "string"
+    },
+    "EvidenceSource": {
+      "additionalProperties": false,
+      "description": "A named OAuth connection in the Evidence project's local target.",
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Connection name in local-target.yaml."
+        },
+        "identity": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Dedicated service identity in people."
+        }
+      },
+      "required": [
+        "connection",
+        "identity"
+      ],
+      "type": "object"
     },
     "ExternalBreg": {
       "additionalProperties": false,

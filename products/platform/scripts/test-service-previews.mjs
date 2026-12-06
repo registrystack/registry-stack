@@ -13,7 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
 import { editAfterBuild, editBeforeCapture, failedStart } from './service-preview-supervisor-probes.mjs'
 
-import { currentSourceReview, stageCurrentSourcePreview } from './service-preview-current-source.mjs'
+import { checkCurrentSourceProfiles, currentSourceReview, stageCurrentSourcePreview } from './service-preview-current-source.mjs'
 
 const execute = promisify(execFile)
 const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
@@ -1062,6 +1062,8 @@ async function main() {
     if (!managed) {
       const review = await installProject('business-registration', 'current-source-review')
       await stageCurrentSourcePreview(review)
+      await checkCurrentSourceProfiles(review, async () =>
+        JSON.parse((await execute(rstack, devArgs('check', review), { env })).stdout))
       const { result } = await runProject(review, 'review-context', null, undefined, currentSourceReview)
       const { privateListener, ...proof } = result
       await assert.rejects(fetch(privateListener, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })

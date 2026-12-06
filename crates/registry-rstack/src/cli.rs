@@ -387,12 +387,14 @@ enum DevCommand {
         #[arg(long, value_name = "DIRECTORY")]
         output: PathBuf,
     },
-    /// Report the state of a development environment.
-    #[command(after_help = "Example:\n  rstack dev status 0123456789abcdef0123456789abcdef")]
+    /// Report one development run or list the live runs of a project.
+    #[command(
+        after_help = "Examples:\n  rstack dev status 0123456789abcdef0123456789abcdef\n  rstack dev status ./my-service"
+    )]
     Status {
-        /// Run ID returned by rstack dev start.
-        #[arg(value_name = "RUN_ID")]
-        run_id: String,
+        /// Run ID returned by rstack dev start, or a development project directory.
+        #[arg(value_name = "RUN_ID_OR_PROJECT")]
+        target: PathBuf,
     },
     /// Issue a development token for one named synthetic person.
     #[command(
@@ -476,7 +478,10 @@ struct ThunderidArguments {
     /// Refuse before writing when the selected issuer does not match this URL.
     #[arg(long, value_name = "HTTPS_URL", value_parser = expected_identity_issuer)]
     expected_issuer: Option<String>,
-    /// Reuse function keys from the previous complete identity bundle.
+    /// Session runtime configuration for external identity provider exchange.
+    #[arg(long, value_name = "FILE")]
+    session_runtime_config: Option<PathBuf>,
+    /// Reuse generated signing keys from the previous complete identity bundle.
     #[arg(long, value_name = "DIR")]
     reuse_keys_from: Option<PathBuf>,
     /// Publish a new function signing key alongside this client's existing public keys.
@@ -1335,6 +1340,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                     output: arguments.output.clone(),
                     inputs,
                     expected_issuer: arguments.expected_issuer.clone(),
+                    session_runtime_config: arguments.session_runtime_config.clone(),
                     reuse_keys_from: arguments.reuse_keys_from.clone(),
                     rotate_function_key: arguments.rotate_function_key.clone(),
                     retire_function_key: arguments.retire_function_key.clone(),
@@ -2498,6 +2504,9 @@ fn hosted_identity(
     if let Some(issuer) = &options.expected_issuer {
         command.arg("--expected-issuer").arg(issuer);
     }
+    if let Some(runtime) = &options.session_runtime_config {
+        command.arg("--session-runtime-config").arg(runtime);
+    }
     if let Some(previous) = &options.reuse_keys_from {
         command.arg("--reuse-keys-from").arg(previous);
     }
@@ -2693,10 +2702,10 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             None,
             DevNeeds::export_preview(project),
         ),
-        DevCommand::Status { run_id } => (
+        DevCommand::Status { target } => (
             "status",
             Vec::new(),
-            run_id.as_ref(),
+            target.as_os_str(),
             None,
             DevNeeds::any_host(),
         ),

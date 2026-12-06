@@ -78,6 +78,22 @@ pub(super) struct Bindings {
     /// Gives one Coordinator BReg connection a machine identity on the run's token endpoint, with exactly one test person's BReg grant. BReg's own access profile and Action rules decide every call. Development runs only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) coordinator_breg_client: Option<CoordinatorBregClient>,
+    /// Connects Evidence to the run's BReg with a dedicated lookup-only machine identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) evidence_source: Option<EvidenceSource>,
+}
+
+/// A named OAuth connection in the Evidence project's local target.
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct EvidenceSource {
+    /// Connection name in local-target.yaml.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub(super) connection: String,
+    /// Dedicated service identity in people.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub(super) identity: String,
 }
 
 /// One Coordinator `breg` connection the run authenticates as one test
@@ -228,6 +244,9 @@ impl Bindings {
         if let Some(binding) = &self.coordinator_breg_client {
             validate_coordinator_breg_client(plan, binding)?;
         }
+        if let Some(binding) = &self.evidence_source {
+            binding.validate(plan)?;
+        }
         if self.breg_review_authority.is_none() && self.casework_context_provider.is_none() {
             return Ok(());
         }
@@ -284,6 +303,99 @@ impl Bindings {
 }
 
 const COORDINATOR_BREG_CLIENT: &str = "/bindings/coordinatorBregClient";
+
+const EVIDENCE_SOURCE: &str = "/bindings/evidenceSource";
+const EVIDENCE_CONNECTION: &str = "/bindings/evidenceSource/connection";
+const EVIDENCE_IDENTITY: &str = "/bindings/evidenceSource/identity";
+
+impl EvidenceSource {
+    pub(super) fn validate_products<Person>(
+        &self,
+        plan: &Plan<Person>,
+    ) -> plan::SemanticResult<()> {
+        let singleton = |product| {
+            let mut matching = plan
+                .products
+                .iter()
+                .filter(|entry| entry.product == product);
+            matching.next().is_some_and(|entry| entry.id.is_none()) && matching.next().is_none()
+        };
+        plan::require(
+            singleton(Product::Breg) && singleton(Product::Evidence),
+            EVIDENCE_SOURCE,
+            "The Evidence source binding requires exactly one Evidence project and one BReg project.",
+            "Declare one project of each product in service.yaml.",
+        )?;
+        plan::require(
+            plan.preview
+                .as_ref()
+                .is_none_or(|preview| preview.actors.is_some()),
+            EVIDENCE_SOURCE,
+            "The Evidence source binding requires actors when using a preview.",
+            "Use preview.actors or remove the preview.",
+        )?;
+        plan::require(
+            plan.jwks_uri().is_none(),
+            EVIDENCE_SOURCE,
+            "The Evidence source binding needs the run's own key set.",
+            "Remove externalJwksUri or remove bindings.evidenceSource.",
+        )?;
+        plan::require(
+            plan::identifier(&self.connection),
+            EVIDENCE_CONNECTION,
+            "The connection name must be a local identifier.",
+            "Name the connection in the Evidence project's local-target.yaml.",
+        )
+    }
+
+    fn validate(&self, plan: &Plan) -> plan::SemanticResult<()> {
+        self.validate_products(plan)?;
+        let person =
+            require_machine_person(plan, &self.identity, Product::Breg, EVIDENCE_IDENTITY)?;
+        let grant = &person.grants[&Product::Breg];
+        plan::require(
+            person.grants.len() == 1
+                && grant.additional_profiles.is_empty()
+                && grant
+                    .claims
+                    .get("registry_actor_kind")
+                    .and_then(Value::as_str)
+                    == Some("service"),
+            EVIDENCE_IDENTITY,
+            "The Evidence source needs a service identity with one BReg lookup profile.",
+            "Assign only the dedicated BReg source role to this person.",
+        )?;
+        let shared_binding = [
+            plan.bindings
+                .breg_review_authority
+                .as_ref()
+                .map(|b| b.identity.as_str()),
+            plan.bindings
+                .casework_context_provider
+                .as_ref()
+                .map(|b| b.identity.as_str()),
+            plan.bindings
+                .coordinator_review_producer
+                .as_ref()
+                .map(|b| b.identity.as_str()),
+            plan.bindings
+                .coordinator_breg_client
+                .as_ref()
+                .map(|b| b.identity.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|alias| alias == self.identity);
+        plan::require(
+            !shared_binding
+                && !plan.people.iter().any(|(alias, other)| alias != &self.identity && other.client == person.client)
+                && !plan.preview.iter().flat_map(|preview| preview.actor_names()).any(|alias| alias == self.identity),
+            EVIDENCE_IDENTITY,
+            "The Evidence source identity and client must be dedicated to this binding.",
+            "Use a client no other person uses and an identity no other binding or preview actor uses.",
+        )
+    }
+}
 
 fn validate_coordinator_breg_client(
     plan: &Plan,
@@ -615,6 +727,7 @@ pub(super) struct RuntimeBindings {
     server: Option<TokenServer>,
     input: Option<Arc<RunInput>>,
     origins: BTreeMap<Product, String>,
+    evidence_key: Option<Zeroizing<Vec<u8>>>,
     // Kept outside the server state so Issuer's Tokio runtime is dropped on
     // the supervisor thread, never from inside the token server's runtime.
     _issuer: Option<Arc<Issuer>>,
@@ -632,6 +745,7 @@ impl RuntimeBindings {
             && bindings.casework_context_provider.is_none()
             && bindings.coordinator_review_producer.is_none()
             && bindings.coordinator_breg_client.is_none()
+            && bindings.evidence_source.is_none()
         {
             return Ok(Self::default());
         }
@@ -703,13 +817,62 @@ impl RuntimeBindings {
                 &mut clients,
             )?;
         }
+        let evidence_key = if let Some(binding) = &bindings.evidence_source {
+            let (client, key) = machine_client(&input, &binding.identity, Product::Breg)?;
+            clients.push(client);
+            Some(key)
+        } else {
+            None
+        };
         let server = start_token_server(input.clone(), issuer.clone(), clients)?;
         Ok(Self {
             server: Some(server),
             input: Some(input),
             origins: origins.clone(),
+            evidence_key,
             _issuer: Some(issuer),
         })
+    }
+
+    pub(super) fn configure_evidence(&mut self, target: &Path, secrets: &Path) -> Result<()> {
+        let Some(input) = self.input.as_ref() else {
+            return Ok(());
+        };
+        let Some(binding) = &input.plan.bindings.evidence_source else {
+            return Ok(());
+        };
+        let person = &input.plan.people[&binding.identity];
+        let filename = format!("evidence-source-{}", input.run_id);
+        let mut config = super::products::evidence::read_yaml(target)?;
+        render_evidence(
+            binding,
+            &mut config,
+            &input.plan.issuer,
+            &self.origins[&Product::Breg],
+            &self
+                .server
+                .as_ref()
+                .context("missing run token endpoint")?
+                .endpoint,
+            &input.plan.product(Product::Breg).audience,
+            &person.grants[&Product::Breg].scopes.join(" "),
+            &filename,
+        )?;
+        super::ensure_private(
+            secrets.parent().context("missing generated directory")?,
+            true,
+        )?;
+        super::ensure_private(secrets, true)?;
+        let key = self
+            .evidence_key
+            .take()
+            .context("missing Evidence source key")?;
+        write_private(&secrets.join(format!("{filename}-key")), &key)?;
+        write_private(
+            &secrets.join(format!("{filename}-id")),
+            person.client.as_bytes(),
+        )?;
+        write_private(target, &super::generated_yaml(&config)?)
     }
 
     pub(super) fn configure(&self, product: Product, config: &mut Value) {
@@ -924,6 +1087,79 @@ pub(super) fn render_for_check(plan: &Plan, product: Product, config: &mut Value
     );
 }
 
+pub(super) fn render_evidence_for_check(
+    bindings: &Bindings,
+    issuer: &str,
+    resource: &str,
+    scope: &str,
+    config: &mut Value,
+) -> Result<()> {
+    if let Some(binding) = &bindings.evidence_source {
+        render_evidence(
+            binding,
+            config,
+            issuer,
+            CHECK_ORIGIN,
+            CHECK_TOKEN_ENDPOINT,
+            resource,
+            scope,
+            "evidence-source-check",
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_evidence(
+    binding: &EvidenceSource,
+    config: &mut Value,
+    issuer: &str,
+    origin: &str,
+    token_endpoint: &str,
+    resource: &str,
+    scope: &str,
+    filename: &str,
+) -> Result<()> {
+    let endpoints = config
+        .get_mut("connections")
+        .and_then(|connections| connections.get_mut(&binding.connection))
+        .and_then(|connection| connection.get_mut("endpoints"))
+        .and_then(Value::as_object_mut)
+        .filter(|endpoints| !endpoints.is_empty())
+        .ok_or_else(|| {
+            plan::SemanticRefusal::new(
+            EVIDENCE_CONNECTION,
+            "The Evidence target has no HTTP endpoints for this connection.",
+            "Name a connection with HTTP endpoints in the Evidence project's local-target.yaml.",
+        )
+        })?;
+    let (client_id, key) = client_refs(filename);
+    for endpoint in endpoints.values_mut() {
+        let auth = endpoint.get_mut("authentication")
+            .filter(|authentication| authentication["type"] == "oauth2-private-key-jwt")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| plan::SemanticRefusal::new(
+                EVIDENCE_CONNECTION,
+                "The Evidence source requires oauth2-private-key-jwt authentication.",
+                "Generate the BReg export with --authentication oauth2-private-key-jwt and use that authentication type in local-target.yaml.",
+            ))?;
+        auth.remove("audience");
+        auth.insert("tokenEndpoint".into(), json!(token_endpoint));
+        auth.insert("clientIdRef".into(), json!(client_id));
+        auth.insert("clientAssertionKeyRef".into(), json!(key));
+        auth.insert("clientAssertionAudience".into(), json!(issuer));
+        auth.insert("resource".into(), json!(resource));
+        auth.insert("scope".into(), json!(scope));
+        let endpoint = endpoint
+            .as_object_mut()
+            .expect("endpoint with authentication is a mapping");
+        endpoint.insert("origin".into(), json!(origin));
+        endpoint.remove("tlsTrustProfile");
+        endpoint.remove("mtlsIdentity");
+    }
+    Ok(())
+}
+
 /// The plan field that produced the member at `member`, a JSON pointer
 /// relative to the context provider binding the run writes for Casework.
 /// Members only the run supplies land on the binding.
@@ -961,25 +1197,33 @@ fn prepare_binding(
     filename: &str,
     clients: &mut Vec<MachineClient>,
 ) -> Result<()> {
+    let (client, key) = machine_client(input, person_alias, product)?;
+    write_private(&root.join(format!("{filename}-key")), &key)?;
+    write_private(
+        &root.join(format!("{filename}-id")),
+        client.client_id.as_bytes(),
+    )?;
+    clients.push(client);
+    Ok(())
+}
+
+fn machine_client(
+    input: &RunInput,
+    person_alias: &str,
+    product: Product,
+) -> Result<(MachineClient, Zeroizing<Vec<u8>>)> {
     let person = require_machine_person(&input.plan, person_alias, product, "/bindings")?;
     let grant = &person.grants[&product];
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256)?;
-    let public_key = key.public();
-    let encoded = encode_private_jwk(&key)?;
-    write_private(&root.join(format!("{filename}-key")), &encoded)?;
-    write_private(
-        &root.join(format!("{filename}-id")),
-        person.client.as_bytes(),
-    )?;
-    clients.push(MachineClient {
+    let client = MachineClient {
         client_id: person.client.clone(),
         person: person_alias.to_owned(),
         product,
-        public_key,
+        public_key: key.public(),
         resource: input.plan.product(product).audience.clone(),
         scope: grant.scopes.join(" "),
-    });
-    Ok(())
+    };
+    Ok((client, encode_private_jwk(&key)?))
 }
 
 #[derive(Serialize)]
@@ -1962,6 +2206,7 @@ mod tests {
                 }),
                 coordinator_review_producer: None,
                 coordinator_breg_client: None,
+                evidence_source: None,
             },
             automatic_review: false,
             journey_file: PathBuf::from("dev-journeys.yaml"),
@@ -1979,6 +2224,7 @@ mod tests {
             application_root: None,
             application_node: None,
             preview: None,
+            preview_review_source: None,
             automatic_review: false,
             plan,
             scenarios: Vec::new(),
@@ -3943,6 +4189,136 @@ mod tests {
             "scopes": ["registry:records:write"]
         }}));
         assert!(widened.is_err());
+    }
+
+    #[test]
+    fn evidence_source_requires_one_project_and_a_dedicated_service_client() {
+        let binding = || {
+            serde_json::from_value::<Bindings>(json!({"evidenceSource": {
+                "connection": "registry", "identity": "context-reader"
+            }}))
+            .unwrap()
+        };
+        let mut plan = plan();
+        plan.bindings = binding();
+        plan.products.push(ProductPlan {
+            id: None,
+            product: Product::Evidence,
+            project: PathBuf::from("evidence"),
+            audience: "urn:dev:evidence".to_owned(),
+        });
+        let person = plan.people.get_mut("context-reader").unwrap();
+        let grant = person.grants.get_mut(&Product::Breg).unwrap();
+        grant.scopes = vec!["registry:evidence:lookup".to_owned()];
+        grant
+            .claims
+            .insert("registry_actor_kind".to_owned(), json!("service"));
+        plan.bindings.validate(&plan).unwrap();
+
+        let client = plan.people["context-reader"].client.clone();
+        let other = plan.people.get_mut("producer").unwrap();
+        let original = std::mem::replace(&mut other.client, client);
+        assert!(plan
+            .bindings
+            .validate(&plan)
+            .unwrap_err()
+            .to_string()
+            .contains("client"));
+        plan.people.get_mut("producer").unwrap().client = original;
+        let identity = &mut plan.bindings.evidence_source.as_mut().unwrap().identity;
+        *identity = "absent".to_owned();
+        assert!(plan
+            .bindings
+            .validate(&plan)
+            .unwrap_err()
+            .to_string()
+            .contains("/bindings/evidenceSource/identity"));
+        plan.bindings = binding();
+        plan.products.push(ProductPlan {
+            id: Some(registry_platform_yaml::LocalId::new("second").unwrap()),
+            product: Product::Evidence,
+            project: PathBuf::from("second-evidence"),
+            audience: "urn:dev:second-evidence".to_owned(),
+        });
+        assert!(plan
+            .bindings
+            .validate(&plan)
+            .unwrap_err()
+            .to_string()
+            .contains("exactly one Evidence"));
+    }
+
+    #[test]
+    fn evidence_source_renders_only_its_named_oauth_connection() {
+        let mut plan = plan();
+        plan.bindings = serde_json::from_value(json!({"evidenceSource": {
+            "connection": "registry", "identity": "context-reader"
+        }}))
+        .unwrap();
+        let grant = plan
+            .people
+            .get_mut("context-reader")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Breg)
+            .unwrap();
+        grant.scopes = vec!["registry:evidence:lookup".to_owned()];
+        let mut target = json!({"connections": {
+            "other": {"endpoints": {}},
+            "registry": {"endpoints": {"lookup": {
+                "origin": "https://authored.example.test",
+                "authentication": {"type": "oauth2-private-key-jwt", "maximumCacheSeconds": 60,
+                    "audience": "urn:elsewhere"}
+            }}}
+        }});
+        let original = target.clone();
+        render_evidence_for_check(
+            &plan.bindings,
+            &plan.issuer,
+            "urn:dev:breg",
+            "registry:evidence:lookup",
+            &mut target,
+        )
+        .unwrap();
+        let endpoint = &target["connections"]["registry"]["endpoints"]["lookup"];
+        assert_eq!(endpoint["origin"], CHECK_ORIGIN);
+        assert_eq!(
+            endpoint["authentication"]["tokenEndpoint"],
+            CHECK_TOKEN_ENDPOINT
+        );
+        assert_eq!(
+            endpoint["authentication"]["scope"],
+            "registry:evidence:lookup"
+        );
+        assert!(endpoint["authentication"].get("audience").is_none());
+        assert_eq!(
+            target["connections"]["other"],
+            original["connections"]["other"]
+        );
+        target["connections"]["registry"]["endpoints"]["lookup"]["authentication"]["type"] =
+            json!("static-bearer");
+        assert!(render_evidence_for_check(
+            &plan.bindings,
+            &plan.issuer,
+            "urn:dev:breg",
+            "registry:evidence:lookup",
+            &mut target
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("--authentication oauth2-private-key-jwt"));
+        target["connections"]
+            .as_object_mut()
+            .unwrap()
+            .remove("registry");
+        assert!(render_evidence_for_check(
+            &plan.bindings,
+            &plan.issuer,
+            "urn:dev:breg",
+            "registry:evidence:lookup",
+            &mut target
+        )
+        .is_err());
     }
 
     #[test]

@@ -121,6 +121,7 @@ fn description(state_root: &Path, public_jwks: String) -> IssuerDescription {
             access_token_lifetime_seconds: 300,
             token_exchange: None,
             unit: None,
+            identity_exchange_only: false,
         }],
         compatibility_clients: vec![CompatibilityClient {
             agent_id: COMPAT_AGENT_ID.to_owned(),

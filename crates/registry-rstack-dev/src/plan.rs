@@ -1177,7 +1177,7 @@ fn read_plan(
     root: &Path,
     offline_check: bool,
     terminate: &AtomicBool,
-) -> Result<(AuthoredPlan, AuthoredDigests)> {
+) -> Result<(AuthoredPlan, AuthoredDigests, Option<Value>)> {
     let (authored, dev) = decode_authored_plan(root, terminate)?;
     authored
         .value
@@ -1227,7 +1227,7 @@ fn read_plan(
             super::preview::verify_native_source(source, expected)?;
         }
     }
-    let (value, service) =
+    let (value, service, review_access) =
         resolved.map_err(|error| authored_error(&document, sources.as_ref(), error))?;
     Ok((
         AuthoredPlan {
@@ -1241,6 +1241,7 @@ fn read_plan(
             preview_native,
             preview_projects,
         },
+        review_access,
     ))
 }
 
@@ -1481,17 +1482,27 @@ pub(super) struct LoadedPlan {
     pub scenario_digest: String,
     pub authored_digests: AuthoredDigests,
     pub preview: Option<super::preview::BuildPlan>,
+    pub review_access: Option<Value>,
 }
 
-pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<Report> {
-    let (decoded, authored_digests) = read_plan(root, true, terminate)?;
+pub(crate) fn check(
+    root: &Path,
+    terminate: &AtomicBool,
+) -> Result<(Report, Option<super::products::PreviewReviewSource>)> {
+    let (decoded, authored_digests, review_access) = read_plan(root, true, terminate)?;
     validate_plan(root, &decoded)?;
     read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
         return Err(refusal_report(&decoded, &refusal).into());
     }
-    let inspection = super::products::inspect(root, &decoded.value, terminate);
+    let inspection = super::products::inspect(
+        root,
+        &decoded.value,
+        preview.as_ref(),
+        review_access.as_ref(),
+        terminate,
+    );
     if let Some(preview) = &preview {
         authored_digests.verify_preview_projects(preview)?;
     }
@@ -1513,11 +1524,11 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<Report> {
         service_report.set_files_checked(1);
         report.extend(service_report);
     }
-    Ok(report)
+    Ok((report, inspection.preview_review_source))
 }
 
 pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<LoadedPlan> {
-    let (decoded, authored_digests) = read_plan(root, false, terminate)?;
+    let (decoded, authored_digests, review_access) = read_plan(root, false, terminate)?;
     validate_plan(root, &decoded)?;
     let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
@@ -1528,6 +1539,7 @@ pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<L
     }
     Ok(LoadedPlan {
         preview,
+        review_access,
         plan: decoded.value,
         scenarios,
         scenario_digest,
@@ -1640,6 +1652,9 @@ impl<Person> Plan<Person> {
     }
 
     fn validate_structure(&self, root: &Path) -> SemanticResult<BTreeSet<Product>> {
+        if let Some(binding) = &self.bindings.evidence_source {
+            binding.validate_products(self)?;
+        }
         require(
             self.connections.is_empty() || self.preview.is_some(),
             "/connections",
@@ -2182,6 +2197,17 @@ impl Journey {
                     }),
                 &format!("{field}/as"),
                 "A journey step cannot act as the Coordinator's dedicated BReg identity.",
+                "Set as to another test person.",
+            )?;
+            require(
+                plan.bindings
+                    .evidence_source
+                    .as_ref()
+                    .is_none_or(|binding| {
+                        step.person.as_deref() != Some(binding.identity.as_str())
+                    }),
+                &format!("{field}/as"),
+                "A journey step cannot act as the dedicated Evidence source identity.",
                 "Set as to another test person.",
             )?;
             require(
@@ -3837,6 +3863,7 @@ journeys: []
         for principal in ["name", "registry_scopes"] {
             let (_, plan) = application_plan();
             let inspection = super::super::products::ProductInspection {
+                preview_review_source: None,
                 breg_projects: Default::default(),
                 breg_authority: Some(super::super::BregAuthority {
                     principal: principal.to_owned(),
@@ -3864,6 +3891,7 @@ journeys: []
             });
             let plan: Plan = serde_json::from_value(value).unwrap();
             let inspection = super::super::products::ProductInspection {
+                preview_review_source: None,
                 breg_projects: Default::default(),
                 breg_authority: Some(super::super::BregAuthority {
                     principal: "registry_principal".to_owned(),

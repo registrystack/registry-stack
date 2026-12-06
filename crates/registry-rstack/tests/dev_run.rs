@@ -5246,17 +5246,15 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
     let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "rstack.dev.invalid-plan");
     assert_eq!(diagnostic["path"], "/preview");
     assert_eq!(
         diagnostic["message"],
         "Checked Session routes are unsupported in local browser previews."
     );
-    assert!(
-        diagnostic["suggestedAction"]
-            .as_str()
-            .unwrap()
-            .contains("https://github.com/registrystack/registry-stack/issues/2870"),
-        "{diagnostic}"
+    assert_eq!(
+        diagnostic["suggestedAction"],
+        "Use a preview service without Session."
     );
     assert!(!state.exists());
 

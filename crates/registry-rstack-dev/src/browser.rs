@@ -42,6 +42,27 @@ pub(super) struct BrowserClient {
     pub(super) id: String,
     pub(super) secret: Zeroizing<String>,
     pub(super) redirect_uri: String,
+    pub(super) post_logout_redirect_uris: Vec<String>,
+}
+
+impl BrowserClient {
+    pub(super) fn for_callback(
+        id: String,
+        secret: Zeroizing<String>,
+        origin: &str,
+        callback_path: &str,
+    ) -> Self {
+        let mut post_logout_redirect_uris = vec![origin.to_owned()];
+        if callback_path == "/session/callback" {
+            post_logout_redirect_uris.push(format!("{origin}/session/signed-out"));
+        }
+        Self {
+            id,
+            secret,
+            redirect_uri: format!("{origin}{callback_path}"),
+            post_logout_redirect_uris,
+        }
+    }
 }
 
 struct Session {
@@ -60,6 +81,15 @@ struct Code {
     expires: u64,
 }
 
+#[derive(Clone)]
+struct RefreshGrant {
+    person: String,
+    product: Product,
+    scopes: Vec<String>,
+}
+
+type RefreshDigest = [u8; 32];
+
 struct BrowserState {
     input: Arc<RunInput>,
     issuer: Weak<Issuer>,
@@ -72,6 +102,8 @@ struct BrowserState {
     sessions: Mutex<BTreeMap<String, Session>>,
     pending: Mutex<BTreeMap<String, Pending>>,
     codes: Mutex<BTreeMap<String, Code>>,
+    // The store belongs to this run's one authenticated client.
+    refresh: Mutex<BTreeMap<RefreshDigest, RefreshGrant>>,
 }
 
 pub(super) struct BrowserServer {
@@ -132,7 +164,7 @@ impl BrowserServer {
             input.run_id.len() == 32 && input.run_id.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "invalid development run ID"
         );
-        validate_client(&client.id, &client.secret, &client.redirect_uri)?;
+        validate_client(&client)?;
         // Each audience maps to one product. A person audience shared by several
         // products would need this map to hold all of them, with the sign-in
         // choosing among them. Only BReg can be a member today, so one suffices.
@@ -158,12 +190,14 @@ impl BrowserServer {
             sessions: Mutex::new(BTreeMap::new()),
             pending: Mutex::new(BTreeMap::new()),
             codes: Mutex::new(BTreeMap::new()),
+            refresh: Mutex::new(BTreeMap::new()),
         });
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
             .route("/jwks", get(jwks))
             .route("/authorize", get(authorize).post(select_person))
             .route("/token", axum::routing::post(token))
+            .route("/revoke", axum::routing::post(revoke))
             .route("/logout", get(logout))
             .layer(DefaultBodyLimit::max(FORM_LIMIT))
             .with_state(state);
@@ -240,18 +274,26 @@ impl BrowserServer {
     }
 }
 
-fn validate_client(id: &str, secret: &str, redirect_uri: &str) -> Result<()> {
+fn validate_client(client: &BrowserClient) -> Result<()> {
     ensure!(
-        (1..=256).contains(&id.len())
-            && !id.chars().any(char::is_whitespace)
-            && !id.chars().any(char::is_control),
+        (1..=256).contains(&client.id.len())
+            && !client.id.chars().any(char::is_whitespace)
+            && !client.id.chars().any(char::is_control),
         "invalid browser client ID"
     );
     ensure!(
-        (32..=4096).contains(&secret.len()) && !secret.chars().any(char::is_control),
+        (32..=4096).contains(&client.secret.len()) && !client.secret.chars().any(char::is_control),
         "invalid browser client credential"
     );
-    let redirect = Url::parse(redirect_uri)?;
+    validate_redirect_uri(&client.redirect_uri, "callback")?;
+    for uri in &client.post_logout_redirect_uris {
+        validate_redirect_uri(uri, "post-logout return")?;
+    }
+    Ok(())
+}
+
+fn validate_redirect_uri(uri: &str, purpose: &str) -> Result<()> {
+    let redirect = Url::parse(uri)?;
     ensure!(
         redirect.scheme() == "http"
             && redirect.host_str() == Some("127.0.0.1")
@@ -262,7 +304,7 @@ fn validate_client(id: &str, secret: &str, redirect_uri: &str) -> Result<()> {
             && redirect.path().len() <= 256
             && redirect.query().is_none()
             && redirect.fragment().is_none(),
-        "browser callback must be an exact loopback URI"
+        "browser {purpose} must be an exact loopback URI"
     );
     Ok(())
 }
@@ -274,11 +316,14 @@ async fn discovery(State(state): State<Arc<BrowserState>>) -> impl IntoResponse 
         Json(json!({
             "issuer": origin,
             "authorization_endpoint": format!("{origin}/authorize"),
+            "authorization_response_iss_parameter_supported": true,
             "token_endpoint": format!("{origin}/token"),
             "jwks_uri": format!("{origin}/jwks"),
             "end_session_endpoint": format!("{origin}/logout"),
             "response_types_supported": ["code"],
-            "grant_types_supported": ["authorization_code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "revocation_endpoint": format!("{origin}/revoke"),
+            "revocation_endpoint_auth_methods_supported": ["client_secret_post"],
             "subject_types_supported": ["public"],
             "id_token_signing_alg_values_supported": ["ES256"],
             "token_endpoint_auth_methods_supported": ["client_secret_post"],
@@ -440,28 +485,28 @@ async fn select_person(
 }
 
 fn person_can_use(state: &BrowserState, alias: &str, authorization: &Authorization) -> bool {
-    granted_scopes(state, alias, authorization).is_some()
+    granted_scopes(state, alias, authorization.product, &authorization.scopes).is_some()
 }
 
 fn granted_scopes(
     state: &BrowserState,
     alias: &str,
-    authorization: &Authorization,
+    product: Product,
+    requested: &[String],
 ) -> Option<Vec<String>> {
     state
         .input
         .plan
         .people
         .get(alias)
-        .and_then(|person| person.grants.get(&authorization.product))
+        .and_then(|person| person.grants.get(&product))
         .and_then(|grant| {
-            let scopes: Vec<_> = authorization
-                .scopes
+            let scopes: Vec<_> = requested
                 .iter()
                 .filter(|scope| grant.scopes.contains(scope))
                 .cloned()
                 .collect();
-            (authorization.scopes.is_empty() || !scopes.is_empty()).then_some(scopes)
+            (requested.is_empty() || !scopes.is_empty()).then_some(scopes)
         })
 }
 
@@ -479,7 +524,8 @@ fn issue_code(
     redirect
         .query_pairs_mut()
         .append_pair("code", &code)
-        .append_pair("state", &authorization.state);
+        .append_pair("state", &authorization.state)
+        .append_pair("iss", &state.origin);
     let Ok(mut codes) = state.codes.lock() else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
@@ -515,30 +561,44 @@ fn issue_code(
     response
 }
 
-async fn token(
-    State(state): State<Arc<BrowserState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !is_form(&headers) {
-        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+fn authenticated_form(
+    state: &BrowserState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<BTreeMap<String, String>, (StatusCode, &'static str)> {
+    let invalid = (StatusCode::BAD_REQUEST, "invalid_request");
+    if !is_form(headers) {
+        return Err(invalid);
     }
-    let Ok(text) = std::str::from_utf8(&body) else {
-        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
-    };
-    let Ok(form) = parse_form(text) else {
-        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
-    };
+    let text = std::str::from_utf8(body).map_err(|_| invalid)?;
+    let form = parse_form(text).map_err(|_| invalid)?;
     if form.get("client_id") != Some(&state.client.id)
         || !form.get("client_secret").is_some_and(|secret| {
             constant_time_equal(secret.as_bytes(), state.client.secret.as_bytes())
         })
     {
-        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
+        return Err((StatusCode::UNAUTHORIZED, "invalid_client"));
     }
-    if form.get("grant_type").map(String::as_str) != Some("authorization_code") {
-        return oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type");
+    Ok(form)
+}
+
+async fn token(
+    State(state): State<Arc<BrowserState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let form = match authenticated_form(&state, &headers, &body) {
+        Ok(form) => form,
+        Err((status, code)) => return oauth_error(status, code),
+    };
+    match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") => exchange_code(&state, &form).await,
+        Some("refresh_token") => refresh(&state, &form).await,
+        _ => oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type"),
     }
+}
+
+async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) -> Response {
     let Some(code) = form.get("code") else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
@@ -566,7 +626,9 @@ async fn token(
     let Some(person) = state.input.plan.people.get(&issued.person) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
     };
-    let Some(scopes) = granted_scopes(&state, &issued.person, &issued.authorization) else {
+    let product = issued.authorization.product;
+    let Some(scopes) = granted_scopes(state, &issued.person, product, &issued.authorization.scopes)
+    else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
     };
     let Some(issuer) = state.issuer.upgrade() else {
@@ -576,7 +638,7 @@ async fn token(
         .sign_browser_access(
             &state.input,
             &issued.person,
-            issued.authorization.product,
+            product,
             &state.client.id,
             &scopes,
             expires,
@@ -594,12 +656,195 @@ async fn token(
     let (Ok(access), Ok(identity)) = (access, identity) else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
-    let lifetime = BROWSER_TOKEN_LIFETIME_SECONDS.min(expires.saturating_sub(now));
-    let response = json!({
-        "access_token": &*access, "id_token": &*identity, "token_type": "Bearer",
-        "expires_in": lifetime,
-        "scope": format!("openid {}", scopes.join(" ")).trim().to_owned(),
+    let grant = RefreshGrant {
+        person: issued.person,
+        product,
+        scopes,
+    };
+    let scopes = format_scope(&grant.scopes);
+    let refresh_token = match store_refresh(state, None, grant) {
+        Ok(token) => token,
+        Err(StoreRefreshError::InvalidGrant) => {
+            return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant")
+        }
+        Err(StoreRefreshError::Unavailable) => {
+            return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
+        }
+    };
+    token_response(
+        &access,
+        &refresh_token,
+        expires,
+        now,
+        scopes,
+        Some(&identity),
+    )
+}
+
+async fn refresh(state: &BrowserState, form: &BTreeMap<String, String>) -> Response {
+    let invalid_request = || oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    let invalid_grant = || oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
+    let unavailable = || oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    if form.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "client_id" | "client_secret" | "grant_type" | "refresh_token" | "resource" | "scope"
+        )
+    }) {
+        return invalid_request();
+    }
+    let Some(token) = form.get("refresh_token").filter(|token| !token.is_empty()) else {
+        return invalid_request();
+    };
+    let Ok(now) = clock() else {
+        return unavailable();
+    };
+    let expires = state.expires.load(Ordering::Acquire);
+    if expires <= now {
+        return invalid_grant();
+    }
+    let digest = Sha256::digest(token.as_bytes()).into();
+    let grant = match state.refresh.lock() {
+        Ok(tokens) => tokens.get(&digest).cloned(),
+        Err(_) => return unavailable(),
+    };
+    let Some(grant) = grant else {
+        return invalid_grant();
+    };
+    if form
+        .get("resource")
+        .is_some_and(|resource| resource != &state.input.plan.product(grant.product).audience)
+    {
+        return invalid_grant();
+    }
+    let Some(mut scopes) = granted_scopes(state, &grant.person, grant.product, &grant.scopes)
+    else {
+        return invalid_grant();
+    };
+    if let Some(requested) = form.get("scope") {
+        let requested: BTreeSet<_> = requested.split(' ').collect();
+        if requested
+            .iter()
+            .any(|scope| *scope != "openid" && !scopes.iter().any(|granted| granted == scope))
+        {
+            return oauth_error(StatusCode::BAD_REQUEST, "invalid_scope");
+        }
+        scopes.retain(|scope| requested.contains(scope.as_str()));
+    }
+    let Some(issuer) = state.issuer.upgrade() else {
+        return unavailable();
+    };
+    let Ok(access) = issuer
+        .sign_browser_access(
+            &state.input,
+            &grant.person,
+            grant.product,
+            &state.client.id,
+            &scopes,
+            expires,
+        )
+        .await
+    else {
+        return unavailable();
+    };
+    let refresh_token = match store_refresh(state, Some(digest), grant) {
+        Ok(token) => token,
+        Err(StoreRefreshError::InvalidGrant) => return invalid_grant(),
+        Err(StoreRefreshError::Unavailable) => return unavailable(),
+    };
+    token_response(
+        &access,
+        &refresh_token,
+        expires,
+        now,
+        format_scope(&scopes),
+        None,
+    )
+}
+
+enum StoreRefreshError {
+    InvalidGrant,
+    Unavailable,
+}
+
+fn store_refresh(
+    state: &BrowserState,
+    previous: Option<RefreshDigest>,
+    grant: RefreshGrant,
+) -> Result<Zeroizing<String>, StoreRefreshError> {
+    let token = Zeroizing::new(random_id().map_err(|_| StoreRefreshError::Unavailable)?);
+    let digest = Sha256::digest(token.as_bytes()).into();
+    let mut tokens = state
+        .refresh
+        .lock()
+        .map_err(|_| StoreRefreshError::Unavailable)?;
+    let now = clock().map_err(|_| StoreRefreshError::Unavailable)?;
+    if state.expires.load(Ordering::Acquire) <= now {
+        return Err(StoreRefreshError::InvalidGrant);
+    }
+    if tokens.contains_key(&digest) {
+        return Err(StoreRefreshError::Unavailable);
+    }
+    if let Some(previous) = previous {
+        // A competing exchange or revocation may have removed it during signing.
+        if tokens.remove(&previous).is_none() {
+            return Err(StoreRefreshError::InvalidGrant);
+        }
+    } else if tokens.len() >= MAXIMUM_PENDING {
+        return Err(StoreRefreshError::Unavailable);
+    }
+    tokens.insert(digest, grant);
+    Ok(token)
+}
+
+async fn revoke(
+    State(state): State<Arc<BrowserState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let form = match authenticated_form(&state, &headers, &body) {
+        Ok(form) => form,
+        Err((status, code)) => return oauth_error(status, code),
+    };
+    let Some(token) = form.get("token").filter(|token| !token.is_empty()) else {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
+    if form.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "client_id" | "client_secret" | "token" | "token_type_hint"
+        )
+    }) {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let Ok(mut tokens) = state.refresh.lock() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let digest: RefreshDigest = Sha256::digest(token.as_bytes()).into();
+    tokens.remove(&digest);
+    (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")]).into_response()
+}
+
+fn format_scope(scopes: &[String]) -> String {
+    format!("openid {}", scopes.join(" ")).trim().to_owned()
+}
+
+fn token_response(
+    access: &str,
+    refresh: &str,
+    expires: u64,
+    now: u64,
+    scope: String,
+    identity: Option<&str>,
+) -> Response {
+    let mut response = json!({
+        "access_token": access, "refresh_token": refresh, "token_type": "Bearer",
+        "expires_in": BROWSER_TOKEN_LIFETIME_SECONDS.min(expires.saturating_sub(now)),
+        "scope": scope,
     });
+    if let Some(identity) = identity {
+        response["id_token"] = json!(identity);
+    }
     (
         [
             (header::CACHE_CONTROL, "no-store"),
@@ -618,21 +863,22 @@ async fn logout(
     let Ok(values) = parse_form(query.as_deref().unwrap_or_default()) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    let Ok(redirect) = Url::parse(&state.client.redirect_uri) else {
-        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    let Some(return_uri) = values
+        .get("post_logout_redirect_uri")
+        .filter(|uri| state.client.post_logout_redirect_uris.contains(uri))
+    else {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    let origin = redirect.origin().ascii_serialization();
     let state_value = values.get("state");
     if values.len() != 2 + usize::from(state_value.is_some())
         || values.get("client_id") != Some(&state.client.id)
-        || values.get("post_logout_redirect_uri").map(String::as_str) != Some(origin.as_str())
         || state_value.is_some_and(|value| {
             !(1..=512).contains(&value.len()) || value.chars().any(char::is_control)
         })
     {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
-    let Ok(mut return_to) = Url::parse(&origin) else {
+    let Ok(mut return_to) = Url::parse(return_uri) else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
     if let Some(value) = state_value {
@@ -887,6 +1133,10 @@ fn verify_pkce(verifier: &str, challenge: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "browser_session_test.rs"]
+mod session_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, TcpListener};
@@ -960,6 +1210,7 @@ mod tests {
                 id: "app".to_owned(),
                 secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
                 redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+                post_logout_redirect_uris: vec!["http://127.0.0.1:4000".to_owned()],
             },
         )
         .unwrap();
@@ -993,6 +1244,9 @@ mod tests {
             let access: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
             assert_eq!(access["aud"], "urn:test:people");
             assert_eq!(access["sub"], "subject-1");
+            assert!(tokens["id_token"].as_str().is_some());
+            assert!(tokens["refresh_token"].as_str().is_some());
+            assert!(tokens["expires_in"].as_u64().is_some_and(|seconds| (1795..=1800).contains(&seconds)));
         });
     }
 
@@ -1026,6 +1280,7 @@ mod tests {
                 id: "app".to_owned(),
                 secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
                 redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+                post_logout_redirect_uris: vec!["http://127.0.0.1:4000".to_owned()],
             },
         )
         .err()
@@ -1069,25 +1324,117 @@ mod tests {
     }
 
     #[test]
-    fn browser_client_registration_refuses_credentials_in_callback_url() {
-        assert!(validate_client(
-            "app",
-            "a-secret-longer-than-thirty-two-bytes",
-            "http://127.0.0.1:4000/callback"
-        )
-        .is_ok());
-        assert!(validate_client(
-            "app",
-            "a-secret-longer-than-thirty-two-bytes",
-            "http://name@127.0.0.1:4000/callback"
-        )
-        .is_err());
-        assert!(validate_client(
-            "",
-            "a-secret-longer-than-thirty-two-bytes",
-            "http://127.0.0.1:4000/callback"
-        )
-        .is_err());
+    fn browser_callback_registration_preserves_exact_logout_returns() {
+        let scratch = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let app_origin = "http://127.0.0.1:4000";
+        let signed_out = "http://127.0.0.1:4000/session/signed-out";
+        let run_id = "0123456789abcdef0123456789abcdef";
+        for callback_path in ["/callback", "/session/callback/other", "/session/callback"] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let issuer_origin = format!("http://{}", listener.local_addr().unwrap());
+            let input: RunInput = serde_json::from_value(json!({
+                "run_id": run_id, "project": "/project", "ttl_seconds": 1800,
+                "plan": {"issuer": issuer_origin, "products": [], "people": {},
+                    "journeyFile": "dev-journeys.yaml"},
+                "schema_people": [], "casework_principals": {}, "binaries": {}
+            }))
+            .unwrap();
+            let client = BrowserClient::for_callback(
+                "app".to_owned(),
+                Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
+                app_origin,
+                callback_path,
+            );
+            assert_eq!(client.redirect_uri, format!("{app_origin}{callback_path}"));
+            let server = BrowserServer::start(
+                listener,
+                Arc::new(input),
+                Arc::new(Issuer::create(scratch.path()).unwrap()),
+                client,
+            )
+            .unwrap();
+            runtime.block_on(async {
+                let http = reqwest::Client::builder()
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap();
+                let logout = |return_uri: &str| {
+                    http.get(format!("{}/logout", server.origin))
+                        .query(&[
+                            ("client_id", "app"),
+                            ("post_logout_redirect_uri", return_uri),
+                        ])
+                        .send()
+                };
+                let bare_origin = logout(app_origin).await.unwrap();
+                assert_eq!(
+                    bare_origin.status(),
+                    StatusCode::SEE_OTHER,
+                    "bare origin for {callback_path}"
+                );
+                assert_eq!(
+                    bare_origin.headers()[header::LOCATION],
+                    format!("{app_origin}/")
+                );
+                let landing = logout(signed_out).await.unwrap();
+                if callback_path == "/session/callback" {
+                    assert_eq!(landing.status(), StatusCode::SEE_OTHER);
+                    assert_eq!(landing.headers()[header::LOCATION], signed_out);
+                } else {
+                    assert_eq!(landing.status(), StatusCode::BAD_REQUEST);
+                    assert!(!landing.headers().contains_key(header::SET_COOKIE));
+                }
+                let cookie = format!(
+                    "{}=; Max-Age=0; HttpOnly; SameSite=Lax; Path=/",
+                    cookie_name(run_id)
+                );
+                for response in [&bare_origin, &landing] {
+                    if response.status() == StatusCode::SEE_OTHER {
+                        assert_eq!(response.headers()[header::SET_COOKIE], cookie);
+                        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                    }
+                }
+                for unrelated in ["http://127.0.0.1:4000/session/other", "http://evil.invalid"] {
+                    let refused = logout(unrelated).await.unwrap();
+                    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+                    assert!(!refused.headers().contains_key(header::SET_COOKIE));
+                    assert_eq!(
+                        refused.json::<Value>().await.unwrap()["error"],
+                        "invalid_request"
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn browser_client_registration_checks_callback_and_logout_urls() {
+        let mut client = BrowserClient {
+            id: "app".to_owned(),
+            secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
+            redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+            post_logout_redirect_uris: vec!["http://127.0.0.1:4000/session/signed-out".to_owned()],
+        };
+        assert!(validate_client(&client).is_ok());
+        for refused in [
+            "http://name@127.0.0.1:4000/return",
+            "http://127.0.0.1:4000/return#fragment",
+            "http://example.invalid:4000/return",
+        ] {
+            client.post_logout_redirect_uris[0] = refused.to_owned();
+            assert!(validate_client(&client).is_err(), "{refused}");
+        }
+        client.post_logout_redirect_uris[0] = "http://127.0.0.1:4000/session/signed-out".to_owned();
+        client.id.clear();
+        assert!(validate_client(&client).is_err());
+        client.id = "app".to_owned();
+        client.redirect_uri = "http://name@127.0.0.1:4000/callback".to_owned();
+        assert!(validate_client(&client).is_err());
     }
 
     #[test]
@@ -1129,6 +1476,10 @@ mod tests {
                 id: "app".to_owned(),
                 secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
                 redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+                post_logout_redirect_uris: vec![
+                    "http://127.0.0.1:4000".to_owned(),
+                    "http://127.0.0.1:4000/session/signed-out".to_owned(),
+                ],
             },
         )
         .unwrap();
@@ -1196,6 +1547,60 @@ mod tests {
             let tokens: Value = exchanged.json().await.unwrap();
             assert_eq!(tokens["token_type"], "Bearer");
             assert_eq!(tokens["scope"], "openid registry.read");
+            let refresh = tokens["refresh_token"].as_str().expect("code issues a refresh token");
+            assert_eq!(metadata["grant_types_supported"], json!(["authorization_code", "refresh_token"]));
+            assert_eq!(metadata["revocation_endpoint"], format!("{}/revoke", server.origin));
+            let post = |path: &str, body: String| {
+                http.post(format!("{}{path}", server.origin))
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(body).send()
+            };
+            let auth = "client_id=app&client_secret=a-secret-longer-than-thirty-two-bytes";
+            let grant = |refresh: &str| format!("{auth}&grant_type=refresh_token&refresh_token={refresh}");
+            let revoke = |refresh: &str| format!("{auth}&token={refresh}&token_type_hint=refresh_token");
+            let wrong_client = post("/token", grant(refresh).replace("client_id=app", "client_id=other")).await.unwrap();
+            assert_eq!(wrong_client.status(), StatusCode::UNAUTHORIZED);
+            for (extra, error) in [
+                ("&resource=casework-service", "invalid_grant"),
+                ("&scope=openid%20registry.other", "invalid_scope"),
+                ("&grant_type=refresh_token", "invalid_request"),
+            ] {
+                let refused = post("/token", format!("{}{extra}", grant(refresh))).await.unwrap();
+                assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+                assert_eq!(refused.json::<Value>().await.unwrap()["error"], error);
+            }
+            let (left, right) = tokio::join!(
+                post("/token", format!("{}&resource=registry-service", grant(refresh))),
+                post("/token", grant(refresh)),
+            );
+            let (left, right) = (left.unwrap(), right.unwrap());
+            let (rotated, replay) = if left.status() == StatusCode::OK { (left, right) } else { (right, left) };
+            assert_eq!(rotated.status(), StatusCode::OK);
+            assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(replay.json::<Value>().await.unwrap()["error"], "invalid_grant");
+            let rotated: Value = rotated.json().await.unwrap();
+            let current = rotated["refresh_token"].as_str().unwrap();
+            assert!(current != refresh);
+            assert!(rotated.get("id_token").is_none());
+            assert_eq!(rotated["scope"], "openid registry.read");
+            let encoded = rotated["access_token"].as_str().unwrap().split('.').nth(1).unwrap();
+            let access: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+            assert_eq!(access["aud"], "registry-service");
+            assert_eq!(access["sub"], "subject-1");
+            assert_eq!(access["client_id"], "app");
+            assert_eq!(access["scope"], "registry.read");
+            let denied = post("/revoke", revoke(current).replace("client_id=app", "client_id=other")).await.unwrap();
+            assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+            for _ in 0..2 {
+                let revoked = post("/revoke", revoke(current)).await.unwrap();
+                assert_eq!(revoked.status(), StatusCode::OK);
+            }
+            for token in [current, refresh] {
+                let denied = post("/token", grant(token)).await.unwrap();
+                assert_eq!(denied.status(), StatusCode::BAD_REQUEST);
+                assert_eq!(denied.json::<Value>().await.unwrap()["error"], "invalid_grant");
+            }
+
             let encoded = tokens["access_token"].as_str().unwrap().split('.').nth(1).unwrap();
             let access: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
             assert_eq!(access["sub"], "subject-1");
@@ -1277,10 +1682,52 @@ mod tests {
             let extra_logout = http.get(format!("{}/logout?client_id=app&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A4000&next=http%3A%2F%2Fevil.invalid", server.origin))
                 .header(header::COOKIE, &switched_cookie).send().await.unwrap();
             assert_eq!(extra_logout.status(), StatusCode::BAD_REQUEST);
+            let unregistered_return = http.get(format!("{}/logout?client_id=app&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fsession%2Fother", server.origin))
+                .header(header::COOKIE, &switched_cookie).send().await.unwrap();
+            assert_eq!(unregistered_return.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(unregistered_return.json::<Value>().await.unwrap()["error"], "invalid_request");
+            for (return_uri, expected_location) in [
+                ("http://127.0.0.1:4000", "http://127.0.0.1:4000/"),
+                ("http://127.0.0.1:4000/session/signed-out", "http://127.0.0.1:4000/session/signed-out"),
+            ] {
+                let returned = http.get(format!("{}/logout", server.origin))
+                    .query(&[("client_id", "app"), ("post_logout_redirect_uri", return_uri)])
+                    .send().await.unwrap();
+                assert_eq!(returned.status(), StatusCode::SEE_OTHER);
+                assert_eq!(returned.headers()[header::LOCATION], expected_location);
+                assert_eq!(returned.headers()[header::CACHE_CONTROL], "no-store");
+            }
             let logout = http.get(format!("{}/logout?client_id=app&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A4000&state=appkit-switch.abc", server.origin))
                 .header(header::COOKIE, &switched_cookie).send().await.unwrap();
             assert_eq!(logout.status(), StatusCode::SEE_OTHER);
             assert_eq!(logout.headers().get(header::LOCATION).unwrap(), "http://127.0.0.1:4000/?state=appkit-switch.abc");
+            assert!(logout.headers()[header::SET_COOKIE].to_str().unwrap().contains("Max-Age=0"));
+            let capacity_url = format!("{}/authorize?client_id=app&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&response_type=code&code_challenge={}&code_challenge_method=S256&state=capacity&nonce=capacity&scope=openid%20registry.read&resource=registry-service", server.origin, pkce_challenge(verifier));
+            let acquire = || async {
+                let started = http.get(&capacity_url).header(header::COOKIE, &cookie).send().await.unwrap();
+                assert_eq!(started.status(), StatusCode::SEE_OTHER);
+                let callback = Url::parse(started.headers().get(header::LOCATION).unwrap().to_str().unwrap()).unwrap();
+                let code = callback.query_pairs().find(|(name, _)| name == "code").unwrap().1;
+                post("/token", format!("{auth}&grant_type=authorization_code&code={code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&code_verifier={verifier}&resource=registry-service")).await.unwrap()
+            };
+            // The Casework and switched-person refresh tokens are still live.
+            for _ in 2..MAXIMUM_PENDING {
+                assert_eq!(acquire().await.status(), StatusCode::OK);
+            }
+            assert_eq!(acquire().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let casework_refresh = second_tokens["refresh_token"].as_str().unwrap();
+            let at_capacity = post("/token", grant(casework_refresh)).await.unwrap();
+            assert_eq!(at_capacity.status(), StatusCode::OK);
+            assert_eq!(acquire().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let capacity_tokens: Value = at_capacity.json().await.unwrap();
+            let revoked = post("/revoke", revoke(capacity_tokens["refresh_token"].as_str().unwrap())).await.unwrap();
+            assert_eq!(revoked.status(), StatusCode::OK);
+            assert_eq!(acquire().await.status(), StatusCode::OK);
+
+            server.activate(clock().unwrap());
+            let expired = post("/token", grant(switched_tokens["refresh_token"].as_str().unwrap())).await.unwrap();
+            assert_eq!(expired.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(expired.json::<Value>().await.unwrap()["error"], "invalid_grant");
         });
         drop(server);
         runtime.block_on(async {

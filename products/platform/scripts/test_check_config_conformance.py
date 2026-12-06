@@ -363,6 +363,24 @@ pub struct SampleRuntime {
         self.with_runtime_struct(self.RUNTIME_STRUCT)
         self.assertEqual([], self.problems(self.block_row()))
 
+    def test_an_optional_shared_block_still_requires_the_shared_type(self) -> None:
+        block = gate.RustBlock(
+            "crates/sample/src/lib.rs", "SampleRuntime", "package", "PackageConfig",
+            optional=True,
+        )
+        self.with_runtime_struct(
+            self.RUNTIME_STRUCT.replace("package: PackageConfig", "package: Option<PackageConfig>")
+        )
+        self.assertEqual([], self.problems(self.block_row(block)))
+        self.with_runtime_struct(
+            self.RUNTIME_STRUCT.replace("package: PackageConfig", "package: Option<PackageRuntime>")
+        )
+        self.assert_one_problem(
+            "sample: crates/sample/src/lib.rs SampleRuntime.package is not typed "
+            "Option<PackageConfig>",
+            self.block_row(block),
+        )
+
     def test_a_runtime_field_of_another_type_is_refused(self) -> None:
         self.with_runtime_struct(
             self.RUNTIME_STRUCT.replace(

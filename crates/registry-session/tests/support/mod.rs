@@ -18,7 +18,8 @@ use axum::routing::{get, post};
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use registry_platform_crypto::PrivateJwk;
+use registry_platform_crypto::jws::{parse_compact_jws, JwsLimits};
+use registry_platform_crypto::{PrivateJwk, PublicJwk};
 use registry_platform_oidc::POSTURE_CLAIM;
 use registry_platform_posture::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_testing::fixtures;
@@ -32,6 +33,7 @@ pub const CASEWORK_AUDIENCE: &str = "https://casework.example/api";
 pub const DOCUMENTS_AUDIENCE: &str = "https://documents.example/api";
 pub const CITIZEN_CLIENT: &str = "citizen-app";
 pub const STAFF_CLIENT: &str = "staff-app";
+pub const ASSERTION_REJECTION_CANARY: &str = "synthetic-assertion-rejection-detail";
 pub const SERVICE_CLIENT: &str = "permits-functions-lookup";
 
 /// A random value for a test to use as a secret, never printed.
@@ -91,12 +93,80 @@ struct Inner {
     next_family: u64,
     authorize_log: Vec<HashMap<String, String>>,
     end_session_visits: Vec<Vec<String>>,
+    signed_client: Option<SignedClient>,
+    signed_code_requests: Vec<SignedCodeRequest>,
+    exchange_requests: Vec<HashMap<String, String>>,
+    exchange_provider: Option<FakeIssuer>,
+    exchange_answers: Vec<Value>,
+}
+
+/// Synthetic credentials captured only for the signed browser proof.
+pub struct SignedCodeRequest {
+    pub assertion: Option<String>,
+    pub assertion_fields: usize,
+    pub assertion_type: Option<String>,
+    pub client_id: Option<String>,
+    pub code: Option<String>,
+    pub has_secret: bool,
+    pub has_authorization_header: bool,
+    pub received_at: i64,
+}
+
+struct SignedClient {
+    id: String,
+    key: PublicJwk,
+    audience: String,
+    max_lifetime_seconds: i64,
+    used_assertions: HashSet<String>,
+}
+
+pub const EXCHANGE_CLIENT: &str = "session-exchange";
+
+pub fn external_kind(
+    issuer: &FakeIssuer,
+    secrets: &Path,
+    document: &str,
+    client: &str,
+    key: &PrivateJwk,
+) -> (FakeIssuer, String) {
+    let provider = issuer.identity_provider(client, key.public());
+    let origin = provider.origin().to_owned();
+    let exchange_key = registry_platform_crypto::generate_private_jwk(
+        registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+    )
+    .expect("exchange key");
+    issuer.register_signed_client(EXCHANGE_CLIENT, exchange_key.public(), issuer.origin(), 60);
+    for (name, key) in [
+        ("external-sign-in-key", key),
+        ("external-exchange-key", &exchange_key),
+    ] {
+        let mut private = serde_json::to_value(key.public()).expect("public key document");
+        private["d"] = json!(key.d.as_deref().expect("private fixture scalar"));
+        write_secret(
+            secrets,
+            name,
+            &serde_json::to_vec(&private).expect("key document"),
+        );
+    }
+    let member = if client == STAFF_CLIENT {
+        "staff"
+    } else {
+        "citizen"
+    };
+    let original = format!("    clientSecretRef: secret:file/{member}-secret");
+    assert!(document.contains(&original));
+    (provider, document.replace(
+        &original,
+        &format!("    clientSigningKeyRef: secret:file/external-sign-in-key\n    identityProvider:\n      id: {origin}\n      authorization: {origin}/authorize\n      token: {origin}/token\n      jwks: {origin}/jwks\n    productTokens:\n      clientId: {EXCHANGE_CLIENT}\n      signingKeyRef: secret:file/external-exchange-key\n      scopes: []"),
+    ))
 }
 
 /// What the fake gets wrong, for tests that need a bad token.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fault {
     WrongNonce,
+    EmptySubject,
+    ProductIssuerSignature,
     WrongIssuer,
     WrongAudience,
     TwoAudiencesWithoutAuthorizedParty,
@@ -116,6 +186,7 @@ pub enum Fault {
     MultipleAccessAudiences,
     /// The access token is opaque: it has no readable audience.
     OpaqueAccessToken,
+    RejectClientAssertion,
     ServiceEndpointUnavailable,
     ServiceTokenWithoutExpiry,
 }
@@ -154,6 +225,7 @@ struct Shared {
     /// The lifetime in seconds of the next access tokens.
     access_lifetime: AtomicU64,
     omit_refresh_token: AtomicBool,
+    identity_only: bool,
     fault: Mutex<Option<Fault>>,
     advance_on_jwks: Mutex<PendingClockAdvance>,
     /// Holds the token endpoint before it redeems a code.
@@ -180,9 +252,18 @@ impl FakeIssuer {
 
     pub async fn start(redirect_uri: &str, client_secrets: &[(&str, &str)]) -> Self {
         let (key, _) = fixtures::ed25519_pair();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
+        Self::start_at(redirect_uri, client_secrets, key, false)
+    }
+
+    fn start_at(
+        redirect_uri: &str,
+        client_secrets: &[(&str, &str)],
+        key: PrivateJwk,
+        identity_only: bool,
+    ) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
         let origin = format!("http://{}", listener.local_addr().expect("address"));
         let shared = Arc::new(Shared {
             origin,
@@ -201,7 +282,8 @@ impl FakeIssuer {
             service_reissues: Mutex::new(None),
             revoke_calls: AtomicU64::new(0),
             access_lifetime: AtomicU64::new(600),
-            omit_refresh_token: AtomicBool::new(false),
+            omit_refresh_token: AtomicBool::new(identity_only),
+            identity_only,
             fault: Mutex::new(None),
             advance_on_jwks: Mutex::new(None),
             code_gate: Gate::open(),
@@ -219,6 +301,58 @@ impl FakeIssuer {
             axum::serve(listener, app).await.expect("issuer serves");
         });
         Self { shared }
+    }
+
+    pub fn identity_provider(&self, client: &str, signing_key: PublicJwk) -> Self {
+        let key = PrivateJwk::parse(fixtures::ED25519_ROTATED_PRIVATE_JWK).expect("test key");
+        let provider = Self::start_at(&self.shared.redirect_uri, &[(client, "")], key, true);
+        provider.register_signed_client(client, signing_key, provider.origin(), 60);
+        self.shared.inner.lock().expect("lock").exchange_provider = Some(provider.clone());
+        provider
+    }
+
+    pub fn exchange_answers(&self, answers: Vec<Value>) {
+        self.shared.inner.lock().expect("lock").exchange_answers = answers;
+    }
+
+    pub fn take_exchange_requests(&self) -> Vec<HashMap<String, String>> {
+        std::mem::take(&mut self.shared.inner.lock().expect("lock").exchange_requests)
+    }
+
+    /// Register a key in place of secret authentication for one browser client.
+    pub fn register_signed_client(
+        &self,
+        id: &str,
+        key: PublicJwk,
+        audience: &str,
+        max_lifetime_seconds: i64,
+    ) {
+        assert!(max_lifetime_seconds > 0);
+        let mut inner = self.shared.inner.lock().expect("lock");
+        assert!(inner.signed_client.is_none());
+        inner.signed_client = Some(SignedClient {
+            id: id.to_owned(),
+            key,
+            audience: audience.to_owned(),
+            max_lifetime_seconds,
+            used_assertions: HashSet::new(),
+        });
+    }
+
+    pub fn accepted_client_assertions(&self) -> usize {
+        self.shared
+            .inner
+            .lock()
+            .expect("lock")
+            .signed_client
+            .as_ref()
+            .expect("signed client registration")
+            .used_assertions
+            .len()
+    }
+
+    pub fn take_signed_code_requests(&self) -> Vec<SignedCodeRequest> {
+        std::mem::take(&mut self.shared.inner.lock().expect("lock").signed_code_requests)
     }
 
     pub fn origin(&self) -> &str {
@@ -419,7 +553,9 @@ async fn authorize(State(shared): State<Arc<Shared>>, RawQuery(query): RawQuery)
         return (StatusCode::BAD_REQUEST, "invalid authorization request").into_response();
     }
     let resource = get("resource");
-    if url::Url::parse(resource).is_err() {
+    if (shared.identity_only && pairs.contains_key("resource"))
+        || (!shared.identity_only && url::Url::parse(resource).is_err())
+    {
         return issuer_error_redirect(&shared, get("redirect_uri"), get("state"), "invalid_target");
     }
     let code = random(24);
@@ -505,9 +641,10 @@ fn id_token(shared: &Shared, client: &str, subject: &str, nonce: &str) -> String
         "email_verified": true,
     });
     let mut typ = "JWT";
-    let mut kid = "registry-platform-testing-ed25519-1";
+    let mut kid = shared.key.kid.as_deref().expect("fixture key id");
     match fault {
         Some(Fault::WrongNonce) => claims["nonce"] = json!("another-nonce"),
+        Some(Fault::EmptySubject) => claims["sub"] = json!(""),
         Some(Fault::WrongIssuer) => claims["iss"] = json!("https://evil.example"),
         Some(Fault::WrongAudience) => {
             claims["aud"] = json!("another-client");
@@ -529,12 +666,15 @@ fn id_token(shared: &Shared, client: &str, subject: &str, nonce: &str) -> String
         Some(Fault::UnknownKey) => kid = "an-unpublished-key",
         _ => {}
     }
-    let signed = registry_platform_testing::sign_ed25519_compact_jwt_with_key(
-        &shared.key,
-        typ,
-        kid,
-        claims.clone(),
-    );
+    let wrong_key;
+    let key = if fault == Some(Fault::ProductIssuerSignature) {
+        wrong_key = fixtures::ed25519_pair().0;
+        &wrong_key
+    } else {
+        &shared.key
+    };
+    let signed =
+        registry_platform_testing::sign_ed25519_compact_jwt_with_key(key, typ, kid, claims.clone());
     match fault {
         Some(Fault::BadSignature) => {
             let (signed_part, signature) = signed.rsplit_once('.').expect("a compact JWT");
@@ -558,6 +698,49 @@ fn authenticated(shared: &Shared, form: &HashMap<String, String>) -> Option<Stri
     let client = form.get("client_id")?;
     let secret = shared.client_secrets.get(client)?;
     (form.get("client_secret") == Some(secret)).then(|| client.clone())
+}
+
+fn authenticate_token_client(shared: &Shared, form: &HashMap<String, String>) -> Option<String> {
+    let get = |name| form.get(name).map(String::as_str);
+    let mut inner = shared.inner.lock().expect("lock");
+    let registered = inner.signed_client.as_mut();
+    let uses_assertion =
+        form.contains_key("client_assertion") || form.contains_key("client_assertion_type");
+    if !uses_assertion
+        && registered
+            .as_ref()
+            .is_none_or(|client| get("client_id") != Some(client.id.as_str()))
+    {
+        return authenticated(shared, form);
+    }
+    let client = registered?;
+    if get("client_id").is_some_and(|id| id != client.id)
+        || get("client_assertion_type")
+            != Some("urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+        || form.contains_key("client_secret")
+    {
+        return None;
+    }
+
+    let assertion = parse_compact_jws(get("client_assertion")?, &JwsLimits::default()).ok()?;
+    let payload = assertion
+        .verify(&client.key, &[client.key.algorithm().ok()?])
+        .ok()?;
+    let claims: Value = serde_json::from_slice(payload).ok()?;
+    let now = unix_now();
+    let expiry = claims.get("exp")?.as_i64()?;
+    let jti = claims.get("jti")?.as_str()?;
+    if claims["iss"] != client.id
+        || claims["sub"] != client.id
+        || claims["aud"] != client.audience
+        || expiry <= now
+        || expiry > now + client.max_lifetime_seconds
+        || jti.is_empty()
+        || !client.used_assertions.insert(jti.to_owned())
+    {
+        return None;
+    }
+    Some(client.id.clone())
 }
 
 fn issue_refresh(
@@ -586,16 +769,46 @@ fn issue_refresh(
     Some(token)
 }
 
-async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
+async fn token(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> Response {
     shared.token_calls.fetch_add(1, Ordering::AcqRel);
     let form = form(&body);
+    if form
+        .get("grant_type")
+        .is_some_and(|kind| kind == "authorization_code")
+    {
+        let mut inner = shared.inner.lock().expect("lock");
+        if inner.signed_client.is_some() {
+            inner.signed_code_requests.push(SignedCodeRequest {
+                assertion: form.get("client_assertion").cloned(),
+                assertion_fields: url::form_urlencoded::parse(&body)
+                    .filter(|(name, _)| name == "client_assertion")
+                    .count(),
+                assertion_type: form.get("client_assertion_type").cloned(),
+                client_id: form.get("client_id").cloned(),
+                code: form.get("code").cloned(),
+                has_secret: form.contains_key("client_secret"),
+                has_authorization_header: headers.contains_key(axum::http::header::AUTHORIZATION),
+                received_at: unix_now(),
+            });
+        }
+    }
+    if *shared.fault.lock().expect("lock") == Some(Fault::RejectClientAssertion) {
+        let assertion = form.get("client_assertion").map_or("", String::as_str);
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            &json!({
+                "error": "invalid_client",
+                "error_description": format!("{ASSERTION_REJECTION_CANARY} {assertion}"),
+            }),
+        );
+    }
     if form
         .get("grant_type")
         .is_some_and(|kind| kind == "client_credentials")
     {
         return service_token(&shared, &form);
     }
-    let Some(client) = authenticated(&shared, &form) else {
+    let Some(client) = authenticate_token_client(&shared, &form) else {
         return json_response(
             StatusCode::UNAUTHORIZED,
             &json!({ "error": "invalid_client" }),
@@ -617,8 +830,15 @@ async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
                 || challenge != code.challenge
                 || form.get("redirect_uri") != Some(&code.redirect_uri)
                 || resource != code.resource
+                || (shared.identity_only && form.contains_key("resource"))
             {
                 return oauth_error("invalid_grant");
+            }
+            if shared.identity_only {
+                return json_response(
+                    StatusCode::OK,
+                    &json!({"id_token": id_token(&shared, &client, &code.subject, &code.nonce)}),
+                );
             }
             let family = inner.next_family;
             inner.next_family += 1;
@@ -650,6 +870,58 @@ async fn token(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
                 _ => {}
             }
             json_response(StatusCode::OK, &answer)
+        }
+        Some("urn:ietf:params:oauth:grant-type:token-exchange") => {
+            let mut inner = shared.inner.lock().expect("lock");
+            let index = inner.exchange_requests.len();
+            inner.exchange_requests.push(form.clone());
+            let get = |field: &str| form.get(field).map(String::as_str);
+            let Some(provider) = &inner.exchange_provider else {
+                return oauth_error("invalid_grant");
+            };
+            let Some(id_token) = get("subject_token")
+                .and_then(|token| parse_compact_jws(token, &JwsLimits::default()).ok())
+            else {
+                return oauth_error("invalid_grant");
+            };
+            let claims = id_token
+                .verify(
+                    &provider.shared.key.public(),
+                    &[registry_platform_crypto::SigningAlgorithm::EdDsa],
+                )
+                .ok()
+                .and_then(|payload| serde_json::from_slice::<Value>(payload).ok());
+            let Some(subject) = claims.as_ref().and_then(|claims| claims["sub"].as_str()) else {
+                return oauth_error("invalid_grant");
+            };
+            let Some(resource) = get("resource") else {
+                return oauth_error("invalid_target");
+            };
+            if get("subject_token_type") != Some("urn:ietf:params:oauth:token-type:id_token")
+                || get("requested_token_type")
+                    != Some("urn:ietf:params:oauth:token-type:access_token")
+                || get("actor_token").is_some()
+                || get("actor_token_type").is_some()
+                || headers.contains_key(axum::http::header::AUTHORIZATION)
+            {
+                return oauth_error("invalid_request");
+            }
+            let mut response = json!({
+                "token_type": "Bearer",
+                "issued_token_type": "urn:ietf:params:oauth:token-type:access_token",
+                "access_token": access_token(&shared, &client, subject, resource),
+                "expires_in": lifetime,
+            });
+            if let Some(overrides) = inner.exchange_answers.get(index) {
+                for (field, value) in overrides.as_object().expect("test overrides") {
+                    if value.is_null() {
+                        response.as_object_mut().expect("response").remove(field);
+                    } else {
+                        response[field] = value.clone();
+                    }
+                }
+            }
+            json_response(StatusCode::OK, &response)
         }
         Some("refresh_token") => {
             shared.refresh_calls.fetch_add(1, Ordering::AcqRel);
@@ -1206,6 +1478,15 @@ impl Harness {
     }
 
     pub async fn start_with(options: Options) -> Self {
+        Self::start_with_issuer(options, |_, _, document| document).await
+    }
+
+    /// Set up matching issuer registrations, fixture keys and runtime settings
+    /// after the issuer address and temporary secrets directory are allocated.
+    pub async fn start_with_issuer(
+        options: Options,
+        configure: impl FnOnce(&FakeIssuer, &Path, String) -> String,
+    ) -> Self {
         use registry_session::config::RuntimeConfig;
 
         let posture = DeclaredPosture {
@@ -1265,6 +1546,7 @@ impl Harness {
             &secrets,
             &audit_path,
         );
+        text = configure(&issuer, &secrets, text);
         let pass_check_listener = if options.functions {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await

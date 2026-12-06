@@ -42,6 +42,7 @@ rstack dev stop RUN_ID --clean
 Open the loopback application URL from `start`. The medical example renews one synthetic
 licence. The business example creates a synthetic Record in its own database.
 Use the run ID from the same output in `status` and `stop`.
+Use `rstack dev status ./medical-renewal` to list the project's live runs and their IDs.
 The `--clean` flag permanently removes that example's managed development data.
 
 Write the inventory and its functions in `service.yaml`, and select the test actor, initial page
@@ -49,7 +50,7 @@ and BReg routes in `dev.yaml` under `preview`. Key `audiences` by project ID and
 `issuer: run`. The preview builds one UI with optional TypeScript functions.
 Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
-Each `functions/<id>/index.ts` exports its handler through `defineFunction` from `@registrystack/client/functions`.
+Each `functions/<id>/index.ts` exports its handler through `defineFunction` from `generated/server.ts`.
 Start again after changing a page or function to build from the updated source.
 
 If your page only calls declared BReg routes, omit `functions` from `service.yaml`, and you can
@@ -109,10 +110,14 @@ A page never sends `Registry-Source-Authorization` or `Registry-Source-Profile`:
 either header with 403.
 
 To let reviewers read current source data, configure [the native review handoff](#native-review-handoff).
-Give the human reviewers a Casework grant and the same BReg access profile for source reads.
+Give each human reviewer a Casework grant and exactly one BReg profile that grants
+`get-review-context` on the paired Action. All reviewers must share that profile.
+Run `rstack dev check` to see the actor, Action and selected profile.
+If the check finds zero or multiple qualifying profiles, adjust the actor's roles or the Action permissions.
 The runner configures Casework in session mode and starts a separate loopback review door for the run.
 Casework presents the actor's Casework credential at that door.
-The door checks the credential against the run and sends the allowed BReg read with that actor's BReg credential.
+The door checks the credential against the run and sends the read under the selected profile with that actor's BReg credential.
+BReg authorises the read.
 Other local processes can reach the loopback listener, which requires a run-issued bearer and returns a marked `401` for an unrecognised bearer.
 The development door makes three substitutions for a deployed Session review door.
 
@@ -123,7 +128,8 @@ The development door makes three substitutions for a deployed Session review doo
 The gateway forwards page calls to Casework with the actor's Casework credential and pins the actor's Casework access profile.
 A project that only uses submitted context needs no review door.
 
-{/* Evidence: crates/registry-rstack-dev/src/products.rs PreviewReviewDoor;
+{/* Evidence: crates/registry-rstack-dev/src/products.rs PreviewReviewSource, PreviewReviewDoor;
+    crates/registry-rstack-dev/src/lib.rs write_check_report;
     crates/registry-rstack-dev/src/bindings.rs render_preview_review;
     clients/typescript/preview/run.mjs;
     clients/typescript/preview/review-door.mjs;
@@ -144,6 +150,32 @@ preview:
         get: [/v1/review-tasks]
         post: ["/v1/review-tasks/{taskId}/decisions"]
 ```
+
+### Choose a service function or a Coordinator flow
+
+Use a service function for work that finishes within one request. In business registration,
+it can check the submitted details and call the BReg Action that creates the Record.
+In medical licence renewal, it can prepare a new expiry and call the BReg renewal Action
+with the condition the holder reviewed. In each case, the write completes within the request.
+
+Use a Coordinator flow when work waits for a person or a date, or when reviewers need to
+inspect the steps of a procedure. For example, a flow can request an officer's review, wait
+for the decision, and then call the product that carries out the next step. Call a service
+function for an individual step the flow cannot express. To call your code through the
+current [external provider operation](../coordinator/#call-an-external-provider), implement
+the external command contract and have your operator configure the provider.
+
+A service function holds no authority of its own. Send Record changes through the owning
+product under the caller's authority. BReg checks that authority before it carries out the
+Action. You can draw a Coordinator flow from its declared steps and inspect the record of
+each run's steps. If you write the whole procedure as function code, you give up that drawing
+and per-step record.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs, Step::WaitUntil, Step::WaitFor;
+    crates/registry-coordinator/src/cli.rs, render_explain;
+    crates/registry-coordinator/src/store.rs, RunInspection;
+    crates/registry-coordinator/src/operations.rs, external.command/v1;
+    crates/registry-breg/src/api/actions.rs, authorize_action_mode. */}
 
 ### Call a function from the page
 
@@ -196,10 +228,11 @@ Further calls receive 503 `session.busy` with `Retry-After: 1` until a slot is f
 The answer's `Registry-Call-Id` identifies the call and its trace.
 
 Each function's `functions/NAME/index.ts` default-exports the result of `defineFunction` from
-`@registrystack/client/functions`. The first argument is the function's name, which is also its folder name:
+`generated/server.ts`. The generated binding types the function names and the products declared for
+each function in `service.yaml`. Use the function's ID and folder name as the first argument.
 
 ```ts
-import { defineFunction } from '@registrystack/client/functions'
+import { defineFunction } from '../../generated/server.js'
 
 export default defineFunction('renew', async (request, ctx) => {
   if (ctx.caller.kind !== 'person') return new Response(null, { status: 403 })
@@ -1358,7 +1391,9 @@ bindings:
 
 Choose a `trustedProducers` entry that admits the authored policy and source namespace.
 Use that producer's exact issuer or set `issuer: run` with `runIssuerBinding` on `bregReviewAuthority`.
-Use the same fixed issuer in the plan and the producer when retaining active reviews across starts. Each run with `issuer: run` chooses an ephemeral issuer URL. Casework keeps the original producer issuer on active reviews.
+Casework keeps the issuer on active reviews and staffing. With `issuer: run`, a restart that keeps its managed data reuses the saved issuer address and generates a new signing key. Use the new run's actor URL or request a new token.
+If the saved port is in use, free it and start again. `rstack dev start PROJECT --clean` deletes kept data and chooses a new issuer address.
+For retained Casework staffing from a version that did not save the run issuer port, use `--clean` once after saving any data you need.
 Omit `externalJwksUri` with abbreviated review bindings so both products trust the key that signs the run's machine tokens.
 Set each `identity` to a test person whose role grants the matching access profile.
 The BReg review binding's test person must also use the subject pinned by the selected Casework producer.
@@ -1416,9 +1451,17 @@ A project with a `local-target.yaml` runs with that target and the authority it 
 A project without one gets a target made from its definitions' ceilings, which admits `local-service`.
 The grant's `claims` supply the rest, for example `evidence_audience`.
 Each token also carries `registry_actor_kind: service` unless the grant's claims set another kind, and the person's `subject` is the token's `sub`.
-The run does not start the project's data source.
-Start it first, as the project's README says.
+For a standalone HTTP source, start it first as the project's README says.
 The example at `products/evidence/examples/standalone` needs `python3 serve-source.py --port 8081` running in its directory.
+
+To use BReg as the source in the same development run, declare both projects
+in `service.yaml` and add [the Evidence source binding](../breg-evidence/#add-evidence-after-local-registry-use).
+The binding names a connection in `local-target.yaml` and a dedicated
+lookup-only service identity with its own client. The connection must use
+`oauth2-private-key-jwt`. The run supplies its BReg origin, token endpoint,
+client credentials, resource and scope in the generated target. Evidence
+renews the source token, and stopping the run removes the client and key.
+`check` and `start` leave the authored target as written.
 
 {/* Evidence: crates/registry-rstack-dev/src/evidence.rs evidence_tags, local-target.yaml, evidence serve;
     crates/registry-rstack-dev/src/plan.rs local-service;
@@ -1581,32 +1624,25 @@ A later `start` creates a fresh application run. Product data on managed Postgre
     crates/registry-rstack-dev/src/lib.rs application-root;
     crates/registry-rstack-dev/src/products.rs PreparedApplication. */}
 
-### Choose a service function or a Coordinator flow
+### Run the service's functions locally
 
-Use a service function for work that finishes within one request. A service function is
-server-side code that your application calls. In business registration, it can check the
-submitted details and call the BReg Action that creates the Record. In medical licence renewal,
-it can prepare a new expiry and call the BReg renewal Action with the condition the holder
-reviewed. In each case, the write completes within the request.
+Use a second `dev.yaml` in a separate directory with the same product inventory and definitions.
+In this file, set `issuer: run`, declare `preview`, and omit `application`.
+Declare `ui` in the preview's `service.yaml` and omit `session`.
+Start the preview with `rstack dev start PROJECT`.
 
-Use a Coordinator flow when work waits for a person or a date, or when reviewers need to
-inspect the steps of a procedure. For example, a flow can request an officer's review, wait
-for the decision, and then call the product that carries out the next step. Call a service
-function for an individual step the flow cannot express. To call your code through the
-current [external provider operation](../coordinator/#call-an-external-provider), implement
-the external command contract and have your operator configure the provider.
+To call a function from the CLI, give it a service role under `callers.machine.roles`.
+From the preview project's directory, run `rstack function call FUNCTION --as ROLE` with that role.
+For product calls on this path, declare `asService` and use `ctx.asService` in the function.
+To exercise a function under a person's authority through `ctx.asCaller`, use the preview page
+with an actor admitted by `callers.page`.
 
-A service function holds no authority of its own. Send Record changes through the owning
-product under the caller's authority. BReg checks that authority before it carries out the
-Action. You can draw a Coordinator flow from its declared steps and inspect the record of
-each run's steps. If you write the whole procedure as function code, you give up that drawing
-and per-step record.
+For the application's pages to call the functions, deploy the stack with Registry Session
+in front.
 
-{/* Evidence: crates/registry-coordinator/src/definition.rs, Step::WaitUntil, Step::WaitFor;
-    crates/registry-coordinator/src/cli.rs, render_explain;
-    crates/registry-coordinator/src/store.rs, RunInspection;
-    crates/registry-coordinator/src/operations.rs, external.command/v1;
-    crates/registry-breg/src/api/actions.rs, authorize_action_mode. */}
+{/* Evidence: crates/registry-rstack-dev/src/preview.rs, build_plan;
+    crates/registry-rstack-dev/src/function_host.rs, find_preview_under, invoke_preview;
+    clients/typescript/generate-service.ts, makeClients. */}
 
 ### Browser issuer
 

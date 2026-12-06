@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- BReg checks `requesterClients` against the issuer entries that can reach
+  each access profile. On upgrade, a deployment that lists a client only
+  on an entry that cannot reach its profile now fails startup. Move or add
+  the client to `allowedClients` on the entry that reaches its profile and
+  signs its tokens. Profiles outside HTTP reach need no requester client
+  listing.
+
 - Rust clients configured for a trusted gateway can opt into recognising its
   marked 401, 403 and 503 answers before decoding engine Problems. Direct
   engine clients keep the existing response handling by default.

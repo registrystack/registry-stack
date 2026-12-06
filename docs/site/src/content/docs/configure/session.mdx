@@ -25,7 +25,8 @@ For Casework reviews that read live Base Registry Engine (BReg) context, configu
 You need an identity provider and the products your pages call.
 The service is a relying party, not an identity provider or token issuer.
 It uses authorisation-code sign-in with PKCE and obtains one token set per distinct audience.
-The provider must return JWT access tokens with a readable audience, a lifetime and refresh tokens.
+When a kind signs in at `issuer`, that provider must return JWT access tokens with a readable audience, a lifetime and refresh tokens.
+A kind with a [separate sign-in provider](#configure-a-separate-sign-in-provider) exchanges its ID token for product access tokens at `issuer`.
 
 Numbered releases from v0.51.0 publish `registry-session` for Linux amd64, Linux arm64 and macOS arm64, beside the release's `SHA256SUMS`.
 `rstack` does not install it: download the asset for your platform, or build it from the workspace source with `cargo build --locked -p registry-session`.
@@ -515,14 +516,87 @@ A sign-out sent with `fetch` cannot perform the required top-level navigation.
 {/* Evidence: crates/registry-session/src/public.rs sign_out, end_session_location;
     crates/registry-session/README.md. */}
 
+## Configure a separate sign-in provider
+
+Configure a BReg sign-in kind to use eSignet or another OIDC provider while BReg continues to accept ThunderID tokens.
+Register your Session application at the identity provider with `https://app.example.org/session/callback` as its redirect URI, using your own public origin.
+Use either `clientSecretRef` or `clientSigningKeyRef` for the external provider.
+`clientSigningKeyRef` requires both `identityProvider` and `productTokens`.
+For native sign-in at your configured issuer, use `clientSecretRef`.
+For eSignet, register the public part of an ES256 P-256 key and put the private JWK in the file that `clientSigningKeyRef` names.
+Give Session's exchange client its own signing key and keep both private files accessible only to the Session service account.
+
+```yaml
+signIns:
+  citizen:
+    clientId: citizen-pages
+    clientSigningKeyRef: secret:file/citizen-sign-in-key
+    scopes: []
+    identityProvider:
+      id: https://esignet.example.org
+      authorization: https://esignet.example.org/authorize
+      token: https://esignet.example.org/oauth2/token
+      jwks: https://esignet.example.org/.well-known/jwks.json
+    productTokens:
+      clientId: citizen-product-exchange
+      signingKeyRef: secret:file/citizen-product-exchange-key
+      scopes: []
+```
+
+Use the identity provider's exact issuer identifier and endpoints, with one sign-in kind per provider.
+The provider's callback must include that issuer identifier in `iss`.
+Session verifies the ID token for `citizen-pages` after one browser round trip and exchanges it at `issuer.token` for each product audience.
+Keep `productTokens.scopes` empty on ThunderID 1.0.3 when the upstream ID token carries no scopes.
+Register each product audience as a ThunderID resource server.
+Use the [identity generator](../../operate/advanced/generate-identity-configuration/) with `--session-runtime-config FILE` to configure the exchange connection and client at ThunderID.
+
+In BReg's issuer entry, include `citizen-product-exchange` in `allowedClients` and declare its kind as `human` in `clientActorKinds`.
+Give it a profile that selects `sub` as the principal and names only this client in `requesterClients`.
+Compare the Record's owner field with `sub` in a row boundary.
+Give the issuer entry one reachable profile with `requiredScopes: unrestricted`, the people profile for this client.
+`bregctl generate identity-facts` omits this client-bound profile from the facts file and names it in its report.
+Keep this profile out of hosted role grants.
+When using several identity providers, limit each client-bound profile to its provider's own set of Records.
+The ownership predicate compares `sub` with the stored owner. If two providers issue the same `sub`, it can match the same Record wherever both profiles can reach it.
+
+Casework and Document Store profiles require scopes. Keep those modules outside this scope-free 1.0.3 sign-in kind.
+
+Set the exchange client's product token lifetime to at most 3600 seconds.
+The session ends at the earliest idle, absolute or product token deadline. The person signs in again when it ends.
+Who-am-I exposes only the configured claims present in the provider's ID token.
+The sign-out form ends the session and sends the browser directly to `/session/signed-out` for this kind.
+Keep the provider registration stable, since changing the client registration can change people's subject identifiers and affect access to existing Records.
+
+### Run the external sign-in locally
+
+Run a standalone ThunderID 1.0.3 deployment locally with the generated exchange resources.
+Use HTTPS URLs for `issuer.id`, `identityProvider.id` and `identityProvider.jwks` when generating the resources.
+Give Session and ThunderID access to the provider's JWKS URL from their own networks. If you use development certificates, put the development CA in the trust stores of the clients that connect to those endpoints.
+When the provider accepts a loopback callback, you can serve Session on a numeric loopback HTTP address in development posture. Register that exact callback URI at the provider.
+
+{/* Evidence: crates/registry-session/src/config.rs SignInConfig, sign_in_authentication_findings;
+    crates/registry-session/src/issuer.rs redeem, access_token_accepted;
+    crates/registry-session/src/signin.rs authorization_location, complete, open_session;
+    crates/registry-session/src/public.rs sign_out, me;
+    crates/registry-session/src/store.rs Session;
+    crates/registry-thunderid-tooling/src/identity_generate.rs;
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs project;
+    crates/registry-platform-oidc/src/lib.rs IssuerNetworkPolicy;
+    crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
+    crates/registry-bregctl/tests/identity_facts.rs a_scope_free_client_bound_profile_is_left_out_and_named;
+    crates/registry-casework-core/src/config.rs required_scopes;
+    crates/registry-documents-core/src/project.rs AccessProfile;
+    products/platform/conformance/tokens/expected.yaml. */}
+
 ## Move a module to its own audience
 
 In the session runtime, replace that module's `audience: person` with its own absolute audience URI.
 Keep the product's audience and generated identity configuration in agreement, then rerun the receipt and gateway checks.
 The route and cookie remain the same.
-When that creates another distinct audience, sign-in gains one more top-level hop.
+When that creates another distinct audience, a kind that signs in at `issuer` gains one more top-level hop.
 The hop can be silent while the provider's browser session remains active.
 The service does not force silence with `prompt=none`.
+A kind with its own identity provider keeps one browser hop and makes another exchange at `issuer`.
 
 {/* Evidence: crates/registry-session/tests/public.rs
     moving_one_module_to_its_own_audience_adds_a_hop_and_changes_nothing_else,

@@ -115,6 +115,13 @@ impl fmt::Debug for AuthorityClaimConfig {
     }
 }
 
+/// Operator guidance shared by offline checks, startup and doctor.
+pub const NAMED_CLIENT_NOT_LISTED_MESSAGE: &str =
+    "The client lists in authentication.oidc.issuers do not cover the configured client bindings. For each reached profile, \
+     list every client named in requesterClients in allowedClients on an entry that reaches its profile \
+     and whose issuer signs its tokens. List trusted actor and consent recipient clients on an \
+     entry whose issuer signs their tokens. The keyword unrestricted lists none.";
+
 /// A closed construction failure. Each variant names the check that refused
 /// the deployment, and deliberately carries no configured URL, claim name, or
 /// claim value that an operator could accidentally copy into a log.
@@ -124,12 +131,7 @@ pub enum AuthenticationConfigError {
     InvalidVerifierProfile,
     #[error("an authority claim mapping is invalid")]
     InvalidClaimMapping,
-    #[error(
-        "the project names clients in requesterClients, trusted actors, or consent recipients \
-         that no authentication.oidc.issuers entry lists in allowedClients. List each of them \
-         in the allowedClients of the entry whose issuer signs its tokens, because the keyword \
-         unrestricted lists none"
-    )]
+    #[error("{}", NAMED_CLIENT_NOT_LISTED_MESSAGE)]
     NamedClientNotListed,
     #[error("a contextual authority claim overlaps another configured claim role")]
     ConflictingClaimMapping,
@@ -222,7 +224,7 @@ pub struct AuthenticatorIssuer {
     verifier: TokenVerifierConfig,
     key_source: Arc<JwksFetcher>,
     declared: DeclaredKinds,
-    access_profiles: Option<BTreeSet<String>>,
+    access_profiles: Option<Vec<String>>,
 }
 
 impl AuthenticatorIssuer {
@@ -304,7 +306,7 @@ struct IssuerRules {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CompiledProfileFacts {
     pub(crate) reads_principal: bool,
-    pub(crate) has_requester_clients: bool,
+    requester_clients: BTreeSet<String>,
     pub(crate) has_subject_row_rule: bool,
     pub(crate) attests_submit_guard: bool,
     pub(crate) scopeless_actor_kinds: BTreeSet<Option<crate::contract::ActorKindSource>>,
@@ -312,7 +314,7 @@ pub(crate) struct CompiledProfileFacts {
 
 impl CompiledProfileFacts {
     pub(crate) fn needs_issuer_boundary(&self) -> bool {
-        self.reads_principal || self.has_requester_clients || self.attests_submit_guard
+        self.reads_principal || !self.requester_clients.is_empty() || self.attests_submit_guard
     }
 
     pub(crate) fn admits_scopeless_declared_kind(
@@ -366,7 +368,9 @@ pub(crate) fn compiled_profile_facts(
         });
         entry.has_subject_row_rule |= subject_row;
         entry.reads_principal |= subject_row || principal_lookup;
-        entry.has_requester_clients |= !profile.requester_clients.is_empty();
+        entry
+            .requester_clients
+            .extend(profile.requester_clients.iter().cloned());
         if profile.required_scopes.is_empty() && profile.task_grant.is_none() {
             entry.scopeless_actor_kinds.insert(profile.actor_kind);
         }
@@ -394,7 +398,9 @@ pub(crate) fn compiled_profile_facts(
             });
             entry.has_subject_row_rule |= subject_row;
             entry.reads_principal |= subject_row;
-            entry.has_requester_clients |= !grant.requester_clients.is_empty();
+            entry
+                .requester_clients
+                .extend(grant.requester_clients.iter().cloned());
             if grant.required_scopes.is_empty() && grant.task_grant.is_none() {
                 entry.scopeless_actor_kinds.insert(grant.actor_kind);
             }
@@ -413,7 +419,9 @@ pub(crate) fn compiled_profile_facts(
                     });
                 entry.has_subject_row_rule |= subject_row;
                 entry.reads_principal |= subject_row;
-                entry.has_requester_clients |= !grant.requester_clients.is_empty();
+                entry
+                    .requester_clients
+                    .extend(grant.requester_clients.iter().cloned());
                 entry.attests_submit_guard |= !grant.attests.is_empty();
                 if grant.required_scopes.is_empty() && grant.task_grant.is_none() {
                     entry.scopeless_actor_kinds.insert(grant.actor_kind);
@@ -434,6 +442,16 @@ pub fn proposing_hook_profiles(registry: &CompiledRegistry) -> BTreeSet<String> 
         .iter()
         .filter_map(|delivery| delivery.principal.clone())
         .collect()
+}
+
+/// Whether a declared profile is in this issuer entry's effective HTTP reach.
+pub(crate) fn issuer_reaches_profile(
+    listed: Option<&[String]>,
+    hook_profiles: &BTreeSet<String>,
+    profile_id: &str,
+) -> bool {
+    !hook_profiles.contains(profile_id)
+        && listed.is_none_or(|profiles| profiles.iter().any(|id| id == profile_id))
 }
 
 /// Production OIDC verifiers plus the only claim mapping allowed to construct
@@ -491,11 +509,12 @@ impl RegistryAuthenticator {
         }
         let profiles = issuers
             .iter()
-            .map(|issuer| &issuer.verifier)
+            .map(|issuer| (&issuer.verifier, issuer.access_profiles.as_deref()))
             .collect::<Vec<_>>();
-        let direct_claims = validate_claim_mapping(registry, &profiles, &claims)?;
         let profile_facts = compiled_profile_facts(registry);
         let hook_profiles = proposing_hook_profiles(registry);
+        let direct_claims =
+            validate_claim_mapping(registry, &profiles, &claims, &profile_facts, &hook_profiles)?;
         for issuer in &issuers {
             if let Some(listed) = &issuer.access_profiles {
                 if listed.is_empty() || listed.iter().any(|id| !profile_facts.contains_key(id)) {
@@ -508,19 +527,17 @@ impl RegistryAuthenticator {
         }
         if issuers.len() > 1 {
             for (profile_id, facts) in &profile_facts {
-                if hook_profiles.contains(profile_id) {
-                    continue;
-                }
                 if !facts.needs_issuer_boundary() {
                     continue;
                 }
                 let reaching = issuers
                     .iter()
                     .filter(|issuer| {
-                        issuer
-                            .access_profiles
-                            .as_ref()
-                            .is_none_or(|listed| listed.contains(profile_id))
+                        issuer_reaches_profile(
+                            issuer.access_profiles.as_deref(),
+                            &hook_profiles,
+                            profile_id,
+                        )
                     })
                     .count();
                 if reaching > 1 {
@@ -541,13 +558,19 @@ impl RegistryAuthenticator {
                 declared,
                 access_profiles,
             } = issuer;
-            let access_profiles = if hook_profiles.is_empty() || access_profiles.is_some() {
-                access_profiles
+            let access_profiles = if hook_profiles.is_empty() && access_profiles.is_none() {
+                None
             } else {
                 Some(
                     profile_facts
                         .keys()
-                        .filter(|profile_id| !hook_profiles.contains(*profile_id))
+                        .filter(|profile_id| {
+                            issuer_reaches_profile(
+                                access_profiles.as_deref(),
+                                &hook_profiles,
+                                profile_id,
+                            )
+                        })
                         .cloned()
                         .collect(),
                 )
@@ -1015,27 +1038,36 @@ fn admits_one_access_token_type(allowed_typ: &[String]) -> bool {
 /// authenticator, so an offline check refuses what startup refuses.
 pub(crate) fn check_claim_mapping(
     registry: &CompiledRegistry,
-    verifiers: &[&TokenVerifierConfig],
+    verifiers: &[(&TokenVerifierConfig, Option<&[String]>)],
     claims: &AuthorityClaimConfig,
 ) -> Result<(), AuthenticationConfigError> {
-    validate_claim_mapping(registry, verifiers, claims).map(|_| ())
+    validate_claim_mapping(
+        registry,
+        verifiers,
+        claims,
+        &compiled_profile_facts(registry),
+        &proposing_hook_profiles(registry),
+    )
+    .map(|_| ())
 }
 
 /// Hold one authority mapping to the compiled access profiles and to every
 /// issuer profile a token may be verified by. A claim the mapping reads may
-/// not be any issuer's scope claim, and a client the project names must be
-/// listed by an issuer.
+/// not be any issuer's scope claim. Named requester clients must be listed
+/// by an issuer that reaches their profile when that profile is reachable.
 fn validate_claim_mapping(
     registry: &CompiledRegistry,
-    verifiers: &[&TokenVerifierConfig],
+    verifiers: &[(&TokenVerifierConfig, Option<&[String]>)],
     claims: &AuthorityClaimConfig,
+    profile_facts: &BTreeMap<String, CompiledProfileFacts>,
+    hook_profiles: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, DirectClaimExpectation>, AuthenticationConfigError> {
     let scope_claims = verifiers
         .iter()
-        .map(|verifier| verifier.scope_claim.as_str())
+        .map(|(verifier, _)| verifier.scope_claim.as_str())
         .collect::<BTreeSet<_>>();
     let listed = |client: &str| {
-        verifiers.iter().any(|verifier| {
+        verifiers.iter().any(|(verifier, _)| {
             verifier
                 .allowed_clients
                 .iter()
@@ -1126,6 +1158,23 @@ fn validate_claim_mapping(
             AuthenticationConfigError::ConflictingClaimExpectation
         }
     })?;
+    for (profile_id, facts) in profile_facts {
+        if facts.requester_clients.is_empty() {
+            continue;
+        }
+        let reaching = verifiers
+            .iter()
+            .filter(|(_, profiles)| issuer_reaches_profile(*profiles, hook_profiles, profile_id));
+        if reaching.clone().next().is_some()
+            && facts.requester_clients.iter().any(|client| {
+                !reaching
+                    .clone()
+                    .any(|(verifier, _)| verifier.allowed_clients.contains(client))
+            })
+        {
+            return Err(AuthenticationConfigError::NamedClientNotListed);
+        }
+    }
     for profile in registry
         .entities()
         .values()
@@ -1137,13 +1186,6 @@ fn validate_claim_mapping(
                 .flat_map(|dataset| dataset.access_profiles.values()),
         )
     {
-        if profile
-            .requester_clients
-            .iter()
-            .any(|client| !listed(client))
-        {
-            return Err(AuthenticationConfigError::NamedClientNotListed);
-        }
         if profile.actor_kind == Some(crate::contract::ActorKindSource::Agent)
             && profile.task_grant.is_none()
             && profile
@@ -1153,26 +1195,6 @@ fn validate_claim_mapping(
         {
             return Err(AuthenticationConfigError::InvalidClaimMapping);
         }
-    }
-    if registry.actions().actions.iter().any(|action| {
-        action.permissions.iter().any(|profile| {
-            profile
-                .requester_clients
-                .iter()
-                .any(|client| !listed(client))
-        }) || match &action.execution {
-            crate::model::CompiledActionExecution::Immediate => false,
-            crate::model::CompiledActionExecution::Proposal { proposal } => {
-                proposal.permissions.iter().any(|profile| {
-                    profile
-                        .requester_clients
-                        .iter()
-                        .any(|client| !listed(client))
-                })
-            }
-        }
-    }) {
-        return Err(AuthenticationConfigError::NamedClientNotListed);
     }
     if registry.actions().actions.iter().any(|action| {
         let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution else {

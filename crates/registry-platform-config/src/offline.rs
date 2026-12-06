@@ -41,11 +41,18 @@ pub struct RuntimeFileCheck<T> {
     /// The file could not be read at all, as opposed to read and refused.
     pub unavailable: bool,
     file: String,
+    source_digest: Option<String>,
     tree: Option<Node>,
     deferred: Deferred,
 }
 
 impl<T> RuntimeFileCheck<T> {
+    /// SHA-256 URI of the exact authored bytes scanned and decoded by this check.
+    #[must_use]
+    pub fn source_digest(&self) -> Option<&str> {
+        self.source_digest.as_deref()
+    }
+
     /// Combine the loader's diagnostics with raw product diagnostics about
     /// this runtime file, then sort and bound them as one checked document.
     ///
@@ -302,6 +309,7 @@ impl RuntimeConfigLoader {
         stand_in_for: fn(&str) -> &'static str,
     ) -> RuntimeFileCheck<T> {
         let file = path.display().to_string();
+        let source_digest = bytes.as_ref().ok().map(|bytes| crate::sha256_uri(bytes));
         let tree = bytes.as_ref().ok().and_then(|bytes| scan(&file, bytes));
         let deferred = match (&tree, substitute) {
             (Some(root), false) => Deferred::collect(root, stand_in_for),
@@ -350,6 +358,7 @@ impl RuntimeConfigLoader {
             diagnostics,
             unavailable,
             file,
+            source_digest,
             tree,
             deferred,
         }

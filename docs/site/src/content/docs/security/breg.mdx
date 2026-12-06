@@ -199,7 +199,8 @@ Audit records a keyed pseudonym in its place (`BREG-SEC-272`).
 A Submit identity guard requires the grant that admits Submit to attest it (`BREG-SEC-292`).
 BReg binds the attestation to the exact submission and freezes the grant's label.
 With multiple issuers, at most one issuer may reach an attesting profile (`BREG-SEC-293`).
-The issuer attachment rule also allows an unattached profile. Its grants, principal claim, scopes and named clients still have to pass the ordinary validation rules.
+The issuer attachment rule also allows an unattached profile. Its grants, principal claim and scopes still have to pass the ordinary validation rules.
+BReg checks `requesterClients` against the issuer entries that can reach the profile.
 
 {/* Evidence: crates/registry-breg/tests/postgres_proposal_subject.rs;
     crates/registry-breg/tests/proposal_party_compiler.rs;

@@ -449,6 +449,30 @@
       "pattern": "^[A-Za-z0-9._-]+$",
       "type": "string"
     },
+    "IdentityProviderConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "authorization": {
+          "$ref": "#/$defs/Url"
+        },
+        "id": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "jwks": {
+          "$ref": "#/$defs/Url"
+        },
+        "token": {
+          "$ref": "#/$defs/Url"
+        }
+      },
+      "required": [
+        "id",
+        "authorization",
+        "token",
+        "jwks"
+      ],
+      "type": "object"
+    },
     "InternalDoorsConfig": {
       "additionalProperties": false,
       "description": "The gateway's internal doors: listeners the gateway binds for one kind of\ncaller each.",
@@ -841,6 +865,32 @@
       "required": [
         "product",
         "module"
+      ],
+      "type": "object"
+    },
+    "ProductTokensConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "scopes": {
+          "items": {
+            "$ref": "#/$defs/ScopeToken"
+          },
+          "maxItems": 16,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "signingKeyRef": {
+          "$ref": "#/$defs/SecretReference",
+          "pattern": "^secret:file/"
+        }
+      },
+      "required": [
+        "clientId",
+        "signingKeyRef",
+        "scopes"
       ],
       "type": "object"
     },
@@ -1466,7 +1516,31 @@
     "signIns": {
       "additionalProperties": {
         "additionalProperties": false,
+        "dependentRequired": {
+          "clientSigningKeyRef": [
+            "identityProvider",
+            "productTokens"
+          ],
+          "identityProvider": [
+            "productTokens"
+          ],
+          "productTokens": [
+            "identityProvider"
+          ]
+        },
         "description": "One kind of sign-in and the confidential client it uses at the provider.",
+        "oneOf": [
+          {
+            "required": [
+              "clientSecretRef"
+            ]
+          },
+          {
+            "required": [
+              "clientSigningKeyRef"
+            ]
+          }
+        ],
         "properties": {
           "clientId": {
             "$ref": "#/$defs/ExternalId",
@@ -1475,6 +1549,19 @@
           "clientSecretRef": {
             "$ref": "#/$defs/SecretReference",
             "description": "Secret reference to the client secret, under a declared provider."
+          },
+          "clientSigningKeyRef": {
+            "$ref": "#/$defs/SecretReference",
+            "description": "File secret reference to a dedicated private JWK for code redemption.",
+            "pattern": "^secret:file/"
+          },
+          "identityProvider": {
+            "$ref": "#/$defs/IdentityProviderConfig",
+            "description": "The external provider, when the kind does not sign in at the product issuer."
+          },
+          "productTokens": {
+            "$ref": "#/$defs/ProductTokensConfig",
+            "description": "The client at the product issuer for external sign-ins."
           },
           "scopes": {
             "description": "Scopes requested beside `openid`, which the service always requests.",
@@ -1493,7 +1580,6 @@
         },
         "required": [
           "clientId",
-          "clientSecretRef",
           "scopes"
         ],
         "type": "object"

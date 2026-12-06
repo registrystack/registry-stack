@@ -467,7 +467,9 @@ def thunderid_pin_repo(tooling: dict[str, Any]) -> str | None:
     return "/".join(parts[:2]) if len(parts) >= 2 else None
 
 
-def external_pin_errors(external: Any, repo_root: Path, version: str) -> list[str]:
+def external_pin_errors(
+    external: Any, repo_root: Path, version: str, source_ref: str | None
+) -> list[str]:
     errors: list[str] = []
     if external is None:
         external = {}
@@ -508,10 +510,17 @@ def external_pin_errors(external: Any, repo_root: Path, version: str) -> list[st
     elif not is_external_pin(thunderid):
         errors.append(f"external.thunderid must set kind: {EXTERNAL_PIN_KIND}")
     elif isinstance(thunderid.get("images"), dict):
-        pin_path = repo_root / THUNDERID_VERSION_PIN_PATH
         try:
-            tooling = json.loads(pin_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            if source_ref is not None and HEX40.fullmatch(source_ref):
+                pin_text = git_plan_output(
+                    repo_root, "show", f"{source_ref}:{THUNDERID_VERSION_PIN_PATH}"
+                )
+            else:
+                pin_text = (repo_root / THUNDERID_VERSION_PIN_PATH).read_text(
+                    encoding="utf-8"
+                )
+            tooling = json.loads(pin_text)
+        except (OSError, UnicodeError, json.JSONDecodeError, ReleasePlanError) as exc:
             errors.append(f"cannot read {THUNDERID_VERSION_PIN_PATH}: {exc}")
         else:
             expected = {
@@ -580,17 +589,17 @@ def validate(
         if repository.returncode == 0 and repository.stdout.strip()
         else ROOT
     )
-    catalog_source_ref = source_ref if has_source_ref else None
-    if catalog_source_ref is None:
-        catalog_source_ref = local_tag_target(repo_root, source_tag)
-    if catalog_source_ref is None:
-        catalog_source_ref = inherited_source_ref
+    manifest_source_ref = source_ref if has_source_ref else None
+    if manifest_source_ref is None:
+        manifest_source_ref = local_tag_target(repo_root, source_tag)
+    if manifest_source_ref is None:
+        manifest_source_ref = inherited_source_ref
     errors.extend(
         identifier_catalog_errors(
             version,
             identifier_catalog,
             repo_root,
-            catalog_source_ref,
+            manifest_source_ref,
         )
     )
     try:
@@ -602,11 +611,7 @@ def validate(
         expected = component_versions.get(name, version)
         if str(artifact_version) != expected:
             errors.append(f"artifact {name} version {artifact_version} does not match selected version {expected}")
-    errors.extend(external_pin_errors(
-            manifest.get("external") if isinstance(manifest, dict) else None,
-            repo_root,
-            version,
-        ))
+    errors.extend(external_pin_errors(external, repo_root, version, manifest_source_ref))
     crosswalk = external.get("crosswalk") if isinstance(external, dict) else None
     if crosswalk is not None:
         if not isinstance(crosswalk, dict):

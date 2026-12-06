@@ -299,6 +299,7 @@ fn selected<'a>(
 pub(crate) struct Stated {
     pub facts: IdentityFacts,
     pub omitted_agent_profiles: BTreeSet<String>,
+    pub omitted_scope_free_profiles: BTreeSet<String>,
 }
 
 /// The facts a runtime configuration and the project it serves state for one
@@ -404,7 +405,11 @@ pub(crate) fn facts(
             if requesters.is_empty() {
                 continue;
             }
-            stated.requester_clients = Some(requesters);
+            // A scope-free profile must bind one client in the project,
+            // even when only one of several requesters reaches this issuer.
+            if !stated.scopes.is_empty() {
+                stated.requester_clients = Some(requesters);
+            }
         }
         match profiles.get_mut(grant.id) {
             Some(existing) => {
@@ -431,8 +436,10 @@ pub(crate) fn facts(
             }
         }
     }
-    for stated in profiles.values() {
-        if stated.scopes.is_empty() {
+    let mut omitted_scope_free_profiles = BTreeSet::new();
+    for stated in profiles.into_values() {
+        let scope_free = stated.scopes.is_empty();
+        if scope_free && !matches!(stated.requester_clients.as_deref(), Some([_])) {
             return Err(unstatable(format!(
                 "the access profile `{}` requires no scope, so it names no scope to grant. List its scopes in requiredScopes",
                 stated.id
@@ -450,8 +457,14 @@ pub(crate) fn facts(
                 entry.id()
             )));
         }
+        // The operator binds this admission in BReg. Hosted generation has
+        // no scope to grant, so roles cannot refer to this profile.
+        if scope_free {
+            omitted_scope_free_profiles.insert(stated.id);
+        } else {
+            facts.access_profiles.push(stated);
+        }
     }
-    facts.access_profiles = profiles.into_values().collect();
 
     let authority = authority_claims(compiled).map_err(unstatable)?;
     if authority.principal != "sub" {
@@ -468,6 +481,10 @@ pub(crate) fn facts(
         .map_err(|_| unstatable("the compiled registry's authority claims cannot be inspected"))?;
     for (name, expectation) in inventory.direct_claims {
         refuse_unissuable_claim(&name, &expectation)?;
+        // A scalar subject binding uses the subject every token carries.
+        if name == "sub" && !expectation.multi_value {
+            continue;
+        }
         let kind = if expectation.multi_value {
             ClaimType::StringArray
         } else {
@@ -487,6 +504,7 @@ pub(crate) fn facts(
     Ok(Stated {
         facts,
         omitted_agent_profiles,
+        omitted_scope_free_profiles,
     })
 }
 

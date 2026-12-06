@@ -14,7 +14,7 @@ x-envoy: &envoy
   security_opt: [no-new-privileges:true]
 
 x-thunderid: &thunderid
-  image: ghcr.io/thunder-id/thunderid:1.0.1@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e
+  image: ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
   entrypoint: [bash, /run/reference/thunderid.sh]
   read_only: true
   cap_drop: [ALL]

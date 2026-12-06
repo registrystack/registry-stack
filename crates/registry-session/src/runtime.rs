@@ -130,10 +130,11 @@ impl Service {
         .map_err(|error| RuntimeError::Audit(error.to_string()))?;
         drop(audit_key);
         let peer = PeerPolicy::from_posture(posture);
-        let service_tokens = crate::service_tokens::ServiceTokens::load(&config, &secrets, peer)?;
+        let (issuer, sign_in_keys) = HttpIssuer::new(&config, &secrets, peer)?;
+        let service_tokens =
+            crate::service_tokens::ServiceTokens::load(&config, &secrets, peer, &sign_in_keys)?;
         let (ended, revoker) = revoker::channel(revoker::QUEUE_CAPACITY);
-        let issuer =
-            Arc::new(HttpIssuer::new(&config, &secrets, peer)?.with_ended_sessions(ended.clone()));
+        let issuer = Arc::new(issuer.with_ended_sessions(ended.clone()));
 
         let (writer, reopen) = match writer {
             Some(writer) => (writer, None),
@@ -173,7 +174,8 @@ impl Service {
             )
             .with_review_audience(config.review_audience())
             .with_idle_lifetime(Duration::from_secs(config.session.idle_lifetime_seconds()))
-            .with_ended_sessions(ended),
+            .with_ended_sessions(ended)
+            .with_expiry_journal(journal.clone()),
         );
         let reaper = store.clone();
         tokio::spawn(async move {

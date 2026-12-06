@@ -917,7 +917,7 @@ impl StartupError {
             Self::Oidc | Self::StaticKeySet(_) => "the Registry OIDC key source was refused",
             Self::Authentication => "the Registry authentication profile was refused",
             Self::AuthenticationClientsUnlisted => {
-                "the project names clients that no authentication.oidc.issuers entry lists in allowedClients. List each client named in requesterClients, trusted actors, or consent recipients in the allowedClients of the entry whose issuer signs its tokens"
+                crate::auth::NAMED_CLIENT_NOT_LISTED_MESSAGE
             }
             Self::AttachmentStorage => {
                 "the Registry attachment storage or verification binding was refused"

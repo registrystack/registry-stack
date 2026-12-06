@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Sign-in: the OpenID Connect authorization code flow with PKCE, a state, a
-//! nonce and an RFC 8707 resource, once per audience of the kind of sign-in.
-//! Every hop is one top-level redirect. All hops complete or no session
-//! opens, and the refresh tokens already obtained are revoked.
+//! Authorization code sign-in with PKCE, state and nonce. A product-issuer
+//! kind requests a resource in each browser hop. An external kind makes one
+//! hop and then exchanges the verified ID token for all its product audiences.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -112,9 +111,15 @@ fn authorization_location<G>(
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(secrets.verifier.as_bytes()));
     let mut scopes = vec!["openid".to_owned()];
     scopes.extend(sign_in.scopes.iter().map(|scope| scope.as_str().to_owned()));
-    let mut location = url::Url::parse(app.config.issuer.authorization.as_str()).ok()?;
-    location
-        .query_pairs_mut()
+    let endpoint = sign_in
+        .identity_provider
+        .as_ref()
+        .map_or(&app.config.issuer.authorization, |provider| {
+            &provider.authorization
+        });
+    let mut location = endpoint.to_url();
+    let mut query = location.query_pairs_mut();
+    query
         .append_pair("response_type", "code")
         .append_pair("client_id", sign_in.client_id.as_str())
         .append_pair("redirect_uri", &app.redirect_uri())
@@ -122,8 +127,11 @@ fn authorization_location<G>(
         .append_pair("state", &secrets.state)
         .append_pair("nonce", &secrets.nonce)
         .append_pair("code_challenge", &challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("resource", audience);
+        .append_pair("code_challenge_method", "S256");
+    if sign_in.identity_provider.is_none() {
+        query.append_pair("resource", audience);
+    }
+    drop(query);
     Some(location.to_string())
 }
 
@@ -236,7 +244,11 @@ impl Drop for OpenSession {
         if let Some(session) = self.store.remove(&SessionKey::of_cookie(&self.cookie)) {
             self.store.release(&session);
             let journal = self.journal.clone();
-            tokio::spawn(async move { audit_ended(&journal, &session).await });
+            tokio::spawn(async move {
+                journal
+                    .session_ended(session.issuer(), session.subject(), session.kind())
+                    .await;
+            });
         }
     }
 }
@@ -327,30 +339,17 @@ pub(crate) async fn callback<G: Grants + Redeemer>(
 /// audit its end.
 async fn end_audited<G>(app: &App<G>, session: &Session) {
     app.store.release(session);
-    audit_ended(&app.journal, session).await;
-}
-
-async fn audit_ended(journal: &Journal, session: &Session) {
-    let Ok(person) = journal.person_at(session.issuer(), session.subject()) else {
-        tracing::error!("a person pseudonym could not be derived");
-        return;
-    };
-    if let Err(error) = journal
-        .record(
-            Action::SessionEnded,
-            session.kind(),
-            Some(&person),
-            Outcome::Ok,
-        )
-        .await
-    {
-        tracing::error!(%error, "a session end could not be audited");
-    }
+    app.journal
+        .session_ended(session.issuer(), session.subject(), session.kind())
+        .await;
 }
 
 /// Audit a sign-in the service refused after it had a valid pending sign-in.
 async fn audit_refusal<G>(app: &App<G>, kind: &str, subject: Option<&str>) {
-    let person = subject.and_then(|subject| app.journal.person(subject).ok());
+    let person = subject.and_then(|subject| {
+        let issuer = app.config.sign_in(kind)?.issuer_id(&app.config.issuer);
+        app.journal.person_at(issuer, subject).ok()
+    });
     if let Err(error) = app
         .journal
         .record(Action::SignIn, kind, person.as_deref(), Outcome::Refused)
@@ -420,8 +419,12 @@ async fn complete<G: Grants + Redeemer>(
         tracing::info!("a sign-in callback carried the wrong state");
         return abandon(app, pending, Vec::new(), Failure::Refused).await;
     }
+    let Some(sign_in) = app.config.sign_in(&pending.kind) else {
+        return abandon(app, pending, Vec::new(), Failure::Refused).await;
+    };
+    let issuer = sign_in.issuer_id(&app.config.issuer);
     // RFC 9207: the issuer always names itself, so its absence is a refusal.
-    if parameter(&pairs, "iss") != Some(app.config.issuer.id.as_str()) {
+    if parameter(&pairs, "iss") != Some(issuer) {
         tracing::info!("a sign-in callback named no issuer or another one");
         return abandon(app, pending, Vec::new(), Failure::Refused).await;
     }
@@ -437,17 +440,52 @@ async fn complete<G: Grants + Redeemer>(
     };
 
     let redirect_uri = app.redirect_uri();
-    let redeemed = app
-        .grants
-        .redeem(&Redemption {
-            kind: &pending.kind,
-            code,
-            verifier: &pending.verifier,
-            redirect_uri: &redirect_uri,
-            resource: &audience,
-            nonce: &pending.nonce,
-        })
-        .await;
+    let kind = pending.kind.clone();
+    let redemption = Redemption {
+        kind: &kind,
+        code,
+        verifier: &pending.verifier,
+        redirect_uri: &redirect_uri,
+        resource: &audience,
+        nonce: &pending.nonce,
+    };
+    if sign_in.identity_provider.is_some() {
+        let identity = match app.grants.redeem_identity(&redemption).await {
+            Ok(identity) => identity,
+            Err(error) => return abandon(app, pending, Vec::new(), grant_failure(error)).await,
+        };
+        if !admit_person(app, issuer, &identity.subject).await {
+            return abandon(app, pending, Vec::new(), Failure::RateLimited).await;
+        }
+        pending.person = Some(Person {
+            subject: identity.subject.clone(),
+            claims: allowed_claims(app, &identity.claims),
+        });
+        for audience in &pending.audiences {
+            let issued_at = app.store.now();
+            let exchanged = app
+                .grants
+                .exchange_identity(&kind, audience, &identity, issued_at)
+                .await;
+            let (access_token, expires_at) = match exchanged {
+                Ok(token) => token,
+                Err(error) => {
+                    drop(identity);
+                    return abandon(app, pending, Vec::new(), grant_failure(error)).await;
+                }
+            };
+            pending.grants.push(AudienceGrant {
+                audience: audience.clone(),
+                access_token,
+                expires_at,
+                issued_at,
+                refresh_token: None,
+            });
+        }
+        drop(identity);
+        return open_session(app, pending, session_cookie(headers, SESSION_COOKIE)).await;
+    }
+    let redeemed = app.grants.redeem(&redemption).await;
     let redeemed = match redeemed {
         Ok(redeemed) => redeemed,
         Err(GrantError::Unavailable) => {
@@ -472,11 +510,7 @@ async fn complete<G: Grants + Redeemer>(
     } else {
         // The per-person limit applies to every request that names a person,
         // sign-in included.
-        let admitted = match app.journal.person(&redeemed.subject) {
-            Ok(person) => App::<G>::admit(&app.per_person, &person).await.is_ok(),
-            Err(_) => false,
-        };
-        if !admitted {
+        if !admit_person(app, issuer, &redeemed.subject).await {
             let extra = redeemed.refresh_token.into_iter().collect();
             return abandon(app, pending, extra, Failure::RateLimited).await;
         }
@@ -502,8 +536,22 @@ async fn complete<G: Grants + Redeemer>(
     if !pending.is_last_hop() {
         return next_hop(app, pending, grant).await;
     }
-    let previous = session_cookie(headers, SESSION_COOKIE);
-    open_session(app, pending, grant, previous).await
+    pending.grants.push(grant);
+    open_session(app, pending, session_cookie(headers, SESSION_COOKIE)).await
+}
+
+async fn admit_person<G>(app: &App<G>, issuer: &str, subject: &str) -> bool {
+    match app.journal.person_at(issuer, subject) {
+        Ok(person) => App::<G>::admit(&app.per_person, &person).await.is_ok(),
+        Err(_) => false,
+    }
+}
+
+fn grant_failure(error: GrantError) -> Failure {
+    match error {
+        GrantError::Refused => Failure::Refused,
+        GrantError::Unavailable => Failure::Unavailable,
+    }
 }
 
 /// Put the pending sign-in back for the next audience under a fresh flow
@@ -556,28 +604,48 @@ async fn next_hop<G: Grants + Redeemer>(
 async fn open_session<G: Grants + Redeemer>(
     app: &App<G>,
     mut pending: PendingSignIn,
-    last: AudienceGrant,
     previous: Option<&str>,
 ) -> Step {
-    pending.grants.push(last);
+    let Some(sign_in) = app.config.sign_in(&pending.kind) else {
+        return abandon(app, pending, Vec::new(), Failure::Refused).await;
+    };
+    let issuer = sign_in.issuer_id(&app.config.issuer);
+    let absolute = Duration::from_secs(app.config.session.absolute_lifetime_seconds.get());
+    let now = app.store.now();
+    let absolute_deadline = now + absolute;
+    let external = sign_in.identity_provider.is_some();
+    let deadline = if external {
+        let Some(expiry) = pending.grants.iter().map(|grant| grant.expires_at).min() else {
+            return abandon(app, pending, Vec::new(), Failure::Refused).await;
+        };
+        if expiry <= now {
+            return abandon(app, pending, Vec::new(), Failure::Refused).await;
+        }
+        absolute_deadline.min(expiry)
+    } else {
+        absolute_deadline
+    };
     let Some(person) = pending.person.take() else {
         return abandon(app, pending, Vec::new(), Failure::Refused).await;
     };
-    let (Some(cookie), Ok(pseudonym)) = (fresh(), app.journal.person(&person.subject)) else {
+    let (Some(cookie), Ok(pseudonym)) = (fresh(), app.journal.person_at(issuer, &person.subject))
+    else {
         tracing::error!("a session identifier or a person pseudonym could not be derived");
         return abandon(app, pending, Vec::new(), Failure::Refused).await;
     };
-    let absolute = Duration::from_secs(app.config.session.absolute_lifetime_seconds.get());
     let kind = pending.kind.clone();
     let return_to = pending.return_to.clone();
-    let session = Session::new(
+    let mut session = Session::new(
         kind.clone(),
-        app.config.issuer.id.as_str().to_owned(),
+        issuer.to_owned(),
         person.subject.clone(),
         person.claims,
         pending.grants,
-        app.store.now() + absolute,
+        deadline,
     );
+    if external {
+        session = session.external();
+    }
     let tokens = session.refresh_tokens();
     // Every fallible step comes before the insert, because nothing brings an
     // ended session back: the audit confirms the sign-in, then the store takes
@@ -594,11 +662,16 @@ async fn open_session<G: Grants + Redeemer>(
             return_to: Some(return_to),
         };
     }
-    let Ok(replaced) = app.store.insert(&SessionKey::of_cookie(&cookie), session) else {
+    let key = SessionKey::of_cookie(&cookie);
+    let Ok(replaced) = app.store.insert(&key, session) else {
         app.store.revoke_later(&kind, tokens);
         audit_refusal(app, &kind, Some(&person.subject)).await;
         return Step::Failed {
-            failure: Failure::Busy,
+            failure: if external && app.store.now() >= deadline {
+                Failure::Refused
+            } else {
+                Failure::Busy
+            },
             return_to: Some(return_to),
         };
     };
@@ -610,10 +683,21 @@ async fn open_session<G: Grants + Redeemer>(
     if let Some(held) = previous.and_then(|held| app.store.remove(&SessionKey::of_cookie(held))) {
         end_audited(app, &held).await;
     }
+    if external && app.store.still_live(&key).is_none() {
+        return Step::Failed {
+            failure: Failure::Refused,
+            return_to: Some(return_to),
+        };
+    }
     Step::Done {
         session: OpenSession::new(app.store.clone(), app.journal.clone(), cookie),
         return_to,
-        max_age: absolute.as_secs(),
+        max_age: if external {
+            let remaining = deadline.saturating_duration_since(app.store.now());
+            remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0)
+        } else {
+            absolute.as_secs()
+        },
     }
 }
 
