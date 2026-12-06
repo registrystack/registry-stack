@@ -18,6 +18,7 @@ const CLIENT: &str = "session-app";
 const SUBJECT: &str = "synthetic-directory-editor";
 const SCOPE: &str = "registry:directory:write";
 const RECORDS: &str = "/v1/records/contacts";
+const RUN_ID: &str = "0123456789abcdef0123456789abcdef";
 
 struct ChildProcess(Child);
 
@@ -247,7 +248,7 @@ fn released_session_signs_in_refreshes_and_revokes_at_the_run_issuer() {
     let public = format!("http://{public_address}");
     let secret = Zeroizing::new(random_id().unwrap());
     let input: RunInput = serde_json::from_value(json!({
-        "run_id": "0123456789abcdef0123456789abcdef", "project": "/project",
+        "run_id": RUN_ID, "project": "/project",
         "ttl_seconds": 1800,
         "plan": {"issuer": origin,
             "personAudience": AUDIENCE,
@@ -275,6 +276,7 @@ fn released_session_signs_in_refreshes_and_revokes_at_the_run_issuer() {
             id: CLIENT.to_owned(),
             secret: secret.clone(),
             redirect_uri: format!("{public}/session/callback"),
+            post_logout_redirect_uris: vec![format!("{public}/session/signed-out")],
         },
     )
     .unwrap();
@@ -520,6 +522,23 @@ audit:
                 "invalid_grant"
             );
         }
+        let issuer_logout = location(&sign_out);
+        let parsed = Url::parse(&issuer_logout).unwrap();
+        assert_eq!(parsed.origin().ascii_serialization(), origin);
+        assert_eq!(parsed.path(), "/logout");
+        let issuer_cookie = cookie(&selected, &cookie_name(RUN_ID));
+        let issuer_return = http
+            .get(issuer_logout)
+            .header(header::COOKIE, &**issuer_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(issuer_return.status(), StatusCode::SEE_OTHER);
+        assert_eq!(issuer_return.headers()[header::CACHE_CONTROL], "no-store");
+        let signed_out = location(&issuer_return);
+        assert_eq!(signed_out, format!("{public}/session/signed-out"));
+        let landing = http.get(signed_out).send().await.unwrap();
+        assert_eq!(landing.status(), StatusCode::OK);
         relay_task.abort();
     });
 }
