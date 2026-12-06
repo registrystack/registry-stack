@@ -11,6 +11,13 @@ phase() {
 }
 
 candidate=false
+claim=false
+claim_args=()
+if [[ ${1:-} == --claim ]]; then
+  claim=true
+  claim_args=(--claim)
+  shift
+fi
 chromium_options=()
 if [[ ${1:-} == --candidate ]]; then
   candidate=true
@@ -42,6 +49,10 @@ case "$profile" in
 esac
 [[ "$REFERENCE_ARTIFACTS" == /* && "$receipt" == /* && ! -e "$receipt" && ! -L "$receipt" ]] ||
   refuse 'Use an absolute input directory and a new absolute receipt path.'
+
+if "$claim" && { "$candidate" || [[ "$profile" != breg ]]; }; then
+  refuse 'Use --claim with the local breg profile.'
+fi
 
 binaries=(rstack breg bregctl registry-session)
 if [[ "$profile" == casework ]]; then binaries+=(casework caseworkctl); fi
@@ -146,6 +157,7 @@ if "$candidate"; then
 fi
 # The automated proof observes HTTPS before forwarding to the exact reviewed edge.
 compose_files+=("$recipe/tests/browser-edge.compose.yaml")
+if "$claim"; then compose_files+=("$recipe/tests/claim-provider.compose.yaml"); fi
 compose=(docker compose --env-file /dev/null --project-name "$project")
 for path in "${compose_files[@]}"; do
   compose+=(--file "$path")
@@ -272,10 +284,15 @@ if "$candidate"; then
     REFERENCE_YAML_MODULE="$yaml" REFERENCE_YAML_REQUIRED=1 node --test "$recipe/tests/coordinator.test.mjs"
   fi
   archive="$REFERENCE_ARTIFACTS/client.tgz"
+elif [[ -n ${REFERENCE_CLIENT_ARCHIVE:-} ]]; then
+  [[ "$REFERENCE_CLIENT_ARCHIVE" == /* && -f "$REFERENCE_CLIENT_ARCHIVE" ]] ||
+    refuse 'Set REFERENCE_CLIENT_ARCHIVE to an absolute verified client tarball path.'
+  archive="$REFERENCE_CLIENT_ARCHIVE"
 else
   archive=$(npm pack "$client" --ignore-scripts --silent --pack-destination "$scratch")
   archive="$scratch/$archive"
 fi
+node "$recipe/tests/claim-config.mjs" "$yaml" "$preview" "${claim_args[@]}"
 if [[ "$profile" == coordinator ]]; then
   node "$recipe/coordinator/prepare-service.mjs" "$preview" "$yaml"
 fi
@@ -368,7 +385,12 @@ install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/https-ca.pem"
 install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
 chmod 0755 "$REFERENCE_CONFIG/trust"
 fixture="$recipe/tests/prepare-inputs.mjs"
-node "$fixture" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project" "$REGISTRY_FUNCTIONS_BUNDLE"
+node "$fixture" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project" "$REGISTRY_FUNCTIONS_BUNDLE" "${claim_args[@]}"
+if "$claim"; then
+  issue "$REFERENCE_CONFIG/claimant" provider DNS:claimant.reference.test
+  install -m 0600 "$ca.pem" "$REFERENCE_CONFIG/claimant/ca.pem"
+  "${up[@]}" claimant-provider
+fi
 
 if "$candidate"; then
   node_image=$(jq -er '.services.application.image' <<<"$model")
@@ -409,18 +431,16 @@ cp -R "$scratch/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/package"
 
 identity_extra=()
 upstreams=(--upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200)
+if "$claim"; then
+  upstreams+=(--upstream claim-pages=127.0.0.1:8201 --upstream steward-pages=127.0.0.1:8202)
+fi
 if [[ "$profile" == casework ]]; then
   identity_extra=(--casework-project "$REFERENCE_CONFIG/casework/project" --casework-runtime-config "$REFERENCE_CONFIG/casework/identity-runtime.yaml")
   upstreams+=(--upstream reviewer-tasks=127.0.0.1:8500 --upstream admin-pages=127.0.0.1:8501)
 fi
+if "$claim"; then identity_extra+=(--session-runtime-config "$REFERENCE_CONFIG/session.yaml"); fi
 generated="$scratch/identity"
 "$rstack" identity generate thunderid --deployment "$REFERENCE_CONFIG/identity-deployment.yaml" --breg-project "$preview/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" --breg-production --expected-issuer https://identity.reference.test:9443 "${identity_extra[@]}" --output "$generated"
-install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
-install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
-install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
-install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
-node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
-  "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
 node --input-type=module - "$yaml" "$REFERENCE_CONFIG" "$generated" "$profile" <<'JS'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -444,10 +464,25 @@ session_file="$recipe/session.yaml"
 if [[ "$profile" == casework || "$profile" == coordinator ]]; then
   session_file="$REFERENCE_CONFIG/session.yaml"
 fi
+function_identity="$generated/identity-receipt.json"
+if "$claim"; then
+  function_identity="$scratch/function-identity.json"
+  node --input-type=module - "$recipe/tests/claim-config.mjs" "$yaml" "$REFERENCE_CONFIG/session.yaml" \
+    "$generated/identity-receipt.json" "$function_identity" "$preview/service.yaml" "$REFERENCE_CONFIG/service.yaml" <<'JS'
+import { readFile, writeFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+const [helper, yaml, runtime, receipt, output, declaration, projected] = process.argv.slice(2)
+const { claimFunctionIdentity } = await import(pathToFileURL(helper))
+const { parse } = await import(pathToFileURL(yaml))
+const value = claimFunctionIdentity(JSON.parse(await readFile(receipt, 'utf8')), parse(await readFile(runtime, 'utf8')),
+  await readFile(declaration, 'utf8'), await readFile(projected, 'utf8'), parse)
+await writeFile(output, JSON.stringify(value), { mode: 0o600, flag: 'wx' })
+JS
+fi
 if [[ "$profile" == breg ]]; then
   session_file="$REFERENCE_CONFIG/session.yaml"
   "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
-    --identity "$generated/identity-receipt.json" >"$scratch/timed-functions.yaml"
+    --identity "$function_identity" >"$scratch/timed-functions.yaml"
   node --input-type=module - "$yaml" "$session_file" "$scratch/timed-functions.yaml" <<'JS'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
@@ -460,11 +495,30 @@ JS
 fi
 if [[ "$profile" == breg || "$profile" == coordinator ]]; then
   "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
-    --identity "$generated/identity-receipt.json" --check
+    --identity "$function_identity" --check
 fi
 if [[ "$profile" == coordinator ]]; then
   node "$recipe/tests/stage-unlisted-coordinator.mjs" "$yaml" "$REFERENCE_CONFIG" "$generated"
 fi
+if "$claim"; then
+  # The exchange receipt binds the byte-for-byte serving Session runtime.
+  # Reuse both keys now that the generated functions block is in that file.
+  first_generation="$generated"
+  generated="$scratch/serving-identity"
+  "$rstack" identity generate thunderid --deployment "$REFERENCE_CONFIG/identity-deployment.yaml" --breg-project "$preview/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" --breg-production --expected-issuer https://identity.reference.test:9443 "${identity_extra[@]}" --reuse-keys-from "$first_generation" --output "$generated"
+  cmp "$first_generation/keys/business-claimant.jwks.json" "$generated/keys/business-claimant.jwks.json"
+  cmp "$first_generation/keys/register-business-functions-claim-service.jwks.json" "$generated/keys/register-business-functions-claim-service.jwks.json"
+  session_keys=("$generated/secrets/session/"*.jwk)
+  [[ ${#session_keys[@]} == 2 ]] || refuse 'Expected exactly the exchange and claim service signing keys.'
+  install -m 0600 "${session_keys[@]}" "$REFERENCE_CONFIG/session/secrets/"
+fi
+install -d "$REFERENCE_CONFIG/thunderid/"{resources,front-gateway}
+install -m 0600 "$generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
+install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
+install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
+node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
+  "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
+
 session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$session_file")
 "${session[@]}" gateway envoy --posture production \
   --standalone-out "$REFERENCE_CONFIG/gateway/envoy.json" --listen 127.0.0.1:8443 \
@@ -477,11 +531,12 @@ sudo -n chown -R 10001:10001 "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deplo
 sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/thunderid/"{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets}
 "${run[@]}" thunderid-setup
 
-if [[ "$profile" == casework || "$profile" == coordinator ]]; then
+if "$claim" || [[ "$profile" == casework || "$profile" == coordinator ]]; then
   # The stock first bootstrap creates the password flow. A second setup admits
   # only this recipe's generated agent and its exact public key.
   install -d "$REFERENCE_CONFIG/thunderid/agent-secrets"
   agent_secrets=(DB_CONFIG_PASSWORD REGISTRAR_CLIENT_SECRET REGISTRAR_PASSWORD SECOND_REGISTRAR_PASSWORD)
+  if "$claim"; then agent_secrets+=(STEWARD_CLIENT_SECRET STEWARD_PASSWORD); fi
   if [[ "$profile" == casework ]]; then
     agent_secrets+=(CASEWORK_ADMIN_CLIENT_SECRET ADMIN_REVIEW_PASSWORD)
   fi
@@ -668,8 +723,12 @@ else
   printf 'Reference browser command failed (exit %d).\n' "$status" >&2
   exit "$status"
 fi
-stop_browser_edge || refuse 'The browser edge did not finish cleanly.'
 node "$recipe/tests/receipt.mjs" "$profile" "$scratch/browser-receipt.json" "$REFERENCE_CONFIG/browser-authorization.jsonl"
+if "$claim"; then
+  phase 'run the external claimant browser proof'
+  timeout --kill-after=10s 120s node "$recipe/tests/claim-browser.mjs" "$playwright" "$REFERENCE_CONFIG"
+fi
+stop_browser_edge || refuse 'The browser edge did not finish cleanly.'
 phase 'browser receipt validated'
 phase 'prove the call pass doors from the function host and products positions'
 REFERENCE_JOURNAL_PROOF="$mounted_journal" node "$recipe/tests/door-proof.mjs" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" "$REGISTRY_FUNCTIONS_BUNDLE" \

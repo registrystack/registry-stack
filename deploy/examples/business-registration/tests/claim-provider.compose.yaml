@@ -1,0 +1,41 @@
+services:
+  edge:
+    volumes:
+      - ${REFERENCE_CONFIG}/claimant/edge.yaml:/run/reference/edge.yaml:ro
+  thunderid:
+    environment:
+      SSL_CERT_FILE: /run/trust/https-ca.pem
+    volumes:
+      - claim-issuer-db:/opt/thunderid/database
+  thunderid-setup:
+    volumes:
+      - claim-issuer-db:/opt/thunderid/database
+  claimant-provider:
+    image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+    user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [node, /fixture/claim-provider.mjs]
+    ports:
+      - "127.0.0.1:9543:9543"
+    volumes:
+      - ./tests/claim-provider.mjs:/fixture/claim-provider.mjs:ro
+      - ./tests/claim-config.mjs:/fixture/claim-config.mjs:ro
+      - ${REFERENCE_CONFIG}/claimant:/inputs:ro
+    networks:
+      ingress: {}
+      issuer-front:
+        aliases: [claimant.reference.test]
+      identity-backend:
+        aliases: [claimant.reference.test]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('https://claimant.reference.test:9543/jwks').then(r=>{if(!r.ok)process.exitCode=1})"]
+      interval: 1s
+      timeout: 3s
+      retries: 10
+    environment:
+      NODE_EXTRA_CA_CERTS: /inputs/ca.pem
+
+volumes:
+  claim-issuer-db:

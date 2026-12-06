@@ -1,0 +1,102 @@
+import { createHash } from 'node:crypto'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+export const claimantIssuer = 'https://claimant.reference.test:9543'
+export const claimantPageClient = 'business-claimant-pages'
+export const claimantExchangeClient = 'business-claimant'
+export const claimServiceClient = 'register-business-functions-claim-service'
+export const stewardClient = 'business-claim-steward'
+
+export function applyClaimSession(session) {
+  const businesses = session.modules.find(module => module.id === 'businesses')
+  businesses.signIns.push(claimantExchangeClient)
+  session.pages.push({
+    prefix: '/claim/', signIn: claimantExchangeClient, upstream: { cluster: 'claim-pages', prefixRewrite: '/' },
+  })
+  session.signIns[claimantExchangeClient] = {
+    clientId: claimantPageClient, clientSecretRef: 'secret:file/claimant-provider-client', scopes: [],
+    identityProvider: {
+      id: claimantIssuer, authorization: claimantIssuer + '/authorize',
+      token: claimantIssuer + '/token', jwks: claimantIssuer + '/jwks',
+    },
+    productTokens: {
+      clientId: claimantExchangeClient, signingKeyRef: 'secret:file/claimant-exchange.jwk', scopes: [],
+    },
+  }
+  session.functions.entries['claim-business'] = {
+    prefix: '/api/functions/claim-business', callers: { page: { signIns: [claimantExchangeClient] } },
+  }
+}
+
+// The identity generator provisions the exchange client but only emits
+// sessionApps metadata for native ThunderID apps. Describe the external fixture
+// app to the function generator without registering it as a native login.
+export function issuerService(declaration) {
+  const claimant = declaration.roles.claimant
+  if (claimant?.actorKind !== 'human' ||
+      JSON.stringify(claimant.accessProfiles) !== JSON.stringify({ breg: ['business-claimant'] })) {
+    throw new Error('The claimant role must bind only the client-bound human BReg profile.')
+  }
+  const projection = structuredClone(declaration)
+  delete projection.roles.claimant
+  return projection
+}
+
+const digest = value => 'sha256:' + createHash('sha256').update(value).digest('hex')
+
+export function claimFunctionIdentity(receipt, session, declaration, projected, parse) {
+  const signIn = session.signIns[claimantExchangeClient]
+  if (receipt.inputs.service.digest !== digest(projected) ||
+      JSON.stringify(parse(projected)) !== JSON.stringify(issuerService(parse(declaration)))) {
+    throw new Error('The issuer receipt must bind the native identity projection of the exact service.')
+  }
+  if (receipt.sessionApps[signIn.clientId] || receipt.clients[signIn.clientId] ||
+      receipt.clients[claimantExchangeClient]?.signingKeyRef !== signIn.productTokens.signingKeyRef) {
+    throw new Error('Generated identities do not match the claimant exchange.')
+  }
+  return {
+    ...receipt,
+    inputs: { ...receipt.inputs, service: { ...receipt.inputs.service, digest: digest(declaration) } },
+    sessionApps: {
+      ...receipt.sessionApps,
+      [signIn.clientId]: { roles: ['claimant'], products: ['breg'], audiences: [session.personAudience] },
+    },
+  }
+}
+
+export function registrarOnly(service) {
+  delete service.functions['claim-business']
+  delete service.roles.claimant
+  delete service.roles['claim-service']
+}
+
+export function registrarDocument(service) {
+  service.deleteIn(['functions', 'claim-business'])
+  service.deleteIn(['roles', 'claimant'])
+  service.deleteIn(['roles', 'claim-service'])
+  return service
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [yamlPath, preview, mode] = process.argv.slice(2)
+  const { parseDocument } = await import(pathToFileURL(yamlPath))
+  const serviceFile = join(preview, 'service.yaml')
+  const service = parseDocument(await readFile(serviceFile, 'utf8'))
+  if (service.errors.length) throw new Error('The preview service declaration is not valid YAML.')
+  if (mode === '--claim') {
+    service.setIn(['roles', 'claim-steward-fixture'], {
+      actorKind: 'human', accessProfiles: { breg: ['business-claim-steward'] },
+    })
+    await writeFile(serviceFile, String(service))
+  } else if (service.hasIn(['functions', 'claim-business'])) {
+    await writeFile(serviceFile, registrarDocument(service).toString({ flowCollectionPadding: false }))
+    const devFile = join(preview, 'dev.yaml')
+    const dev = parseDocument(await readFile(devFile, 'utf8'))
+    if (dev.errors.length) throw new Error('The preview dev declaration is not valid YAML.')
+    dev.deleteIn(['people', claimantExchangeClient])
+    if (dev.hasIn(['preview', 'actors'])) dev.deleteIn(['preview', 'actors', claimantExchangeClient])
+    await writeFile(devFile, String(dev))
+  }
+}

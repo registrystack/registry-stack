@@ -81,6 +81,20 @@ class ComposeReference(unittest.TestCase):
         self.assertEqual(binary["source"], "/reference/bin/registry-session")
         self.assertTrue(binary["read_only"])
 
+    def test_claim_provider_is_opt_in_and_only_publishes_loopback(self):
+        self.assertNotIn("claimant-provider", self.services)
+        services = self.render("tests/claim-provider.compose.yaml")["services"]
+        provider = services["claimant-provider"]
+        self.assertEqual(
+            [(row["host_ip"], row["published"], row["target"]) for row in provider["ports"]],
+            [("127.0.0.1", "9543", 9543)],
+        )
+        self.assertEqual(set(provider["networks"]), {"ingress", "issuer-front", "identity-backend"})
+        for service in ("thunderid", "thunderid-setup"):
+            database = next(row for row in services[service]["volumes"] if row["target"] == "/opt/thunderid/database")
+            self.assertEqual((database["type"], database["source"]), ("volume", "claim-issuer-db"))
+        self.assertEqual(services["breg"], self.services["breg"])
+
     def test_only_the_loopback_edge_publishes_ports(self):
         bindings = {name: service["ports"] for name, service in self.services.items() if service.get("ports")}
         self.assertEqual(list(bindings), ["edge"])

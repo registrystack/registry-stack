@@ -1,10 +1,13 @@
-import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { functionRouteDifferences } from './routes.mjs'
 
-const [profile, root, yamlPath, previewProject, bundle] = process.argv.slice(2)
+import { applyClaimSession, claimantExchangeClient, claimServiceClient, issuerService, registrarOnly, stewardClient } from './claim-config.mjs'
+
+const [profile, root, yamlPath, previewProject, bundle, claimFlag] = process.argv.slice(2)
+const claim = claimFlag === '--claim'
 const { parse, stringify } = await import(pathToFileURL(yamlPath))
 const recipe = new URL('../', import.meta.url)
 const read = async file => parse(await readFile(file, 'utf8'))
@@ -25,6 +28,14 @@ const secretFiles = {
   REGISTRAR_PASSWORD: random(),
   SECOND_REGISTRAR_PASSWORD: random(),
 }
+if (claim) {
+  secretFiles.STEWARD_CLIENT_SECRET = random()
+  secretFiles.STEWARD_PASSWORD = random()
+  await mkdir(join(root, 'claimant'), { mode: 0o700, recursive: true })
+  const credential = random()
+  await write('session/secrets/claimant-provider-client', credential)
+  await write('claimant/client-secret', credential)
+}
 if (profile === 'casework') {
   secretFiles.CASEWORK_ADMIN_CLIENT_SECRET = random()
   secretFiles.ADMIN_REVIEW_PASSWORD = random()
@@ -39,7 +50,18 @@ for (const [name, value] of Object.entries(secretFiles)) {
 }
 await write('session/secrets/registrar-client', secretFiles.REGISTRAR_CLIENT_SECRET)
 await write('session/secrets/audit-key', random())
-await copyFile(new URL('thunderid.yaml', recipe), join(root, 'thunderid/bootstrap.yaml'))
+if (claim) {
+  // The pinned ThunderID PostgreSQL certificate reference column is 36
+  // characters. The generated claim service client is 41 characters.
+  // Use ThunderID's shipped SQLite fixture for this isolated issuer.
+  const thunder = await read(new URL('thunderid.yaml', recipe))
+  thunder.database = Object.fromEntries(Object.entries({
+    config: 'configdb', entity: 'entitydb', runtime_transient: 'runtime_transient', runtime_persistent: 'runtime_persistent',
+  }).map(([name, file]) => [name, { type: 'sqlite', sqlite: { path: 'database/' + file + '.db' } }]))
+  await yaml('thunderid/bootstrap.yaml', thunder)
+} else {
+  await copyFile(new URL('thunderid.yaml', recipe), join(root, 'thunderid/bootstrap.yaml'))
+}
 
 const databaseUrl = (user, password, database) => `postgresql://${user}:${password}@postgres:5432/${database}`
 async function runtimeFiles(product, area, database, runtime, localFiles = true) {
@@ -68,6 +90,14 @@ async function runtimeFiles(product, area, database, runtime, localFiles = true)
 }
 
 const breg = await read(new URL('breg-runtime.yaml', recipe))
+if (claim) {
+  const provider = breg.authentication.oidc.issuers.thunderid
+  provider.allowedClients.push(claimantExchangeClient, claimServiceClient, stewardClient)
+  provider.clientActorKinds = {
+    'business-registrar': 'human', [claimantExchangeClient]: 'human',
+    [claimServiceClient]: 'service', [stewardClient]: 'human',
+  }
+}
 await runtimeFiles('breg', 'admin', 'business', breg)
 const rehearsal = structuredClone(breg)
 rehearsal.identity.databaseId = 'business-schema-test'
@@ -103,10 +133,35 @@ await yaml('breg/rehearsal/credentials.yaml', {
 const identity = await read(new URL('identity-deployment.yaml', recipe))
 // Identity generation reads the roles beside identity-deployment.yaml. They
 // come from the preview's own service.yaml, so the issuer cannot drift from it.
-const declaration = await read(join(previewProject, '..', 'service.yaml'))
+const servicePath = join(previewProject, '..', 'service.yaml')
+const declarationBytes = await readFile(servicePath, 'utf8')
+const declaration = parse(declarationBytes)
+const projected = !claim && declaration.functions['claim-business'] !== undefined
+if (projected) registrarOnly(declaration)
 const { apiVersion, kind, roles } = declaration
 const service = { apiVersion, kind, roles }
 const session = await read(new URL('session.yaml', recipe))
+if (claim) {
+  applyClaimSession(session)
+  // The disposable steward issues the proof through the normal BReg Action.
+  identity.sessionApps.push({
+    id: stewardClient, clientSecretRef: 'secret:env/STEWARD_CLIENT_SECRET', origin: app,
+    redirectUris: [app + '/session/callback'], postLogoutRedirectUris: [app + '/session/signed-out'],
+    products: ['breg'], tokenAttributes: ['registry_actor_kind', 'registry_office'], roles: ['claim-steward-fixture'],
+  })
+  identity.users.push({
+    id: 'reference-steward', username: 'reference-steward', email: 'reference-steward@example.invalid',
+    passwordRef: 'secret:env/STEWARD_PASSWORD', roles: ['claim-steward-fixture'],
+  })
+  session.signIns[stewardClient] = {
+    clientId: stewardClient, clientSecretRef: 'secret:file/steward-client', scopes: ['registry:business:claim:manage'],
+  }
+  session.modules[0].signIns.push(stewardClient)
+  session.pages.push({
+    prefix: '/steward-fixture/', signIn: stewardClient, upstream: { cluster: 'steward-pages', prefixRewrite: '/' },
+  })
+  await write('session/secrets/steward-client', secretFiles.STEWARD_CLIENT_SECRET)
+}
 if (profile === 'coordinator') {
   const config = await read(new URL('coordinator/session-functions.yaml', recipe))
   const manifest = bundle ? await read(join(bundle, 'manifest.json')) : undefined
@@ -129,6 +184,7 @@ if (routeDifferences.length) {
   throw new Error('session.yaml must forward exactly the declared browser functions: ' + routeDifferences.join('; '))
 }
 if (profile === 'casework') {
+  session.functions.declarationDigest = 'sha256:' + createHash('sha256').update(declarationBytes).digest('hex')
   const runtime = await read(new URL('casework/runtime.yaml', recipe))
   await runtimeFiles('casework', 'admin', 'reference_casework', runtime)
   const managed = await read(new URL('../../../products/casework/examples/standalone-decision/casework.yaml', recipe))
@@ -179,7 +235,9 @@ if (profile === 'casework') {
 }
 if (profile !== 'casework') {
   // The identity receipt and bundle must name the same declaration digest.
-  await copyFile(join(previewProject, '..', 'service.yaml'), join(root, 'service.yaml'))
+  if (claim) await yaml('service.yaml', issuerService(declaration))
+  else if (projected) await yaml('service.yaml', declaration)
+  else await copyFile(servicePath, join(root, 'service.yaml'))
 } else {
   await yaml('service.yaml', service)
 }
@@ -203,6 +261,19 @@ function addRelay(config, name, listen, target) {
     load_assignment: { cluster_name: name, endpoints: [{ lb_endpoints: [{ endpoint: { address: target } }] }] },
   })
 }
+if (claim) {
+  const edge = await read(new URL('edge.yaml', recipe))
+  const pages = edge.static_resources.listeners.find(listener => listener.name === 'to_pages')
+  for (const [name, port] of [['claim_pages', 8201], ['steward_pages', 8202]]) {
+    const listener = structuredClone(pages)
+    listener.name = name
+    listener.address = loopback(port)
+    listener.filter_chains[0].filters[0].typed_config.stat_prefix = name
+    edge.static_resources.listeners.push(listener)
+  }
+  await yaml('claimant/edge.yaml', edge)
+}
+
 if (profile === 'coordinator') {
   const edge = await read(new URL('edge.yaml', recipe))
   const upstreams = await read(new URL('upstreams.yaml', recipe))

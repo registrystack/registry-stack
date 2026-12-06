@@ -296,6 +296,29 @@ the reviewer on an administrator route and the BReg-only citizen on a staff
 route, and checks browser requests for Authorization headers. A separate
 administrator staffs the queue and a machine client seeds the synthetic work.
 
+The optional local claim proof adds the disposable OIDC provider defined in
+`tests/claim-provider.mjs`. Its two synthetic subjects sign in through the
+Session callback. ThunderID exchanges their ID tokens for the BReg audience.
+The provider binds loopback port 9543 for Chromium and is removed with the
+Compose project. The claim fixture uses ThunderID's shipped SQLite databases
+because its generated service client ID exceeds the pinned ThunderID PostgreSQL
+certificate reference width. BReg uses PostgreSQL. The existing registrar proof
+runs in the same deployment.
+
+Use the same local runner arguments with `--claim breg` in place of `breg`.
+When testing released executables, set `REFERENCE_CLIENT_ARCHIVE` to the
+absolute path of the matching verified TypeScript package tarball. The claim
+variant requires the preview with the aligned `register-business-functions-claim-service`
+requester. The runner stages the provider, generates distinct exchange and
+service signing keys into the Session secret directory, and checks the compiled
+function and protected BReg read in Chromium. The disposable steward sign-in
+issues and revokes proofs through the project's standard Actions.
+
+With v0.54.0 executables, the claimant sign-in and exchange complete. The claim
+browser check stops when the function tries Lookup. Session's service
+client-credentials request carries no scope, so BReg refuses the
+`business-claim-service` profile, which requires `registry:business:claim`.
+
 The runner writes only the checked receipt to the path you supply. On a
 failure it prints the disposable scratch directory for diagnosis. Keep that
 directory private because it holds the fixture credentials and TLS keys.
@@ -361,9 +384,11 @@ ports 8443 and 9443 are fixed.
 | `REGISTRY_FUNCTIONS_BUNDLE` | Build output of the business-registration preview |
 | `REGISTRY_FUNCTIONS_BUNDLE_SHA256` | Bundle digest `rstack dev export-preview` printed for the reviewed export |
 
-Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
-`products/platform/examples/service-previews/business-registration` directory
-of the release source. Place the matching client archive pinned by the
+Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to a
+disposable copy of the release source's
+`products/platform/examples/service-previews/business-registration` directory.
+These steps stage the registrar-only declaration for the base Compose recipe.
+Place the matching client archive pinned by the
 preview's `package-lock.json` there as `registry-preview-client.tgz`. Set
 `REGISTRY_FUNCTIONS_BUNDLE` to a path that does not exist yet. The commands set
 `RSTACK_BREGCTL_BIN` to `$REFERENCE_ARTIFACTS/bregctl` for running without a
@@ -373,6 +398,8 @@ without starting a service, and refuses an existing output path.
 ```bash
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
 npm --prefix "$PREVIEW" ci
+YAML_MODULE="$PREVIEW/node_modules/yaml/dist/index.js"
+node "$RECIPE/tests/claim-config.mjs" "$YAML_MODULE" "$PREVIEW"
 rstack --format json dev export-preview "$PREVIEW" --output "$REGISTRY_FUNCTIONS_BUNDLE" \
   | tee export.json
 REGISTRY_FUNCTIONS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest' export.json)
