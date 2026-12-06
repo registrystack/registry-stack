@@ -714,13 +714,10 @@ type OutboundTracking = {
 const dispatchContextKey = Symbol.for("@registrystack/client/functions/dispatch")
 const hostGlobal = globalThis as typeof globalThis & { [dispatchContextKey]?: OutboundTracking }
 
-type DiagnosticResponse = { statusCode?: number; headers?: unknown }
 type DiagnosticRequest = {
-  method?: string; headers?: unknown; getHeader?(name: string): unknown
-  once?(event: "close", listener: () => void): void
-  once?(event: "response", listener: (response: DiagnosticResponse) => void): void
+  method?: string; headers?: unknown; getHeader?(name: string): unknown; once?(event: "close", listener: () => void): void
 }
-type RequestEvent = { request?: DiagnosticRequest; response?: DiagnosticResponse }
+type RequestEvent = { request?: DiagnosticRequest; response?: { statusCode?: number; headers?: unknown } }
 type ObservedRequest = { dispatches: Dispatch[]; write: boolean; status?: number; marked: boolean }
 
 function diagnosticOutcomeUnknown(headers: unknown): boolean {
@@ -817,8 +814,7 @@ function installOutboundTracking(): OutboundTracking | undefined {
     // Charge every handler active when Node first reports the request.
     const dispatches = owner === undefined ? [...active] : [owner]
     const write = owner === undefined && isWriteMethod(request.method)
-    const entry = { dispatches, write, marked: false }
-    pending.set(request, entry)
+    pending.set(request, { dispatches, write, marked: false })
     for (const dispatch of dispatches) {
       dispatch.pending++
       if (write) {
@@ -826,7 +822,6 @@ function installOutboundTracking(): OutboundTracking | undefined {
         dispatch.unconfirmedWrites++
       }
     }
-    request.once?.("response", response => observeMarker(entry, response.headers))
     request.once?.("close", () => finish({ request }, false))
   }
   const sendOwned: OutboundTracking["sendOwned"] = async (trace, send, owner) => {

@@ -1920,67 +1920,6 @@ try {
 `, compile())
 })
 
-test('Node HTTP keeps the outcome marker when the caller destroys the response body', t => {
-  const { generate, compile } = previewProject(t)
-  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
-  const compiled = compile()
-  const script = callFixtures + String.raw`
-import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { createServer, get } from 'node:http'
-import { pathToFileURL } from 'node:url'
-const peer = createServer((incoming, response) => {
-  if (incoming.url === '/marked') {
-    response.writeHead(200, { 'registry-function-outcome': 'unknown' })
-    response.write('Partial body')
-  } else response.writeHead(204).end()
-})
-peer.listen(0, '127.0.0.1')
-await once(peer, 'listening')
-const productsUrl = '127.0.0.1:' + peer.address().port
-const origin = 'http://' + productsUrl
-const diagnostics = process.getBuiltinModule('node:diagnostics_channel')
-const subscribe = diagnostics.subscribe
-// Some Node versions publish this diagnostic at header arrival. Verify the
-// request's response event also works when that diagnostic is unavailable.
-if (process.argv[3] === 'without-finish') {
-  diagnostics.subscribe = (name, listener) => {
-    if (name !== 'http.client.response.finish') subscribe(name, listener)
-  }
-}
-const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
-diagnostics.subscribe = subscribe
-const readThenDestroy = () => {
-  const outgoing = get(origin + '/marked', response => {
-    assert.equal(response.headers['registry-function-outcome'], 'unknown')
-    assert.equal(response.complete, false)
-    response.destroy()
-  })
-  return once(outgoing, 'close')
-}
-try {
-  const observed = []
-  for (const explicit of [false, true]) {
-    const handler = defineFunction('renew', async () => {
-      await readThenDestroy()
-      if (explicit) throw new FunctionProblem(422, 'application.invalid', 'Check the input', { outcomeUnknown: false })
-      return new Response('Check the input', { status: 422 })
-    })
-    const answer = await handler.handle(new Request(origin + '/api/functions/renew', {
-      headers: platformHeaders(),
-    }), hostCall({ productsUrl }))
-    observed.push([answer.status, answer.headers.get('registry-function-outcome'),
-      explicit ? (await answer.json()).outcomeUnknown : await answer.text()])
-  }
-  assert.deepEqual(observed, [[422, 'unknown', 'Check the input'], [422, 'unknown', true]])
-} finally {
-  await new Promise(resolve => peer.close(resolve))
-}
-`
-  runScript(script, compiled, 'native')
-  runScript(script, compiled, 'without-finish')
-})
-
 test('an explicit known problem keeps the page key while an outbound read is pending', t => {
   const { generate, compile } = previewProject(t)
   assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
