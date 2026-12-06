@@ -714,6 +714,31 @@ together:
     crates/registry-breg/src/evidence_source.rs, export_evidence_source() and
     forwardAccessAttribution. */}
 
+## Move BReg and Casework from v0.53.0 to v0.54.0
+
+Rehearse the upgrade with the v0.54.0 binaries on a restored copy before switching the deployment.
+
+1. Run `bregctl verify --runtime-config FILE` against the retained BReg package and its digest pin.
+   If v0.54.0 refuses package compatibility, keep the original seal for rollback. Build the successor
+   from the authored project with the v0.54.0 tools. Pass the original package as `--baseline-package`
+   to `bregctl test` and `bregctl package`, then verify, plan and apply the successor before changing
+   the runtime's package pin. Follow [Plan and apply registry changes](../../breg-changes/).
+2. Before starting Casework v0.54.0, use its `caseworkctl --format json plan --runtime-config FILE`
+   to check `pendingSchemaVersions`. Run `caseworkctl --format json apply --runtime-config FILE`
+   with the migration credential. If the plan lists migration `203` for Review request titles, confirm
+   that `schemaVersionsApplied` includes it, even when keeping the active package. Then check
+   `caseworkctl status --runtime-config FILE` and `/ready`. Follow [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
+3. Switch Casework and `@registrystack/client` together. The v0.54.0 TypeScript client requires
+   `heldByCaller` on each Review task. Casework v0.53.0 omits that field, so the v0.54.0 client rejects
+   the task response even when the Casework HTTP request succeeds. Read the queue with the matching
+   versions after the switch.
+
+{/* Evidence: crates/registry-bregctl/src/package_inspection.rs inspect_baseline_package();
+    crates/registry-casework/migrations/0203_review_request_title.sql;
+    crates/registry-casework/src/activation.rs apply_in();
+    crates/registry-caseworkctl/src/project.rs schemaVersionsApplied;
+    clients/typescript/generated/casework.ts Schema_ReviewTask. */}
+
 ## Roll back
 
 No product migrates backwards, and in v0.42.0 none needs to: the upgrade never touched the v0.41.0

@@ -347,8 +347,9 @@ the other posture. `status` and `doctor` report the mismatch and continue
 their checks. To change posture, apply to a fresh database.
 
 `plan` writes nothing; read its package digest, pending schema versions, role mode, and refusals.
-Applying the package that is already active is refused with
-`casework.activation.already-active`. `--operator-reference` is stored as a keyed hash;
+Apply runs pending schema migrations even when you keep the active package. If the active package,
+schema and runtime grants are already current, apply returns `casework.activation.already-active`.
+`--operator-reference` is stored as a keyed hash;
 `--backup-reference` is stored as text, so use a snapshot identifier without personal data.
 
 If apply returns `casework.activation.applied-unaudited`, the activation committed but its audit
