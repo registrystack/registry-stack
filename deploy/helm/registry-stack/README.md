@@ -386,10 +386,10 @@ Each `session.upstreams` entry names a gateway cluster, its loopback port and
 a target: `breg`, `casework`, `pages` or `functions`. The target component must
 be served by the same release. `pages` and `functions` both reach the
 application Pod, which runs the host on its own loopback ports 8200 and 8300
-behind a relay. For product calls the host connects to the Session Service's
-functions door on port 8130. Serving the application requires
-`session.networkPolicy.enabled: true` so only the application Pod can reach
-that door.
+behind a relay. When the exported manifest declares functions, the host's
+product calls reach the Session Service's functions door on port 8130.
+Serving the application requires the Session and application NetworkPolicies.
+Only the application Pod can reach the functions door.
 `application.bundle.expectedDigest` is the bundle digest the export reported.
 The host refuses any other bundle.
 

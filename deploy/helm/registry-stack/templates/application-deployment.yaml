@@ -20,12 +20,14 @@
 carries the host's product calls to the gateway's functions door. */}}
 {{- $listeners := list
   (include "registry-stack.envoyTcpListener" (dict "name" "pages" "address" "0.0.0.0" "port" 9200 "cluster" "pages") | fromYaml)
-  (include "registry-stack.envoyTcpListener" (dict "name" "functions" "address" "0.0.0.0" "port" 9300 "cluster" "functions") | fromYaml)
-  (include "registry-stack.envoyTcpListener" (dict "name" "functions_door" "address" "127.0.0.1" "port" 8130 "cluster" "functions_door") | fromYaml) }}
+  (include "registry-stack.envoyTcpListener" (dict "name" "functions" "address" "0.0.0.0" "port" 9300 "cluster" "functions") | fromYaml) }}
 {{- $clusters := list
   (include "registry-stack.envoyCluster" (dict "name" "pages" "address" "127.0.0.1" "port" 8200) | fromYaml)
-  (include "registry-stack.envoyCluster" (dict "name" "functions" "address" "127.0.0.1" "port" 8300) | fromYaml)
-  (include "registry-stack.envoyCluster" (dict "name" "functions_door" "type" "STRICT_DNS" "address" $session "port" 8130) | fromYaml) }}
+  (include "registry-stack.envoyCluster" (dict "name" "functions" "address" "127.0.0.1" "port" 8300) | fromYaml) }}
+{{- if include "registry-stack.functionsDoorEnabled" . }}
+{{- $listeners = append $listeners (include "registry-stack.envoyTcpListener" (dict "name" "functions_door" "address" "127.0.0.1" "port" 8130 "cluster" "functions_door") | fromYaml) }}
+{{- $clusters = append $clusters (include "registry-stack.envoyCluster" (dict "name" "functions_door" "type" "STRICT_DNS" "address" $session "port" 8130) | fromYaml) }}
+{{- end }}
 {{- $relay := dict "static_resources" (dict "listeners" $listeners "clusters" $clusters) }}
 {{- $ids := .Values.application.securityContext }}
 apiVersion: apps/v1
