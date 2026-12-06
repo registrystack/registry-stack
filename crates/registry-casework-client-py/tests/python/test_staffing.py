@@ -11,7 +11,7 @@ from registry_casework_client import CaseworkClient, CaseworkClientError
 ID = "00000000-0000-4000-8000-000000000001"
 PREVIEW = "00000000-0000-4000-8000-000000000009"
 SUBJECT = {"source":"registry", "type":"proposal", "id":"proposal-7", "version":"3", "digest":f"sha256:{'a'*64}"}
-TASK = {"taskId":ID,"requestId":PREVIEW,"subject":SUBJECT,"requesterReference":"REF-7","displayReference":"REF-7","createdAt":"2026-10-14T00:00:00Z","deadlineAt":"2026-10-20T00:00:00Z","stageId":"review","stageIndex":0,"queue":"review","revision":3,"eligibleProfiles":["staff"],"state":{"held":{"holder":{"issuer":"https://issuer.example","subject":"staff-1"}}}}
+TASK = {"taskId":ID,"requestId":PREVIEW,"subject":SUBJECT,"requesterReference":"REF-7","title":"Review licence application","heldByCaller":True,"displayReference":"REF-7","createdAt":"2026-10-14T00:00:00Z","deadlineAt":"2026-10-20T00:00:00Z","stageId":"review","stageIndex":0,"queue":"review","revision":3,"eligibleProfiles":["staff"],"state":{"held":{"holder":{"issuer":"https://issuer.example","subject":"staff-1"}}}}
 
 class Handler(BaseHTTPRequestHandler):
     seen = []
@@ -26,7 +26,7 @@ class Handler(BaseHTTPRequestHandler):
         clock={**selected,"deadlineAt":TASK["deadlineAt"]}
         route_path = urlsplit(self.path).path
         if self.staffing_notice and "/review-tasks" in route_path:
-            value={"taskId":ID,"requestId":PREVIEW,"queue":"review","revision":3,"state":"open","staffingDiagnostic":"no-cover-available"} if "/supervision" in route_path else {**TASK,"state":"open","staffingDiagnostic":"no-cover-available"}
+            value={"taskId":ID,"requestId":PREVIEW,"queue":"review","revision":3,"state":"open","staffingDiagnostic":"no-cover-available"} if "/supervision" in route_path else {**TASK,"heldByCaller":False,"state":"open","staffingDiagnostic":"no-cover-available"}
             value={"items":[value],"status":"complete"}
         elif "/review-tasks/next" in route_path: value=TASK
         elif "/review-tasks/holdings" in route_path: value={"items":[TASK],"status":"complete"}
@@ -63,7 +63,7 @@ class StaffingTests(unittest.TestCase):
 
     def test_review_and_supervision_preserve_optional_staffing_notice(self):
         Handler.staffing_notice=True
-        blocked={**TASK,"state":"open","staffingDiagnostic":"no-cover-available"}
+        blocked={**TASK,"heldByCaller":False,"state":"open","staffingDiagnostic":"no-cover-available"}
         row={"taskId":ID,"requestId":PREVIEW,"queue":"review","revision":3,"state":"open","staffingDiagnostic":"no-cover-available"}
         self.assertEqual(self.client.review_tasks("staff-token","staff")["value"]["items"],[blocked])
         self.assertEqual(self.client.supervisory_review_tasks("supervisor-token","supervisor")["value"]["items"],[row])

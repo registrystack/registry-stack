@@ -520,6 +520,7 @@ fn request(subject_id: &str, requester_reference: &str) -> ReviewCreateRequest {
             digest: ContentDigest::for_bytes(subject_id.as_bytes()),
         },
         requester_reference: requester_reference.to_owned(),
+        title: None,
         initiator: Some(HumanIdentity {
             issuer: "https://issuer.test".to_owned(),
             principal_claim: "sub".to_owned(),

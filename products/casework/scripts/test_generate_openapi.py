@@ -123,6 +123,21 @@ class GeneratedContractTests(unittest.TestCase):
         for field in ["subject","requesterReference","createdAt"]:self.assertIn(field,self.schemas["ReviewTask"]["required"])
         self.assertIn("dependencies",self.schemas["ReviewPolicyClosure"]["required"])
 
+    def test_review_title_is_optional_and_holder_equality_is_required(self):
+        create = self.schemas["ReviewCreateRequest"]
+        self.assertNotIn("title", create["required"])
+        title = create["properties"]["title"]
+        self.assertEqual(title["type"], "string")
+        self.assertEqual(title["minLength"], 1)
+        self.assertEqual(title["x-maximum-utf8-bytes"], 1024)
+        for name in ("ReviewTask", "ReviewTaskContext", "OwnReviewDecision"):
+            response = self.schemas[name]
+            self.assertEqual(response["properties"]["title"]["type"], "string")
+            self.assertNotIn("title", response["required"])
+        task = self.schemas["ReviewTask"]
+        self.assertEqual(task["properties"]["heldByCaller"]["type"], "boolean")
+        self.assertIn("heldByCaller", task["required"])
+
     def test_subject_binding_uses_exact_serde_type_name(self):
         binding=self.schemas["InputSubjectBinding"]
         self.assertIn("type",binding["required"])

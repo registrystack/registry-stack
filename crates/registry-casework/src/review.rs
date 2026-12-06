@@ -260,6 +260,7 @@ struct ReviewRequestRecord {
     producer_subject: String,
     subject: SubjectBinding,
     requester_reference: String,
+    title: Option<String>,
     policy: ReviewPolicyClosure,
     submission_digest: ContentDigest,
     lifecycle: ReviewRequestLifecycle,
@@ -1247,6 +1248,7 @@ impl CaseworkService {
             request_id: record.request_id,
             subject: record.subject,
             requester_reference: record.requester_reference,
+            title: record.title,
             policy: policy_binding(&record.policy),
             policy_closure: record.policy,
             result_constraints: record.result_constraints,
@@ -2117,7 +2119,7 @@ impl PostgresStore {
             .query(
                 "SELECT t.task_id,t.request_id,t.stage_index,t.stage_id,t.queue_id,t.state,
                         t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  JOIN casework_queue_service q ON q.queue_id=t.queue_id
@@ -2164,7 +2166,7 @@ impl PostgresStore {
             .into_iter()
             .map(|row| {
                 let policy = crate::store::stored_policy(row.get(9))?;
-                reviewer_task_from_row(&row, &policy)
+                reviewer_task_from_row(&row, &policy, &actor.principal)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let next_cursor = (items.len() > limit).then(|| items[limit - 1].task_id);
@@ -2205,7 +2207,7 @@ impl PostgresStore {
             .query(
                 "SELECT t.task_id,t.request_id,t.stage_index,t.stage_id,t.queue_id,t.state,
                     t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
              FROM casework_review_decisions d
              JOIN casework_review_tasks t ON t.task_id=d.task_id
              JOIN casework_review_requests r ON r.request_id=t.request_id
@@ -2236,7 +2238,7 @@ impl PostgresStore {
             .into_iter()
             .map(|row| {
                 let policy = crate::store::stored_policy(row.get(9))?;
-                reviewer_task_from_row(&row, &policy)
+                reviewer_task_from_row(&row, &policy, &actor.principal)
             })
             .collect::<Result<Vec<_>, ReviewRuntimeError>>()?;
         let next_cursor = (items.len() > limit).then(|| items[limit - 1].task_id);
@@ -2263,7 +2265,7 @@ impl PostgresStore {
         client
             .query(
                 "SELECT t.task_id,t.request_id,t.queue_id,r.requester_reference,
-                    d.decision,d.outcome,d.decided_at,r.policy_snapshot
+                    d.decision,d.outcome,d.decided_at,r.policy_snapshot,r.title
              FROM casework_review_decisions d
              JOIN casework_review_tasks t ON t.task_id=d.task_id
              JOIN casework_review_requests r ON r.request_id=t.request_id
@@ -2295,6 +2297,7 @@ impl PostgresStore {
                     request_id: row.get(1),
                     queue: row.get(2),
                     requester_reference: row.get(3),
+                    title: row.get("title"),
                     decision_receipt: review_decision_receipt(
                         &policy,
                         &row.get::<_, String>(4),
@@ -2398,7 +2401,7 @@ impl PostgresStore {
                         t.holder_issuer,t.holder_subject,t.revision,r.policy_snapshot,
                         r.lifecycle,r.result_available_until,r.result_erased_at,
                         d.decision,d.outcome,d.decided_at,
-                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
+                        r.subject_source,r.subject_type,r.subject_id,r.subject_version,r.subject_digest,r.requester_reference,r.title,t.deadline_at,t.created_at,t.staffing_diagnostic,t.ask_marker
                  FROM casework_review_tasks t
                  JOIN casework_review_requests r ON r.request_id=t.request_id
                  JOIN casework_queue_service q ON q.queue_id=t.queue_id
@@ -2438,7 +2441,7 @@ impl PostgresStore {
         {
             return Err(ReviewRuntimeError::ResultExpired);
         }
-        let mut task = reviewer_task_from_row(&row, &policy)?;
+        let mut task = reviewer_task_from_row(&row, &policy, &actor.principal)?;
         // Only the caller's own decision is compared, so the read confirms a
         // lost decide response without naming any other reviewer.
         if !active_only && !supervisory && task.state == ReviewTaskState::Decided {
@@ -3194,9 +3197,9 @@ impl PostgresStore {
                     policy_id,policy_version,policy_digest,policy_snapshot,submission_digest,
                     completion_destination,completion_recipient_binding,lifecycle,
                     active_stage_index,revision,created_at,updated_at,terminal_at,
-                    result_available_until,accountability_retained_until)
+                    result_available_until,accountability_retained_until,title)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
-                        $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL)",
+                        $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26)",
                 &[
                     &request_id,
                     &producer.id,
@@ -3223,6 +3226,7 @@ impl PostgresStore {
                     &completion_recipient_binding,
                     &now,
                     &i32::from(initial_stage),
+                    &request.title,
                 ],
             )
             .await?;
@@ -3635,7 +3639,9 @@ impl PostgresStore {
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
             audit.commit(transaction).await?;
-            return serde_json::from_value(response).map_err(ReviewRuntimeError::from);
+            let mut task: ReviewTask = serde_json::from_value(response)?;
+            task.held_by_caller = review_task_held_by(&task.state, &actor.principal);
+            return Ok(task);
         }
         if record.lifecycle != ReviewRequestLifecycle::Reviewing {
             return Err(ReviewRuntimeError::NotFound);
@@ -3750,6 +3756,7 @@ impl PostgresStore {
         let task = ReviewTask {
             subject: record.subject.clone(),
             requester_reference: record.requester_reference.clone(),
+            title: record.title.clone(),
             deadline_at: metadata.get(0),
             created_at: metadata.get(1),
             display_reference: None,
@@ -3760,6 +3767,7 @@ impl PostgresStore {
             queue: row.get(2),
             revision: revision + 1,
             eligible_profiles: stage.deciding_profiles.clone(),
+            held_by_caller: true,
             state: ReviewTaskState::Held {
                 holder: actor.principal.clone(),
             },
@@ -3908,7 +3916,9 @@ impl PostgresStore {
         {
             audit.record_outcome(crate::audit::AuditOutcome::Replayed);
             audit.commit(transaction).await?;
-            return serde_json::from_value(response).map_err(ReviewRuntimeError::from);
+            let mut task: ReviewTask = serde_json::from_value(response)?;
+            task.held_by_caller = review_task_held_by(&task.state, &actor.principal);
+            return Ok(task);
         }
         if record.lifecycle != ReviewRequestLifecycle::Reviewing {
             return Err(ReviewRuntimeError::NotFound);
@@ -4101,6 +4111,7 @@ impl PostgresStore {
         let task = ReviewTask {
             subject: record.subject.clone(),
             requester_reference: record.requester_reference.clone(),
+            title: record.title.clone(),
             deadline_at: metadata.get(0),
             created_at: metadata.get(1),
             display_reference: None,
@@ -4111,6 +4122,7 @@ impl PostgresStore {
             queue,
             revision: next_revision,
             eligible_profiles: stage.deciding_profiles.clone(),
+            held_by_caller: eligible && effective == actor.principal,
             state: if eligible {
                 ReviewTaskState::Held { holder: effective }
             } else {
@@ -4933,6 +4945,7 @@ impl PostgresStore {
         let task = ReviewTask {
             subject: record.subject.clone(),
             requester_reference: record.requester_reference.clone(),
+            title: record.title.clone(),
             deadline_at: metadata.get(0),
             created_at: metadata.get(1),
             display_reference: None,
@@ -4943,6 +4956,7 @@ impl PostgresStore {
             queue: row.get(3),
             revision: expected_revision + 1,
             eligible_profiles: stage.deciding_profiles.clone(),
+            held_by_caller: false,
             state: ReviewTaskState::Open,
             staffing_diagnostic: staffing_diagnostic_from_row(&metadata)?,
             decided_by_caller: None,
@@ -5076,9 +5090,15 @@ impl PostgresStore {
                 &[&task_id],
             )
             .await?;
+        let state = review_task_state(
+            &task_row.get::<_, String>(3),
+            task_row.get(4),
+            task_row.get(5),
+        )?;
         let task = ReviewTask {
             subject: record.subject.clone(),
             requester_reference: record.requester_reference.clone(),
+            title: record.title.clone(),
             deadline_at: metadata.get(0),
             created_at: metadata.get(1),
             display_reference: None,
@@ -5089,21 +5109,8 @@ impl PostgresStore {
             queue: task_row.get(2),
             revision: expected_revision,
             eligible_profiles: stage.deciding_profiles.clone(),
-            state: match task_row.get::<_, String>(3).as_str() {
-                "open" => ReviewTaskState::Open,
-                "claimed" => ReviewTaskState::Held {
-                    holder: IssuerPrincipal {
-                        issuer: task_row
-                            .get::<_, Option<String>>(4)
-                            .ok_or(ReviewRuntimeError::Corrupt)?,
-                        subject: task_row
-                            .get::<_, Option<String>>(5)
-                            .ok_or(ReviewRuntimeError::Corrupt)?,
-                    },
-                },
-                "decided" | "closed" => ReviewTaskState::Decided,
-                _ => return Err(ReviewRuntimeError::Corrupt),
-            },
+            held_by_caller: review_task_held_by(&state, &actor.principal),
+            state,
             staffing_diagnostic: staffing_diagnostic_from_row(&metadata)?,
             decided_by_caller: None,
             decision_receipt: None,
@@ -5987,7 +5994,7 @@ fn request_query(predicate: &str) -> String {
                 subject_digest,requester_reference,policy_snapshot,submission_digest,lifecycle,
                 active_stage_index,created_at,updated_at,result_available_until,
                 initiator_issuer,initiator_subject,result_constraints,context_strategy,context,
-                result_erased_at,producer_issuer,producer_subject
+                result_erased_at,producer_issuer,producer_subject,title
          FROM casework_review_requests WHERE {predicate}"
     )
 }
@@ -6033,6 +6040,7 @@ fn request_from_row(row: &Row) -> Result<ReviewRequestRecord, ReviewRuntimeError
                 .map_err(|_| ReviewRuntimeError::Corrupt)?,
         },
         requester_reference: row.get(7),
+        title: row.get("title"),
         policy,
         submission_digest: ContentDigest::parse(&row.get::<_, String>(9))
             .map_err(|_| ReviewRuntimeError::Corrupt)?,
@@ -6118,10 +6126,14 @@ fn review_task_matches_ownership(
     match ownership {
         None => true,
         Some(ReviewTaskOwnership::Unclaimed) => task.state == ReviewTaskState::Open,
-        Some(ReviewTaskOwnership::AssignedToMe) => matches!(
-            &task.state, ReviewTaskState::Held { holder } if holder == &actor.principal
-        ),
+        Some(ReviewTaskOwnership::AssignedToMe) => {
+            review_task_held_by(&task.state, &actor.principal)
+        }
     }
+}
+
+fn review_task_held_by(state: &ReviewTaskState, caller: &IssuerPrincipal) -> bool {
+    matches!(state, ReviewTaskState::Held { holder } if holder == caller)
 }
 
 fn review_task_state(
@@ -6180,6 +6192,7 @@ fn task_marker(
 fn reviewer_task_from_row(
     row: &Row,
     policy: &ReviewPolicyClosure,
+    caller: &IssuerPrincipal,
 ) -> Result<ReviewTask, ReviewRuntimeError> {
     let stage_index =
         u16::try_from(row.get::<_, i32>(2)).map_err(|_| ReviewRuntimeError::Corrupt)?;
@@ -6198,6 +6211,7 @@ fn reviewer_task_from_row(
                 .map_err(|_| ReviewRuntimeError::Corrupt)?,
         },
         requester_reference: row.get("requester_reference"),
+        title: row.get("title"),
         deadline_at: row.get("deadline_at"),
         created_at: row.get("created_at"),
         display_reference: None,
@@ -6208,6 +6222,7 @@ fn reviewer_task_from_row(
         queue: row.get(4),
         revision: row.get(8),
         eligible_profiles: stage.deciding_profiles.clone(),
+        held_by_caller: review_task_held_by(&state, caller),
         state,
         staffing_diagnostic: staffing_diagnostic_from_row(row)?,
         decided_by_caller: None,

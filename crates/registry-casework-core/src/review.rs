@@ -1273,6 +1273,10 @@ pub struct OwnReviewDecision {
     pub request_id: Uuid,
     pub queue: String,
     pub requester_reference: String,
+    /// Optional static title supplied by the producer at submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
+    pub title: Option<String>,
     pub decision_receipt: ReviewDecisionReceipt,
 }
 
@@ -1292,6 +1296,10 @@ pub struct OwnReviewDecisionPage {
 pub struct ReviewTask {
     pub subject: SubjectBinding,
     pub requester_reference: String,
+    /// Optional static title supplied by the producer at submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
+    pub title: Option<String>,
     pub deadline_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1304,6 +1312,10 @@ pub struct ReviewTask {
     pub revision: i64,
     pub eligible_profiles: Vec<String>,
     pub state: ReviewTaskState,
+    /// True when the effective caller's issuer and subject match the current holder.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(!default))]
+    pub held_by_caller: bool,
     /// Bounded notice about unavailable cover or too few distinct approvers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "crate::StaffingDiagnostic"))]
@@ -1526,6 +1538,10 @@ pub struct ReviewTaskContext {
     pub request_id: Uuid,
     pub subject: SubjectBinding,
     pub requester_reference: String,
+    /// Optional static title supplied by the producer at submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "String"))]
+    pub title: Option<String>,
     pub policy: PolicyBinding,
     pub policy_closure: ReviewPolicyClosure,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3401,6 +3417,8 @@ mod tests {
                 digest: ContentDigest::for_bytes(b"subject"),
             },
             requester_reference: "reference".into(),
+            title: None,
+            held_by_caller: false,
             deadline_at: None,
             created_at: Utc::now(),
             display_reference: None,

@@ -440,6 +440,7 @@ fn review_request_for_subject(
             digest: ContentDigest::for_bytes(subject_id.as_bytes()),
         },
         requester_reference: reference.to_owned(),
+        title: None,
         initiator: Some(HumanIdentity {
             issuer: issuer.to_owned(),
             principal_claim: REVIEW_PRINCIPAL_CLAIM.to_owned(),
@@ -1373,6 +1374,10 @@ async fn delegated_cursor_is_partitioned_by_reader_policy_during_client_rotation
         .await
         .expect("read the first page under the original reader policy")
         .value;
+    assert_eq!(
+        serde_json::to_value(&first.items[0]).unwrap()["heldByCaller"],
+        true
+    );
     let cursor = first.next_cursor.expect("a second page remains");
 
     let crossed = client
@@ -1639,6 +1644,7 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
     let idp = MockIdp::start().await;
     let (app, _, source_revoked, source_changed, source_failure, source_state) = app(&idp).await;
     let mut request = review_request("producer-ref-1", &idp.issuer());
+    request.title = Some("Review current record".to_owned());
     request.policy = registry_casework_core::PolicySelection::current("registry-correction");
 
     let obsolete_hosted_route = app
@@ -1804,6 +1810,10 @@ async fn producer_http_create_recover_conflict_and_pending_result_are_closed() {
         .await
         .expect("source-unavailable task list response");
     assert_eq!(unavailable_tasks.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let unavailable = to_bytes(unavailable_tasks.into_body(), 32 * 1024)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&unavailable).contains("Review current record"));
     source_failure.store(2, Ordering::SeqCst);
     let invalid_source_tasks = app
         .clone()
@@ -4026,10 +4036,48 @@ async fn read_task_json(app: &axum::Router, task_id: Uuid, token: &str) -> Value
 }
 
 #[tokio::test]
+async fn review_create_refuses_invalid_titles_over_http() {
+    let idp = MockIdp::start().await;
+    let (app, _, _, _, _, _) = app(&idp).await;
+    let base = serde_json::to_value(review_request("bad-title", &idp.issuer())).unwrap();
+    let producer = token(&idp);
+    for title in [
+        json!(""),
+        json!("é".repeat(513)),
+        json!("control\u{0085}"),
+        json!(null),
+        json!(1),
+    ] {
+        let mut body = base.clone();
+        body["title"] = title;
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(with_profile("/v1/review-requests", "producer"))
+                    .header("authorization", format!("Bearer {producer}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .header("idempotency-key", "bad-title")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 32 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body["code"], "request.invalid");
+    }
+}
+
+#[tokio::test]
 async fn a_reviewer_confirms_from_the_task_read_whether_they_decided_it_over_http() {
     let idp = MockIdp::start().await;
     let (app, _, _, _, _, _) = app(&idp).await;
     let mut request = review_request("decided-by-caller-ref", &idp.issuer());
+    request.title = Some("Review licence application".to_owned());
     request.policy = project(&idp.issuer())
         .compile_policy("registry-answer")
         .unwrap()
@@ -4072,6 +4120,8 @@ async fn a_reviewer_confirms_from_the_task_read_whether_they_decided_it_over_htt
     // Undecided work says nothing about who decided it.
     let open = read_task_json(&app, task_id, &reviewer_token).await;
     assert_eq!(open["state"], "open");
+    assert_eq!(open["title"], "Review licence application");
+    assert_eq!(open["heldByCaller"], false);
     assert!(open.get("decidedByCaller").is_none(), "{open}");
 
     let claimed = app
@@ -4092,6 +4142,10 @@ async fn a_reviewer_confirms_from_the_task_read_whether_they_decided_it_over_htt
         .await
         .expect("claim response");
     assert_eq!(claimed.status(), StatusCode::OK);
+    let held = read_task_json(&app, task_id, &reviewer_token).await;
+    assert_eq!(held["heldByCaller"], true);
+    let held = read_task_json(&app, task_id, &colleague_token).await;
+    assert_eq!(held["heldByCaller"], false);
     let decided = app
         .clone()
         .oneshot(
@@ -4126,6 +4180,7 @@ async fn a_reviewer_confirms_from_the_task_read_whether_they_decided_it_over_htt
     // not theirs, and neither read names the decider.
     let own = read_task_json(&app, task_id, &reviewer_token).await;
     assert_eq!(own["state"], "decided");
+    assert_eq!(own["heldByCaller"], false);
     assert_eq!(own["decidedByCaller"], true);
     let other = read_task_json(&app, task_id, &colleague_token).await;
     assert_eq!(other["state"], "decided");
@@ -6107,7 +6162,7 @@ async fn a_statically_source_only_inbox_requires_a_source_profile() {
 #[tokio::test]
 async fn submitted_tasks_remain_discoverable_without_spending_human_source_read_budget() {
     let idp = MockIdp::start().await;
-    let (app, service, _, _, _, _) = app(&idp).await;
+    let (app, service, _, _, source_failure, _) = app(&idp).await;
     let producer = ActorContext {
         principal: registry_casework_core::IssuerPrincipal {
             issuer: idp.issuer(),
@@ -6138,6 +6193,7 @@ async fn submitted_tasks_remain_discoverable_without_spending_human_source_read_
         "budget-answer-reference",
         &idp.issuer(),
     );
+    answer_request.title = Some("Review submitted answer".to_owned());
     answer_request.policy = project(&idp.issuer())
         .compile_policy("registry-answer")
         .unwrap()
@@ -6166,12 +6222,17 @@ async fn submitted_tasks_remain_discoverable_without_spending_human_source_read_
         )
     };
 
+    source_failure.store(1, Ordering::SeqCst);
     let response = list(None).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let page: ReviewTaskPage =
         serde_json::from_slice(&to_bytes(response.into_body(), 32768).await.unwrap()).unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].request_id, answer.accepted.request_id);
+    assert_eq!(
+        page.items[0].title.as_deref(),
+        Some("Review submitted answer")
+    );
     assert_eq!(page.status, PageStatus::Complete);
     assert!(page.next_cursor.is_none());
 

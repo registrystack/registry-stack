@@ -131,6 +131,12 @@ class TypingContractTests(unittest.TestCase):
             and node.target.id == "resultConstraints"
         )
         self.assertEqual(ast.unparse(context_constraints), "JsonObject")
+        context_title = next(
+            node.annotation
+            for node in context_optional.body
+            if isinstance(node, ast.AnnAssign) and node.target.id == "title"
+        )
+        self.assertEqual(ast.unparse(context_title), "str")
         result_optional = classes["_ReviewResultOptional"]
         result_payload = next(
             node.annotation
@@ -168,6 +174,7 @@ class TypingContractTests(unittest.TestCase):
             if isinstance(node, ast.AnnAssign)
         }
         self.assertEqual(reviewer_task_fields["state"], "ReviewTaskState")
+        self.assertEqual(reviewer_task_fields["heldByCaller"], "bool")
         self.assertEqual(reviewer_task_fields["stageIndex"], "SafeInteger")
         self.assertEqual(reviewer_task_fields["revision"], "SafeInteger")
         self.assertEqual(
@@ -181,7 +188,7 @@ class TypingContractTests(unittest.TestCase):
         }
         self.assertEqual(
             optional_task_fields,
-            {"decidedByCaller": "bool", "decisionReceipt": "ReviewDecisionReceipt", "deadlineAt": "str | None", "displayReference": "str", "marker": "ReviewTaskMarker", "staffingDiagnostic": "StaffingDiagnostic", "unreadMessages": "SafeInteger"},
+            {"decidedByCaller": "bool", "decisionReceipt": "ReviewDecisionReceipt", "deadlineAt": "str | None", "displayReference": "str", "marker": "ReviewTaskMarker", "staffingDiagnostic": "StaffingDiagnostic", "title": "str", "unreadMessages": "SafeInteger"},
         )
         self.assertEqual(
             ast.unparse(aliases["ReviewTaskOwnership"].value),
@@ -213,9 +220,15 @@ class TypingContractTests(unittest.TestCase):
             {node.target.id for node in classes["_ReviewDecisionReceiptOptional"].body if isinstance(node, ast.AnnAssign)},
             {"outcomeLabel"},
         )
+        own_decision_fields = {
+            node.target.id: ast.unparse(node.annotation)
+            for node in classes["OwnReviewDecision"].body
+            if isinstance(node, ast.AnnAssign)
+        }
         self.assertEqual(
-            {node.target.id for node in classes["OwnReviewDecision"].body if isinstance(node, ast.AnnAssign)},
-            {"taskId", "requestId", "queue", "requesterReference", "decisionReceipt"},
+            own_decision_fields,
+            {"taskId": "Uuid", "requestId": "Uuid", "queue": "str", "requesterReference": "str",
+             "title": "NotRequired[str]", "decisionReceipt": "ReviewDecisionReceipt"},
         )
         self.assertEqual(
             {node.target.id for node in classes["_ReviewAccountabilityRecordOptional"].body if isinstance(node, ast.AnnAssign)},
@@ -294,7 +307,7 @@ class TypingContractTests(unittest.TestCase):
 
         self.assertEqual(
             {node.target.id for node in optional.body if isinstance(node, ast.AnnAssign)},
-            {"initiator", "resultConstraints"},
+            {"initiator", "resultConstraints", "title"},
         )
         self.assertTrue(
             any(

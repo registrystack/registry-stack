@@ -347,7 +347,7 @@ async fn plan_against_an_empty_database_writes_nothing() {
     assert_eq!(plan.database_id_check, DatabaseIdCheck::NotRecorded);
     assert_eq!(plan.plan_kind, PlanKind::Initial);
     assert_eq!(plan.schema_version, None);
-    assert_eq!(plan.pending_schema_versions, vec![200, 201, 202]);
+    assert_eq!(plan.pending_schema_versions, vec![200, 201, 202, 203]);
     assert!(plan.changes_pending, "{:?}", plan.refusals);
     assert_eq!(
         fixture.relation_count().await,
@@ -361,6 +361,54 @@ async fn plan_against_an_empty_database_writes_nothing() {
 }
 
 #[tokio::test]
+async fn the_title_migration_preserves_existing_request_identity() {
+    let fixture = Fixture::single("review_title").await;
+    for migration in [
+        include_str!("../migrations/0200_reviews.sql"),
+        include_str!("../migrations/0201_activation_posture.sql"),
+        include_str!("../migrations/0202_review_asks.sql"),
+    ] {
+        fixture.client.batch_execute(migration).await.unwrap();
+    }
+    fixture.client.batch_execute(
+        "CREATE TABLE casework_schema_migrations(version bigint PRIMARY KEY, applied_at timestamptz NOT NULL);
+         INSERT INTO casework_schema_migrations VALUES(200, now()),(201, now()),(202, now());"
+    ).await.unwrap();
+    let request_id = Uuid::new_v4();
+    let digest = digest('b');
+    fixture
+        .client
+        .execute(
+            "INSERT INTO casework_review_requests (
+             request_id,producer_id,producer_issuer,producer_subject,source_namespace,
+             subject_source,subject_type,subject_id,subject_version,subject_digest,
+             requester_reference,context_strategy,context,policy_id,policy_version,
+             policy_digest,policy_snapshot,submission_digest,lifecycle,
+             active_stage_index,revision,created_at,updated_at)
+         VALUES ($1,'producer','issuer','subject','registry','registry','proposal','old','1',$2,
+             'old reference','submitted','{}','review','1',$2,'{}',$2,'reviewing',0,1,now(),now())",
+            &[&request_id, &digest],
+        )
+        .await
+        .unwrap();
+
+    fixture.migration.migrate().await.unwrap();
+
+    let row = fixture
+        .client
+        .query_one(
+            "SELECT requester_reference,submission_digest,title
+         FROM casework_review_requests WHERE request_id=$1",
+            &[&request_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, String>(0), "old reference");
+    assert_eq!(row.get::<_, String>(1), digest);
+    assert_eq!(row.get::<_, Option<String>>(2), None);
+}
+
+#[tokio::test]
 async fn initial_apply_records_the_package_and_a_previous_package_reapplies_as_a_new_row() {
     let fixture = Fixture::single("reapply").await;
     let project = project();
@@ -371,7 +419,7 @@ async fn initial_apply_records_the_package_and_a_previous_package_reapplies_as_a
         .expect("initial apply");
     assert_eq!(applied.activation.plan_kind, PlanKind::Initial);
     assert_eq!(applied.activation.role_mode, RoleMode::Single);
-    assert_eq!(applied.schema_versions_applied, vec![200, 201, 202]);
+    assert_eq!(applied.schema_versions_applied, vec![200, 201, 202, 203]);
     fixture
         .apply(&candidate(&project, &second, &[]))
         .await

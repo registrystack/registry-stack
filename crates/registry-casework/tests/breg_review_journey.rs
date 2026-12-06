@@ -737,6 +737,10 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
     let binding = project.compile_policy(pattern.id()).unwrap().binding();
     let mut source = canonical_source();
     let correction = &mut source["actions"]["correct-address"];
+    correction["display"]
+        .as_object_mut()
+        .unwrap()
+        .remove("label");
     correction["execution"]["proposal"]["review"]["policy"] =
         serde_json::to_value(&binding).unwrap();
     let registry = compile(&source);
@@ -911,6 +915,7 @@ async fn native_current_source_approval_pattern(pattern: ApprovalPattern, index:
     let accepted: registry_review_client::ReviewRequestAccepted =
         serde_json::from_value(row.get(1)).unwrap();
     let create_request: Value = row.get(2);
+    assert!(create_request.get("title").is_none());
     let initiator_subject = create_request["initiator"]["subject"]
         .as_str()
         .expect("BReg submits the verified Proposal initiator");
@@ -1169,6 +1174,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .binding();
     let mut source = canonical_source();
     let correction = &mut source["actions"]["correct-address"];
+    correction["display"]["label"] = json!("Review a facility address correction");
     correction["execution"]["proposal"]["review"]["policy"] =
         serde_json::to_value(&binding).unwrap();
     let author_profile = &mut source["accessProfiles"]["facility-correction-author"];
@@ -1255,6 +1261,8 @@ async fn native_proposal_journey(producer_id: &'static str) {
     .unwrap();
     let batch_reads = Arc::new(AtomicUsize::new(0));
     let scalar_reads = Arc::new(AtomicUsize::new(0));
+    let source_unavailable = Arc::new(AtomicBool::new(false));
+    let source_outage = source_unavailable.clone();
     let batch_counter = batch_reads.clone();
     let scalar_counter = scalar_reads.clone();
     let (breg_url, breg_server) = serve(
@@ -1263,11 +1271,15 @@ async fn native_proposal_journey(producer_id: &'static str) {
                 move |request: axum::extract::Request, next: axum::middleware::Next| {
                     let batch = batch_counter.clone();
                     let scalar = scalar_counter.clone();
+                    let unavailable = source_outage.clone();
                     async move {
                         if request.uri().path() == "/v1/proposals/review-context" {
                             batch.fetch_add(1, Ordering::SeqCst);
                         } else if request.uri().path().ends_with("/review-context") {
                             scalar.fetch_add(1, Ordering::SeqCst);
+                        }
+                        if unavailable.load(Ordering::SeqCst) {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
                         }
                         next.run(request).await
                     }
@@ -1347,6 +1359,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let progress_unavailable = Arc::new(AtomicBool::new(false));
     let progress_counter = Arc::clone(&progress_reads);
     let unavailable = Arc::clone(&progress_unavailable);
+    let retention_service = service.clone();
     let casework =
         casework_router(HttpState {
             posture: registry_platform_config::PostureReport::new(
@@ -1383,6 +1396,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let create: Value = row.get(0);
     assert_eq!(create["policy"], serde_json::to_value(&binding).unwrap());
     assert_eq!(create["subject"]["id"], proposal.id());
+    assert_eq!(create["title"], "Review a facility address correction");
     assert_eq!(
         create["subject"]["digest"],
         proposal.effect_digest().unwrap()
@@ -1735,6 +1749,8 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .iter()
         .find(|task| task["subject"]["id"] == proposal.id())
         .unwrap();
+    assert_eq!(task["title"], "Review a facility address correction");
+    assert_eq!(task["heldByCaller"], false);
     let id = task["taskId"].as_str().unwrap();
     let response = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
@@ -1752,6 +1768,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     let shown: Value = response.json().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{shown}");
     assert_eq!(shown["subject"]["id"], proposal.id(), "{shown}");
+    assert_eq!(shown["title"], "Review a facility address correction");
     let context = reqwest::Client::new()
         .get(
             casework_url
@@ -1771,6 +1788,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(context.status(), StatusCode::OK);
     let context: Value = context.json().await.unwrap();
     assert_eq!(context["subject"]["id"], proposal.id(), "{context}");
+    assert_eq!(context["title"], "Review a facility address correction");
     assert_eq!(
         context["context"]["projection"]["display"]["facilityId"], facility,
         "{context}"
@@ -2170,6 +2188,9 @@ async fn native_proposal_journey(producer_id: &'static str) {
         "human",
         None,
     );
+    source_unavailable.store(true, Ordering::SeqCst);
+    let source_reads_before =
+        batch_reads.load(Ordering::SeqCst) + scalar_reads.load(Ordering::SeqCst);
     let retained_task = reqwest::Client::new()
         .get(casework_url.join(&format!("v1/review-tasks/{id}")).unwrap())
         .bearer_auth(&casework_only_human)
@@ -2183,6 +2204,16 @@ async fn native_proposal_journey(producer_id: &'static str) {
     assert_eq!(retained_task_status, StatusCode::OK, "{retained_task}");
     assert_eq!(retained_task["taskId"], id, "{retained_task}");
     assert_eq!(retained_task["state"], "decided", "{retained_task}");
+    assert_eq!(retained_task["heldByCaller"], false);
+    assert_eq!(
+        retained_task["title"],
+        "Review a facility address correction"
+    );
+    assert_eq!(
+        batch_reads.load(Ordering::SeqCst) + scalar_reads.load(Ordering::SeqCst),
+        source_reads_before
+    );
+    source_unavailable.store(false, Ordering::SeqCst);
     let missing_source_context = reqwest::Client::new()
         .get(
             casework_url
@@ -2325,11 +2356,9 @@ async fn native_proposal_journey(producer_id: &'static str) {
     )
     .await;
     assert!(
-        own["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["taskId"] == id),
+        own["items"].as_array().unwrap().iter().any(
+            |row| row["taskId"] == id && row["title"] == "Review a facility address correction"
+        ),
         "the reviewer's own decision stays listed after BReg applied: {own}"
     );
     let supervised = decided_list(
@@ -2364,6 +2393,29 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .await
         .unwrap();
     assert_eq!(expired_task.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        admin
+            .query_one(
+                "SELECT title FROM casework_review_requests WHERE request_id=$1",
+                &[&accepted.request_id],
+            )
+            .await
+            .unwrap()
+            .get::<_, Option<String>>(0)
+            .as_deref(),
+        Some("Review a facility address correction")
+    );
+    retention_service.erase_expired_reviews().await.unwrap();
+    let erased = admin
+        .query_one(
+            "SELECT title, requester_reference = submission_digest
+         FROM casework_review_requests WHERE request_id=$1",
+            &[&accepted.request_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(erased.get::<_, Option<String>>(0), None);
+    assert!(erased.get::<_, bool>(1));
     let (_, pending_proposal) = start_proposal(&fixture, &breg_url, &idp, 2).await;
     let pending_id = Uuid::parse_str(pending_proposal.id()).unwrap();
     let row = fixture.database.admin.query_one("SELECT create_request FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1", &[&pending_id]).await.unwrap();
