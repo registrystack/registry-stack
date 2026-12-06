@@ -187,7 +187,7 @@ async function renewal(page, url) {
   await page.goto(url.href)
   await page.getByRole('button', { name: 'Renew licence' }).click()
   const [refusalStatus, refusalMarker, refusalProblem] = await staleAnswer.promise
-  assert.deepEqual([refusalStatus, refusalMarker, refusalProblem.outcomeUnknown], [412, undefined, false])
+  assert.deepEqual([refusalStatus, refusalMarker, refusalProblem.outcomeUnknown], [412, 'not-written', false])
   assert.equal(refusalProblem.code, 'function.product-refused')
   await page.getByRole('alert').getByText('Check the latest details before you try again.').waitFor()
   await page.locator('#current-expiry[datetime="2027-06-30"]').waitFor()
@@ -289,7 +289,7 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
     body: JSON.stringify({ legalName, registrationNumber: 'BR-STARTUP-2026-001' }),
   })
   assert.ok([409, 422].includes(duplicate.status), 'BReg must refuse the duplicate registration.')
-  assert.equal(duplicate.outcomeMarker, null)
+  assert.equal(duplicate.outcomeMarker, 'not-written')
   assert.deepEqual([duplicate.body?.code, duplicate.body?.outcomeUnknown], ['function.product-refused', false])
   const calls = []
   await page.route('**/api/functions/register-business', async route => {
