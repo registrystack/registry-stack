@@ -1364,7 +1364,9 @@ bindings:
 
 Choose a `trustedProducers` entry that admits the authored policy and source namespace.
 Use that producer's exact issuer or set `issuer: run` with `runIssuerBinding` on `bregReviewAuthority`.
-Use the same fixed issuer in the plan and the producer when retaining active reviews across starts. Each run with `issuer: run` chooses an ephemeral issuer URL. Casework keeps the original producer issuer on active reviews.
+Casework keeps the issuer on active reviews and staffing. With `issuer: run`, a restart that keeps its managed data reuses the saved issuer address and generates a new signing key. Use the new run's actor URL or request a new token.
+If the saved port is in use, free it and start again. `rstack dev start PROJECT --clean` deletes kept data and chooses a new issuer address.
+For retained Casework staffing from a version that did not save the run issuer port, use `--clean` once after saving any data you need.
 Omit `externalJwksUri` with abbreviated review bindings so both products trust the key that signs the run's machine tokens.
 Set each `identity` to a test person whose role grants the matching access profile.
 The BReg review binding's test person must also use the subject pinned by the selected Casework producer.
