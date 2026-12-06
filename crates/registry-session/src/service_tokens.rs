@@ -70,9 +70,9 @@ impl ServiceTokens {
                 let thumbprint = key.public().jkt().map_err(|_| {
                     RuntimeError::Secret(format!("{field} has no usable key thumbprint"))
                 })?;
-                if let Some(kind) = sign_in_keys.get(&thumbprint) {
+                if let Some(owner) = sign_in_keys.get(&thumbprint) {
                     return Err(RuntimeError::Secret(format!(
-                        "{field} holds the same key as signIns.{kind}.clientSigningKeyRef"
+                        "{field} holds the same key as {owner}"
                     )));
                 }
             }

@@ -147,45 +147,42 @@ async fn session_redeems_browser_codes_with_a_fresh_signed_client_assertion() {
     let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("synthetic ES256 key");
     let public = key.public();
     let scalar = key.d.as_deref().expect("private scalar");
-    let mut private = serde_json::to_value(&public).expect("public JWK");
-    private["d"] = json!(scalar);
+    let mut provider = None;
     let harness = Harness::start_with_issuer(Options::default(), |issuer, secrets, document| {
-        issuer.register_signed_client(CITIZEN_CLIENT, public.clone(), issuer.origin(), 60);
-        issuer.omit_refresh_tokens(true);
-        support::write_secret(
-            secrets,
-            "citizen-signing-key",
-            &serde_json::to_vec(&private).expect("fixture key document"),
-        );
-        let signed = document.replace(
-            "clientSecretRef: secret:file/citizen-secret",
-            "clientSigningKeyRef: secret:file/citizen-signing-key",
-        );
-        assert_ne!(signed, document, "citizen client configuration changed");
+        let (external, signed) =
+            support::external_kind(issuer, secrets, &document, CITIZEN_CLIENT, &key);
+        provider = Some(external);
         signed
     })
     .await;
+    let provider = provider.expect("external identity provider");
 
     for accepted in 1..=2 {
         let callback = harness.sign_in_attempt("/apply/", "signed-citizen").await;
-        assert_eq!(harness.issuer.token_calls(), accepted);
-        assert_eq!(
-            harness.issuer.accepted_client_assertions(),
-            accepted as usize
-        );
-        // Part A reaches the no-refresh refusal after the signed redemption
-        // and ID token checks. Part B owns opening a session at this point.
-        assert_eq!(callback.status, StatusCode::BAD_REQUEST);
-        assert!(callback.cookie_pair(SESSION_COOKIE).is_none());
+        assert_eq!(provider.token_calls(), accepted);
+        assert_eq!(provider.accepted_client_assertions(), accepted as usize);
+        assert_eq!(callback.status, StatusCode::OK);
+        let cookie = callback
+            .cookie_pair(SESSION_COOKIE)
+            .expect("session cookie");
+        let checked = harness
+            .check("GET", "/api/registry/records", Some(&cookie))
+            .await;
+        assert_eq!(checked.status, StatusCode::OK);
+        let token = checked
+            .header("authorization")
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .expect("product bearer");
+        assert_eq!(support::audience_of(token), PERSON_AUDIENCE);
     }
-    assert!(harness.issuer.issued_refresh_tokens().is_empty());
+    assert!(provider.issued_refresh_tokens().is_empty());
 
-    harness.issuer.set_fault(Some(Fault::RejectClientAssertion));
+    provider.set_fault(Some(Fault::RejectClientAssertion));
     let refused = harness.sign_in_attempt("/apply/", "signed-citizen").await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert!(refused.cookie_pair(SESSION_COOKIE).is_none());
-    assert_eq!(harness.issuer.token_calls(), 3, "no retry or fallback");
-    assert_eq!(harness.issuer.accepted_client_assertions(), 2);
+    assert_eq!(provider.token_calls(), 3, "no retry or fallback");
+    assert_eq!(provider.accepted_client_assertions(), 2);
 
     let audit = harness.audit_text();
     let sign_ins: Vec<_> = audit
@@ -196,9 +193,9 @@ async fn session_redeems_browser_codes_with_a_fresh_signed_client_assertion() {
         })
         .collect();
     assert_eq!(sign_ins.len(), 3, "all three callbacks were audited");
-    assert!(sign_ins
-        .iter()
-        .all(|record| record["record"]["outcome"] == "refused"));
+    for (record, outcome) in sign_ins.iter().zip(["ok", "ok", "refused"]) {
+        assert_eq!(record["record"]["outcome"], outcome);
+    }
     // The audit principal comes from the verified ID token subject. The
     // issuer-rejected callback never has a verified principal.
     assert!(sign_ins[0]["record"]["principalPseudonym"].is_string());
@@ -216,7 +213,13 @@ async fn session_redeems_browser_codes_with_a_fresh_signed_client_assertion() {
         !audit.contains(scalar),
         "audit contains private key material"
     );
-    let requests = harness.issuer.take_signed_code_requests();
+    let exchanges = harness.issuer.take_exchange_requests();
+    assert_eq!(exchanges.len(), 2);
+    for request in exchanges {
+        assert!(!logs.contains(&request["subject_token"]));
+        assert!(!audit.contains(&request["subject_token"]));
+    }
+    let requests = provider.take_signed_code_requests();
     assert_eq!(requests.len(), 3);
     let mut ids = std::collections::HashSet::new();
     let mut codes = std::collections::HashSet::new();
@@ -249,7 +252,7 @@ async fn session_redeems_browser_codes_with_a_fresh_signed_client_assertion() {
         assert_eq!(claims.as_object().expect("claims object").len(), 6);
         assert_eq!(claims["iss"], CITIZEN_CLIENT);
         assert_eq!(claims["sub"], CITIZEN_CLIENT);
-        assert_eq!(claims["aud"], harness.issuer.origin());
+        assert_eq!(claims["aud"], provider.origin());
         let issued = claims["iat"].as_i64().expect("numeric iat");
         let expires = claims["exp"].as_i64().expect("numeric exp");
         assert!((0..=10).contains(&(request.received_at - issued)));

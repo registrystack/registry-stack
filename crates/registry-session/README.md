@@ -11,7 +11,7 @@ person's token to one declared product at a time (see
 [Service functions](#service-functions)).
 
 This is not an identity provider or a token issuer. It uses the configured
-identity provider's authorization-code and refresh-token flows. Sessions and
+configured identity services for sign-in and product credentials. Sessions and
 pending sign-ins live only in memory, in one replica. A restart loses them.
 Numbered releases ship the binary for Linux amd64, Linux arm64 and macOS arm64
 from v0.51.0, as `SESSION_FIRST_RELEASE` in
@@ -90,6 +90,32 @@ For local HTTP development, open the application's `http://127.0.0.1:<port>`
 URL in Chrome with `listener.tlsTermination` set to `development-loopback`
 and a process that declares development. A production process refuses ID and
 access tokens marked `registry_posture: development` on sign-in and renewal.
+
+## External identity provider
+
+For a kind that signs in at an external provider, configure
+`signIns.<kind>.identityProvider` with that provider's exact issuer `id`,
+`authorization`, `token` and `jwks` endpoints. Configure
+`signIns.<kind>.productTokens` with its dedicated exchange `clientId`,
+`signingKeyRef` and `scopes` at the product token issuer. The signing key
+reference must point to a dedicated private JWK file secret. Register a
+separate credential for the provider's sign-in client.
+
+Session sends the browser to the external provider once and verifies the ID
+token against that provider and the sign-in nonce. It exchanges the ID token
+at the product issuer for a token for each of the kind's audiences and opens
+the session only after every exchange succeeds. The configured product issuer
+is the only issuer of credentials Session attaches to product calls. At a
+product, the exchange client must reach only the human access profile bound
+to that external provider's subjects.
+
+The session ends at the earliest of its idle deadline, absolute deadline
+and any product token deadline. Each product token must state a lifetime
+from 1 through 3600 seconds. Sign-out ends the local session. A person blocked
+at the provider keeps access until the session ends, and an already issued
+product token remains valid until its own expiry. The person is identified in
+Session by the external issuer and subject. Confirm that a rotated provider
+client registration preserves subjects before switching to it.
 
 ## Answers a page can recognise
 

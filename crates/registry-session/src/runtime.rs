@@ -174,7 +174,8 @@ impl Service {
             )
             .with_review_audience(config.review_audience())
             .with_idle_lifetime(Duration::from_secs(config.session.idle_lifetime_seconds()))
-            .with_ended_sessions(ended),
+            .with_ended_sessions(ended)
+            .with_expiry_journal(journal.clone()),
         );
         let reaper = store.clone();
         tokio::spawn(async move {
