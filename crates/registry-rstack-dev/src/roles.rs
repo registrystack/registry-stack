@@ -164,7 +164,7 @@ pub(super) fn resolve(
     document: &Document,
     authored: Plan<AuthoredPerson>,
     offline_check: bool,
-) -> Result<(Plan, Option<String>)> {
+) -> Result<(Plan, Option<String>, Option<Value>)> {
     super::products::check_automatic_review_completions(root, &authored)?;
     let Plan {
         issuer,
@@ -290,7 +290,7 @@ pub(super) fn resolve(
             .into());
         }
     }
-    let facts = if people.is_empty() && served_identities.is_empty() {
+    let mut facts = if people.is_empty() && served_identities.is_empty() {
         BTreeMap::new()
     } else {
         super::dev_facts::load(
@@ -382,7 +382,17 @@ pub(super) fn resolve(
         preview,
     };
     super::dev_facts::validate_holders(root, &plan)?;
-    Ok((plan, service_digest))
+    let review_access =
+        if plan.preview.is_some() && plan.bindings.casework_context_provider.is_some() {
+            plan.products
+                .iter()
+                .find(|entry| entry.product == Product::Breg)
+                .and_then(|entry| facts.get_mut(entry.key()))
+                .and_then(|facts| facts.breg_access.take())
+        } else {
+            None
+        };
+    Ok((plan, service_digest, review_access))
 }
 
 fn resolve_person(

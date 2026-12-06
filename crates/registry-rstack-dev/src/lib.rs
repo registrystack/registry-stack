@@ -201,6 +201,8 @@ struct RunInput {
     application_node: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preview: Option<preview::Build>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview_review_source: Option<products::PreviewReviewSource>,
     /// Captured from the service projection for the supervisor's preflight.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic_review: bool,
@@ -694,13 +696,13 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                     exit = DOMAIN_REFUSAL_EXIT;
                 }
                 return ExitCode::from(write_check_report(
-                    report, exit, json, stdout, stderr, true,
+                    report, exit, json, stdout, stderr, true, None,
                 ));
             }
             if let Err((code, message, action)) = require_development(declared(None)) {
                 let report = Report::new(vec![Diagnostic::error(code, "", message, action)]);
                 return ExitCode::from(write_check_report(
-                    report, USAGE_EXIT, json, stdout, stderr, false,
+                    report, USAGE_EXIT, json, stdout, stderr, false, None,
                 ));
             }
             return ExitCode::from(check(&project, deny_warnings, json, stdout, stderr));
@@ -1081,15 +1083,15 @@ fn check(
             let terminate = signals()?;
             plan::check(&project, &terminate)
         });
-    let (report, exit) = match outcome {
-        Ok(report) => {
+    let (report, exit, review_source) = match outcome {
+        Ok((report, review_source)) => {
             let refused = report.has_errors()
                 || (deny_warnings
                     && registry_platform_config::has_denied_warnings(report.diagnostics()));
-            (report, u8::from(refused))
+            (report, u8::from(refused), review_source)
         }
         Err(error) => match error.downcast::<Report>() {
-            Ok(report) => (report, DOMAIN_REFUSAL_EXIT),
+            Ok(report) => (report, DOMAIN_REFUSAL_EXIT, None),
             Err(error) => {
                 if let Some(unavailable) = error.downcast_ref::<products::InspectionUnavailable>() {
                     let mut diagnostic = Diagnostic::error(
@@ -1107,6 +1109,7 @@ fn check(
                         stdout,
                         stderr,
                         false,
+                        None,
                     );
                 }
                 let (code, action, exit) = if error.is::<io::Error>() {
@@ -1125,11 +1128,20 @@ fn check(
                 (
                     Report::new(vec![Diagnostic::error(code, "", error.to_string(), action)]),
                     exit,
+                    None,
                 )
             }
         },
     };
-    write_check_report(report, exit, machine, stdout, stderr, false)
+    write_check_report(
+        report,
+        exit,
+        machine,
+        stdout,
+        stderr,
+        false,
+        review_source.as_ref(),
+    )
 }
 
 fn write_check_report(
@@ -1139,6 +1151,7 @@ fn write_check_report(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
     structure_only: bool,
+    review_source: Option<&products::PreviewReviewSource>,
 ) -> u8 {
     let result = if machine {
         let mut payload = json!({
@@ -1150,6 +1163,17 @@ fn write_check_report(
         if structure_only {
             payload["assessment"] = json!("owner-report-structure");
         }
+        if let Some(source) = review_source {
+            payload["previewReviewSources"] = json!(source
+                .actors
+                .iter()
+                .map(|actor| json!({
+                    "actor": actor,
+                    "action": source.action,
+                    "profile": source.profile,
+                }))
+                .collect::<Vec<_>>());
+        }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
@@ -1159,7 +1183,19 @@ fn write_check_report(
         } else {
             "Development plan is valid"
         };
-        writeln!(stdout, "{message}").and_then(|()| write!(stdout, "{}", report.render_human()))
+        (|| {
+            writeln!(stdout, "{message}")?;
+            if let Some(source) = review_source {
+                for actor in &source.actors {
+                    writeln!(
+                        stdout,
+                        "  Actor {actor} reads review context for Action {} using BReg profile {}.",
+                        source.action, source.profile
+                    )?;
+                }
+            }
+            write!(stdout, "{}", report.render_human())
+        })()
     } else {
         write!(stderr, "{}", report.render_human())
     };
@@ -1261,7 +1297,13 @@ fn start(
         _ => None,
     };
     let schema_people = products::schema_people(&project, &plan, true)?;
-    let inspection = products::inspect(&project, &plan, &signals);
+    let inspection = products::inspect(
+        &project,
+        &plan,
+        preview.as_ref().map(|build| &build.plan),
+        loaded.review_access.as_ref(),
+        &signals,
+    );
     if let Some(preview) = &preview {
         loaded
             .authored_digests
@@ -1325,6 +1367,7 @@ fn start(
         application_root,
         application_node,
         preview,
+        preview_review_source: inspection.preview_review_source,
         automatic_review: plan.automatic_review,
         plan,
         scenarios: loaded.scenarios,
@@ -1371,7 +1414,13 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         plan: build,
     };
     let application_node = Some(products::preflight_preview()?);
-    let inspection = products::inspect(&project, &plan, &signals);
+    let inspection = products::inspect(
+        &project,
+        &plan,
+        Some(&preview.plan),
+        loaded.review_access.as_ref(),
+        &signals,
+    );
     loaded
         .authored_digests
         .verify_preview_projects(&preview.plan)?;
@@ -1409,6 +1458,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         application_root: None,
         application_node,
         preview: Some(preview),
+        preview_review_source: inspection.preview_review_source,
         automatic_review: false,
         plan,
         scenarios: Vec::new(),
@@ -1497,7 +1547,7 @@ fn capture_issuer_input(
         "rstack dev issuer manages its own signing key; remove externalJwksUri from dev.yaml"
     );
     bindings::validate_issuer_clients(&plan)?;
-    let inspection = products::inspect_with(&project, &plan, signals, resolve_tool)?;
+    let inspection = products::inspect_with(&project, &plan, None, None, signals, resolve_tool)?;
     let run_id = Uuid::new_v4().simple().to_string();
     Ok(RunInput {
         authored_digests: Some(loaded.authored_digests),
@@ -1506,6 +1556,7 @@ fn capture_issuer_input(
         application_root: None,
         application_node: None,
         preview: None,
+        preview_review_source: None,
         automatic_review: false,
         plan,
         scenarios: Vec::new(),
@@ -4805,6 +4856,7 @@ EOF
             scenarios: Vec::new(),
             scenario_digest: String::new(),
             preview: None,
+            review_access: None,
             authored_digests: plan::AuthoredDigests {
                 dev: String::new(),
                 service: None,
@@ -4901,6 +4953,7 @@ EOF
             application_root: None,
             application_node: None,
             preview: None,
+            preview_review_source: None,
             automatic_review: false,
             issuer_only: false,
             plan,
