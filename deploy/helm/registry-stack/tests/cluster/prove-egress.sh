@@ -41,8 +41,14 @@ add_network private 192.168.241.0/24
 add_network metadata 169.254.169.0/24
 
 # The isolated bridges have no external service. Each IP reaches the same
-# listener, so a refusal cannot be explained by a missing destination.
-docker create --name "$target" --network "$target-public" --ip "$public" "$busybox" sh -ec 'printf "egress-canary\n" >/tmp/index.html; httpd -p 443 -h /tmp; exec httpd -f -p 80 -h /tmp' >/dev/null
+# HTTP listeners, and the outside IP also serves a static DNS answer.
+docker create --name "$target" --network "$target-public" --ip "$public" "$busybox" sh -ec '
+  printf "egress-canary\n" >/tmp/index.html
+  printf "outside.egress.test 198.18.71.11\n" >/tmp/dns.conf
+  dnsd -d -i "$1" -c /tmp/dns.conf
+  httpd -p 443 -h /tmp
+  exec httpd -f -p 80 -h /tmp
+' target "$public" >/dev/null
 target_created=true
 docker network connect --ip "$private" "$target-private" "$target"
 docker network connect --ip "$metadata" "$target-metadata" "$target"
@@ -54,19 +60,22 @@ kubectl -n "$namespace" wait --for=condition=Ready pod/egress-control --timeout=
 kubectl -n "$namespace" rollout status "deployment/$prefix-function-egress" --timeout=90s
 proxy_ip=$(kubectl -n "$namespace" get pods -l "app.kubernetes.io/instance=$release,app.kubernetes.io/component=function-egress" -o jsonpath='{.items[0].status.podIP}')
 control_ip=$(kubectl -n "$namespace" get pod egress-control -o jsonpath='{.status.podIP}')
-[[ "$proxy_ip" =~ ^[0-9.]+$ && "$control_ip" =~ ^[0-9.]+$ ]]
+proxy_service_ip=$(kubectl -n "$namespace" get service "$prefix-function-egress" -o jsonpath='{.spec.clusterIP}')
+[[ "$proxy_ip" =~ ^[0-9.]+$ && "$control_ip" =~ ^[0-9.]+$ && "$proxy_service_ip" =~ ^[0-9.]+$ ]]
 
 # shellcheck disable=SC2016 # The probe shell reads its own positional arguments.
 kubectl -n "$namespace" exec egress-control -- sh -ec '
   for address in "$1" "$2" "$3"; do
     [ "$(wget -T 5 -qO- "http://$address")" = egress-canary ]
   done
+  dns_result=$(timeout 5 nslookup -type=A outside.egress.test "$1")
+  printf "%s\n" "$dns_result" | grep -Eq "^Address:[[:space:]]+198\.18\.71\.11$"
   if nc -w 3 "$4" 3128 -e /bin/true; then
     printf "An unselected Pod reached the proxy on port 3128.\n" >&2
     exit 1
   fi
 ' probe "$public" "$private" "$metadata" "$proxy_ip"
-printf 'The control Pod reached all three upstream listeners and could not reach proxy ingress.\n'
+printf 'The control Pod reached all three HTTP listeners and the outside resolver, and could not reach proxy ingress.\n'
 
 # shellcheck disable=SC2016 # The proxy shell reads its own positional arguments.
 kubectl -n "$namespace" exec "deployment/$prefix-function-egress" -c proxy -- bash -euc '
@@ -91,13 +100,21 @@ kubectl -n "$namespace" exec "deployment/$prefix-function-egress" -c proxy -- ba
   ' probe "$public" "$private" "$metadata"
 printf 'The proxy Pod reached permitted ports and its network policy refused private and metadata traffic.\n'
 
-kubectl -n "$namespace" exec -i "deployment/$prefix-application" -c application -- node --input-type=module - "$public" "$private" "$metadata" "$control_ip" <<'JS'
+kubectl -n "$namespace" exec -i "deployment/$prefix-application" -c application -- node --input-type=module - "$public" "$private" "$metadata" "$control_ip" "$proxy_service_ip" <<'JS'
 import assert from 'node:assert/strict'
+import { lookup, Resolver } from 'node:dns/promises'
 import http from 'node:http'
 import net from 'node:net'
 
-const [publicIp, privateIp, metadataIp, controlIp] = process.argv.slice(2)
+const [publicIp, privateIp, metadataIp, controlIp, proxyServiceIp] = process.argv.slice(2)
 const proxy = new URL(process.env.REGISTRY_FUNCTIONS_EGRESS_PROXY)
+const { address: proxyAddress } = await lookup(proxy.hostname, { family: 4 })
+assert.equal(proxyAddress, proxyServiceIp, 'The configured resolver must resolve the proxy Service')
+const outside = new Resolver({ timeout: 2000, tries: 1 })
+outside.setServers([publicIp])
+await assert.rejects(outside.resolve4('outside.egress.test'), error =>
+  error.code === 'ETIMEOUT' || error.code === 'ECONNREFUSED',
+  'The application Pod reached the outside resolver on UDP/53')
 function request(destination, path, method = 'GET') {
   return new Promise((resolve, reject) => {
     const req = http.request({
@@ -142,4 +159,4 @@ await new Promise((resolve, reject) => {
   socket.once('error', error => error.code === 'ECONNREFUSED' ? resolve() : reject(error))
 })
 JS
-printf 'The application Pod reached the proxy, received Squid refusals, and could not bypass it.\n'
+printf 'The application Pod resolved the proxy Service, could not reach the outside resolver or HTTP listener directly, and received Squid refusals.\n'
