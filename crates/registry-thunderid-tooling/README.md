@@ -292,6 +292,25 @@ resolves no secret.
   tokens through it. A client id is unique across clients, browser
   applications and session applications. The summary counts session
   applications apart from browser applications.
+- Add `--session-runtime-config FILE` to `rstack identity generate thunderid`
+  to register Session's external identity providers and product-token exchange
+  clients. Provide literal values for the issuer, provider, client and audience
+  fields used for generation. Each provider connection trusts the exact
+  sign-in client ID at that provider. ThunderID also accepts its own issuer
+  identifier as an external token's audience, so reserve that identifier
+  across every client at each external provider. Session's exchange clients
+  use only the token exchange grant with `private_key_jwt`. The generator
+  registers the audiences reached by each kind as resource servers, including
+  Casework source audiences, without granting product permissions. Set
+  `productTokens.scopes: []` for the pinned ThunderID 1.0.3. Token lifetimes
+  use the configured Session absolute lifetime, capped at 3600 seconds.
+- Point Session's file secret provider to the hosted bundle's
+  `secrets/session` directory or mount that directory at the configured root.
+  The host generates each exchange signing key at its configured
+  `productTokens.signingKeyRef` and registers its public JWKS. Give each
+  exchange client a distinct file reference. Use `--reuse-keys-from` with
+  the previous complete bundle to preserve generated keys. The receipt
+  records the exact Session runtime file digest in `inputs.sessionRuntime`.
 - The role rendered for an application, browser or session, is inert for its
   sign-in tokens: ThunderID gives an authorization-code token the permissions
   of the signed-in user, so the user's grants decide. A role holds at most 32

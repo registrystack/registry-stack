@@ -19,7 +19,7 @@ use crate::store::InvocationLease;
 use registry_platform_config::{substituted_variable_names, DEFAULT_MAX_RUNTIME_CONFIG_BYTES};
 use registry_thunderid_tooling::identity_check;
 use registry_thunderid_tooling::identity_generate::{
-    generate_to_directory_with_expected_issuer, Summary,
+    generate_to_directory_with_session_runtime, Summary,
 };
 use registry_thunderid_tooling::ToolingError;
 use serde_json::{json, Value};
@@ -247,6 +247,7 @@ pub(crate) struct GenerateOptions {
     pub(crate) output: PathBuf,
     pub(crate) inputs: Vec<Input>,
     pub(crate) expected_issuer: Option<String>,
+    pub(crate) session_runtime_config: Option<PathBuf>,
     pub(crate) reuse_keys_from: Option<PathBuf>,
     pub(crate) rotate_function_key: Option<String>,
     pub(crate) retire_function_key: Vec<String>,
@@ -322,11 +323,12 @@ pub(crate) fn generate_thunderid(
     if options.reuse_keys_from.is_some() {
         return hosted(&facts);
     }
-    match generate_to_directory_with_expected_issuer(
+    match generate_to_directory_with_session_runtime(
         &options.deployment,
         &facts,
         &options.output,
         options.expected_issuer.as_deref(),
+        options.session_runtime_config.as_deref(),
     ) {
         Err(ToolingError::FunctionKeyHostRequired) => hosted(&facts),
         result => result.map_err(refused),

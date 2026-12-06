@@ -169,6 +169,16 @@
         },
         "service": {
           "$ref": "#/$defs/InputDigest"
+        },
+        "sessionRuntime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputDigest"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
