@@ -518,7 +518,7 @@ A sign-out sent with `fetch` cannot perform the required top-level navigation.
 
 ## Configure a separate sign-in provider
 
-Configure a sign-in kind to use eSignet or another OIDC provider while products continue to use ThunderID.
+Configure a BReg sign-in kind to use eSignet or another OIDC provider while BReg continues to accept ThunderID tokens.
 Register your Session application at the identity provider with `https://app.example.org/session/callback` as its redirect URI, using your own public origin.
 For eSignet, register the public part of an ES256 P-256 key and put the private JWK in the file that `clientSigningKeyRef` names.
 Give Session's exchange client its own signing key and keep both private files accessible only to the Session service account.
@@ -547,11 +547,14 @@ Keep `productTokens.scopes` empty on ThunderID 1.0.3 when the upstream ID token 
 Register each product audience as a ThunderID resource server.
 Use the [identity generator](../../operate/advanced/generate-identity-configuration/) with `--session-runtime-config FILE` to configure the exchange connection and client at ThunderID.
 
-In each product's issuer entry, include `citizen-product-exchange` in `allowedClients` and declare its kind as `human` in `clientActorKinds`.
+In BReg's issuer entry, include `citizen-product-exchange` in `allowedClients` and declare its kind as `human` in `clientActorKinds`.
 Give it a profile that selects `sub` as the principal and names only this client in `requesterClients`.
-In BReg, compare the Record's owner field with `sub` in a row boundary.
+Compare the Record's owner field with `sub` in a row boundary.
 Give the issuer entry one reachable profile without required scopes, the people profile for this client.
-Use a distinct profile for each provider so two providers cannot share access to the same owner-bound Records by using the same subject string.
+When using several identity providers, limit each client-bound profile to its provider's own set of Records.
+The ownership predicate compares `sub` with the stored owner. If two providers issue the same `sub`, it can match the same Record wherever both profiles can reach it.
+
+Casework and Document Store profiles require scopes. Keep those modules outside this scope-free 1.0.3 sign-in kind.
 
 Set the exchange client's product token lifetime to at most 3600 seconds.
 The session ends at the earliest idle, absolute or product token deadline. The person signs in again when it ends.
@@ -565,6 +568,9 @@ Keep the provider registration stable, since changing the client registration ca
     crates/registry-session/src/public.rs sign_out, me;
     crates/registry-session/src/store.rs Session;
     crates/registry-thunderid-tooling/src/identity_generate.rs;
+    crates/registry-breg/src/api/mod.rs authorize_profile_claims, verified_row_boundaries_from_sources;
+    crates/registry-casework-core/src/config.rs required_scopes;
+    crates/registry-documents-core/src/project.rs AccessProfile;
     products/platform/conformance/tokens/expected.yaml. */}
 
 ## Move a module to its own audience
