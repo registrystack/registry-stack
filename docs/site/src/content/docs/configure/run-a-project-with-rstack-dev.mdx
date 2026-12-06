@@ -1658,12 +1658,14 @@ The authored BReg and Casework profiles still decide which client and person can
 Declare the browser client in the relevant BReg requester profiles; the runner adds it to the runtime's accepted-client list but does not change the authored package.
 Browser and CLI tokens last up to one hour and expire sooner when the run ends.
 
-For a scope-free BReg role, the local run issuer declares the role's actor kind for the person's command-line client and the applicable browser client when those clients carry scope-free grants of that kind.
+The run declares each command-line or browser client used by someone whose BReg role grants a scope-free profile. The start output lists those clients and profiles.
+Roles of the same actor kind can share a declared client, and the run refuses mixed kinds on a declared client at startup.
+A token with no scope from a declared client passes BReg's identity-only check. A fixture that rehearses that refusal then receives the BReg profile's decision.
 Use the same requester client in the project and in the local application when both carry the person's token.
 The BReg profile still decides which rows the person can read, for example by matching a record's owner to the token's `sub`.
 On a host, declare `clientActorKinds` on the BReg issuer entry for the client that carries people's tokens.
 
-{/* Evidence: crates/registry-rstack-dev/src/products.rs breg_client_actor_kinds;
+{/* Evidence: crates/registry-rstack-dev/src/products.rs breg_client_declarations;
     products/platform/scripts/test-rstack-dev.py verify_scope_free_breg;
     crates/registry-platform-config/src/caller_issuers.rs ClientActorKinds. */}
 

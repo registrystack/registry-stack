@@ -1452,7 +1452,7 @@ mod tests {
         input.plan.people.get_mut("reader").unwrap().grants.insert(
             Product::Casework,
             plan::Grant {
-                scope_free_breg_kind: None,
+                breg_role: None,
                 additional_profiles: Vec::new(),
                 profile: "staff".to_owned(),
                 scopes: vec!["casework:staff".to_owned()],
