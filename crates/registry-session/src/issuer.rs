@@ -290,10 +290,14 @@ fn oauth_error_code(error: &TokenError) -> &str {
 fn exchange_deadline(
     lifetime: Option<i64>,
     deadline: Option<Instant>,
-    now: Instant,
+    issued_at: Instant,
 ) -> Option<Instant> {
-    lifetime.filter(|seconds| (1..=3600).contains(seconds))?;
-    deadline.filter(|deadline| *deadline > now)
+    let seconds = lifetime.filter(|seconds| (1..=3600).contains(seconds))?;
+    let deadline = deadline.filter(|deadline| *deadline > issued_at)?;
+    // Bound the grant on the Store clock used for session expiry. The HTTP
+    // client takes its own clock reading after Session records issuance.
+    let issuance_deadline = issued_at.checked_add(Duration::from_secs(seconds.unsigned_abs()))?;
+    Some(deadline.min(issuance_deadline))
 }
 
 fn exchange_token_accepted(
@@ -533,7 +537,7 @@ impl Redeemer for HttpIssuer {
         kind: &str,
         resource: &str,
         identity: &ExternalIdentity,
-        now: Instant,
+        issued_at: Instant,
     ) -> Result<(BearerToken, Instant), GrantError> {
         let exchange = self
             .kinds
@@ -552,7 +556,8 @@ impl Redeemer for HttpIssuer {
                 );
                 redeem_failure(&error)
             })?;
-        let Some(deadline) = exchange_deadline(issued.expires_in, issued.expires_at, now) else {
+        let Some(deadline) = exchange_deadline(issued.expires_in, issued.expires_at, issued_at)
+        else {
             tracing::warn!(
                 sign_in_kind = kind, audience = resource, expires_in = ?issued.expires_in,
                 "the product token lifetime is missing, expired or outside 1 to 3600 seconds"
@@ -973,6 +978,15 @@ mod tests {
             exchange_deadline(Some(3600), Some(future), now),
             Some(future)
         );
+    }
+
+    #[test]
+    fn exchange_lifetime_starts_before_the_request() {
+        let issued_at = Instant::now();
+        let lifetime = Duration::from_secs(2);
+        let http_client_now = issued_at + Duration::from_secs(2);
+        let deadline = exchange_deadline(Some(2), Some(http_client_now + lifetime), issued_at);
+        assert_eq!(deadline, Some(issued_at + lifetime));
     }
 
     fn fixture_key_document(key: &PrivateJwk) -> Value {
