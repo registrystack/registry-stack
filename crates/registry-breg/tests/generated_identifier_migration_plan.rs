@@ -88,6 +88,30 @@ fn changing_an_active_generated_identifier_is_unsupported() {
 }
 
 #[test]
+fn changing_an_active_random_alphabet_is_unsupported() {
+    let candidate = |alphabet| {
+        let source = source(Some("REG-"));
+        let mut module: serde_json::Value = serde_json::from_slice(&source.module).unwrap();
+        let generate = module
+            .pointer_mut("/recordTypes/record/fields/1/generate")
+            .unwrap();
+        *generate = json!({"type": "random", "length": 10});
+        if let Some(alphabet) = alphabet {
+            generate["alphabet"] = json!(alphabet);
+        }
+        compile(&source_with_module(source, module))
+    };
+    let default = candidate(None);
+    let base32 = candidate(Some("base32"));
+    for (active, changed) in [(&default, &base32), (&base32, &default)] {
+        let changes = compiled_registry_change_set(active, changed, PRIOR_REVISION);
+        assert!(changes.changes.iter().any(|change| change.code
+            == CompiledRegistryChangeCode::FieldGenerationChanged
+            && change.class == CompiledRegistryChangeClass::Unsupported));
+    }
+}
+
+#[test]
 fn removing_an_active_generated_identifier_is_unsupported() {
     let active = compile(&source(Some("REG-")));
     let removed = compile(&source_without_generated_field());
