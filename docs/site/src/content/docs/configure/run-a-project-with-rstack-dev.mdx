@@ -282,13 +282,14 @@ The binding tracks its generated product calls and counts other outbound HTTP me
 When the Node.js fetch, Undici, HTTP or HTTPS diagnostics report another outbound request,
 the binding counts it for every handler running at that point.
 If the binding cannot tell which method a fetch will use, it counts it as a write.
+The binding keeps an unknown outcome reported by an outbound answer on any HTTP method.
 It cannot count traffic sent directly over sockets or through other transports.
 Await your writes before you answer because the binding cannot count requests still queued in a separately imported HTTP client.
 A global Undici dispatcher interceptor can see generated requests, so do not copy their headers onto other requests.
 When the outcome is unknown, a 429 answer becomes a 503 and the binding logs the change.
 The binding buffers a streamed error body before sending the status.
-The binding adds the unknown marker if the handler returns while a write is still unresolved.
-A confirmed product refusal keeps its status and body without that marker.
+The binding adds the unknown marker to a plain error if a write succeeded or is still unresolved.
+A confirmed product refusal keeps its status and body without that marker if the binding found no other effects.
 The binding returns 503 with an unknown outcome if a write starts while it reads the error body.
 It also returns 503 if it cannot read the body within the byte limit and deadline.
 

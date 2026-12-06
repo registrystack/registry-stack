@@ -196,6 +196,13 @@ const connectionRefusal = defineFunction('assess', (_request, ctx) => {
 const refused = await connectionRefusal.handle(request(), host)
 assert.equal(refused.status, 422)
 assert.equal(refused.headers.get('registry-function-outcome'), 'unknown')
+const readThenRefused = await defineFunction('assess', (_request, ctx) => {
+  assert.equal(ctx.connections.ledger, url)
+  return new Response('Check the input', { status: 422 })
+}).handle(request(), host)
+assert.equal(readThenRefused.status, 422)
+assert.equal(readThenRefused.headers.get('registry-function-outcome'), 'unknown')
+assert.equal(await readThenRefused.text(), 'Check the input')
 const failure = defineFunction('assess', (_request, ctx) => {
   ctx.log.warn(multilineSecret)
   throw new Error('Cannot open ' + ctx.connections.ledger + ' as ' + user + ' (' + canaries.slice(1).join(', ') + ')')
@@ -1432,7 +1439,8 @@ const door = (code, status) => () => Response.json({
   type: 'https://id.registrystack.org/problems/registry-platform/session/' + code, status, code: 'session.' + code,
 }, { status, headers: { 'content-type': 'application/problem+json', 'registry-session-answer': '1', 'retry-after': '4' } })
 const product = (status, retryAfter) => () => {
-  const code = status === 403 ? 'profile.not-authorized' : 'message.not-visible'
+  const code = { 403: 'profile.not-authorized', 413: 'request.body-too-large', 422: 'request.unprocessable' }[status]
+    ?? 'message.not-visible'
   return Response.json({ type: 'https://id.registrystack.org/problems/registry-messaging/' + code.replace('.', '/'),
     title: 'Product problem', detail: 'The product refused the request.', status, code, traceId: callId },
   { status, headers: { 'content-type': 'application/problem+json', traceparent: '00-' + callId + '-a'.padEnd(17, 'a') + '-01',
@@ -1490,15 +1498,45 @@ assert.equal(rejected.status, 422)
 assert.equal(rejected.headers.get('registry-function-outcome'), null)
 reply = () => Response.json({ id: '00000000-0000-4000-8000-000000000001', status: 'queued',
   links: { cancel: '/cancel', self: '/message' } }, { status: 202 })
-const writtenRefusal = await call(async (_request, ctx) => {
-  await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
+const submitMessage = ctx => ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
     senderProfile: 'notifier', to: { email: 'fixture@example.test' }, content: { text: 'Fixture' },
-  } })
+} })
+const writtenRefusal = body => async (_request, ctx) => {
+  await submitMessage(ctx)
+  return new Response(body, { status: 422 })
+}
+const bodiedRefusal = await call(writtenRefusal('Check the input'))
+const emptyRefusal = await call(writtenRefusal(null))
+const rawRefusal = await call(async () => {
+  await fetch('https://outbound.example', { method: 'POST' })
   return new Response('Check the input', { status: 422 })
 })
-assert.equal(writtenRefusal.status, 422)
-assert.equal(writtenRefusal.headers.get('registry-function-outcome'), null)
-assert.equal(await writtenRefusal.text(), 'Check the input')
+const workRefusal = await call(async (_request, ctx) => {
+  const work = Promise.resolve()
+  ctx.afterResponse(work)
+  await work
+  return new Response(null, { status: 422 })
+})
+const { createFunctionInvoker } = await import(new URL('../node_modules/@registrystack/client/dist/core.js',
+  pathToFileURL(process.argv[2] + '/')))
+globalThis.location = { origin: 'https://app.example' }
+const keys = []
+const invoke = createFunctionInvoker({ renew: '/api/functions/renew' }, {
+  fetch: async (_url, init) => {
+    keys.push(new Headers(init.headers).get('idempotency-key'))
+    return keys.length === 1 ? call(writtenRefusal('Check the input')) : new Response(null, { status: 204 })
+  },
+}).attempt('renew')
+const failed = await invoke()
+assert.equal((await invoke()).ok, true)
+assert.equal((await invoke()).ok, true)
+const ordinaryEffects = {
+  statuses: [bodiedRefusal, emptyRefusal, rawRefusal, workRefusal].map(response => response.status),
+  markers: [bodiedRefusal, emptyRefusal, rawRefusal, workRefusal].map(response => response.headers.get('registry-function-outcome')),
+  caller: [failed.outcomeUnknown, keys[0] === keys[1], keys[1] === keys[2]],
+}
+assert.equal(await bodiedRefusal.text(), 'Check the input')
+await rawRefusal.body?.cancel()
 const explicitRefusal = async (_request, ctx) => {
   try {
     await ctx.asService.messaging.call('submitMessage', { idempotencyKey: 'fixture-write', body: {
@@ -1619,6 +1657,32 @@ assert.deepEqual({ results, plainRefusals }, {
   results: [['queued while serializing', unresolved], ...effects.map(([name, , expected]) => [name, expected])],
   plainRefusals: [[422, null], [422, 'unknown']],
 })
+const rateLimited = []
+for (let turns = 0; turns < 24; turns++) {
+  const release = Promise.withResolvers()
+  const sent = Promise.withResolvers()
+  reply = () => { sent.resolve(); return release.promise }
+  const answer = await call(async (_request, ctx) => {
+    void submitMessage(ctx).catch(() => undefined)
+    await sent.promise
+    release.resolve(product(422)())
+    for (let turn = 0; turn < turns; turn++) await Promise.resolve()
+    return new Response(null, { status: 429 })
+  })
+  rateLimited.push([answer.status, answer.headers.get('registry-function-outcome')])
+  await answer.body?.cancel()
+}
+assert.deepEqual({
+  ordinaryEffects,
+  rateLimited: [...new Set(rateLimited.map(item => JSON.stringify(item)))].sort(),
+}, {
+  ordinaryEffects: {
+    statuses: [422, 422, 422, 422],
+    markers: ['unknown', 'unknown', 'unknown', 'unknown'],
+    caller: [true, true, false],
+  },
+  rateLimited: ['[429,null]', '[503,"unknown"]'],
+})
 assert.ok(logs.some(line => /refused.*notifications/u.test(line.message)))
 assert.ok(logs.some(line => /notifications.*401/u.test(line.message)))
 reply = product(500)
@@ -1732,6 +1796,52 @@ try {
   await new Promise(resolve => peer.close(resolve))
 }
 `, compiled, root)
+})
+
+test('affirmative outcome markers count on outbound reads across HTTP transports', t => {
+  const { generate, compile } = previewProject(t)
+  assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer, get } from 'node:http'
+import { pathToFileURL } from 'node:url'
+import { request } from 'undici'
+const peer = createServer((incoming, response) => {
+  if (incoming.url === '/marked') response.setHeader('Registry-Function-Outcome', ['other', ' UnKnOwN '])
+  response.writeHead(204).end()
+})
+peer.listen(0, '127.0.0.1')
+await once(peer, 'listening')
+const productsUrl = '127.0.0.1:' + peer.address().port
+const origin = 'http://' + productsUrl
+const { defineFunction, FunctionProblem } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const methods = {
+  fetch: async url => { await fetch(url) },
+  undici: async url => { await (await request(url)).body.dump() },
+  node: url => new Promise((resolve, reject) => {
+    get(url, response => response.resume().on('end', resolve).on('error', reject)).on('error', reject)
+  }),
+}
+try {
+  for (const [transport, send] of Object.entries(methods)) {
+    const results = []
+    for (const marked of [false, true]) {
+      const handler = defineFunction('renew', async () => {
+        await send(origin + (marked ? '/marked' : '/unmarked'))
+        throw new FunctionProblem(422, 'application.invalid', 'Check the input', { outcomeUnknown: false })
+      })
+      const answer = await handler.handle(new Request(origin + '/api/functions/renew', {
+        headers: platformHeaders(),
+      }), hostCall({ productsUrl }))
+      results.push([answer.status, answer.headers.get('registry-function-outcome'), (await answer.json()).outcomeUnknown])
+    }
+    assert.deepEqual(results, [[422, null, false], [422, 'unknown', true]], transport)
+  }
+} finally {
+  await new Promise(resolve => peer.close(resolve))
+}
+`, compile())
 })
 
 test('a queued Undici write charges every handler still in flight', t => {

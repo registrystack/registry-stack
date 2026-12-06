@@ -712,6 +712,29 @@ test('an interrupted marked GET keeps its key through a later refusal', async t 
   assert.deepEqual(keys, Array(3).fill(keys[0]))
 })
 
+test('a problem reflects uncertainty from the current send or an interrupted read retry', async t => {
+  const custom = () => functionAnswer('failed', 500, false, {
+    type: 'https://agency.example/problems/invalid',
+    traceId: 'b'.repeat(32),
+  })
+  const { functions } = invoker(t, [custom])
+  const direct = await failure(functions.invoke('renew'))
+  assert.deepEqual([direct.outcomeUnknown, direct.problem?.outcomeUnknown], [true, true])
+  const attempted = await functions.attempt('renew')()
+  assert.deepEqual([attempted.outcomeUnknown, attempted.problem?.outcomeUnknown], [true, true])
+
+  const retry = invoker(t, [
+    () => { throw new TypeError('GET answer was lost') },
+    () => functionAnswer('product-refused', 422, false),
+    () => new Response(null, { status: 204 }),
+  ])
+  const read = retry.functions.attempt('renew')
+  const refused = await read({ method: 'GET' })
+  assert.deepEqual([refused.status, refused.outcomeUnknown, refused.problem?.outcomeUnknown], [422, true, true])
+  assert.equal((await read({ method: 'GET' })).ok, true)
+  assert.equal(new Set(retry.seen.map(call => call.headers.get('idempotency-key'))).size, 1)
+})
+
 test('a read whose answer stream fails retries once with the same key', async t => {
   const interrupted = () => new Response(new ReadableStream({
     pull(controller) { controller.error(new TypeError('answer connection closed')) },

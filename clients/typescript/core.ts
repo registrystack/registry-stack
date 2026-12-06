@@ -1008,7 +1008,7 @@ export class Transport {
       throw failure(unreachable ? 'unreachable' : 'unexpected', reason)
     } finally {
       clearTimeout(timer)
-      const outcomeUnknown = ownError?.outcomeUnknown ?? (dispatched && !succeeded)
+      const outcomeUnknown = dispatched && !succeeded && (ownError?.outcomeUnknown || ownError?.kind !== 'refused')
       finishMutation?.(outcomeUnknown ? 'unknown' : succeeded ? 'written' : 'not-written')
     }
   }
@@ -1157,6 +1157,10 @@ async function functionBodyFingerprint(request: FunctionAttempt, body: NonNullab
   return JSON.stringify([type, await digestFunctionBody(bytes)])
 }
 
+function functionProblemWithOutcome(problem: Record<string, unknown> | undefined, outcomeUnknown: boolean) {
+  return outcomeUnknown && problem && problem.outcomeUnknown !== true ? { ...problem, outcomeUnknown: true } : problem
+}
+
 /** One attempt of a page's function call, read as the page client reads its own calls. */
 async function invokeOnce(attempt: FunctionAttempt, noteOutcomeMarker?: () => void): Promise<FunctionAnswer> {
   const { url, method, headers, body, budget, signal: callerSignal, limit, fetcher, mayWrite, idempotencyKey } = attempt
@@ -1175,12 +1179,11 @@ async function invokeOnce(attempt: FunctionAttempt, noteOutcomeMarker?: () => vo
       status === undefined || status === 0 || status >= 200 && status < 300 || !mayWrite && reason === 'network' ||
       mayWrite && (status >= 500 ||
         (reason === 'timeout' || reason === 'aborted') && (status < 400 || status >= 500)))))
-    // The binding's header takes precedence over an outcome claimed in an ordinary response body.
-    if (markedUnknown && problem?.outcomeUnknown === false) problem = { ...problem, outcomeUnknown: true }
     return new RegistryError({
       kind: outcomeUnknown ? 'unreachable' : kind,
       reason: outcomeUnknown && reason === 'sign-in-expired' ? 'status' : reason,
-      status: status === 0 ? undefined : status, raw, problem, idempotencyKey, callId: answerCallId(response?.headers),
+      status: status === 0 ? undefined : status, raw, problem: functionProblemWithOutcome(problem, outcomeUnknown),
+      idempotencyKey, callId: answerCallId(response?.headers),
       retryAfterSeconds: retryAfter(response?.headers.get('retry-after') ?? null),
       outcomeUnknown,
     })
@@ -1305,9 +1308,10 @@ async function runPageAttempt(attempt: FunctionAttempt): Promise<FunctionAttempt
       signedOut = false
     }
   }
+  const problem = functionProblemWithOutcome(answer.problem, outcomeUnknown)
   return {
     ok: false, status: answer.status ?? 0, data: undefined, callId: answer.callId ?? '',
-    ...(answer.problem && { problem: answer.problem }), ...(signedOut && { signedOut: true as const }),
+    ...(problem && { problem }), ...(signedOut && { signedOut: true as const }),
     outcomeUnknown,
   }
 }
