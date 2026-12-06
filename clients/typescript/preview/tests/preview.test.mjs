@@ -109,6 +109,11 @@ test('build stages a page-only preview without any function sources or bundles',
   await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Page only"')
   await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
 
+  for (const prefix of ['api', 'registry', '_rstack', 'apiary', 'assets/api']) {
+    await mkdir(join(ui, 'public', prefix), { recursive: true })
+    await writeFile(join(ui, 'public', prefix, 'theme.css'), 'body { color: green }')
+  }
+
   // This page uses no generated bindings. The installed browser journey
   // separately proves that the real generator and native tools work together.
   const generator = join(root, 'generator')
@@ -129,6 +134,12 @@ test('build stages a page-only preview without any function sources or bundles',
   const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
   assert.deepEqual(manifest.functions, [])
   assert.match(await readFile(join(artifact, manifest.staticOutput, 'app.js'), 'utf8'), /Page only/u)
+  for (const prefix of ['api', 'registry', '_rstack']) {
+    await assert.rejects(stat(join(artifact, manifest.staticOutput, prefix, 'theme.css')), { code: 'ENOENT' })
+  }
+  for (const prefix of ['apiary', 'assets/api']) {
+    assert.match(await readFile(join(artifact, manifest.staticOutput, prefix, 'theme.css'), 'utf8'), /green/u)
+  }
   await assert.rejects(stat(join(artifact, 'project', 'functions')), { code: 'ENOENT' })
   await assert.rejects(stat(join(artifact, 'functions')), { code: 'ENOENT' })
 })

@@ -1162,7 +1162,10 @@ async function builtUiPreview(project, scratch, browser, dev) {
       assert.equal(response.headers.get('content-type'), type, file)
       assert.equal(await response.text(), file)
     }
-    for (const file of ['notes.txt', 'module.wasm']) {
+    const adjacent = await fetch(new URL('/apiary/theme.css', origin), { signal: AbortSignal.timeout(5_000) })
+    assert.equal(adjacent.status, 200)
+    assert.match(await adjacent.text(), /green/u)
+    for (const file of ['notes.txt', 'module.wasm', 'api/theme.css', 'registry/theme.css', '_rstack/theme.css']) {
       const response = await fetch(new URL('/' + file, origin), {
         headers: { 'Registry-Client': 'page' }, signal: AbortSignal.timeout(5_000),
       })
@@ -1201,10 +1204,16 @@ const title = fs.readFileSync('title.txt', 'utf8')
 fs.writeFileSync('dist/index.html', '<title>' + title + '</title><p>Declared preview build</p><link rel="stylesheet" href="/test.css">')
 if (title === 'broken') process.exit(1)
 fs.writeFileSync('dist/test.css', 'p { color: green }')
+fs.mkdirSync('dist/apiary', { recursive: true })
+fs.writeFileSync('dist/apiary/theme.css', 'p { color: green }')
 for (const name of ${JSON.stringify(fonts.map(([file]) => file))}) fs.writeFileSync('dist/' + name, name)
 if (fs.existsSync('add-unserved')) {
   fs.writeFileSync('dist/notes.txt', 'unserved')
   fs.writeFileSync('dist/module.wasm', 'unserved')
+  for (const prefix of ['api', 'registry', '_rstack']) {
+    fs.mkdirSync('dist/' + prefix, { recursive: true })
+    fs.writeFileSync('dist/' + prefix + '/theme.css', 'body { color: red }')
+  }
   fs.mkdirSync('dist/invalid path', { recursive: true })
   fs.writeFileSync('dist/invalid path/valid.css', 'unserved')
 }
@@ -1246,7 +1255,7 @@ if (fs.existsSync('add-unserved')) {
   const assets = join(published, 'project/web/dist')
   const files = await readdir(assets)
   for (const [file] of fonts) assert.ok(files.includes(file), file)
-  for (const file of ['notes.txt', 'module.wasm', 'invalid path']) {
+  for (const file of ['notes.txt', 'module.wasm', 'invalid path', 'api', 'registry', '_rstack']) {
     assert.ok(!files.includes(file), file)
   }
   const { bundleDigest, startHost } = await installReferenceHost(join(scratch, 'built-reference-host'))

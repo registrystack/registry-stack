@@ -27,7 +27,7 @@ const functionTransportMarginMs = 5_000
 const schedulingProfilePaths = new Set(['/v1/operational/appointments', '/v1/source-busy/apply', '/v1/source-busy/preview'])
 const pageFunctionPrefix = '/api/functions'
 const machineFunctionPrefix = '/api/machine/functions'
-const isApiPath = path => ['/api', '/registry', '/_rstack'].some(prefix => path === prefix || path.startsWith(prefix + '/'))
+export const isApiPath = path => ['/api', '/registry', '/_rstack'].some(prefix => path === prefix || path.startsWith(prefix + '/'))
 const csrfMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
 // Envoy compares the original host and port without normalizing them. An
