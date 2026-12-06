@@ -575,6 +575,9 @@ pub(super) struct TestPerson {
     /// Client identifier of this person's tokens: 1 to 256 characters without whitespace or control characters.
     #[cfg_attr(feature = "schema", schemars(with = "ExternalId"))]
     pub client: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub client_credentials: bool,
     /// The authority this person holds in each product, keyed by its product identifier. An Evidence grant's profile is the requester tag the token carries. Give at least one grant, only for products listed in `products`.
     #[serde(deserialize_with = "deserialize_grants")]
     #[cfg_attr(feature = "schema", schemars(with = "GrantsDocument"))]
@@ -1191,7 +1194,14 @@ fn read_plan(
     let (authored, dev) = decode_authored_plan(root, terminate)?;
     authored
         .value
-        .validate_structure(root)
+        .validate_structure(
+            root,
+            authored
+                .value
+                .people
+                .values()
+                .any(|person| person.client_credentials),
+        )
         .map_err(|refusal| refusal_report(&authored, &refusal))?;
     super::products::preflight_schema_file(root, &authored.value)
         .map_err(|refusal| refusal_report(&authored, &refusal))?;
@@ -1623,6 +1633,18 @@ fn preview_plan(
     }
 }
 
+impl Plan {
+    pub(super) fn marked_clients(&self) -> impl Iterator<Item = (&String, &TestPerson)> {
+        self.people
+            .iter()
+            .filter(|(_, person)| person.client_credentials)
+    }
+
+    pub(super) fn has_marked_clients(&self) -> bool {
+        self.marked_clients().next().is_some()
+    }
+}
+
 impl<Person> Plan<Person> {
     pub(super) fn paired_run_binding(&self) -> bool {
         let has = |product| self.products.iter().any(|p| p.product == product);
@@ -1664,7 +1686,11 @@ impl<Person> Plan<Person> {
         self.external_jwks_uri.as_deref()
     }
 
-    fn validate_structure(&self, root: &Path) -> SemanticResult<BTreeSet<Product>> {
+    fn validate_structure(
+        &self,
+        root: &Path,
+        has_marked_clients: bool,
+    ) -> SemanticResult<BTreeSet<Product>> {
         if let Some(binding) = &self.bindings.evidence_source {
             binding.validate_products(self)?;
         }
@@ -1750,11 +1776,12 @@ impl<Person> Plan<Person> {
                 || self.application.is_some()
                 || self.preview.is_some()
                 || self.paired_run_binding()
-                || self.runs_evidence())
+                || self.runs_evidence()
+                || has_marked_clients)
                 && ((self.application.is_none() && !self.bindings.binds_run_issuer()) || self.issuer == "run"),
             "/issuer",
-            "The run issuer requires a preview, an application, an explicitly bound BReg or Coordinator review producer paired with Casework, or Evidence. Applications and run issuer bindings require issuer run.",
-            "Use issuer `run` with a preview, an application, the exact paired runIssuerBinding, or Evidence. Other plans use a configured issuer.",
+            "The run issuer requires a preview, an application, an explicitly bound BReg or Coordinator review producer paired with Casework, Evidence, or an opted-in service identity. Applications and run issuer bindings require issuer run.",
+            "Use issuer `run` with a preview, an application, the exact paired runIssuerBinding, Evidence, or clientCredentials. Other plans use a configured issuer.",
         )?;
         require(
             !self.runs_evidence()
@@ -1991,7 +2018,7 @@ impl<Person> Plan<Person> {
 
 impl Plan {
     fn validate(&self, root: &Path) -> SemanticResult<()> {
-        self.validate_structure(root)?;
+        self.validate_structure(root, self.has_marked_clients())?;
         let mut coordinator_profiles = BTreeMap::new();
         let mut coordinator_clients = BTreeMap::new();
         for (name, person) in &self.people {

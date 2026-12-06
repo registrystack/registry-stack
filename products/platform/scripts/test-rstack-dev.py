@@ -27,7 +27,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -2539,6 +2539,206 @@ require('node:http').createServer((req, res) => {
         remove_project_volume(project, state)
 
 
+def verify_client_credentials(root, bin_dir):
+    """Use a marked service identity to obtain a short-lived BReg bearer."""
+    project = root / "project"
+    shutil.copytree(STACK / "products/platform/conformance/projects/breg-project-dev", project)
+    source = project / "registry/registry.yaml"
+    registry = yaml.safe_load(source.read_text())
+    registry["accessProfiles"]["operator"].update(
+        actorKind="service", requiredScopes=["records:read", "records:write"]
+    )
+    source.write_text(yaml.safe_dump(registry, sort_keys=False))
+    dev_file = project / "dev.yaml"
+    plan = yaml.safe_load(dev_file.read_text())
+    plan["issuer"] = "run"
+    plan["people"] = {
+        "operator": {"subject": "operator", "client": "operator-client", "roles": ["operator"],
+                     "clientCredentials": True},
+        "unmarked": {"subject": "unmarked", "client": "unmarked-client", "roles": ["operator"]},
+    }
+
+    def author():
+        dev_file.write_text(yaml.safe_dump(plan, sort_keys=False))
+
+    author()
+    (project / "dev-journeys.yaml").write_text("""apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: service-record
+    steps:
+      - id: create
+        product: breg
+        as: operator
+        method: POST
+        path: /v1/actions/review-action
+        headers: {Idempotency-Key: service-record}
+        body: {input: {name: Service record, owner: operator}}
+        expect: {status: 200}
+""")
+    fixtures = project / "registry/tests"
+    fixtures.mkdir()
+    (fixtures / "journeys.yaml").write_text("""apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: service-reads
+    steps:
+      - id: list
+        actor: operator
+        recordType: record
+        accessProfile: operator
+        claims:
+          principal: operator
+          scopes: ['records:read', 'records:write']
+          actorKind: service
+          directClaims: {registry_principal: operator}
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 0}
+""")
+    signer = root / "assertion.cjs"
+    signer.write_text("""const { createPrivateKey, generateKeyPairSync, randomUUID, sign } = require('node:crypto')
+const { readFileSync } = require('node:fs')
+const [keyFile, client, audience, foreign] = process.argv.slice(2)
+const jwk = JSON.parse(readFileSync(keyFile))
+const key = foreign ? generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey
+  : createPrivateKey({ key: jwk, format: 'jwk' })
+const enc = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+const now = Math.floor(Date.now() / 1000)
+const input = enc({ alg: 'ES256', typ: 'JWT', kid: jwk.kid }) + '.' +
+  enc({ iss: client, sub: client, aud: audience, iat: now, exp: now + 120, jti: randomUUID() })
+process.stdout.write(input + '.' + sign('sha256', Buffer.from(input),
+  { key, dsaEncoding: 'ieee-p1363' }).toString('base64url'))
+""")
+    state = root / "runs"
+    env = {key: value for key, value in os.environ.items()
+           if key not in {"RSTACK_DEV_DATABASE_URL", "RSTACK_DEV_DATABASE_CA"}}
+    env.setdefault("RSTACK_BREG_BIN", str(bin_dir / "breg"))
+    env.update(RSTACK_DEV_STATE_DIR=str(state), RSTACK_BREGCTL_BIN=str(bin_dir / "bregctl"))
+    client = "operator-client"
+    resource = plan["audiences"]["breg"]
+
+    def exchange(report, path, *, who=client, audience=None, foreign=False, scope=None,
+                 target=resource, expected=200, error=None):
+        assertion = subprocess.run(
+            ["node", str(signer), str(path), who, audience or report["issuer"],
+             *(["foreign"] if foreign else [])],
+            check=True, stdout=subprocess.PIPE, timeout=5,
+        ).stdout.decode()
+        form = {
+            "grant_type": "client_credentials", "client_id": who, "client_assertion": assertion,
+            "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        }
+        if target is not None:
+            form["resource"] = target
+        if scope is not None:
+            form["scope"] = scope
+        try:
+            response = HTTP.open(report["token_endpoint"], urlencode(form).encode(), timeout=5)
+        except HTTPError as refused:
+            assert refused.code == expected, (error, expected, refused.code)
+            assert json.load(refused)["error"] == error
+            return None
+        with response:
+            assert response.status == expected, response.status
+            document = json.load(response)
+            claims = document["access_token"].split(".")[1]
+            claims = json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))
+            assert document["expires_in"] <= 300
+            assert claims["exp"] - claims["iat"] <= 300 and claims["exp"] <= report["expires_at"]
+            assert claims["registry_posture"] == "development"
+            assert set(claims["scope"].split()) == set((scope or "records:read records:write").split())
+            return {"Authorization": f"Bearer {document['access_token']}"}
+
+    def refusal(mutator, fragment):
+        original = copy.deepcopy(plan)
+        try:
+            mutator()
+            author()
+            report = dev(bin_dir, env, project, "check", ".", expected=1)
+            assert any(row["path"].endswith("/clientCredentials") and fragment in row["message"]
+                       for row in report["diagnostics"]), report["diagnostics"]
+        finally:
+            plan.clear()
+            plan.update(original)
+            author()
+
+    refusal(lambda: plan["people"].update(duplicate={
+        "subject": "duplicate", "client": client, "roles": ["operator"], "clientCredentials": True,
+    }), "distinct client IDs")
+    refusal(lambda: plan.update(bindings={"caseworkContextProvider": {
+        "id": "local-context", "identity": "operator", "action": "review-action",
+    }}), "already belongs to a run binding")
+    refusal(lambda: plan.update(issuer="http://127.0.0.1:39123",
+                                externalJwksUri="http://127.0.0.1:39123/jwks"), "own signing key")
+    service_file = project / "service.yaml"
+    original_service = service_file.read_text()
+    service_file.write_text(original_service.replace("actorKind: service", "actorKind: human"))
+    try:
+        refusal(lambda: None, "service role with a product grant")
+    finally:
+        service_file.write_text(original_service)
+
+    try:
+        dev(bin_dir, env, project, "check", ".")
+        report = dev(bin_dir, env, project, "start", ".", "--ttl", "2m")
+        assert report["clients"].keys() == {client}
+        entry = report["clients"][client]
+        key = Path(entry["key_file"])
+        assert key.stat().st_mode & 0o777 == 0o600
+        assert key.stat().st_uid == os.geteuid()
+        assert entry["resources"] == [resource]
+        status = dev(bin_dir, env, project, "status", report["run_id"])
+        assert status["clients"] == report["clients"]
+        assert status["token_endpoint"] == report["token_endpoint"]
+        records = report["products"]["breg"] + "/v1/records/records"
+        token = exchange(report, key)
+        exchange(report, key, scope="records:read")
+        renewed = exchange(report, key, scope="records:write records:read")
+        assert token != renewed
+        for credential_headers in [token, renewed]:
+            _, body = get_body(records, credential_headers)
+            assert len(json.loads(body)["items"]) == 1
+        for kwargs, expected, code in [
+            ({"foreign": True}, 401, "invalid_client"),
+            ({"who": "unmarked-client", "scope": "records:read"}, 401, "invalid_client"),
+            ({"who": "unmarked-client"}, 400, "invalid_request"),
+            ({"target": "urn:ungranted"}, 400, "invalid_target"),
+            ({"target": None}, 400, "invalid_request"),
+            ({"scope": "ungranted"}, 400, "invalid_scope"),
+            ({"scope": ""}, 400, "invalid_scope"),
+            ({"audience": report["token_endpoint"]}, 401, "invalid_client"),
+        ]:
+            exchange(report, key, **kwargs, expected=expected, error=code)
+        old_key = root / "retired-key"
+        with open(old_key, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)) as saved:
+            saved.write(key.read_bytes())
+        dev(bin_dir, env, project, "stop", report["run_id"])
+        assert not key.exists()
+        try:
+            HTTP.open(report["token_endpoint"], timeout=2).close()
+        except URLError as error:
+            assert not isinstance(error, HTTPError)
+        else:
+            raise AssertionError("The token endpoint survived stop")
+        second = dev(bin_dir, env, project, "start", ".")
+        assert second["token_endpoint"] == report["token_endpoint"]
+        exchange(second, old_key, expected=401, error="invalid_client")
+        assert get(second["products"]["breg"] + "/v1/records/records", token) == 401
+        exchange(second, Path(second["clients"][client]["key_file"]))
+        dev(bin_dir, env, project, "stop", second["run_id"])
+        del plan["people"]["operator"]["clientCredentials"]
+        plan["issuer"] = "https://issuer.example.invalid"
+        author()
+        plain = dev(bin_dir, env, project, "start", ".")
+        assert "token_endpoint" not in plain and "clients" not in plain
+        dev(bin_dir, env, project, "stop", plain["run_id"])
+        print("Marked BReg service obtained and renewed a bearer, with bounded expiry and refusals across restart")
+    finally:
+        for run_root in live_runs(state):
+            dev(bin_dir, env, project, "stop", run_root.name)
+        remove_project_volume(project, state)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, required=True)
@@ -2551,6 +2751,8 @@ def main():
     )
     parser.add_argument("--postgres-bin-dir", type=Path)
     parser.add_argument("--scratch-parent", type=Path)
+    parser.add_argument("--client-credentials", action="store_true",
+                        help="verify marked service credentials against managed BReg")
     parser.add_argument("--scope-free-breg", action="store_true",
                         help="verify browser and CLI own-row access on managed PostgreSQL")
     parser.add_argument("--spatial", action="store_true", help="also verify PostGIS")
@@ -2571,6 +2773,10 @@ def main():
         help="check generated runtimes and packages under production and development",
     )
     args = parser.parse_args()
+    if args.client_credentials:
+        with tempfile.TemporaryDirectory(prefix="rstack-dev-client-", dir=args.scratch_parent) as directory:
+            verify_client_credentials(Path(directory), args.bin_dir.resolve())
+        return
     if args.scope_free_breg:
         with tempfile.TemporaryDirectory(prefix="rstack-dev-scope-free-", dir=args.scratch_parent) as directory:
             verify_scope_free_breg(Path(directory), args.bin_dir.resolve())
@@ -2616,6 +2822,7 @@ def main():
         verify_offline_plan(root, bin_dir, project)
         if args.database == "managed":
             exercise_managed(root, bin_dir, project, args.spatial)
+            verify_client_credentials(root / "client-credentials", bin_dir)
             return
         pg = args.postgres_bin_dir.resolve()
         cluster, ca, url, pg_env = prepare_postgres(root, pg)

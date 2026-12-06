@@ -183,6 +183,11 @@
         "client": {
           "$ref": "#/$defs/ExternalId"
         },
+        "clientCredentials": {
+          "default": false,
+          "description": "Let this service identity use the run token endpoint with a private-key JWT.",
+          "type": "boolean"
+        },
         "displayName": {
           "allOf": [
             {
