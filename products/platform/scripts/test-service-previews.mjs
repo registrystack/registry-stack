@@ -378,6 +378,129 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
   return { matchingRecords: records.length, revision: Number(record.revisionId) }
 }
 
+const claimRefusal = 'The business could not be claimed.'
+const claimNumber = 'BR-STARTUP-2026-001'
+const claimProof = 'GHTY2W6FNB'
+
+async function seedBusinessClaim(project) {
+  await replaceIn(join(project, 'dev.yaml'), '\njourneyFile:', `
+  claim-steward:
+    subject: synthetic-claim-steward
+    client: business-claim-steward
+    roles: [claim-steward]
+journeyFile:`)
+  await replaceIn(join(project, 'service.yaml'), '\nroles:\n', `
+roles:
+  claim-steward:
+    actorKind: human
+    accessProfiles:
+      breg: [business-claim-steward]
+`)
+  const journey = join(project, 'dev-journeys.yaml')
+  await writeFile(journey, await readFile(journey, 'utf8') + `      - id: steward-reads-issue-precondition
+        product: breg
+        as: claim-steward
+        method: POST
+        path: /v1/actions/issue-business-claim-proof/target-conditions
+        body:
+          input:
+            businessId: "{{business}}"
+        expect:
+          status: 200
+        capture:
+          issueCondition:
+            type: pointer
+            pointer: /preconditions/businessId/ifMatch
+      - id: steward-issues-startup-proof
+        product: breg
+        as: claim-steward
+        method: POST
+        path: /v1/actions/issue-business-claim-proof
+        headers:
+          Idempotency-Key: issue-startup-claim-proof
+        body:
+          input:
+            businessId: "{{business}}"
+            proof: ${claimProof}
+          preconditions:
+            businessId:
+              ifMatch: "{{issueCondition}}"
+        expect:
+          status: 200
+`)
+}
+
+async function claim(page, url) {
+  const view = new URL(url)
+  view.searchParams.set('view', 'claim')
+  const claimPath = '**/api/functions/claim-business'
+  const form = page.getByRole('button', { name: 'Claim business', exact: true })
+  const number = page.getByRole('textbox', { name: 'Registration number' })
+  const proof = page.getByLabel('Claim code')
+  const alert = page.getByRole('alert')
+  async function enter(code) {
+    await number.fill(claimNumber)
+    await proof.fill(code)
+  }
+  async function refused() {
+    const response = page.waitForResponse(response => response.url().endsWith('/api/functions/claim-business'))
+    await form.click()
+    const answer = await response
+    assert.equal(answer.status(), 422)
+    assert.ok(await answer.text() === JSON.stringify({ message: claimRefusal }), 'The live claim refusal changed.')
+    await alert.getByText(claimRefusal, { exact: true }).waitFor()
+    assert.equal(await proof.inputValue() === '', true)
+  }
+
+  await page.goto(view.href)
+  await page.getByRole('heading', { name: 'Claim a business' }).waitFor()
+  await enter('AAAAAAAAAA')
+  await refused()
+
+  const keys = []
+  await page.route(claimPath, async route => {
+    keys.push((await route.request().allHeaders())['idempotency-key'])
+    const response = await route.fetch({ timeout: 8_000 })
+    assert.equal(response.status(), 200)
+    if (keys.length === 1) {
+      await response.body()
+      await route.abort()
+    } else {
+      await route.fulfill({ response })
+    }
+  })
+  await enter(claimProof)
+  await form.click()
+  await alert.getByText('The earlier claim may have gone through. Retry the same attempt.', { exact: true }).waitFor()
+  const readback = page.waitForResponse(response => {
+    const read = new URL(response.url())
+    return read.origin === url.origin && read.pathname.startsWith('/registry/businesses/v1/records/businesses/')
+      && read.searchParams.get('accessProfile') === 'business-claimant'
+  })
+  await page.getByRole('button', { name: 'Retry claim' }).click()
+  await page.getByRole('heading', { name: 'Business claimed' }).waitFor()
+  assert.equal((await readback).status(), 200)
+  assert.match(keys[0] ?? '', uuid)
+  assert.deepEqual(keys, [keys[0], keys[0]])
+  assert.equal(await proof.inputValue() === '', true)
+  for (const value of ['Registry Stack Startup Cooperative', claimNumber, 'central', 'registered']) {
+    await page.getByText(value, { exact: true }).waitFor()
+  }
+
+  await page.unroute(claimPath)
+  // Rebase just the static assets as the Session mount does. The function
+  // still runs through the actual preview gateway and BReg.
+  await page.route(/\/claim\/(?:app\.js|service\.css)?$/u, async route => {
+    const path = new URL(route.request().url()).pathname.slice('/claim'.length)
+    await route.fulfill({ response: await route.fetch({ url: new URL(path, url).href }) })
+  })
+  await page.goto(new URL('/claim/', url).href)
+  await page.getByRole('heading', { name: 'Claim a business' }).waitFor()
+  await enter(claimProof)
+  await refused()
+  return { wrongProofStatus: 422, spentProofStatus: 422, retriedSameAttempt: true, linkedRead: true }
+}
+
 async function functionFreeBusiness(browser, url, _journey, report) {
   const page = await browser.newPage()
   try {
@@ -975,10 +1098,10 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
   // Each function is an item: its module, secrets and limits. The bundle
   // names the service.
   assert.equal(JSON.parse(manifest).serviceId, 'register-business')
-  assert.deepEqual(JSON.parse(manifest).functions, [{
-    id: 'register-business', entry: 'functions/register-business.mjs', secrets: [],
+  assert.deepEqual(JSON.parse(manifest).functions, ['claim-business', 'register-business'].map(id => ({
+    id, entry: `functions/${id}.mjs`, secrets: [],
     timeoutSeconds: 10, bodyBytes: 1048576, concurrency: { perCaller: 8, total: 32 },
-  }])
+  })))
   const hostPaths = [scratch, basename(scratch), homedir(), project, copy]
   for (const { output, report } of exports) {
     for (const file of report.files) {
@@ -1503,8 +1626,10 @@ async function main() {
       assert.equal(report.database.mode, 'managed')
       const status = await dev('status', report.run_id)
       assert.equal(status.status, 'ready')
-      url = loopback(report.preview ?? report.application)
-      assert.equal(loopback(status.preview ?? status.application).href, url.href)
+      const actor = { 'register-business': 'registrar', 'claim-business': 'business-claimant' }[functionName]
+      const previewUrl = run => loopback(actor ? run.previewActors[actor] : run.preview ?? run.application)
+      url = previewUrl(report)
+      assert.equal(previewUrl(status).href, url.href)
       const marker = join(dirname(report.logs), 'application-preview-function-origin')
       if (functionName === null) {
         await assert.rejects(stat(marker), { code: 'ENOENT' })
@@ -1577,8 +1702,9 @@ async function main() {
       const plan = join(pageOnly, 'dev.yaml')
       await rm(join(pageOnly, 'functions'), { recursive: true })
       await replaceIn(service, /^functions:\n(?: {2}.*\n)+/mu, '')
-      await replaceIn(plan, '      - "/v1/records/businesses/{recordId}"\n',
-        '      - "/v1/records/businesses/{recordId}"\n    post: [/v1/actions/register-business]\n')
+      await replaceIn(plan, /^    business-claimant:\n(?: {6}.*\n)+/mu, '')
+      await replaceIn(plan, '          - "/v1/records/businesses/{recordId}"\n',
+        '          - "/v1/records/businesses/{recordId}"\n        post: [/v1/actions/register-business]\n')
       await writeFile(join(pageOnly, 'web', 'src', 'page.ts'), 'document.title = "Function-free registration"\n')
       const exported = await exportPageOnlyPreview({ rstack, devArgs, env, project: pageOnly, scratch })
       const { result } = await runProject(pageOnly, null, null, undefined, functionFreeBusiness)
@@ -1591,7 +1717,10 @@ async function main() {
       rstack, devArgs, env, project: businessProject, copy: businessCopy, medical: medicalProject, scratch,
     })
     const medical = await runProject(medicalProject, 'renew', renewal)
+    const claimProject = await installProject('business-registration', 'business-claim')
+    await seedBusinessClaim(claimProject)
     const registered = await runProject(businessProject, 'register-business', business)
+    const claimed = await runProject(claimProject, 'claim-business', claim)
     assert.notEqual(medical.volume, registered.volume)
     // Every run proves permit-review, unless a managed candidate whose release
     // ships no Coordinator says so explicitly; a missing install then fails.
@@ -1674,6 +1803,7 @@ async function main() {
     const results = [
       { name: 'medical-renewal', ...medical.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
       { name: 'business-registration', ...registered.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
+      { name: 'business-claim', ...claimed.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
       permit
         ? { name: 'permit-review', ...permit.result, directAnonymousStatus: 401, wrongOriginStatus: 403 }
         : { name: 'permit-review', skipped: 'This release ships no Coordinator.' },
