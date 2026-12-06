@@ -2440,6 +2440,40 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
     print("The real application origin served the external page, preserved sign-in and protected reads and writes, and cleaned up both listeners.")
 
 
+def check_breg_implicit_subject(bin_dir, env, project, registry_file, registry):
+    """The issuer supplies scalar sub for both scoped and scope-free BReg profiles."""
+    def check_variant(config, expected=0):
+        registry_file.write_text(yaml.safe_dump(config, sort_keys=False))
+        return dev(bin_dir, env, project, "check", ".", expected=expected)
+
+    def boundaries(config):
+        for profile in config["accessProfiles"].values():
+            if profile["permissions"]["records"][0]["rowBoundaries"] != "unrestricted":
+                yield profile["permissions"]["records"][0]
+            yield profile["permissions"]["actions"][0]["targets"][0]
+
+    try:
+        control = copy.deepcopy(registry)
+        for grant in boundaries(control):
+            grant["rowBoundaries"] = "unrestricted"
+        check_variant(control)
+        check_variant(registry)
+        scoped = copy.deepcopy(registry)
+        operator = scoped["accessProfiles"]["operator"]["permissions"]["records"][0]
+        staff = scoped["accessProfiles"]["staff"]["permissions"]["records"][0]
+        staff["rowBoundaries"] = copy.deepcopy(operator["rowBoundaries"])
+        check_variant(scoped)
+        invalid = copy.deepcopy(registry)
+        for grant in boundaries(invalid):
+            for boundary in grant["rowBoundaries"]:
+                boundary["operator"] = "in"
+        refused = check_variant(invalid, expected=1)
+        assert any("scalar subject string" in item["message"] for item in refused["diagnostics"]), refused
+    finally:
+        registry_file.write_text(yaml.safe_dump(registry, sort_keys=False))
+    print("Dev check accepted scoped and scope-free scalar subject predicates and the unrestricted control, and refused an array subject predicate")
+
+
 def verify_scope_free_breg(root, bin_dir, application_ui=None):
     """Use one requester client for the project's browser and CLI own-record reads."""
     project = root / "project"
@@ -2559,6 +2593,7 @@ require('node:http').createServer((req, res) => {
         if application_ui:
             verify_application_ui(bin_dir, env, project, app, application_ui)
             return
+        check_breg_implicit_subject(bin_dir, env, project, registry_file, registry)
         report = dev(bin_dir, env, project, "start", ".", "--application-root", str(app))
         assert report["bregClientDeclarations"] == {
             "breg": {client: {"kind": "human", "profiles": ["operator"]}},

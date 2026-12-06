@@ -113,6 +113,13 @@ pub(super) fn load(
             if error.is::<plan::SemanticRefusal>() {
                 return error;
             }
+            if error.is::<InvalidBregSubject>() {
+                return plan::SemanticRefusal::new(
+                    &field,
+                    error.to_string(),
+                    "Bind sub to a string-valued field with a scalar row predicate in the BReg project.",
+                ).into();
+            }
             if let Some(refused) = error.downcast_ref::<NativeRefusal>() {
                 return plan::SemanticRefusal::new(
                     &field,
@@ -976,6 +983,10 @@ struct BregProfile {
     principal_claim: Option<String>,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("The BReg sub row boundary must accept a scalar subject string.")]
+struct InvalidBregSubject;
+
 /// BReg's hosted writer deliberately excludes profiles that need no OAuth
 /// scope. Its compiled access explanation states those exact empty sets,
 /// including the equivalent record, dataset, action and Proposal decisions.
@@ -1015,6 +1026,31 @@ fn breg_explanation(explanation: &Value, issuer: &str, audience: &str) -> Result
         let multi = direct_claim["multiValue"]
             .as_bool()
             .context("a BReg direct claim has no shape")?;
+        let uses = direct_claim["uses"]
+            .as_array()
+            .context("a BReg direct claim has no uses")?;
+        if name == "sub" {
+            // Every issued token already carries this subject. The owning
+            // explanation must describe a scalar field that reads a JSON string.
+            if multi
+                || !matches!(
+                    direct_claim["fieldType"]["type"].as_str(),
+                    Some(
+                        "string"
+                            | "text"
+                            | "decimal"
+                            | "date"
+                            | "timestamp"
+                            | "uuid"
+                            | "reference"
+                            | "vocabulary-code"
+                    )
+                )
+            {
+                return Err(InvalidBregSubject.into());
+            }
+            continue;
+        }
         facts.claims.insert(
             name.clone(),
             if multi {
@@ -1023,10 +1059,7 @@ fn breg_explanation(explanation: &Value, issuer: &str, audience: &str) -> Result
                 ClaimType::String
             },
         );
-        for usage in direct_claim["uses"]
-            .as_array()
-            .context("a BReg direct claim has no uses")?
-        {
+        for usage in uses {
             if let Some(id) = usage["profileId"].as_str() {
                 claim_uses.entry(id).or_default().insert(name.clone());
             }
@@ -1299,6 +1332,43 @@ mod tests {
             facts.facts.access_profiles[0].requester_clients.as_deref(),
             Some(&["worker".to_owned()][..])
         );
+    }
+
+    #[test]
+    fn breg_facts_treat_only_a_supported_scalar_subject_as_implicit() {
+        let mut explanation = json!({
+            "claimContract": {"principalClaims": ["sub"], "directClaims": {
+                "sub": {"fieldType": {"type": "string"}, "multiValue": false, "uses": [{"profileId": "reader"}]},
+                "district": {"fieldType": {"type": "string"}, "multiValue": false, "uses": [{"profileId": "reader"}]}
+            }},
+            "recordTypes": [{"profiles": [{"id": "reader", "requiredScopes": ["read"], "principalClaim": "sub"}]}],
+            "statisticalDatasets": [], "actions": {"actions": []}
+        });
+        let facts =
+            breg_explanation(&explanation, "https://issuer.example.test", "urn:breg").unwrap();
+        assert_eq!(facts.principal_claims["reader"], "sub");
+        assert_eq!(facts.facts.access_profiles[0].required_claims, ["district"]);
+        assert_eq!(
+            facts.facts.claims,
+            BTreeMap::from([("district".to_owned(), ClaimType::String)])
+        );
+        for (kind, multi) in [
+            ("string", true),
+            ("int64", false),
+            ("structured", false),
+            ("unknown", false),
+        ] {
+            let subject = &mut explanation["claimContract"]["directClaims"]["sub"];
+            subject["fieldType"]["type"] = json!(kind);
+            subject["multiValue"] = json!(multi);
+            let error = breg_explanation(&explanation, "https://issuer.example.test", "urn:breg");
+            assert!(
+                error.err().unwrap().to_string().contains("scalar subject"),
+                "{kind}/{multi}"
+            );
+        }
+        explanation["claimContract"]["directClaims"]["sub"]["fieldType"] = Value::Null;
+        assert!(breg_explanation(&explanation, "https://issuer.example.test", "urn:breg").is_err());
     }
 
     #[test]
