@@ -109,10 +109,14 @@ A page never sends `Registry-Source-Authorization` or `Registry-Source-Profile`:
 either header with 403.
 
 To let reviewers read current source data, configure [the native review handoff](#native-review-handoff).
-Give the human reviewers a Casework grant and the same BReg access profile for source reads.
+Give each human reviewer a Casework grant and exactly one BReg profile that grants
+`get-review-context` on the paired Action. All reviewers must share that profile.
+Run `rstack dev check` to see the actor, Action and selected profile.
+If the check finds zero or multiple qualifying profiles, adjust the actor's roles or the Action permissions.
 The runner configures Casework in session mode and starts a separate loopback review door for the run.
 Casework presents the actor's Casework credential at that door.
-The door checks the credential against the run and sends the allowed BReg read with that actor's BReg credential.
+The door checks the credential against the run and sends the read under the selected profile with that actor's BReg credential.
+BReg authorises the read.
 Other local processes can reach the loopback listener, which requires a run-issued bearer and returns a marked `401` for an unrecognised bearer.
 The development door makes three substitutions for a deployed Session review door.
 
@@ -123,7 +127,8 @@ The development door makes three substitutions for a deployed Session review doo
 The gateway forwards page calls to Casework with the actor's Casework credential and pins the actor's Casework access profile.
 A project that only uses submitted context needs no review door.
 
-{/* Evidence: crates/registry-rstack-dev/src/products.rs PreviewReviewDoor;
+{/* Evidence: crates/registry-rstack-dev/src/products.rs PreviewReviewSource, PreviewReviewDoor;
+    crates/registry-rstack-dev/src/lib.rs write_check_report;
     crates/registry-rstack-dev/src/bindings.rs render_preview_review;
     clients/typescript/preview/run.mjs;
     clients/typescript/preview/review-door.mjs;

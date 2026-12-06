@@ -37,6 +37,8 @@ use super::{
 
 pub(super) struct DevFacts {
     pub facts: IdentityFacts,
+    /// The access explanation already read to resolve BReg roles.
+    pub breg_access: Option<Value>,
     /// A named claim derived from the synthetic subject by the product's issuer path.
     pub principal_claims: BTreeMap<String, String>,
 }
@@ -152,7 +154,9 @@ fn load_product_facts(
             terminate,
             offline_check,
         )?;
-        return breg_explanation(&report["explanation"], issuer, &plan.audience);
+        let mut facts = breg_explanation(&report["explanation"], issuer, &plan.audience)?;
+        facts.breg_access = Some(report);
+        return Ok(facts);
     }
     let file = scratch.join(format!("{}-identity-facts.yaml", product.name()));
     let report = native_facts(
@@ -193,6 +197,7 @@ fn load_product_facts(
         BTreeMap::new()
     };
     Ok(DevFacts {
+        breg_access: None,
         facts,
         principal_claims,
     })
@@ -1081,6 +1086,7 @@ fn breg_explanation(explanation: &Value, issuer: &str, audience: &str) -> Result
             .insert("registry_purpose".to_owned(), ClaimType::String);
     }
     Ok(DevFacts {
+        breg_access: None,
         facts,
         principal_claims,
     })

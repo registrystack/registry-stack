@@ -296,8 +296,10 @@ function checkReviewDoor(artifact, run) {
       const prefix = 'application-preview-actor-authorization-' + name.length + '-' + name + '-'
       const actorFile = product => product !== undefined && basename(product.authorizationFile).startsWith(prefix)
       const breg = actor?.products[artifact.product.id]
+      // The runner checks the source profile against the paired Action. The
+      // actor's BReg product profile belongs to its ordinary page routes.
       return !actorFile(actor?.products[casework.id]) || typeof hasSource !== 'boolean'
-        || (hasSource && (!actorFile(breg) || breg.profile !== reviewDoor.profile))
+        || (hasSource && !actorFile(breg))
     })) {
     throw new Error('The preview review door needs its own loopback address and checked actor credentials.')
   }

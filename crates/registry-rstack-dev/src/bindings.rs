@@ -2224,6 +2224,7 @@ mod tests {
             application_root: None,
             application_node: None,
             preview: None,
+            preview_review_source: None,
             automatic_review: false,
             plan,
             scenarios: Vec::new(),
