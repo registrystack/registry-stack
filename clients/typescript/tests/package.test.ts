@@ -29,7 +29,9 @@ test('the browser package is publishable at the unified client release version',
   for (const [name, version] of Object.entries(dependencies)) {
     assert.equal(lock.packages['node_modules/' + name]?.version, version)
   }
-  assert.deepEqual(manifest.files, ['dist', 'registry-generate.js', 'preview/*.mjs', 'LICENSE'])
+  assert.deepEqual(manifest.files, [
+    'dist', 'registry-generate.js', 'preview/*.mjs', 'preview/static-types.json', 'LICENSE',
+  ])
 })
 
 test('the package builds and exports the holder binding source', async () => {
