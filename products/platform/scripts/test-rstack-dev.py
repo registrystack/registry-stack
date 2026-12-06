@@ -2365,7 +2365,82 @@ def browser_credential(issuer, callback, client, client_secret, audience, alias,
         return {"Authorization": f"Bearer {json.load(response)['access_token']}"}
 
 
-def verify_scope_free_breg(root, bin_dir):
+def verify_application_ui(bin_dir, env, project, app, inputs):
+    """Use the scope-free application fixture as a signed-in browser host behind ui.dev."""
+    archive, browser = (path.resolve(strict=True) for path in inputs)
+    plan = yaml.safe_load((project / "dev.yaml").read_text())
+    service = yaml.safe_load((project / "service.yaml").read_text())
+    frontend = project / "web"
+    frontend.mkdir()
+    ui_port = port()
+    service["ui"] = {"project": "web", "output": "dist", "dev": {
+        "command": ["node", "frontend.cjs", str(ui_port)],
+        "url": f"http://127.0.0.1:{ui_port}/staff/",
+    }}
+    (project / "service.yaml").write_text(yaml.safe_dump(service, sort_keys=False))
+    plan["application"]["entry"] = "main.mjs"
+    (project / "dev.yaml").write_text(yaml.safe_dump(plan, sort_keys=False))
+    fixture = STACK / "products/platform/scripts/test-application-ui.mjs"
+    shutil.copyfile(fixture, app / "main.mjs")
+    (frontend / "frontend.cjs").write_text("""const assert = require('node:assert/strict')
+const { createHash } = require('node:crypto')
+const server = require('node:http').createServer((req, res) => {
+  assert.equal(req.headers.cookie, undefined)
+  assert.equal(req.headers.authorization, undefined)
+  assert.equal(req.headers.referer, undefined)
+  if (req.url === '/staff/quit') process.exit(23)
+  res.setHeader('content-type', 'text/html')
+  res.setHeader('set-cookie', 'frontend=ignored')
+  res.end('<h1>External frontend</h1>')
+})
+server.on('upgrade', (req, socket) => {
+  assert.equal(req.headers.cookie, undefined)
+  assert.equal(req.headers.authorization, undefined)
+  const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+  socket.write(`HTTP/1.1 101 Switching Protocols\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\nSec-WebSocket-Accept: ${accept}\\r\\n\\r\\n`)
+  socket.end(Buffer.from([0x81, 2, 111, 107]))
+})
+assert.deepEqual(Object.keys(process.env).sort(), ['HOME', 'PATH'])
+server.listen(Number(process.argv[2]), '127.0.0.1')
+""")
+    checked("npm", "install", "--no-save", "--ignore-scripts", "--no-audit", "--no-fund", str(archive), cwd=project)
+    state = Path(env["RSTACK_DEV_STATE_DIR"])
+    dev(bin_dir, env, project, "check", ".")
+    started = dev(bin_dir, env, project, "start", ".", "--application-root", str(app))
+    run = started["run_id"]
+    try:
+        origin = started["application"]
+        generated = json.loads((state / run / "application-host.json").read_text())
+        assert generated["origin"] == origin
+        assert generated["port"] != urlsplit(origin).port
+        assert started["database"]["mode"] == "managed"
+        checked("node", str(fixture), str(browser), origin, timeout=90)
+        assert get(origin + "/health", {"Host": "foreign.invalid"}) == 403
+        assert get(origin + "/staff/", {"Cookie": "fixture=should-not-forward"}) == 200
+        try:
+            get(origin + "/staff/quit", {})
+        except (URLError, OSError):
+            pass
+        wait_for_stop(bin_dir, env, project, run)
+        assert labelled_containers(run) == set()
+        assert_nothing_listening(bin_dir, [origin, f"http://127.0.0.1:{generated['port']}", f"http://127.0.0.1:{ui_port}"])
+    finally:
+        dev(bin_dir, env, project, "stop", run, "--clean")
+    strict = dev(bin_dir, env, project, "start", ".", "--application-root", str(app), "--strict")
+    try:
+        origin = strict["application"]
+        generated = json.loads((state / strict["run_id"] / "application-host.json").read_text())
+        assert generated["port"] == urlsplit(origin).port
+        assert get(origin + "/staff/", {}) == 404
+        assert get(origin + "/staffing", {}) == 200
+        with socket.socket() as connection:
+            assert connection.connect_ex(("127.0.0.1", ui_port)) != 0
+    finally:
+        dev(bin_dir, env, project, "stop", strict["run_id"], "--clean")
+    print("The real application origin served the external page, preserved sign-in and protected reads and writes, and cleaned up both listeners.")
+
+
+def verify_scope_free_breg(root, bin_dir, application_ui=None):
     """Use one requester client for the project's browser and CLI own-record reads."""
     project = root / "project"
     shutil.copytree(STACK / "products/platform/conformance/projects/breg-project-dev", project)
@@ -2481,6 +2556,9 @@ require('node:http').createServer((req, res) => {
     env.setdefault("RSTACK_BREG_BIN", str(bin_dir / "breg"))
     env.update(RSTACK_DEV_STATE_DIR=str(state), RSTACK_BREGCTL_BIN=str(bin_dir / "bregctl"))
     try:
+        if application_ui:
+            verify_application_ui(bin_dir, env, project, app, application_ui)
+            return
         report = dev(bin_dir, env, project, "start", ".", "--application-root", str(app))
         assert report["bregClientDeclarations"] == {
             "breg": {client: {"kind": "human", "profiles": ["operator"]}},
@@ -2755,6 +2833,8 @@ def main():
                         help="verify marked service credentials against managed BReg")
     parser.add_argument("--scope-free-breg", action="store_true",
                         help="verify browser and CLI own-row access on managed PostgreSQL")
+    parser.add_argument("--application-ui", nargs=2, type=Path, metavar=("CLIENT_ARCHIVE", "BROWSER_MODULE"),
+                        help="verify the scope-free application fixture with an external frontend in Chromium")
     parser.add_argument("--spatial", action="store_true", help="also verify PostGIS")
     parser.add_argument("--restart", choices=("breg", "scheduling"), help="verify one managed restart with an authored edit")
     parser.add_argument(
@@ -2777,9 +2857,9 @@ def main():
         with tempfile.TemporaryDirectory(prefix="rstack-dev-client-", dir=args.scratch_parent) as directory:
             verify_client_credentials(Path(directory), args.bin_dir.resolve())
         return
-    if args.scope_free_breg:
+    if args.scope_free_breg or args.application_ui:
         with tempfile.TemporaryDirectory(prefix="rstack-dev-scope-free-", dir=args.scratch_parent) as directory:
-            verify_scope_free_breg(Path(directory), args.bin_dir.resolve())
+            verify_scope_free_breg(Path(directory), args.bin_dir.resolve(), args.application_ui)
         return
     if args.production_checks:
         products = (

@@ -1736,3 +1736,29 @@ fn service_schema_explains_who_may_call_from_a_machine_or_coordinator() {
         ))
     );
 }
+
+#[test]
+fn application_ui_requires_a_dedicated_canonical_page_prefix() {
+    for (path, accepted) in [
+        ("/staff/", true),
+        ("/staffing/", true),
+        ("/", false),
+        ("/api/", false),
+        ("/api/front/", false),
+        ("/session/", false),
+        ("/callback/", false),
+        ("/health/", false),
+        ("/staff//pages", false),
+        ("/staff/../other", false),
+        ("/staff%2Fpages", false),
+    ] {
+        let fixture = Directory::new("").service(&format!(
+            "ui:\n  project: registry\n  output: dist\n  dev:\n    command: [node, front.mjs]\n    url: http://127.0.0.1:5173{path}\n"
+        ));
+        assert_eq!(
+            development_ui(&fixture.root, &["/callback", "/health"]).is_ok(),
+            accepted,
+            "{path}"
+        );
+    }
+}

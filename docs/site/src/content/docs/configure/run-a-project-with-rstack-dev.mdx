@@ -1684,6 +1684,25 @@ A later `start` creates a fresh application run. Product data on managed Postgre
     crates/registry-rstack-dev/src/lib.rs application-root;
     crates/registry-rstack-dev/src/products.rs PreparedApplication. */}
 
+### Use a frontend development server with the application
+
+To use a development server with the built application, declare `ui.dev` in the sibling
+`service.yaml` and install the matching `@registrystack/client` package in the development project.
+Give `ui.dev.url` a dedicated base path such as `http://127.0.0.1:5173/staff/`.
+Keep that path outside the application's API, Session, callback and health routes.
+Open `/staff/` on the `application` URL from `rstack dev start`.
+
+The gateway sends page requests and hot reload on that path to the development server.
+It strips browser credentials before forwarding them. The built host still handles sign-in,
+API requests and writes. The configuration command receives the public browser URL as `origin`
+and the host's private loopback listen port as `port`.
+Use `--strict` to run the built application directly, with the development server disabled.
+
+{/* Evidence: crates/registry-platform-config/src/service_compiler.rs development_ui. */}
+{/* Evidence: crates/registry-rstack-dev/src/products.rs prepare_application, start_application. */}
+{/* Evidence: clients/typescript/preview/application-ui.mjs startApplicationUi. */}
+{/* Evidence: products/platform/scripts/test-rstack-dev.py verify_application_ui. */}
+
 ### Run the service's functions locally
 
 Use a second `dev.yaml` in a separate directory with the same product inventory and definitions.

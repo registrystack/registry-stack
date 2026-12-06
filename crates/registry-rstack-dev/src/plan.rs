@@ -1513,6 +1513,7 @@ pub(crate) fn check(
     validate_plan(root, &decoded)?;
     read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
+    application_ui(root, &decoded.value, &authored_digests)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
         return Err(refusal_report(&decoded, &refusal).into());
     }
@@ -1545,6 +1546,28 @@ pub(crate) fn check(
         report.extend(service_report);
     }
     Ok((report, inspection.preview_review_source))
+}
+
+pub(super) fn application_ui(
+    root: &Path,
+    plan: &Plan,
+    digests: &AuthoredDigests,
+) -> Result<Option<registry_platform_config::service_compiler::UiReference>> {
+    let Some(app) = &plan.application else {
+        return Ok(None);
+    };
+    let Some((ui, checked)) = registry_platform_config::service_compiler::development_ui(
+        root,
+        &[&app.callback_path, &app.health_path],
+    )?
+    else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        digests.service.as_deref() == Some(format!("sha256:{checked}").as_str()),
+        "The service declaration changed while checking ui.dev. Start again."
+    );
+    Ok(Some(ui))
 }
 
 pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<LoadedPlan> {
