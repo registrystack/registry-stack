@@ -823,12 +823,21 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
     registry, project = workspace / "registry", workspace / "evidence"
     target, export = workspace / "target", workspace / "export"
     shutil.copytree(INPUTS / "registry", registry)
+    model_path = registry / "registry.yaml"
+    model = read(model_path)
+    model["recordTypes"]["record"]["fields"].append({
+        "id": "sequence", "type": "int64", "classification": "internal",
+    })
+    source_permission = model["accessProfiles"]["evidence-source"]["permissions"]["records"][0]
+    source_permission["readableFields"].append("sequence")
+    write(model_path, model)
     run(binaries["evidencectl"], "init", project, "--starter", INPUTS / "offline-starter",
         "--profile", "local", environment=environment)
     run(binaries["bregctl"], "generate", "evidence-source", registry,
         "--access-profile", "evidence-source", "--record-type", "record",
         "--selector", "by-code", "--selector", "by-registration-number",
-        "--fields", "status", "--source-id", "registry-status", "--connection", "registry",
+        "--fields", "status,sequence", "--optional-fields", "sequence",
+        "--source-id", "registry-status", "--connection", "registry",
         "--authentication", "oauth2-private-key-jwt", "--output", export, environment=environment)
     run(binaries["evidencectl"], "source", "import", export, "--project", project,
         environment=environment)
@@ -868,6 +877,14 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
     write(project / "dev-authority.yaml", authority)
     target_file = project / "local-target.yaml"
     write(target_file, settings)
+    native_check = json.loads(run(
+        binaries["evidencectl"], "--format", "json", "check", project,
+        "--posture", "development", environment=environment,
+    ))
+    registry_source = next(source for source in native_check["sources"]
+                           if source["id"] == "registry-status")
+    maximum = registry_source["facts"]["properties"]["sequence"]["maximum"]
+    assert type(maximum) is int and maximum == 2**63 - 1
 
     dev = read(registry / "dev.yaml")
     dev.pop("products")
@@ -960,7 +977,7 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
                     (workspace / "dev.yaml").write_bytes(original_dev)
 
         before = snapshot()
-        dev_command("check", workspace)
+        assert dev_command("check", workspace)["ok"] is True
         assert before == snapshot()
         started, interrupted = start_development(
             [str(binaries["rstack"]), *map(str, stack), "start", str(workspace), "--ttl", "15m"],
@@ -1033,7 +1050,8 @@ def verify_dev_source(workspace: Path, binaries: dict[str, Path], renewal: bool,
         except ConnectionRefusedError:
             pass
         assert before == snapshot()
-    return {"checkRefusals": 5, "signedAnswerVerified": True, "renewalVerified": renewal, "preview": preview_client is not None}
+    return {"checkRefusals": 5, "nativeFactMaximum": maximum, "signedAnswerVerified": True,
+            "renewalVerified": renewal, "preview": preview_client is not None}
 
 
 def main() -> None:

@@ -4813,7 +4813,11 @@ fn read_tool_report(
 
 fn parse_tool_report(bytes: &[u8], name: &str, command: &str, strict: bool) -> Result<Value> {
     let malformed = || anyhow::anyhow!("{name} {command} did not emit a JSON report");
-    if strict {
+    if strict && (name, command) == ("evidence", "check") {
+        // The unsigned check report includes fact schemas with native int64 bounds.
+        registry_platform_canonical_json::parse_json_preserving_integers(bytes)
+            .map_err(|_| malformed())
+    } else if strict {
         registry_platform_crypto::parse_json_strict(bytes).map_err(|_| malformed())
     } else {
         serde_json::from_slice(bytes).map_err(|_| malformed())
