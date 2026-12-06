@@ -1640,6 +1640,9 @@ impl<Person> Plan<Person> {
     }
 
     fn validate_structure(&self, root: &Path) -> SemanticResult<BTreeSet<Product>> {
+        if let Some(binding) = &self.bindings.evidence_source {
+            binding.validate_products(self)?;
+        }
         require(
             self.connections.is_empty() || self.preview.is_some(),
             "/connections",
@@ -2182,6 +2185,17 @@ impl Journey {
                     }),
                 &format!("{field}/as"),
                 "A journey step cannot act as the Coordinator's dedicated BReg identity.",
+                "Set as to another test person.",
+            )?;
+            require(
+                plan.bindings
+                    .evidence_source
+                    .as_ref()
+                    .is_none_or(|binding| {
+                        step.person.as_deref() != Some(binding.identity.as_str())
+                    }),
+                &format!("{field}/as"),
+                "A journey step cannot act as the dedicated Evidence source identity.",
                 "Set as to another test person.",
             )?;
             require(

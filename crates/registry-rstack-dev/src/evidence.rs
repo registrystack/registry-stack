@@ -149,6 +149,9 @@ impl ProductRunner<'_> {
         let mut new_target: Vec<&std::ffi::OsStr> =
             vec!["target".as_ref(), "new".as_ref(), target_dir.as_os_str()];
         if authored_target.try_exists()? {
+            if let Some(bindings) = &mut self.bindings {
+                bindings.configure_evidence(&authored_target, &secrets)?;
+            }
             self.generate_authored_secrets(&authored_target, &work, &secrets)?;
             new_target.extend(["--settings".as_ref(), authored_target.as_os_str()]);
         } else {
@@ -396,7 +399,7 @@ const AUTHORED_TARGET_FILE: &str = "local-target.yaml";
 const GENERATED_SIGNING_KEY: &str = "signing-p256-private-jwk";
 
 /// Reads a YAML file as JSON.
-fn read_yaml(path: &Path) -> Result<Value> {
+pub(crate) fn read_yaml(path: &Path) -> Result<Value> {
     let text =
         fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     Ok(

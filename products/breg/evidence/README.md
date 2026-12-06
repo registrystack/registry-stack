@@ -95,6 +95,15 @@ outputs privately. The runner starts no services and proves:
   version, refused fact rules, its 10 fixtures, and Evidence's refusal of the
   same definition over the ordinary export.
 
+To verify the development source binding, pass `--dev-source-binding` and
+the five matching executables (`--breg`, `--bregctl`, `--evidence`,
+`--evidencectl`, and `--rstack`). The proof checks the binding's refusals,
+starts both products over disposable PostgreSQL, verifies a signed lookup
+answer, and checks authored files and credential cleanup. Add `--renewal`
+to verify a second answer after the first machine token expires. Pass
+`--preview-client PATH` with the matching `@registrystack/client` tarball
+to exercise a two-actor preview. The preview needs Node and npm.
+
 For the served synthetic licence check, give the same runner matching released
 v0.49.0 binaries for all five options, including `--breg` and `--rstack`. It
 starts a disposable BReg and Evidence run with Docker, compares two native

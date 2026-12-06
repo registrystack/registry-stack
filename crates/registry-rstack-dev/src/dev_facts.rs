@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{
+    bindings::{self, Bindings},
     generated_yaml,
     plan::{self, Plan, Product, ProductPlan},
     product_tool,
@@ -49,7 +50,7 @@ pub(super) fn load(
     external_jwks_uri: Option<&str>,
     products: &[ProductPlan],
     clients: &BTreeSet<String>,
-    completion_destination: Option<&str>,
+    bindings: &Bindings,
     offline_check: bool,
 ) -> Result<BTreeMap<String, DevFacts>> {
     let scratch = tempfile::tempdir()?;
@@ -60,6 +61,16 @@ pub(super) fn load(
     } else {
         issuer
     };
+    let completion_destination = bindings
+        .coordinator_review_producer
+        .as_ref()
+        .map(|binding| binding.completion_destination.as_str());
+    let evidence_source = bindings.evidence_source.as_ref().and_then(|_| {
+        products
+            .iter()
+            .find(|entry| entry.product == Product::Breg)
+            .map(|entry| (bindings, entry.audience.as_str()))
+    });
     let mut facts = BTreeMap::new();
     for (index, plan) in products
         .iter()
@@ -91,6 +102,7 @@ pub(super) fn load(
                 external_jwks_uri,
                 clients,
                 completion_destination,
+                evidence_source,
                 &terminate,
                 offline_check,
             )
@@ -126,6 +138,7 @@ fn load_product_facts(
     external_jwks_uri: Option<&str>,
     clients: &BTreeSet<String>,
     completion_destination: Option<&str>,
+    evidence_source: Option<(&Bindings, &str)>,
     terminate: &AtomicBool,
     offline_check: bool,
 ) -> Result<DevFacts> {
@@ -151,6 +164,7 @@ fn load_product_facts(
         external_jwks_uri,
         clients,
         completion_destination,
+        evidence_source,
         &file,
         terminate,
         offline_check,
@@ -247,6 +261,7 @@ fn native_facts(
     external_jwks_uri: Option<&str>,
     clients: &BTreeSet<String>,
     completion_destination: Option<&str>,
+    evidence_source: Option<(&Bindings, &str)>,
     output: &Path,
     terminate: &AtomicBool,
     offline_check: bool,
@@ -285,7 +300,27 @@ fn native_facts(
     let runtime = scratch.join(format!("{}-runtime.yaml", product.name()));
     let (config_file, messaging_pins) = if product == Product::Evidence {
         (
-            evidence_target(project, scratch, issuer, external_jwks_uri, &plan.audience)?,
+            evidence_target(
+                project,
+                scratch,
+                issuer,
+                external_jwks_uri,
+                &plan.audience,
+                |target| {
+                    if let Some((bindings, resource)) = evidence_source {
+                        // Identity facts precede role resolution. Scope here only
+                        // supplies the shape for offline target validation.
+                        bindings::render_evidence_for_check(
+                            bindings,
+                            issuer,
+                            resource,
+                            "registry:evidence:lookup",
+                            target,
+                        )?;
+                    }
+                    Ok(())
+                },
+            )?,
             None,
         )
     } else {
@@ -545,12 +580,70 @@ fn runtime_digest(runtime: &Path) -> Result<[u8; 32]> {
         .context("cannot read the Messaging runtime input")
 }
 
-fn evidence_target(
+pub(super) fn check_evidence_source(
+    tool: &Path,
+    project: &Path,
+    plan: &Plan,
+    binding: &bindings::EvidenceSource,
+    terminate: &AtomicBool,
+) -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let issuer = bindings::issuer_for_check(plan);
+    let grant = &plan.people[&binding.identity].grants[&Product::Breg];
+    let path = evidence_target(
+        project,
+        scratch.path(),
+        issuer,
+        None,
+        &plan.product(Product::Evidence).audience,
+        |target| {
+            bindings::render_evidence_for_check(
+                &plan.bindings,
+                issuer,
+                &plan.product(Product::Breg).audience,
+                &grant.scopes.join(" "),
+                target,
+            )
+        },
+    )?;
+    checked_report(
+        tool,
+        Product::Evidence,
+        "check",
+        &[
+            project.as_os_str(),
+            OsStr::new("--target"),
+            path.as_os_str(),
+            OsStr::new("--posture"),
+            OsStr::new("development"),
+        ],
+        terminate,
+        true,
+    )
+    .map_err(|error| {
+        if let Some(refused) = error.downcast_ref::<NativeRefusal>() {
+            return plan::SemanticRefusal::new(
+                "/bindings/evidenceSource/connection",
+                format!(
+                    "Evidence refused the rendered development target ({}).",
+                    refused.codes
+                ),
+                "Check the Evidence project and the connection in local-target.yaml.",
+            )
+            .into();
+        }
+        error
+    })?;
+    Ok(())
+}
+
+pub(super) fn evidence_target(
     project: &Path,
     scratch: &Path,
     issuer: &str,
     external_jwks_uri: Option<&str>,
     audience: &str,
+    render_source: impl FnOnce(&mut Value) -> Result<()>,
 ) -> Result<std::path::PathBuf> {
     let source = plan::resolve_file_inside(
         project,
@@ -583,6 +676,7 @@ fn evidence_target(
         audience,
         external_jwks_uri.is_some(),
     )?;
+    render_source(&mut target)?;
     let path = scratch.join("evidence-target.yaml");
     write_private(&path, &generated_yaml(&target)?)?;
     Ok(path)
@@ -1152,6 +1246,7 @@ mod tests {
             None,
             &BTreeSet::new(),
             None,
+            None,
             &AtomicBool::new(false),
             true,
         )
@@ -1362,6 +1457,7 @@ mod tests {
                 "https://effective.example.test",
                 external,
                 "urn:effective",
+                |_| Ok(()),
             )
             .unwrap();
             let target = read_project_document(&path).unwrap();
