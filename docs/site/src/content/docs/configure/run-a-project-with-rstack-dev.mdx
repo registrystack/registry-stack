@@ -263,6 +263,8 @@ set `outcomeUnknown: false` in the problem's extras. The binding applies these r
 - If work registered with `ctx.afterResponse` is still pending, the binding reports `true`.
 - If writes have known answers and no work is pending, the binding uses your `false`.
 
+Await outbound calls before declaring that nothing was written because the binding marks the answer while a tracked request is still in flight.
+
 The binding adds the call ID as `traceId`. It maps a refused, busy or unavailable product
 call to a function problem. An unexpected handler error becomes `function.failed`.
 In production, automatic exception reports omit exception details. In `rstack dev`, the binding
