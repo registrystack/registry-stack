@@ -1940,3 +1940,83 @@ async fn attachment_reads_follow_the_party_in_either_entry_order() {
         }
     }
 }
+
+#[tokio::test]
+async fn owner_target_page_in_a_dual_party_profile() {
+    let fixture = fixture().await;
+    let caller = citizen(CITIZEN);
+    let mut submitted = Vec::new();
+    for index in 0..3 {
+        let licence = seed_licence(&fixture, CITIZEN, &format!("seed-{index}")).await;
+        let id = start(
+            &fixture,
+            caller.clone(),
+            "renew-licence",
+            json!({"licence": &licence, "statement": "Renewal"}),
+            &format!("start-{index}"),
+        )
+        .await;
+        let (status, value) = command(
+            &fixture,
+            caller.clone(),
+            id,
+            "submit",
+            &format!("submit-{index}"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let (status, _, value) = get(&fixture, caller.clone(), id).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["partyRole"], "owner");
+        submitted.push((id, licence));
+    }
+    submitted.sort_by_key(|(id, _)| *id);
+    let (wanted_id, wanted_target) = &submitted[2];
+    let path = format!(
+        "/v1/proposals?accessProfile=citizen&action=renew-licence&target={wanted_target}&limit=1"
+    );
+    let (status, _, page) = request(
+        &fixture,
+        caller.clone(),
+        "GET",
+        &path,
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["id"], json!(wanted_id));
+    assert!(page.get("nextCursor").is_none());
+    let followed_licence = seed_licence(&fixture, CITIZEN, "followed-licence").await;
+    let followed = start(
+        &fixture,
+        clerk(),
+        "renew-licence",
+        json!({"licence": &followed_licence, "statement": "Desk renewal"}),
+        "followed-renewal",
+    )
+    .await;
+    let (status, value) = command(
+        &fixture,
+        clerk(),
+        followed,
+        "submit",
+        "followed-submit",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let rows = list(
+        &fixture,
+        citizen(CITIZEN),
+        &format!("?action=renew-licence&target={followed_licence}"),
+    )
+    .await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], json!(followed));
+    assert_eq!(rows[0]["partyRole"], "subject");
+    fixture.finish().await;
+}

@@ -43,12 +43,12 @@ pub(crate) use service::{
 pub use service::{
     ActionRequestAttachment, ActionTargetConditionsInput, BatchMutationInput,
     CompiledLookupSelector, CompiledReadQuery, ConditionalMutationInput, CreateMutationInput,
-    HeldReadResponse, HeldRecordAttachment, HttpService, ImmediateActionInput, LookupSelectorValue,
-    ReadBboxQuery, ReadFilterExpr, ReadFilterOperator, ReadFilterPredicate, ReadLogicalOp,
-    ReadOrderClause, ReadProjectionField, ReadRuntimeIdentity, ReadServiceError, ReadSpatialQuery,
-    ReadinessProbe, RecordReadKind, RecordReadRefusal, RecordReadRequest, RecordReadService,
-    RevisionReadRefusal, RevisionReadRequest, RevisionReadService, ServiceFuture,
-    SnapshotReadRequest, SnapshotReadService,
+    ExactReadSelection, HeldReadResponse, HeldRecordAttachment, HttpService, ImmediateActionInput,
+    LookupSelectorValue, ReadBboxQuery, ReadFilterExpr, ReadFilterOperator, ReadFilterPredicate,
+    ReadLogicalOp, ReadOrderClause, ReadProjectionField, ReadRuntimeIdentity, ReadServiceError,
+    ReadSpatialQuery, ReadinessProbe, RecordReadKind, RecordReadRefusal, RecordReadRequest,
+    RecordReadService, RevisionReadRefusal, RevisionReadRequest, RevisionReadService,
+    ServiceFuture, SnapshotReadRequest, SnapshotReadService,
 };
 
 use crate::auth::{authenticate_request, RegistryAuthenticator};

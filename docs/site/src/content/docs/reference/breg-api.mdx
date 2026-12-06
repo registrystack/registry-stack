@@ -102,6 +102,8 @@ that served it, the value `breg --version` prints. The concealed 404 does not ca
 {/* Evidence: crates/registry-breg/src/api/mod.rs, route_set(), probe_routes(), record_schema() (the /v1/schemas handler), registry_metadata();
     crates/registry-breg/src/compiler.rs, route_shape();
     crates/registry-breg/src/api/proposals.rs, list() and ProposalListQuery;
+    crates/registry-breg/src/api/record_batch_read.rs, dispatch() and parse_ids();
+    crates/registry-breg/tests/postgres_access_log.rs, batch_get_preserves_get_concealment_order_and_access_logging;
     crates/registry-breg/src/postgres/proposal.rs, list_proposals_in();
     crates/registry-breg/src/api/actions.rs; crates/registry-breg/src/immediate_actions.rs;
     crates/registry-breg/src/api/attachments.rs, mutate();
