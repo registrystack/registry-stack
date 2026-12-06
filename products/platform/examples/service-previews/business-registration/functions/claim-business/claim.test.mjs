@@ -23,7 +23,6 @@ function setup({ lookupError, invokeError, signInKind = 'business-claimant', per
   const controller = new AbortController()
   const ctx = {
     caller: { kind: 'person', via: 'page', person: { subject, issuer: personIssuer, signInKind, claims: {} } },
-    secrets: { 'claimant-issuer': issuer },
     signal: controller.signal,
     idempotencyKey: (...parts) => JSON.stringify([personIssuer, subject, attempt, ...parts]),
     asService: { businesses: {
@@ -81,8 +80,9 @@ test('ordinary refusals have identical status, raw bytes and minimum duration', 
 test('verified page identity binds the Action and its retry key', async () => {
   const first = setup()
   const second = setup()
+  const preview = setup({ personIssuer: 'http://127.0.0.1:8137' })
   const neighbour = setup({ subject: 'another-person' })
-  for (const fixture of [first, second, neighbour]) {
+  for (const fixture of [first, second, neighbour, preview]) {
     const response = await fixture.run()
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), { recordId })
@@ -100,8 +100,8 @@ test('verified page identity binds the Action and its retry key', async () => {
   assert.notEqual(first.calls[1][2].idempotencyKey, neighbour.calls[1][2].idempotencyKey)
 })
 
-test('wrong kind, wrong issuer and invalid input cannot reach BReg', async () => {
-  for (const config of [{ signInKind: 'registrar' }, { personIssuer: 'https://other.example.test' }]) {
+test('wrong sign-in kind, missing subject and invalid input cannot reach BReg', async () => {
+  for (const config of [{ signInKind: 'registrar' }, { subject: '' }]) {
     const { run, calls } = setup(config)
     assert.equal((await run()).status, 403)
     assert.deepEqual(calls, [])

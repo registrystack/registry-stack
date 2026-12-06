@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { randomUUID } from 'node:crypto'
@@ -25,6 +22,7 @@ test('generated claim function preserves refusals and deadline outcomes', { skip
   const logs = t.mock.method(console, 'error', () => {})
   let outcome = 'unknown-record'
   let lateReplyStarted = false
+  const { promise: lateReply, resolve: recordLateReply } = Promise.withResolvers()
   const response = (res, status, body, code) => {
     res.writeHead(status, { 'content-type': code ? 'application/problem+json' : 'application/json' })
     res.end(JSON.stringify(code ? {
@@ -56,6 +54,7 @@ test('generated claim function preserves refusals and deadline outcomes', { skip
       if (outcome === 'late-write') {
         await sleep(850)
         lateReplyStarted = true
+        recordLateReply()
       }
       if (outcome === 'success' || outcome === 'late-write') {
         response(res, 200, { action: 'claim-business', applicationId: recordId, results: {} })
@@ -73,19 +72,11 @@ test('generated claim function preserves refusals and deadline outcomes', { skip
     peer.closeAllConnections()
   }))
 
-  const secretsDir = await mkdtemp(join(tmpdir(), 'claim-host-test-'))
-  await writeFile(join(secretsDir, 'claimant-issuer'), issuer, { mode: 0o600 })
   const host = await startHost(bundle, await bundleDigest(bundle), {
     publicOrigin: 'https://app.example.test', pagesPort: 0, functionsPort: 0,
-    productsUrl: '127.0.0.1:' + peer.address().port, secretsDir, report: () => {},
-  }).catch(async error => {
-    await rm(secretsDir, { recursive: true })
-    throw error
+    productsUrl: '127.0.0.1:' + peer.address().port, report: () => {},
   })
-  t.after(async () => {
-    await host.close()
-    await rm(secretsDir, { recursive: true })
-  })
+  t.after(() => host.close())
 
   const attempt = randomUUID()
   const run = async (subject = 'verified-person', timeout = '2500', signInKind = 'business-claimant') => {
@@ -141,5 +132,6 @@ test('generated claim function preserves refusals and deadline outcomes', { skip
   assert.equal(calls.at(-1).input.input.principal, 'verified-person')
   assert.equal(late.marker, 'unknown')
   assert.equal(JSON.parse(late.body).outcomeUnknown, true)
+  await lateReply
   assert.doesNotMatch(late.body + JSON.stringify(logs.mock.calls.map(call => call.arguments)), /ABCDEFGHIJ|upstream-canary|a{32}/u)
 })

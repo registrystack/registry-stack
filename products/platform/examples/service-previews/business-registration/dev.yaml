@@ -11,11 +11,20 @@ people:
     claims:
       breg:
         registry_office: central
+  business-claimant:
+    subject: 00000000-0000-4000-8000-000000000202
+    client: business-claimant
+    roles: [claimant]
 journeyFile: dev-journeys.yaml
 preview:
-  actor: registrar
   page: /
-  breg:
-    get:
-      - /v1/records/businesses
-      - "/v1/records/businesses/{recordId}"
+  actors:
+    registrar:
+      breg:
+        get:
+          - /v1/records/businesses
+          - "/v1/records/businesses/{recordId}"
+    business-claimant:
+      breg:
+        get:
+          - "/v1/records/businesses/{recordId}"

@@ -337,7 +337,7 @@ accessProfiles:
 
   business-claim-service:
     actorKind: service
-    requesterClients: [business-claim-service]
+    requesterClients: [register-business-functions-claim-service]
     principalClaim: sub
     requiredScopes: ["registry:business:claim"]
     permissions:
