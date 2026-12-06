@@ -1626,17 +1626,22 @@ A later `start` creates a fresh application run. Product data on managed Postgre
 ### Run the service's functions locally
 
 Use a second `dev.yaml` in a separate directory with the same product inventory and definitions.
-In this file, set `issuer: run`, declare `preview`, and omit `application`. In its `service.yaml`,
-omit `session` and give the function a service role under `callers.machine.roles`.
-Start the preview with `rstack dev start PROJECT`. From that project's directory, run
-`rstack function call FUNCTION --as ROLE` with that role. The function runs against the preview's
-products.
+In this file, set `issuer: run`, declare `preview`, and omit `application`.
+Declare `ui` in the preview's `service.yaml` and omit `session`.
+Start the preview with `rstack dev start PROJECT`.
+
+To call a function from the CLI, give it a service role under `callers.machine.roles`.
+From the preview project's directory, run `rstack function call FUNCTION --as ROLE` with that role.
+For product calls on this path, declare `asService` and use `ctx.asService` in the function.
+To exercise a function under a person's authority through `ctx.asCaller`, use the preview page
+with an actor admitted by `callers.page`.
 
 For the application's pages to call the functions, deploy the stack with Registry Session
 in front.
 
 {/* Evidence: crates/registry-rstack-dev/src/preview.rs, build_plan;
-    crates/registry-rstack-dev/src/function_host.rs, find_preview_under, invoke_preview. */}
+    crates/registry-rstack-dev/src/function_host.rs, find_preview_under, invoke_preview;
+    clients/typescript/generate-service.ts, makeClients. */}
 
 ### Browser issuer
 

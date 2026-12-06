@@ -693,7 +693,7 @@ impl Preview {
             return plan::refuse(
                 "/preview",
                 "A development run cannot combine a browser preview and an application.",
-                "Use a second dev.yaml with the same products and a preview. Remove application from that file, then run rstack function call FUNCTION --as ROLE from the running preview's project directory.",
+                "Use a second dev.yaml with the same products and a preview. Omit application from that file. Declare ui in service.yaml. From the preview project's directory, run rstack function call FUNCTION --as ROLE with a role in callers.machine.roles. Declare asService for product calls from the CLI. Use the preview page for calls acting as a person through asCaller.",
             )
             .map_err(Into::into);
         }
@@ -1647,6 +1647,14 @@ functions:
             error.contains("rstack function call FUNCTION --as ROLE"),
             "{error}"
         );
+        for requirement in [
+            "Declare ui",
+            "callers.machine.roles",
+            "asService",
+            "asCaller",
+        ] {
+            assert!(error.contains(requirement), "{error}");
+        }
     }
 
     #[test]
