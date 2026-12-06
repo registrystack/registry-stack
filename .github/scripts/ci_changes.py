@@ -2051,6 +2051,7 @@ def classify(
         or any(matches(
             path,
             "deploy/helm/**",
+            "deploy/helm_service_bundle.py",
             "deploy/one_host_config.py",
             "deploy/stack_operator.py",
             "deploy/state_bundle.py",

@@ -29,7 +29,7 @@ receipt=${4:?Pass a new absolute path for the receipt}
 [[ ! -e "$receipt" && ! -L "$receipt" ]] || refuse 'Pass a new receipt path.'
 [[ "$(uname -s):$(uname -m)" == Linux:x86_64 ]] || refuse 'Use a Linux amd64 host.'
 [[ "$(node --version)" == v24.* ]] || refuse 'Use Node.js 24.'
-for tool in docker kubectl jq openssl curl sha256sum; do
+for tool in docker kubectl jq yq openssl curl sha256sum diff; do
   command -v "$tool" >/dev/null || refuse "Install $tool."
 done
 for bin in rstack registry-session breg bregctl casework caseworkctl; do
@@ -369,6 +369,107 @@ edge_ip=$(container_ip edge "${project}_ingress")
 postgres_ip=$(container_ip postgres "${project}_database")
 [[ "$edge_ip" =~ ^[0-9.]+$ && "$postgres_ip" =~ ^[0-9.]+$ ]] || refuse 'Could not read the issuer and database addresses.'
 
+phase 'generate the Helm service bundle'
+bundle_values="$scratch/bundle-values.json"
+jq -n \
+  --arg busybox "$busybox_repository" --arg busybox_digest "$busybox_digest" \
+  --arg envoy "$envoy_repository" --arg envoy_digest "$envoy_digest" \
+  --arg registry "k3d-$registry:$registry_port/one-host" \
+  --arg breg_digest "$breg_digest" --arg session_digest "$session_digest" --arg host_digest "$host_image_digest" \
+  --arg casework_image_digest "$casework_image_digest" --arg casework_digest "$casework_digest" \
+  --arg package_digest "$package_digest" \
+  --arg edge "$edge_ip" --arg postgres "$postgres_ip" --arg release "$release" '
+  def issuer: {ip: $edge, hostnames: ["identity.reference.test"]};
+  def egress($ip; $port): {to: {ipBlock: {cidr: ($ip + "/32")}}, ports: [{protocol: "TCP", port: $port}]};
+  def component($name): {podSelector: {matchLabels: {
+    "app.kubernetes.io/instance": $release, "app.kubernetes.io/component": $name
+  }}};
+  def productEgress($name; $port): {to: component($name), ports: [{protocol: "TCP", port: $port}]};
+  {
+    staging: {image: {repository: $busybox, digest: $busybox_digest}},
+    envoy: {image: {repository: $envoy, digest: $envoy_digest}},
+    breg: {
+      enabled: true, serve: true,
+      image: {repository: ($registry + "/breg"), digest: $breg_digest},
+      runtimeConfig: {configMapName: "breg-runtime"},
+      runtimeSecrets: {secretName: "breg-runtime-inputs"},
+      migrationSecrets: {secretName: "breg-migration-inputs"},
+      caBundleKey: "https-ca.pem",
+      package: {existingClaim: "breg-package", expectedDigest: $package_digest},
+      audit: {existingClaim: "breg-audit"},
+      hostAliases: [issuer, {ip: $postgres, hostnames: ["postgres"]}],
+      networkPolicy: {ingress: [component("casework")],
+        dependencyEgress: [egress($postgres; 5432), egress($edge; 9443), productEgress("casework"; 8100)]}
+    },
+    casework: {
+      enabled: true, serve: true,
+      image: {repository: ($registry + "/casework"), digest: $casework_image_digest},
+      runtimeConfig: {configMapName: "casework-runtime"},
+      runtimeSecrets: {secretName: "casework-runtime-inputs"},
+      migrationSecrets: {secretName: "casework-migration-inputs"},
+      caBundleKey: "https-ca.pem",
+      package: {existingClaim: "casework-package", expectedDigest: $casework_digest},
+      audit: {existingClaim: "casework-audit"},
+      hostAliases: [issuer, {ip: $postgres, hostnames: ["postgres"]}],
+      networkPolicy: {ingress: [component("breg")],
+        dependencyEgress: [egress($postgres; 5432), egress($edge; 9443)],
+        bregContextEgress: [productEgress("breg"; 8080)]}
+    },
+    session: {
+      enabled: true, serve: true,
+      image: {repository: ($registry + "/session"), digest: $session_digest},
+      reviewDoor: {enabled: true},
+      runtimeConfig: {configMapName: "one-host-gateway"},
+      runtimeSecrets: {secretName: "session-runtime-inputs"},
+      caBundleKey: "https-ca.pem",
+      audit: {existingClaim: "session-audit"},
+      gateway: {config: {configMapName: "one-host-gateway"}, tls: {secretName: "session-gateway-tls"}},
+      upstreams: [
+        {cluster: "registry", listenPort: 8100, target: "breg"},
+        {cluster: "pages", listenPort: 8200, target: "pages"},
+        {cluster: "reviewer-tasks", listenPort: 8500, target: "casework"},
+        {cluster: "admin-pages", listenPort: 8501, target: "pages"},
+        {cluster: "review-admin", listenPort: 8503, target: "casework"},
+        {cluster: "functions", listenPort: 8300, target: "functions"}
+      ],
+      hostAliases: [issuer],
+      networkPolicy: {dependencyEgress: [egress($edge; 9443)]}
+    },
+    functions: {
+      connections: {
+        ledger: {host: $postgres, port: 5432, database: "chart_connection", secretName: "chart-connection"},
+        issuer: {host: $edge, port: 9443}
+      }
+    },
+    application: {
+      enabled: true, serve: true, publicOrigin: "https://127.0.0.1:8443",
+      image: {repository: ($registry + "/host"), digest: $host_digest},
+      bundle: {existingClaim: "bundle"},
+      networkPolicy: {clusterCidrs: ["10.42.0.0/16", "10.43.0.0/16"]}
+    }
+  }' >"$bundle_values"
+helm_bundle="$scratch/helm-bundle"
+python3 -B "$repo/deploy/helm_service_bundle.py" \
+  --service "$preview/service.yaml" --values "$bundle_values" \
+  --session-runtime "$REFERENCE_CONFIG/session.yaml" --identity-receipt "$generated/identity-receipt.json" \
+  --preview-bundle "$REGISTRY_FUNCTIONS_BUNDLE" --preview-report "$scratch/export.json" \
+  --namespace "$namespace" --release "$release" --database-id business-registration \
+  --output "$helm_bundle" --rstack-bin "$artifacts/rstack" --session-bin "$artifacts/registry-session" \
+  --helm-bin "$helm"
+helm_bundle_sha256=$(sha256sum "$helm_bundle/bundle.json" | cut -d' ' -f1)
+diff -qr "$REGISTRY_FUNCTIONS_BUNDLE" "$helm_bundle/application" >/dev/null ||
+  refuse 'The generated application differs from the exported preview bundle.'
+for file in session.yaml envoy.json; do
+  jq -erj --arg file "$file" '
+    select(.kind == "List")
+    | [.items[] | select(.kind == "ConfigMap") | .data[$file] | select(type == "string")]
+    | select(length == 1) | .[0]
+  ' "$helm_bundle/configmaps.json" >"$scratch/generated-$file" ||
+    refuse "The generated ConfigMaps must hold one $file."
+  cmp -s "$one_host/$file" "$scratch/generated-$file" ||
+    refuse "The generated $file differs from the independently checked one-host configuration."
+done
+
 phase 'stage the claims and inputs'
 kubectl create namespace "$namespace"
 kubectl label namespace "$namespace" pod-security.kubernetes.io/enforce=restricted
@@ -376,7 +477,7 @@ volume_root=/var/lib/one-host
 docker exec "$node_container" mkdir -p "$volume_root"
 docker cp "$REFERENCE_CONFIG/breg/admin/package" "$node_container:$volume_root/breg-package"
 docker cp "$REFERENCE_CONFIG/casework/admin/package" "$node_container:$volume_root/casework-package"
-docker cp "$REGISTRY_FUNCTIONS_BUNDLE" "$node_container:$volume_root/bundle"
+docker cp "$helm_bundle/application" "$node_container:$volume_root/bundle"
 docker exec "$node_container" sh -ec "
   mkdir -m 0700 $volume_root/breg-audit $volume_root/session-audit $volume_root/casework-audit
   chown -R 65532:65532 $volume_root/breg-package $volume_root/breg-audit $volume_root/session-audit $volume_root/casework-package $volume_root/casework-audit
@@ -447,8 +548,6 @@ kubectl -n "$namespace" create secret generic casework-runtime-inputs \
   --from-file="$casework_secrets/audit-key" --from-file=https-ca.pem="$REFERENCE_CONFIG/trust/https-ca.pem" \
   --from-file="$casework_secrets/context-client-id" --from-file="$casework_secrets/context-client-key"
 kubectl -n "$namespace" create secret generic casework-migration-inputs --from-file="$casework_secrets/migration-database-url"
-kubectl -n "$namespace" create configmap one-host-gateway \
-  --from-file=session.yaml="$one_host/session.yaml" --from-file=envoy.json="$one_host/envoy.json"
 kubectl -n "$namespace" create secret generic session-runtime-inputs \
   --from-file="$REFERENCE_CONFIG/session/secrets/registrar-client" \
   --from-file="$REFERENCE_CONFIG/session/secrets/audit-key" \
@@ -461,87 +560,8 @@ kubectl -n "$namespace" create secret generic chart-connection \
   --from-file=credentials.json="$scratch/connection-credentials.json"
 
 phase 'install with the operator'
-jq -n \
-  --arg busybox "$busybox_repository" --arg busybox_digest "$busybox_digest" \
-  --arg envoy "$envoy_repository" --arg envoy_digest "$envoy_digest" \
-  --arg registry "k3d-$registry:$registry_port/one-host" \
-  --arg breg_digest "$breg_digest" --arg session_digest "$session_digest" --arg host_digest "$host_image_digest" \
-  --arg casework_image_digest "$casework_image_digest" --arg casework_digest "$casework_digest" \
-  --arg package_digest "$package_digest" --arg bundle_digest "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" \
-  --rawfile functions_manifest "$REGISTRY_FUNCTIONS_BUNDLE/manifest.json" \
-  --arg edge "$edge_ip" --arg postgres "$postgres_ip" --arg release "$release" '
-  def issuer: {ip: $edge, hostnames: ["identity.reference.test"]};
-  def egress($ip; $port): {to: {ipBlock: {cidr: ($ip + "/32")}}, ports: [{protocol: "TCP", port: $port}]};
-  def component($name): {podSelector: {matchLabels: {
-    "app.kubernetes.io/instance": $release, "app.kubernetes.io/component": $name
-  }}};
-  def productEgress($name; $port): {to: component($name), ports: [{protocol: "TCP", port: $port}]};
-  {
-    staging: {image: {repository: $busybox, digest: $busybox_digest}},
-    envoy: {image: {repository: $envoy, digest: $envoy_digest}},
-    breg: {
-      enabled: true, serve: true,
-      image: {repository: ($registry + "/breg"), digest: $breg_digest},
-      runtimeConfig: {configMapName: "breg-runtime"},
-      runtimeSecrets: {secretName: "breg-runtime-inputs"},
-      migrationSecrets: {secretName: "breg-migration-inputs"},
-      caBundleKey: "https-ca.pem",
-      package: {existingClaim: "breg-package", expectedDigest: $package_digest},
-      audit: {existingClaim: "breg-audit"},
-      hostAliases: [issuer, {ip: $postgres, hostnames: ["postgres"]}],
-      networkPolicy: {ingress: [component("casework")],
-        dependencyEgress: [egress($postgres; 5432), egress($edge; 9443), productEgress("casework"; 8100)]}
-    },
-    casework: {
-      enabled: true, serve: true,
-      image: {repository: ($registry + "/casework"), digest: $casework_image_digest},
-      runtimeConfig: {configMapName: "casework-runtime"},
-      runtimeSecrets: {secretName: "casework-runtime-inputs"},
-      migrationSecrets: {secretName: "casework-migration-inputs"},
-      caBundleKey: "https-ca.pem",
-      package: {existingClaim: "casework-package", expectedDigest: $casework_digest},
-      audit: {existingClaim: "casework-audit"},
-      hostAliases: [issuer, {ip: $postgres, hostnames: ["postgres"]}],
-      networkPolicy: {ingress: [component("breg")],
-        dependencyEgress: [egress($postgres; 5432), egress($edge; 9443)],
-        bregContextEgress: [productEgress("breg"; 8080)]}
-    },
-    session: {
-      enabled: true, serve: true,
-      image: {repository: ($registry + "/session"), digest: $session_digest},
-      reviewDoor: {enabled: true},
-      runtimeConfig: {configMapName: "one-host-gateway"},
-      runtimeSecrets: {secretName: "session-runtime-inputs"},
-      caBundleKey: "https-ca.pem",
-      audit: {existingClaim: "session-audit"},
-      gateway: {config: {configMapName: "one-host-gateway"}, tls: {secretName: "session-gateway-tls"}},
-      upstreams: [
-        {cluster: "registry", listenPort: 8100, target: "breg"},
-        {cluster: "pages", listenPort: 8200, target: "pages"},
-        {cluster: "reviewer-tasks", listenPort: 8500, target: "casework"},
-        {cluster: "admin-pages", listenPort: 8501, target: "pages"},
-        {cluster: "review-admin", listenPort: 8503, target: "casework"},
-        {cluster: "functions", listenPort: 8300, target: "functions"}
-      ],
-      hostAliases: [issuer],
-      networkPolicy: {dependencyEgress: [egress($edge; 9443)]}
-    },
-    functions: {
-      manifest: $functions_manifest,
-      connections: {
-        ledger: {host: $postgres, port: 5432, database: "chart_connection", secretName: "chart-connection"},
-        issuer: {host: $edge, port: 9443}
-      }
-    },
-    application: {
-      enabled: true, serve: true, publicOrigin: "https://127.0.0.1:8443",
-      image: {repository: ($registry + "/host"), digest: $host_digest},
-      bundle: {existingClaim: "bundle", expectedDigest: $bundle_digest},
-      networkPolicy: {clusterCidrs: ["10.42.0.0/16", "10.43.0.0/16"]}
-    }
-  }' >"$scratch/values.json"
 operator=(python3 -B "$repo/deploy/stack_operator.py" --helm-bin "$helm" --kube-context "k3d-$cluster"
-  --namespace "$namespace" --release "$release" --database-id business-registration --values "$scratch/values.json")
+  --bundle "$helm_bundle" --bundle-manifest-sha256 "$helm_bundle_sha256")
 "${operator[@]}" install --operator-reference chart-cluster-run
 
 phase 'status, stop and reopen with the operator'
@@ -695,10 +715,11 @@ phase 'prove the function proxy and its network policy from both Pods'
 bash "$here/prove-egress.sh" "$namespace" "$release" "$node_container" "$busybox_repository@$busybox_digest"
 
 phase 'write the receipt'
-gateway_sha256=$(sha256sum "$one_host/envoy.json" | cut -d' ' -f1)
+gateway_sha256=$(sha256sum "$scratch/generated-envoy.json" | cut -d' ' -f1)
 jq --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --arg package "$package_digest" --arg gateway "$gateway_sha256" \
-  --arg k3s "$k3s_image" '{
+  --arg k3s "$k3s_image" --arg helm "$helm_bundle_sha256" '{
     cluster: {k3s: $k3s},
+    helmBundleManifestSha256: $helm,
     sessionRuntimeFromCompose: true,
     gatewaySha256: $gateway,
     previewBundleSha256: $bundle,
