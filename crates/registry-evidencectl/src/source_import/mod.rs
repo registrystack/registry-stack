@@ -652,20 +652,19 @@ fn merge_normalized_fragments(
     let decoded =
         registry_evidence_authoring::project::read_project(file, current.text.as_bytes())?;
     let document = decoded.document;
-    let mut value = serde_json::to_value(decoded.value)?;
-    let object = value.as_object_mut().expect("EvidenceProject is an object");
-    let mut selectors = object
-        .remove("lookups")
-        .and_then(|value| value.as_object().cloned())
-        .context("EvidenceProject lookups")?;
-    let mut functions = object
-        .remove("derivations")
-        .and_then(|value| value.as_object().cloned())
-        .context("EvidenceProject derivations")?;
-    let mut sources = object
-        .remove("sources")
-        .and_then(|value| value.as_object().cloned())
-        .context("EvidenceProject Sources")?;
+    let value = serde_json::to_value(decoded.value)?;
+    let mut selectors = value["lookups"]
+        .as_object()
+        .context("EvidenceProject lookups")?
+        .clone();
+    let mut functions = value["derivations"]
+        .as_object()
+        .context("EvidenceProject derivations")?
+        .clone();
+    let mut sources = value["sources"]
+        .as_object()
+        .context("EvidenceProject Sources")?
+        .clone();
     for installed in previous
         .imports
         .values()
@@ -742,25 +741,23 @@ fn merge_normalized_fragments(
             sources.insert(source_id.to_owned(), fragment["source"].clone());
         }
     }
-    object.insert("lookups".to_owned(), Value::Object(selectors));
-    object.insert("derivations".to_owned(), Value::Object(functions));
-    object.insert("sources".to_owned(), Value::Object(sources));
-    object.insert(
-        "apiVersion".to_owned(),
-        json!(registry_evidence_authoring::project::PROJECT_API_VERSION),
-    );
-    object.insert(
-        "kind".to_owned(),
-        json!(registry_evidence_authoring::project::PROJECT_KIND),
-    );
+    let replacements = [
+        ("/lookups", Value::Object(selectors)),
+        ("/derivations", Value::Object(functions)),
+        ("/sources", Value::Object(sources)),
+    ];
+    if replacements
+        .iter()
+        .all(|(pointer, replacement)| value.pointer(pointer) == Some(replacement))
+    {
+        return Ok(());
+    }
     let text = replace_project_sections(
         &current.text,
         &document,
-        [
-            ("/lookups", &value["lookups"]),
-            ("/derivations", &value["derivations"]),
-            ("/sources", &value["sources"]),
-        ],
+        replacements
+            .each_ref()
+            .map(|(pointer, value)| (*pointer, value)),
     )?;
     registry_evidence_authoring::project::read_project(file, text.as_bytes())?;
     after.insert(
@@ -774,7 +771,7 @@ fn merge_normalized_fragments(
 }
 
 /// Replace only the three collections owned by source import. The project
-/// reader provides exact source spans, so AssertionDefinitions and their
+/// reader locates the collections, so AssertionDefinitions and their
 /// surrounding comments remain byte-for-byte authored text. Comments inside
 /// a changed import-owned collection are canonicalized with that collection.
 fn replace_project_sections<const N: usize>(
@@ -782,27 +779,51 @@ fn replace_project_sections<const N: usize>(
     document: &registry_platform_yaml::Document,
     replacements: [(&str, &Value); N],
 ) -> Result<String> {
+    let root_start = byte_offset(original, document.root().span.start)?;
+    let flow_project = original.as_bytes().get(root_start) == Some(&b'{');
     let mut edits = replacements
         .into_iter()
         .map(|(pointer, value)| {
-            let key_span = document
-                .key_span_of(pointer)
-                .with_context(|| format!("EvidenceProject is missing the key for {pointer}"))?;
             let value_span = document
                 .span_of(pointer)
                 .with_context(|| format!("EvidenceProject is missing {pointer}"))?;
+            let value_start = byte_offset(original, value_span.start)?;
+            let mut end = byte_offset(original, value_span.end)?;
+            let flow_mapping = original.as_bytes().get(value_start) == Some(&b'{');
+            if flow_mapping {
+                end = flow_mapping_end(original, end, flow_project);
+            }
+            if flow_project {
+                return Ok((value_start, end, serde_json::to_string(value)?));
+            }
+
+            let key_span = document
+                .key_span_of(pointer)
+                .with_context(|| format!("EvidenceProject is missing the key for {pointer}"))?;
             let start = byte_offset(original, key_span.start)?;
             let key_end = byte_offset(original, key_span.end)?;
-            let mut end = byte_offset(original, value_span.end)?;
-            while original.as_bytes().get(end) == Some(&b'\n') {
-                end += 1;
-            }
             let key_indent = key_span.start.column.saturating_sub(1);
-            end = trailing_boundary_start(original, start, end, key_indent);
-            let continuation_indent = " ".repeat(key_indent.saturating_add(2));
-            let serialized = serde_json::to_string_pretty(value)?
-                .replace('\n', &format!("\n{continuation_indent}"));
-            let replacement = format!("{}: {serialized}\n", &original[start..key_end]);
+            if flow_mapping {
+                if original[end..].starts_with("\r\n") {
+                    end += 2;
+                } else if original[end..].starts_with('\n') {
+                    end += 1;
+                }
+            } else {
+                end = trailing_boundary_start(original, start, end, key_indent);
+            }
+
+            let mut replacement = format!("{}:", &original[start..key_end]);
+            if value.as_object().is_some_and(serde_json::Map::is_empty) {
+                replacement.push_str(" {}\n");
+            } else {
+                replacement.push('\n');
+                let indent = " ".repeat(key_indent + 2);
+                for line in crate::authored::to_indented_yaml(value)?.split_inclusive('\n') {
+                    replacement.push_str(&indent);
+                    replacement.push_str(line);
+                }
+            }
             Ok((start, end, replacement))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -812,6 +833,31 @@ fn replace_project_sections<const N: usize>(
         text.replace_range(start..end, &replacement);
     }
     Ok(text)
+}
+
+/// A flow mapping with a trailing comma may have its reader span end at
+/// that comma's token (including its inline comment). In a block project a
+/// subsequent closing brace can only belong to this already validated value.
+fn flow_mapping_end(original: &str, end: usize, flow_project: bool) -> usize {
+    if flow_project && original[..end].ends_with('}') {
+        return end;
+    }
+    let mut rest = &original[end..];
+    loop {
+        rest = rest.trim_start_matches([' ', '\t', '\r', '\n']);
+        if !rest.starts_with('#') {
+            break;
+        }
+        let Some((_, following)) = rest.split_once('\n') else {
+            return end;
+        };
+        rest = following;
+    }
+    if rest.starts_with('}') {
+        original.len() - rest.len() + 1
+    } else {
+        end
+    }
 }
 
 /// A collection span may include blank lines or comments before the next
@@ -851,16 +897,13 @@ fn byte_offset(text: &str, position: registry_platform_yaml::Position) -> Result
             .map(|(offset, _)| offset + 1)
             .context("EvidenceProject source span line is outside the document")?
     };
-    let line = &text[line_start..];
+    let rest = &text[line_start..];
+    let line = rest.split_once('\n').map_or(rest, |(line, _)| line);
     let column = position.column.saturating_sub(1);
-    let byte_in_line = if column == 0 {
-        0
-    } else {
-        line.char_indices().nth(column).map_or_else(
-            || line.find('\n').unwrap_or(line.len()),
-            |(offset, _)| offset,
-        )
-    };
+    let byte_in_line = line
+        .char_indices()
+        .nth(column)
+        .map_or(line.len(), |(offset, _)| offset);
     Ok(line_start + byte_in_line)
 }
 

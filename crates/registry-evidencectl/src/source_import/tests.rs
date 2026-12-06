@@ -479,40 +479,36 @@ fn flow_and_empty_project_collections_import_without_partial_entries() {
     for functions in [
         "{existing: {interface: assertion-derive/v1, source: functions/existing.rhai}}",
         "\n  {}",
+        "\n  {\n    existing: {interface: assertion-derive/v1, source: functions/existing.rhai}, # entry\n    # Inside the flow mapping\n  }",
     ] {
         let project = format!(
-            "apiVersion: {}\nkind: {}\nderivations: {functions}\n# Preserve this comment and the unowned member.\nuntouched: true\n",
+            "apiVersion: {}\nkind: {}\nderivations: {functions}\n\n# Preserve this comment and the unowned member.\nuntouched: true\n",
             registry_evidence_authoring::project::PROJECT_API_VERSION,
             registry_evidence_authoring::project::PROJECT_KIND,
         );
-        let document = registry_platform_yaml::Reader::new("evidence.yaml")
-            .read(
-                project.as_bytes(),
-                &registry_platform_yaml::Expect::one(
-                    &registry_evidence_authoring::project::PROJECT,
-                ),
-            )
-            .unwrap();
-        let replacement = json!({"imported-derive": {
-            "interface": "assertion-derive/v1",
-            "source": "functions/imported-derive.rhai"
-        }});
-        let replaced =
-            replace_project_sections(&project, &document, [("/derivations", &replacement)])
-                .unwrap();
-        registry_platform_yaml::Reader::new("evidence.yaml")
-            .read(
-                replaced.as_bytes(),
-                &registry_platform_yaml::Expect::one(
-                    &registry_evidence_authoring::project::PROJECT,
-                ),
-            )
-            .unwrap();
-        assert!(
-            replaced.contains("# Preserve this comment and the unowned member.\nuntouched: true")
+        let reader = || registry_platform_yaml::Reader::new("evidence.yaml");
+        let expect = registry_platform_yaml::Expect::one(
+            &registry_evidence_authoring::project::PROJECT,
         );
-        assert!(!replaced.contains("- {"));
-        assert!(!replaced.contains("existing"));
+        let document = reader().read(project.as_bytes(), &expect).unwrap();
+        for (replacement, expected) in [
+            (
+                json!({"imported-derive": {
+                    "interface": "assertion-derive/v1",
+                    "source": "functions/imported-derive.rhai"
+                }}),
+                "derivations:\n  imported-derive:\n    interface: assertion-derive/v1\n    source: functions/imported-derive.rhai\n",
+            ),
+            (json!({}), "derivations: {}\n"),
+        ] {
+            let replaced =
+                replace_project_sections(&project, &document, [("/derivations", &replacement)])
+                    .unwrap();
+            reader().read(replaced.as_bytes(), &expect).unwrap();
+            let (prefix, rest) = project.split_once("derivations:").unwrap();
+            let (_, suffix) = rest.split_once("\n\n").unwrap();
+            assert_eq!(replaced, format!("{prefix}{expected}\n{suffix}"));
+        }
     }
 }
 
@@ -985,8 +981,14 @@ fn candidate_contains_no_secret_target_or_local_service_state() {
     for path in ["secrets", ".evidence", "targets", "access"] {
         assert!(!candidate.project().join(path).exists());
     }
-    let project = fs::read_to_string(candidate.project().join("evidence.yaml")).unwrap();
-    assert!(project.contains("\"lookup\""));
+    let project = fs::read(candidate.project().join("evidence.yaml")).unwrap();
+    let decoded =
+        registry_evidence_authoring::project::read_project("evidence.yaml", &project).unwrap();
+    assert!(decoded
+        .value
+        .sources
+        .keys()
+        .any(|id| id.as_str() == "lookup"));
     assert!(candidate
         .project()
         .join("adapter-packs/lookup/scripts/lookup.rhai")
