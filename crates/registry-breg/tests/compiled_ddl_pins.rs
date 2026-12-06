@@ -117,6 +117,9 @@
 //! The portable Action contract schema gains Proposal submit guards and
 //! declared subjects. The schema bytes move the three Action fixture artifact
 //! revisions, while their DDL and Action fingerprints stay fixed.
+//! Batch Record Get routes contribute to the OpenAPI bytes hashed into every
+//! fixture revision. Proposal list projections contribute where that route is
+//! exposed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -150,7 +153,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:d4e7c34a742a38ca2f3abca320b946aabecda256dd9d5ba6523e2bd1ee0fa14d",
+        revision: "sha256:db50dccc643f67c409d5951272e30d4a9b7e0c75242d4f768ee9f6e4a215d7c0",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -161,7 +164,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:30298f7e6641ecae71c067cf55c73e74c2fd7e652a7ad658345696eadcb6e54e",
+        revision: "sha256:2773417cf155ef1db49c945f26e8343ab7fd00aae4d9a5fe726782f234a103d3",
     },
     Fixture {
         name: "household-contact-actions",
@@ -172,7 +175,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:e9edf66fcdfa957bc292f0a79b922fbd10220404e75a7ca29210937966000e02",
+        revision: "sha256:4c80b3ada841648d14e468fe005c2c37028db0d158584f48851f1a7b8f30d60d",
     },
 ];
 
