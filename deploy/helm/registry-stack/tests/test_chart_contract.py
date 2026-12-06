@@ -1305,7 +1305,46 @@ class OneHostTest(ChartTest):
         self.assertIn("acl cluster_dst dst 10.42.0.0/16 10.43.0.0/16 203.0.113.0/24", config["data"]["egress.conf"])
         self.assertIn("http_access deny cluster_dst", config["data"]["egress.conf"])
         self.assertNotIn("function_host", config["data"]["egress.conf"])
-        self.assertNotIn("REGISTRY_FUNCTIONS_PRIVATE_DESTINATION", env(container(proxy, "proxy")))
+        proxy_container = container(proxy, "proxy")
+        self.assertNotIn("REGISTRY_FUNCTIONS_PRIVATE_DESTINATION", env(proxy_container))
+        self.assertEqual(proxy_container["image"], "ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029")
+        self.assertEqual(proxy_container["imagePullPolicy"], "IfNotPresent")
+
+    def test_standalone_chart_copy_renders_the_proxy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            chart = Path(directory) / "registry-stack"
+            shutil.copytree(CHART, chart, symlinks=True)
+            result = run([HELM, "template", RELEASE, str(chart), "--namespace", NAMESPACE,
+                          "--values", str(chart / ONE_HOST.relative_to(CHART))])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"name: {self.PROXY}", result.stdout)
+
+    def test_chart_proxy_inputs_match_the_compose_sources(self):
+        recipe = CHART.parents[1] / "examples" / "business-registration"
+        for name in ("egress.conf", "egress.sh"):
+            with self.subTest(name=name):
+                packaged = CHART / "files" / name
+                self.assertFalse(packaged.is_symlink())
+                self.assertEqual(packaged.read_bytes(), (recipe / name).read_bytes())
+
+    def test_proxy_image_can_use_a_digest_pinned_mirror(self):
+        docs = render_one_host([
+            "--set-string", "application.egressProxy.image.repository=registry.example:5000/mirror/squid",
+            "--set-string", f"application.egressProxy.image.digest={DIGEST_A}",
+            "--set-string", "application.egressProxy.image.pullPolicy=Always",
+        ])
+        proxy = container(named(docs, "Deployment", self.PROXY), "proxy")
+        self.assertEqual(proxy["image"], f"registry.example:5000/mirror/squid@{DIGEST_A}")
+        self.assertEqual(proxy["imagePullPolicy"], "Always")
+
+    def test_proxy_image_refuses_tags_and_unpinned_digests(self):
+        for override in ("repository=registry.example/mirror/squid:latest", "digest=latest", "digest="):
+            with self.subTest(override=override):
+                self.assert_refused(
+                    ["--set-string", f"application.egressProxy.image.{override}"],
+                    "/application/egressProxy/image/",
+                    values=(ONE_HOST,),
+                )
 
     def test_proxy_staging_uses_the_configured_image_pull_secret(self):
         docs = render_one_host([

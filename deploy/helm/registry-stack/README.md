@@ -396,7 +396,10 @@ The host refuses any other bundle.
 ### Function network access
 
 Serving the application starts a separate Squid Pod using the reference
-Compose proxy image and HTTP rules. Keep `application.networkPolicy.enabled`
+Compose proxy image and HTTP rules by default. To use a mirror, set
+`application.egressProxy.image.repository` and `digest` to the mirrored Squid
+image. Its `pullPolicy` defaults to `IfNotPresent`.
+Keep `application.networkPolicy.enabled`
 at its default of `true`. That policy allows the application Pod to reach
 cluster DNS, the proxy on TCP 3128, the Session functions door on TCP 8130,
 and its declared connection relays on TCP 15432. The proxy ingress policy admits
@@ -871,6 +874,10 @@ with the pinned Helm binary:
 ```bash
 HELM_BIN=/path/to/helm bash deploy/helm/registry-stack/tests/chart-contract.sh
 ```
+
+The Compose recipe owns `egress.conf` and `egress.sh`. When editing either
+source, copy it into the chart's `files/` directory. The contract suite checks
+that each copy is a regular file and matches the Compose source byte for byte.
 
 The suite lints the chart, renders serving and inactive releases, and renders
 each sensitive operation shape. It checks security and persistence invariants

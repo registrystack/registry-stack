@@ -154,6 +154,11 @@
         "enabled": {"type": "boolean"},
         "serve": {"type": "boolean"},
         "image": {"$ref": "#/definitions/digestImageWithPolicy"},
+        "egressProxy": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"image": {"$ref": "#/definitions/digestImageWithPolicy"}}
+        },
         "bundle": {
           "type": "object",
           "additionalProperties": false,
@@ -840,7 +845,7 @@
     },
     "requiredApplication": {
       "type": "object",
-      "required": ["publicOrigin"],
+      "required": ["publicOrigin", "egressProxy"],
       "properties": {
         "publicOrigin": {"minLength": 1},
         "image": {
@@ -848,6 +853,18 @@
           "properties": {
             "repository": {"type": "string", "minLength": 1},
             "digest": {"$ref": "#/definitions/requiredDigest"}
+          }
+        },
+        "egressProxy": {
+          "required": ["image"],
+          "properties": {
+            "image": {
+              "required": ["repository", "digest", "pullPolicy"],
+              "properties": {
+                "repository": {"minLength": 1},
+                "digest": {"$ref": "#/definitions/requiredDigest"}
+              }
+            }
           }
         },
         "bundle": {

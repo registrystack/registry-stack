@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from stack_operator import CHART, upgrade_inputs_sha256
 from state_bundle import (
     BundleError, capture, checked_run, file_hashes, require_supported_python, restore_database, snapshot,
     verify_archived_manifest, verify_bundle, verify_snapshot_age,
@@ -55,6 +57,18 @@ class BackupBundleTest(unittest.TestCase):
             (payload / "unexpected").write_bytes(b"new")
             with self.assertRaisesRegex(BundleError, "files differ"):
                 verify_bundle(root)
+
+    def test_standalone_chart_is_hashable_for_backup_and_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / "registry-stack"
+            shutil.copytree(CHART, copy, symlinks=True)
+            with self.subTest(path="backup"):
+                hashes = file_hashes(copy)
+                for name in ("egress.conf", "egress.sh"):
+                    path = f"files/{name}"
+                    self.assertEqual(hashes[path], hashlib.sha256((CHART / path).read_bytes()).hexdigest())
+            with self.subTest(path="upgrade"):
+                self.assertEqual(upgrade_inputs_sha256(copy, {}), upgrade_inputs_sha256(CHART, {}))
 
     def test_refuses_symlinks_in_operator_payload(self):
         with tempfile.TemporaryDirectory() as directory:

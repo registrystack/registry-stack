@@ -73,7 +73,8 @@ spec:
               mountPath: /work
       containers:
         - name: proxy
-          image: "ubuntu/squid@sha256:6a097f68bae708cedbabd6188d68c7e2e7a38cedd05a176e1cc0ba29e3bbe029"
+          image: {{ include "registry-stack.image" .Values.application.egressProxy.image | quote }}
+          imagePullPolicy: {{ .Values.application.egressProxy.image.pullPolicy }}
           command: ["/bin/bash", "/run/reference/egress.sh"]
           ports:
             - name: proxy
