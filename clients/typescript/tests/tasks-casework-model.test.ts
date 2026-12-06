@@ -51,7 +51,7 @@ const requestOf = (op: Op, key: string, ifMatch: string | null, body: unknown) =
 
 class Model {
   revision = held.revision
-  holder = reviewer
+  holder = self
   // Whether the reviewer has a saved draft.
   drafted = false
   stored = new Map<string, Stored>()
@@ -61,8 +61,14 @@ class Model {
   // The requests the current attempt sent.
   sent: string[] = []
 
+  holdsTask(): boolean {
+    return this.holder.issuer === self.issuer && this.holder.subject === self.subject
+  }
+
   task(): ReviewTask {
-    return { ...held, revision: this.revision, state: { held: { holder: { issuer: colleague.issuer, subject: this.holder } } } } as ReviewTask
+    return {
+      ...held, revision: this.revision, state: { held: { holder: this.holder } }, heldByCaller: this.holdsTask(),
+    }
   }
 
   answer(status: number, body: unknown): Response {
@@ -100,7 +106,7 @@ class Model {
   /** The command's own task-state checks, in its order, for a request Casework has not seen. */
   check(op: Op, ifMatch: string | null): Response | undefined {
     const current = ifMatch === `"${this.revision}"`
-    const holds = this.holder === reviewer
+    const holds = this.holdsTask()
     if (op === 'save' || op === 'delete') {
       if (!holds) return problem('review.task-not-held')
       if (!current) return problem('precondition.failed')
@@ -113,12 +119,12 @@ class Model {
   }
 
   /** A first-seen request that passed its checks: the task moves on and the answer is stored under the key. */
-  commit(op: Op, key: string, request: string, parsed: { body?: unknown; delegate?: { subject: string }; assignee?: { subject: string } }): Response {
+  commit(op: Op, key: string, request: string, parsed: { body?: unknown; delegate?: typeof self; assignee?: typeof self }): Response {
     this.revision += 1
     if (op === 'save') this.drafted = true
     if (op === 'delete') this.drafted = false
-    if (op === 'delegate') this.holder = parsed.delegate!.subject
-    if (op === 'assign') this.holder = parsed.assignee!.subject
+    if (op === 'delegate') this.holder = parsed.delegate!
+    if (op === 'assign') this.holder = parsed.assignee!
     this.commits.set(request, (this.commits.get(request) ?? 0) + 1)
     const [status, answered] = op === 'save' ? [200, { ...draftFixture, body: parsed.body }]
       : op === 'delete' ? [204, undefined] : [200, this.task()]
@@ -242,9 +248,10 @@ test('a delegation retried after the page took the task back is replayed, not se
   const lost = await attempt(h, delegation, 'write-lost')
   await settled(h, 'delegate', delegation, lost)
   assert.ok(unresolved(lost))
-  assert.equal(h.model.holder, colleague.subject)
+  assert.deepEqual(h.model.holder, colleague)
   // The colleague holds the task, so this reviewer cannot save to it; as a supervisor they assign it back to themselves.
   const save: Call = { id: 2, op: 'save', copy: await h.commands.get(held.taskId) }
+  assert.equal(save.copy.heldByCaller, false)
   const refused = await attempt(h, save, 'none')
   await settled(h, 'delegate', save, refused)
   assert.ok(!refused.ok && refused.error.code === 'review.task-not-held')
@@ -252,12 +259,14 @@ test('a delegation retried after the page took the task back is replayed, not se
   const assigned = await attempt(h, assignment, 'none')
   await settled(h, 'delegate', assignment, assigned)
   assert.ok(assigned.ok)
+  assert.equal((assigned.value as ReviewTask).heldByCaller, true)
   // Retrying the delegation on its own copy replays it; it is not delegated a second time.
   const retried = await attempt(h, delegation, 'none')
   await settled(h, 'delegate', delegation, retried)
   assert.ok(retried.ok)
   assert.equal((retried as { value: ReviewTask }).value.revision, held.revision + 1)
-  assert.deepEqual([h.model.revision, h.model.holder], [held.revision + 2, reviewer])
+  assert.equal((retried.value as ReviewTask).heldByCaller, false)
+  assert.deepEqual([h.model.revision, h.model.holder], [held.revision + 2, self])
 })
 
 test('a request seen for the first time meets its own command\'s checks, in that command\'s order', async () => {
