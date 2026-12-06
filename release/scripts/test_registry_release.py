@@ -5370,6 +5370,8 @@ class RegistryReleaseTest(TestCase):
         self.assertIn("validated", result.stdout)
 
     def _manifest_with_externals(self, directory: Path, externals: dict, **kwargs) -> Path:
+        if "source_ref" not in kwargs:
+            kwargs["source_ref"] = git(ROOT, "rev-parse", "HEAD")
         manifest = write_manifest(directory, **kwargs)
         data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
         data["external"].update(externals)
@@ -5555,6 +5557,42 @@ class RegistryReleaseTest(TestCase):
                         )
                     else:
                         self.assertEqual(0, result, errors.getvalue())
+
+    def test_validate_uses_the_thunderid_pin_at_the_manifest_source(self) -> None:
+        registry_release = load_registry_release()
+        pin_path = registry_release.THUNDERID_VERSION_PIN_PATH
+        pin = json.loads((ROOT / pin_path).read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = init_repo(Path(tmp))
+            catalog_path = registry_release.IDENTIFIER_CATALOG_RELATIVE_PATH
+            for path in (catalog_path, pin_path):
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            commit_file(
+                repo,
+                catalog_path,
+                json.dumps({"entries": [{"status": "active"}]}),
+            )
+            source = commit_file(repo, pin_path, json.dumps(pin))
+            manifest = write_manifest(repo, version="0.46.0", source_ref=source)
+            data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+            data["external"].update(thunderid_and_authenticator_pins())
+            manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+            pin["source"]["commit"] = "1" * 40
+            commit_file(repo, pin_path, json.dumps(pin))
+
+            recorded = run_tool("validate", str(manifest))
+            self.assertEqual(0, recorded.returncode, recorded.stderr)
+
+            del data["stack"]["source_ref"]
+            del data["stack"]["status"]
+            manifest.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+            proposed = run_tool("validate", str(manifest))
+            self.assertNotEqual(0, proposed.returncode)
+            self.assertIn("external.thunderid.ref must equal", proposed.stderr)
+
+            git(repo, "tag", "v0.46.0", source)
+            tagged = run_tool("validate", str(manifest))
+            self.assertEqual(0, tagged.returncode, tagged.stderr)
 
     def test_validate_current_ci_uses_inherited_source_and_refuses_proposed_drift(
         self,
