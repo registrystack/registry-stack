@@ -24,8 +24,8 @@ export async function digest(path) {
   return createHash('sha256').update(await readFile(path)).digest('hex')
 }
 
-export async function readArtifact() {
-  const artifact = await readJson(new URL('./manifest.json', import.meta.url))
+export async function readArtifact(path = new URL('./manifest.json', import.meta.url)) {
+  const artifact = await readJson(path)
   if (artifact?.version !== versionLine) {
     throw new Error('Build the preview with the matching Registry Stack client package.')
   }
@@ -425,9 +425,9 @@ async function checkCredentialPath(path, runFile) {
 
 // A function secret is an owner-only regular file in the run directory, as a
 // credential is, and holds up to 64 KiB.
-async function checkSecretPath(path, runFile, label = 'function secret files') {
+async function checkSecretPath(path, directory, label = 'function secret files') {
   const file = await lstat(path).catch(() => undefined)
-  if (file === undefined || dirname(path) !== dirname(runFile) || !file.isFile() || file.isSymbolicLink()
+  if (file === undefined || dirname(path) !== directory || !file.isFile() || file.isSymbolicLink()
     || file.uid !== process.getuid() || (file.mode & 0o077) !== 0 || file.size > 64 * 1024) {
     throw new Error('The preview needs owner-only ' + label + ' in the run directory.')
   }
@@ -464,9 +464,9 @@ export async function configure({ artifact, deployment, runFile }) {
       await checkCredentialPath(file, runFile)
     }
   }
-  for (const file of secretFiles(config.preview)) await checkSecretPath(file, runFile)
+  for (const file of secretFiles(config.preview)) await checkSecretPath(file, dirname(runFile))
   for (const connection of Object.values(config.preview.functionConnections ?? {})) {
-    if (connection.kind === 'postgres') await checkSecretPath(connection.credentialFile, runFile, 'connection credential files')
+    if (connection.kind === 'postgres') await checkSecretPath(connection.credentialFile, dirname(runFile), 'connection credential files')
   }
   return config
 }
@@ -483,6 +483,20 @@ export async function checkRuntimeConfig(configFile, artifact) {
     throw new Error('The prepared preview configuration differs from the active run.')
   }
   return checked
+}
+
+// All secrets in a generation are newly staged. There is no fallback to a
+// previous generation's value when a declaration names a missing secret.
+export async function generationSecrets(artifact, directory) {
+  const values = Object.fromEntries(artifact.functions.map(({ id, secrets = [] }) => [id, Object.fromEntries(
+    secrets.map(name => {
+      if (!localId.test(name)) throw new Error('Invalid preview function secret name.')
+      return [name, join(directory, 'secret-' + name)]
+    }),
+  )]))
+  checkFunctionSecrets(artifact, values)
+  for (const file of new Set(secretFiles({ functionSecrets: values }))) await checkSecretPath(file, directory)
+  return values
 }
 
 export async function readHostKey(path) {

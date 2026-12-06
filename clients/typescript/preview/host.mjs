@@ -8,6 +8,7 @@ import {
 export const maxRequestBodySize = defaultFunctionBodyBytes
 export const previewMachineHeader = 'x-registry-preview-machine'
 export const previewCallerHeader = 'x-registry-preview-caller'
+export const previewGenerationHeader = 'x-registry-preview-generation'
 export const previewNotStartedHeader = 'registry-call-preview-not-started'
 
 const hostKeyPattern = /^[A-Za-z0-9_-]{32,256}$/u
@@ -121,7 +122,7 @@ function releaseAfterAnswer(answer, release) {
 }
 
 export async function startFunctionHost(handlers, {
-  authorize, coordinatorOnly, machineFunctions, port = 0, functionTimeouts, functionLimits, log = message => console.error(message),
+  authorize, coordinatorOnly, machineFunctions, generations, port = 0, functionTimeouts, functionLimits, log = message => console.error(message),
 }) {
   const timeoutFor = functionTimeoutFor(functionTimeouts)
   if (typeof authorize !== 'function') throw new TypeError('The private function host requires an authorization check.')
@@ -135,7 +136,7 @@ export async function startFunctionHost(handlers, {
     port,
     silent: true,
     gracefulShutdown: false,
-    ...(functionLimits === undefined ? { maxRequestBodySize } : {}),
+    ...(functionLimits === undefined && !generations ? { maxRequestBodySize } : {}),
     error(error) {
       if (error?.code === 'ERR_BODY_TOO_LARGE') return new Response('Payload Too Large', { status: 413 })
       log('A preview function could not complete its request.')
@@ -145,15 +146,19 @@ export async function startFunctionHost(handlers, {
       const path = new URL(request.url).pathname
       // A function serves its own path and any path below it, with any method.
       const name = /^\/functions\/([a-z][a-z0-9_-]{0,63})(?:\/|$)/u.exec(path)?.[1]
-      const handler = handlers.get(name)
-      if (!handler) return new Response('Not Found', { status: 404 })
       const caller = authorize(request)
+      const generationHeader = request.headers.get(previewGenerationHeader)
+      const generation = generations && (caller === 'gateway' && generationHeader !== null
+        ? generations.get(Number(generationHeader)) : generations.current())
+      const handler = (generations ? generation?.handlers : handlers)?.get(name)
+      if (!handler) return new Response('Not Found', { status: 404 })
       const coordinator = typeof caller === 'string' && (caller === 'coordinator' || caller.startsWith('coordinator:'))
       if (!coordinator && caller !== 'gateway') {
         return new Response('Caller required', { status: 401 })
       }
       const machine = coordinator || request.headers.get(previewMachineHeader) === '1'
-      if (machine ? !machineFunctions.has(name) : coordinatorOnly.has(name)) {
+      if (machine ? !(generation?.machineFunctions ?? machineFunctions).has(name)
+        : (generation?.policy.coordinatorFunctions ?? coordinatorOnly).has(name)) {
         return new Response('Not Found', { status: 404 })
       }
       const { headers } = request
@@ -161,6 +166,7 @@ export async function startFunctionHost(handlers, {
       headers.delete('x-registry-preview-function')
       headers.delete('x-registry-preview-origin')
       headers.delete(previewMachineHeader)
+      headers.delete(previewGenerationHeader)
       let callerKey = headers.get(previewCallerHeader)
       headers.delete(previewCallerHeader)
       headers.delete('authorization')
@@ -173,7 +179,7 @@ export async function startFunctionHost(handlers, {
         headers.set(functionCallHeaders.caller, callerHeader({ ...coordinatorCaller, clientId: caller }))
         headers.set(functionCallHeaders.id, id)
         headers.set('traceparent', callTraceparent(id))
-        headers.set(functionCallHeaders.timeout, String(timeoutFor(name)))
+        headers.set(functionCallHeaders.timeout, String(generation?.functionTimeouts[name] ?? timeoutFor(name)))
       }
       if (machine) {
         callerKey = serviceCallerKey(headers.get(functionCallHeaders.caller))
@@ -188,7 +194,7 @@ export async function startFunctionHost(handlers, {
       })
       const call = 'Function ' + name + ' call ' + headers.get(functionCallHeaders.id)
       if (typeof handler !== 'function') {
-        const { concurrency } = functionLimits[name]
+        const { concurrency, bodyBytes } = (generation?.functionLimits ?? functionLimits)[name]
         const scope = active.get(name) ?? { total: 0, callers: new Map() }
         const count = scope.callers.get(callerKey) ?? 0
         if (count >= concurrency.perCaller || scope.total >= concurrency.total) {
@@ -206,12 +212,28 @@ export async function startFunctionHost(handlers, {
           else scope.callers.set(callerKey, remaining)
           if (--scope.total === 0) active.delete(name)
         }
+        const releaseGeneration = generation && generations.hold(generation)
         try {
-          return releaseAfterAnswer(await handler.handle(publicRequest), release)
-        } catch {
+          if (!generation) return releaseAfterAnswer(await handler.handle(publicRequest), release)
+          if (coordinator) generations.warn()
+          const budget = generation.functionTimeouts[name]
+          const supplied = headers.get(functionCallHeaders.timeout)
+          const deadline = supplied !== null && /^\d{1,6}$/u.test(supplied) ? Math.min(Number(supplied), budget) : budget
+          const answer = await handler.handle(publicRequest, Math.max(1, deadline), bodyBytes)
+          return releaseAfterAnswer(answer, release)
+        } catch (error) {
           release()
+          if (generation) {
+            const late = error?.name === 'TimeoutError'
+            log(call + (late ? ' did not answer in time.' : ' failed.'))
+            return new Response(late ? 'Function timed out' : 'Function unavailable', {
+              status: late ? 504 : 500, headers: { 'registry-function-outcome': 'unknown' },
+            })
+          }
           log(call + ' failed.')
           return new Response('Function unavailable', { status: 500 })
+        } finally {
+          releaseGeneration?.()
         }
       }
       try {

@@ -5,11 +5,11 @@ try {
   const args = process.argv.slice(2)
   if (args.length === 1 && args[0] === '--version') {
     console.log(versionLine)
-  } else if (args.length === 3 && args[0] === 'build') {
+  } else if (args.length === 3 && ['build', 'build-functions'].includes(args[0])) {
     const { buildPreview } = await import('./build.mjs')
-    await buildPreview(await readJson(args[1]), args[2])
+    await buildPreview(await readJson(args[1]), args[2], { functionsOnly: args[0] === 'build-functions' })
   } else {
-    throw new Error('Usage: registry-preview --version | registry-preview build PLAN ARTIFACT_DIRECTORY')
+    throw new Error('Usage: registry-preview --version | registry-preview <build|build-functions> PLAN ARTIFACT_DIRECTORY')
   }
 } catch (error) {
   console.error(error instanceof SyntaxError || error instanceof TypeError ? 'Invalid preview build input.' : error.message)

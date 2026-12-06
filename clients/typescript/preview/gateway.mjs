@@ -8,10 +8,10 @@ import {
   plainSegment,
 } from './call-pass.mjs'
 import {
-  defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxPageFunctionTimeoutSeconds, readAuthorization,
+  defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxFunctionTimeoutSeconds, maxPageFunctionTimeoutSeconds, readAuthorization,
 } from './config.mjs'
 import { coordinatorHeaders, coordinatorRun, machineTokenVerifier } from './function-identity.mjs'
-import { previewCallerHeader, previewMachineHeader, previewNotStartedHeader } from './host.mjs'
+import { previewCallerHeader, previewGenerationHeader, previewMachineHeader, previewNotStartedHeader } from './host.mjs'
 import { singleLogLine } from './log.mjs'
 
 const maxResponseSize = 4 * 1024 * 1024
@@ -303,7 +303,7 @@ const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === f
 // the call and outcome headers, which the platform owns.
 const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length', 'cookie', 'expect', 'host', 'keep-alive',
   'proxy-authorization', 'proxy-connection', 'te', 'traceparent', 'trailer', 'transfer-encoding', 'upgrade',
-  'x-registry-preview-function', 'x-registry-preview-origin', previewMachineHeader, ...sourceHeaders, ...coordinatorHeaders])
+  'x-registry-preview-function', 'x-registry-preview-origin', previewGenerationHeader, previewMachineHeader, ...sourceHeaders, ...coordinatorHeaders])
 // A function's answer passes on its own headers and cookies, except the
 // connection's own headers, the encoding the relay already undid, the session
 // service's answer marker and the call headers, which only the gateway may
@@ -377,6 +377,7 @@ export async function startPreviewGateway({
   publicDirectory,
   preview,
   functionKey,
+  generations,
   // The run's live call passes, shared with its internal listener.
   passes = createCallPasses(),
   // The product IDs each function declares, by function name.
@@ -395,10 +396,11 @@ export async function startPreviewGateway({
   log: writeLog = message => console.error(message),
 }) {
   const log = message => writeLog(singleLogLine(message))
-  const timeoutFor = functionTimeoutFor(functionTimeouts)
-  const transportTimeout = Object.values(functionTimeouts ?? {}).reduce(
-    (longest, budget) => Math.max(longest, budget + functionTransportMarginMs), timeout)
-  const bodyLimitFor = name => Object.hasOwn(functionLimits, name) ? functionLimits[name].bodyBytes : defaultFunctionBodyBytes
+  const initialTimeoutFor = functionTimeoutFor(functionTimeouts)
+  const generationTimeoutSeconds = machine ? maxFunctionTimeoutSeconds : maxPageFunctionTimeoutSeconds
+  const transportTimeout = generations ? generationTimeoutSeconds * 1000 + functionTransportMarginMs
+    : Object.values(functionTimeouts ?? {}).reduce(
+      (longest, budget) => Math.max(longest, budget + functionTransportMarginMs), timeout)
   const verifyMachineToken = machine === undefined ? undefined : machineTokenVerifier(machine)
   // The actor this gateway signs in as: its own in an actors preview, or the
   // plan's one actor.
@@ -406,7 +408,7 @@ export async function startPreviewGateway({
   const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts })
   const policy = previewPolicy(preview)
   // A page caller waits at most 60 seconds. Longer calls are for machine callers, which reach the host directly.
-  if ([...policy.functions].some(name => timeoutFor(name) > maxPageFunctionTimeoutSeconds * 1000)) {
+  if ([...policy.functions].some(name => initialTimeoutFor(name) > maxPageFunctionTimeoutSeconds * 1000)) {
     throw new Error("Expected each page function's timeout as whole milliseconds up to 60 seconds.")
   }
   const applicationOrigin = application === undefined && !policy.functions.size ? null : loopbackOrigin(application)
@@ -414,7 +416,7 @@ export async function startPreviewGateway({
   if (applicationOrigin && policy.functions.size && person === null) {
     throw new Error('A page function acts for the person the preview signs in as. Name preview.actor in dev.yaml.')
   }
-  const caller = applicationOrigin && policy.functions.size ? callerHeader(pageCaller(person)) : undefined
+  const caller = applicationOrigin && person !== null ? callerHeader(pageCaller(person)) : undefined
   const callerKey = caller === undefined ? undefined
     : createHash('sha256').update(JSON.stringify([person.issuer, person.subject])).digest('hex')
   const files = await collectStaticFiles(publicDirectory)
@@ -482,8 +484,20 @@ export async function startPreviewGateway({
   // declares. The pass lives until its deadline or until the function host
   // releases it, so the gateway holds a bounded number and answers busy above
   // that, as the session service does.
-  async function relayFunction(request, response, name, callId, below, query, machineCall, run) {
-    const timeout = Math.min(timeoutFor(name), run?.timeout ?? Infinity)
+  async function relayFunction(request, response, name, callId, below, query, generation, machineCall, run) {
+    const releaseGeneration = generation && generations.hold(generation)
+    try {
+      await relayGeneration(request, response, name, callId, below, query, generation, machineCall, run)
+    } finally {
+      releaseGeneration?.()
+    }
+  }
+
+  async function relayGeneration(request, response, name, callId, below, query, generation, machineCall, run) {
+    generations?.warn()
+    const limits = generation?.functionLimits ?? functionLimits
+    const bodyLimit = Object.hasOwn(limits, name) ? limits[name].bodyBytes : defaultFunctionBodyBytes
+    const timeout = Math.min(generation?.functionTimeouts[name] ?? initialTimeoutFor(name), run?.timeout ?? Infinity)
     const deadline = performance.now() + timeout
     const signal = AbortSignal.timeout(timeout)
     const checkDeadline = () => {
@@ -501,7 +515,7 @@ export async function startPreviewGateway({
           abortUpload = () => reject(signal.reason)
           signal.addEventListener('abort', abortUpload, { once: true })
         })
-        body = await Promise.race([readRequestBody(request, bodyLimitFor(name), signal), interrupted])
+        body = await Promise.race([readRequestBody(request, bodyLimit, signal), interrupted])
       }
       checkDeadline()
     } catch (error) {
@@ -515,11 +529,13 @@ export async function startPreviewGateway({
     } finally {
       if (abortUpload) signal.removeEventListener('abort', abortUpload)
     }
-    const service = Object.hasOwn(functionServiceProducts, name) ? functionServiceProducts[name] : undefined
+    const serviceMapping = generation?.functionServiceProducts ?? functionServiceProducts
+    const productMapping = generation?.functionProducts ?? functionProducts
+    const service = Object.hasOwn(serviceMapping, name) ? serviceMapping[name] : undefined
     const pass = passes.mint({
-      owner: machineCall?.client ?? passOwner, functionName: name, callId, deadline, declarationDigest,
+      owner: machineCall?.client ?? passOwner, functionName: name, callId, deadline, declarationDigest: generation?.declarationDigest ?? declarationDigest,
       person: machineCall ? undefined : callerKey,
-      products: machineCall || !Object.hasOwn(functionProducts, name) ? [] : functionProducts[name],
+      products: machineCall || !Object.hasOwn(productMapping, name) ? [] : productMapping[name],
       serviceProducts: service?.products,
       forward: (request, response, id, path, query, authority) =>
         forwardProductCall(name, callId, deadline, request, response, id, path, query, authority === 'service' ? service.role : undefined),
@@ -531,6 +547,7 @@ export async function startPreviewGateway({
     }
     const headers = functionRequestHeaders(request, machineCall)
     if (functionKey) headers.set('x-registry-preview-function', functionKey)
+    if (generation) headers.set(previewGenerationHeader, String(generation.id))
     headers.set('x-registry-preview-origin', origin)
     if (machineCall) headers.set(previewMachineHeader, '1')
     if (!machineCall) headers.set(previewCallerHeader, callerKey)
@@ -696,6 +713,8 @@ export async function startPreviewGateway({
       response.writeHead(403, { ...responseSecurity, 'content-type': 'text/plain' }).end('Invalid origin')
       return
     }
+    const generation = functionPrefix ? generations?.current() : undefined
+    const functionPolicy = generation?.policy ?? policy
     const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
     const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
     if (machineRoute) {
@@ -704,7 +723,7 @@ export async function startPreviewGateway({
       const identity = verifyMachineToken?.(request.headersDistinct.authorization)
       if (!identity) return refuse()
       const callers = Object.hasOwn(machine.functions, name) ? machine.functions[name] : undefined
-      if (!applicationOrigin || !(policy.functions.has(name) || policy.coordinatorFunctions.has(name))
+      if (!applicationOrigin || !(functionPolicy.functions.has(name) || functionPolicy.coordinatorFunctions.has(name))
         || !callers || Object.keys(callers).length === 0) {
         sendSessionProblem(response, 404, ['not-found', 'Not found'])
         return
@@ -729,15 +748,15 @@ export async function startPreviewGateway({
         if (run === undefined) {
           return refuseRun(400, 'coordinator-run-headers', 'Invalid Coordinator run headers')
         }
-        run.timeout = Math.floor(Math.min(timeoutFor(name), run.timeout) - (performance.now() - arrived))
+        run.timeout = Math.floor(Math.min(generation?.functionTimeouts[name] ?? initialTimeoutFor(name), run.timeout) - (performance.now() - arrived))
         if (run.timeout <= 0) {
           return refuseRun(504, 'coordinator-timeout', 'Coordinator call timed out')
         }
       }
-      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, machineCall, run)
+      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, generation, machineCall, run)
       return
     }
-    if (functionPrefix && (!applicationOrigin || !policy.functions.has(name))) {
+    if (functionPrefix && (!applicationOrigin || !functionPolicy.functions.has(name))) {
       sendSessionProblem(response, 404, ['not-found', 'Not found'])
       return
     }
@@ -783,12 +802,12 @@ export async function startPreviewGateway({
       // A function the plan names actors for admits only those, as the session
       // service admits only the page caller roles a function declares, and
       // refuses the others before it mints a pass.
-      const admitted = policy.functionActors.get(name)
+      const admitted = functionPolicy.functionActors.get(name)
       if (admitted !== undefined && !admitted.has(signedIn)) {
         sendSessionProblem(response, 403)
         return
       }
-      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search)
+      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, generation)
       return
     }
     const [, prefix, id, ...rest] = rawPath.split('/')

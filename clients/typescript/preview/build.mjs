@@ -106,7 +106,7 @@ async function runGenerator(plan, staged) {
 
 function typecheck(page, functions, staged) {
   const generated = join(staged, 'generated', 'server.ts')
-  const program = ts.createProgram([page, ...functions.map(([, path]) => path), ...(ts.sys.fileExists(generated) ? [generated] : [])], {
+  const program = ts.createProgram([...(page ? [page] : []), ...functions.map(([, path]) => path), ...(ts.sys.fileExists(generated) ? [generated] : [])], {
     noEmit: true,
     strict: true,
     allowImportingTsExtensions: true,
@@ -152,7 +152,7 @@ async function bundle(options) {
   }
 }
 
-async function stagePreview(plan, directory) {
+async function stagePreview(plan, directory, functionsOnly) {
   const workspace = await realpath(plan.workspaceRoot)
   const serviceFile = await checkedSource(workspace, plan.file)
   const project = dirname(serviceFile)
@@ -198,7 +198,7 @@ async function stagePreview(plan, directory) {
   const staticOutput = join(staged, relative(project, output))
   const stagedUi = join(staged, relative(project, ui))
   await mkdir(staged, { mode: 0o700 })
-  await copySource(ui, stagedUi, output)
+  if (!functionsOnly) await copySource(ui, stagedUi, output)
   if (inventory.length) await copySource(join(project, 'functions'), join(staged, 'functions'))
   await writeFile(join(staged, 'package.json'), '{"type":"module"}\n', { flag: 'wx' })
 
@@ -219,7 +219,7 @@ async function stagePreview(plan, directory) {
   return {
     entries: inventory.filter(([name]) => selected.has(name))
       .map(([name, path]) => [name, join(staged, relative(project, path))]),
-    pageEntry: join(stagedUi, 'src', 'page.ts'), publicInput: join(stagedUi, 'public'),
+    pageEntry: functionsOnly ? undefined : join(stagedUi, 'src', 'page.ts'), publicInput: join(stagedUi, 'public'),
     staged, staticOutput, policy,
   }
 }
@@ -250,7 +250,7 @@ export function previewManifest(plan, functions, staticOutput) {
   }) + '\n'
 }
 
-export async function buildPreview(plan, directory) {
+export async function buildPreview(plan, directory, { functionsOnly = false } = {}) {
   if (!isAbsolute(directory) || !localId.test(plan.product?.id) || typeof plan.product.profile !== 'string') {
     throw new Error('The preview build needs a checked plan and absolute artifact directory.')
   }
@@ -263,28 +263,30 @@ export async function buildPreview(plan, directory) {
     }
     await checkedSource(run, plan.sourceProject)
   }
-  const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory)
+  const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory, functionsOnly)
   await runGenerator(plan, staged)
   typecheck(pageEntry, entries, staged)
-  await copySource(publicInput, staticOutput)
+  if (!functionsOnly) {
+    await copySource(publicInput, staticOutput)
 
-  const browser = await bundle({
-    absWorkingDir: staged,
-    preserveSymlinks: true,
-    entryPoints: [pageEntry],
-    outfile: join(staticOutput, 'app.js'),
-    format: 'iife',
-    platform: 'browser',
-    target: 'es2022',
-    metafile: true,
-    write: false,
-  })
-  if (Object.keys(browser.metafile.inputs).some(path => path === 'generated/server.ts' || path.startsWith('functions/'))) {
-    throw new Error('The preview page can import generated/service.ts and generated/routes.ts. Keep function code server-side.')
-  }
-  await writeFile(join(staticOutput, 'app.js'), browser.outputFiles[0].contents, { flag: 'wx' })
-  if (!(await collectStaticFiles(staticOutput)).has(policy.page)) {
-    throw new Error('The preview output is missing the configured HTML page.')
+    const browser = await bundle({
+      absWorkingDir: staged,
+      preserveSymlinks: true,
+      entryPoints: [pageEntry],
+      outfile: join(staticOutput, 'app.js'),
+      format: 'iife',
+      platform: 'browser',
+      target: 'es2022',
+      metafile: true,
+      write: false,
+    })
+    if (Object.keys(browser.metafile.inputs).some(path => path === 'generated/server.ts' || path.startsWith('functions/'))) {
+      throw new Error('The preview page can import generated/service.ts and generated/routes.ts. Keep function code server-side.')
+    }
+    await writeFile(join(staticOutput, 'app.js'), browser.outputFiles[0].contents, { flag: 'wx' })
+    if (!(await collectStaticFiles(staticOutput)).has(policy.page)) {
+      throw new Error('The preview output is missing the configured HTML page.')
+    }
   }
   // The binding must run before any module the author imports can capture fetch.
   const binding = join(staged, 'generated', 'server.ts')
@@ -294,7 +296,7 @@ export async function buildPreview(plan, directory) {
     await writeFile(entry, "import './server.ts'\nexport { default } from '../functions/" + name + "/index.ts'\n", { flag: 'wx' })
     return ['functions/' + name, entry]
   }))
-  await bundle({
+  if (!functionsOnly || functionEntries.length) await bundle({
     // Resolve paths from the staged project, and keep the staged
     // node_modules link rather than its target, so the module comments name
     // only staged paths: the same wherever the run directory and the project
@@ -309,8 +311,11 @@ export async function buildPreview(plan, directory) {
       },
     }],
     entryPoints: {
-      run: join(artifactDirectory, 'run.mjs'),
-      configure: join(artifactDirectory, 'configure.mjs'),
+      ...(!functionsOnly && {
+        run: join(artifactDirectory, 'run.mjs'),
+        configure: join(artifactDirectory, 'configure.mjs'),
+        'function-child': join(artifactDirectory, 'function-child.mjs'),
+      }),
       ...Object.fromEntries(functionEntries),
     },
     outdir: directory,

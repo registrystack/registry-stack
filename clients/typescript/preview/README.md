@@ -1,0 +1,49 @@
+# Function generation handover
+
+The initial preview build supplies generation 1 and starts the private
+function host and its gateways. The runner keeps the listeners, caller
+authorization, pass minting, credential files, and per-call admission
+limits. Each function has its own Linux Bubblewrap child. The child receives
+its own bundle and runtime options, including the values of its declared
+secrets, the settings for its declared connections, and the internal pass
+listener address. A declared PostgreSQL connection can read its CA
+certificate. Scoped call passes travel with individual calls.
+
+## Supervisor interface
+
+- Build the initial preview with `registry-preview build PLAN ARTIFACT_DIRECTORY`.
+- For a reload, build into a fresh `generation-<n>` directory directly
+  under the run directory with `registry-preview build-functions PLAN DIRECTORY`.
+  It writes the ordinary `manifest.json` and bundled `functions/<id>.mjs`.
+  The plan supplies the new declaration digest and function limits and keeps
+  the identities and wiring that the active run provisioned.
+- Write every declared development secret to `secret-<name>` inside the new
+  generation directory. Use an owner-only regular file containing the
+  secret value as UTF-8. The reader strips one final line ending. The
+  manifest carries secret names.
+- After the modules, manifest, and secrets are complete, atomically rename
+  an owner-only temporary file in the run directory to
+  `functions-generation.json`. Its success payload is `{"generation":2}`.
+  An absent pointer leaves generation 1 active. Each publication uses a
+  strictly increasing integer, including failures.
+- A build failure can publish
+  `{"generation":3,"error":{"file":"functions/draft/index.ts","line":7,"message":"TS1005"}}`.
+  Supply a relative path, a one-based line number, and a diagnostic safe to
+  print. The runner keeps serving the active generation and logs the
+  diagnostic at publication and on subsequent calls until a generation
+  starts successfully.
+- The runner checks the pointer every 500 ms. A generation becomes active
+  only after every child has initialized. A rejected generation number is
+  consumed. Publish a higher number to retry. Keep published directories
+  immutable. The private function host must already be configured to
+  accept a pointer. A reload cannot provision the first listener or new
+  machine caller bindings.
+
+Calls already admitted keep their generation and its declaration digest.
+New calls use the live generation. Retired workers remain alive through
+their last dispatched call's deadline, allowing response streaming and
+work registered with `afterResponse` to finish.
+
+Function previews currently require Linux, a usable Bubblewrap with user
+and PID namespaces, and a Node 24 installation that runs with the sandbox's
+system libraries. Page-only previews use the original launch path.

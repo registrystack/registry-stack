@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
@@ -476,6 +476,43 @@ test('preview build and run serve a page only page functions, and Coordinator on
     // The page reaches only its own function, and Coordinator only the function that declares a machine caller.
     assert.deepEqual([await call('draft', page), await call('publish', page)], [200, 404])
     assert.deepEqual([await call('publish', coordinator), await call('draft', coordinator)], [200, 404])
+    const pageCall = headers => fetch(origin + '/api/functions/draft', { headers: { 'registry-client': 'page', ...headers } })
+    assert.equal(await (await pageCall()).text(), '')
+    const generation = join(root, 'generation-2')
+    const nextPlan = { ...plan, manifestFunctions: [{ ...manifestItem('draft'), timeoutSeconds: 2 }, manifestItem('publish')] }
+    const originalExec = process.execPath
+    process.execPath = generator
+    try {
+      await writeFile(join(ui, 'src', 'page.ts'), 'this is intentionally invalid TypeScript')
+      await writeFile(functions.draft, `export default { name: 'draft', notStarted() {},
+        handle(_request: Request, host: { limits: { timeoutSeconds: number } }) {
+          return new Response('new ' + host.limits.timeoutSeconds)
+        } }`)
+      await buildPreview(nextPlan, generation, { functionsOnly: true })
+    } finally {
+      process.execPath = originalExec
+    }
+    assert.ok(!(await readdir(generation)).includes('run.mjs'))
+    const publish = async manifest => {
+      const temporary = join(root, 'pointer.tmp')
+      await writeFile(temporary, JSON.stringify(manifest), { mode: 0o600 })
+      await rename(temporary, join(root, 'functions-generation.json'))
+    }
+    await publish({ generation: 2 })
+    let answer
+    for (let attempt = 0; attempt < 100 && answer !== 'new 2'; attempt++) {
+      answer = await (await pageCall()).text()
+      if (answer !== 'new 2') await delay(25)
+    }
+    assert.equal(answer, 'new 2')
+    assert.equal(await (await pageCall({ 'x-registry-preview-generation': '1' })).text(), 'new 2')
+    const error = 'serving the last good build: functions/draft/index.ts:7 TS1005'
+    await publish({ generation: 3, error: { file: 'functions/draft/index.ts', line: 7, message: 'TS1005' } })
+    for (let attempt = 0; attempt < 100 && !stderr.includes(error); attempt++) await delay(25)
+    assert.ok(stderr.includes(error))
+    assert.equal(await (await pageCall()).text(), 'new 2')
+    for (let attempt = 0; attempt < 100 && stderr.split(error).length < 3; attempt++) await delay(10)
+    assert.equal(stderr.split(error).length, 3)
   } finally {
     runner.kill()
     await finished
@@ -495,10 +532,24 @@ test('a run gives each function only its declared secrets, connections and produ
   await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Preview"')
   await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
   await writeFile(generator, '#!/usr/bin/env bash\nset -euo pipefail\nprintf "%s\\n" "$@" > "$(dirname "$0")/generator-arguments"\n', { mode: 0o700 })
-  const entered = join(root, 'draft-entered')
-  const held = join(root, 'passes-held')
-  const release = join(root, 'release-draft')
-  const releasePasses = join(root, 'release-passes')
+  const draftBarrier = Promise.withResolvers()
+  const passBarrier = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const held = Promise.withResolvers()
+  let heldCalls = 0
+  const barriers = createServer(async (request, response) => {
+    if (request.url === '/draft') {
+      entered.resolve()
+      await draftBarrier.promise
+    } else {
+      if (++heldCalls === 16) held.resolve()
+      await passBarrier.promise
+    }
+    response.writeHead(204).end()
+  })
+  await new Promise(resolve => barriers.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => barriers.close(resolve)))
+  const barrier = 'http://127.0.0.1:' + barriers.address().port
   const functions = {}
   for (const name of ['draft', 'publish', 'hold']) {
     const directory = join(root, 'functions', name)
@@ -522,19 +573,8 @@ test('a run gives each function only its declared secrets, connections and produ
       + ' username, decodeURIComponent(username), password, decodeURIComponent(password),'
       + ' encodeURIComponent(password), secret, encodeURIComponent(secret)].join(" / ") });'
       + ' }'
-      + ' if (request.headers.get("x-fixture-hold") === "1") {'
-      + ' const moduleName = "node:fs/promises";'
-      + ' const { access, writeFile } = await import(moduleName as string);'
-      + ' await writeFile(' + JSON.stringify(entered) + ', "entered");'
-      + ' while (!(await access(' + JSON.stringify(release) + ').then(() => true, () => false))) {'
-      + ' await new Promise(resolve => setTimeout(resolve, 15)); } }'
-      + (name === 'hold'
-        ? ' const filesystem = "node:fs/promises";'
-          + ' const { access, appendFile } = await import(filesystem as string);'
-          + ' await appendFile(' + JSON.stringify(held) + ', "x");'
-          + ' while (!(await access(' + JSON.stringify(releasePasses) + ').then(() => true, () => false))) {'
-          + ' await new Promise(resolve => setTimeout(resolve, 15)); }'
-        : '')
+      + ' if (request.headers.get("x-fixture-hold") === "1") await fetch(' + JSON.stringify(barrier + '/draft') + ');'
+      + (name === 'hold' ? ' await fetch(' + JSON.stringify(barrier + '/pass') + ');' : '')
       + ' const pass = request.headers.get("registry-call-pass");'
       + ' if (pass) await fetch("http://" + host.productsUrl + "/registry-call-pass",'
       + ' { method: "DELETE", headers: { authorization: "Bearer " + pass } });'
@@ -762,6 +802,9 @@ test('a run gives each function only its declared secrets, connections and produ
       const { caller, productsUrl, ...rest } = await answer.json()
       assert.match(productsUrl, /^127\.0\.0\.1:[0-9]+$/u)
       assert.deepEqual(decode(caller), { kind: 'service', via: 'coordinator', role: null, clientId: 'coordinator' })
+      const expected = name === 'draft' ? 20_000 : 120_000
+      assert.ok(rest.timeout > expected - 1000 && rest.timeout <= expected, String(rest.timeout))
+      delete rest.timeout
       return rest
     }
     const host = (name, seconds) => ({
@@ -770,9 +813,9 @@ test('a run gives each function only its declared secrets, connections and produ
     })
     const ledger = { ledger: { kind: 'postgres', url: databaseUrl } }
     assert.deepEqual(await coordinator('draft'),
-      { ...host('draft', 20), secrets: { 'sms-api-key': 'draft secret#' }, connections: ledger, timeout: 20_000 })
+      { ...host('draft', 20), secrets: { 'sms-api-key': 'draft secret#' }, connections: ledger })
     assert.deepEqual(await coordinator('publish'),
-      { ...host('publish', 120), secrets: { signing_key: 'publish-secret' }, connections: { mainframe: tcp }, timeout: 120_000 })
+      { ...host('publish', 120), secrets: { signing_key: 'publish-secret' }, connections: { mainframe: tcp } })
     // A page call through the gateway names the person the run names for its actor.
     const page = await fetch(origin + '/api/functions/draft', { method: 'POST', headers: { origin, 'registry-client': 'page' } })
     assert.equal(page.status, 200)
@@ -795,23 +838,15 @@ test('a run gives each function only its declared secrets, connections and produ
     assert.deepEqual([oversized.status, (await oversized.json()).code], [413, 'function.body-too-large'])
     const first = call('', { 'x-fixture-hold': '1' })
     try {
-      let active = false
-      for (let attempt = 0; attempt < 200 && !active; attempt++) {
-        active = await readFile(entered, 'utf8').then(marker => marker === 'entered', error => {
-          if (error.code !== 'ENOENT') throw error
-          return false
-        })
-        if (!active) await delay(15)
-      }
-      assert.equal(active, true)
+      await Promise.race([entered.promise, delay(3000).then(() => assert.fail('Draft did not enter the fixture barrier.'))])
       const refusal = await call('', { 'x-registry-preview-caller': 'page-supplied-key' })
       assert.deepEqual([refusal.status, refusal.headers.get('retry-after'), (await refusal.json()).code],
         [503, '1', 'function.not-started'])
       // Only one page call is active, so the Coordinator has a slot in the same function.
-      assert.equal((await coordinator('draft')).timeout, 20_000)
-      assert.equal((await coordinator('publish')).timeout, 120_000)
+      await coordinator('draft')
+      await coordinator('publish')
     } finally {
-      await writeFile(release, 'release')
+      draftBarrier.resolve()
       assert.equal((await first).status, 200)
     }
     assert.equal((await call('')).status, 200)
@@ -819,22 +854,14 @@ test('a run gives each function only its declared secrets, connections and produ
     const hold = () => fetch(origin + '/api/functions/hold', { headers: { 'registry-client': 'page' } })
     const activePasses = Array.from({ length: 16 }, hold)
     try {
-      let count = 0
-      for (let attempt = 0; attempt < 200 && count < 16; attempt++) {
-        count = await readFile(held).then(markers => markers.length, error => {
-          if (error.code !== 'ENOENT') throw error
-          return 0
-        })
-        if (count < 16) await delay(15)
-      }
-      assert.equal(count, 16)
+      await Promise.race([held.promise, delay(3000).then(() => assert.fail('Calls did not enter the fixture barrier.'))])
       const refusal = await fetch(origin + '/api/functions/hold', {
         headers: { 'registry-client': 'page' }, signal: AbortSignal.timeout(2_000),
       })
       assert.deepEqual([refusal.status, refusal.headers.get('retry-after'), (await refusal.json()).code],
         [503, '1', 'session.busy'])
     } finally {
-      await writeFile(releasePasses, 'release')
+      passBarrier.resolve()
       assert.deepEqual(await Promise.all(activePasses.map(async pending => {
         const response = await pending
         await response.arrayBuffer()
