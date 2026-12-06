@@ -164,6 +164,7 @@ export async function startFunctionHost(handlers, {
       let callerKey = headers.get(previewCallerHeader)
       headers.delete(previewCallerHeader)
       headers.delete('authorization')
+      headers.delete('registry-function-outcome')
       // Coordinator reaches the host directly with the run key, not through a
       // gateway, so it carries no pass. Its call headers are the host's own.
       if (coordinator) {
