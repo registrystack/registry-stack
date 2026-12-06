@@ -1811,11 +1811,14 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
     ));
     let mut unknown_outcome = upstream.to_vec();
     unknown_outcome.push(("registry-function-outcome", "unknown"));
+    let mut not_written = upstream.to_vec();
+    not_written.push(("registry-function-outcome", "not-written"));
     listeners.push(stub_listener(
         "stub-functions",
         8300,
         json!([
             stub_route("/api/functions/renew/outcome", 409, &unknown_outcome),
+            stub_route("/api/functions/renew/not-written", 502, &not_written),
             stub_route("/", 200, &upstream),
         ]),
     ));
@@ -2036,7 +2039,7 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             )
             .header("registry-call-pass", "rcp_browser")
             .header("registry-call-id", forged.as_str())
-            .header("registry-function-outcome", "forged")
+            .header("registry-function-outcome", "not-written")
             .header("authorization", "Bearer browser")
             .header("traceparent", format!("00-{forged}-0000000000000001-01"))
             .send()
@@ -2087,21 +2090,28 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
 
     // The binding's outcome survives the response path. The request's
     // value reaches neither the page nor the machine route's upstream.
-    let page_outcome = get("/api/functions/renew/outcome").await.expect("answer");
-    let machine_outcome = http
-        .post(format!(
-            "http://{address}/api/machine/functions/renew/outcome"
-        ))
-        .header("host", "app.example")
-        .header("registry-function-outcome", "forged")
-        .bearer_auth("fixture")
-        .send()
-        .await
-        .expect("machine answer");
-    for reply in [page_outcome, machine_outcome] {
-        assert_eq!(reply.status(), 409);
-        assert!(header(&reply, "x-seen-outcome").is_empty());
-        assert_eq!(header(&reply, "registry-function-outcome"), ["unknown"]);
+    for (path, status, marker) in [
+        ("outcome", 409, "unknown"),
+        ("not-written", 502, "not-written"),
+    ] {
+        let page_outcome = get(&format!("/api/functions/renew/{path}"))
+            .await
+            .expect("answer");
+        let machine_outcome = http
+            .post(format!(
+                "http://{address}/api/machine/functions/renew/{path}"
+            ))
+            .header("host", "app.example")
+            .header("registry-function-outcome", "not-written")
+            .bearer_auth("fixture")
+            .send()
+            .await
+            .expect("machine answer");
+        for reply in [page_outcome, machine_outcome] {
+            assert_eq!(reply.status(), status);
+            assert!(header(&reply, "x-seen-outcome").is_empty());
+            assert_eq!(header(&reply, "registry-function-outcome"), [marker]);
+        }
     }
     assert!(header(&answer, "registry-function-outcome").is_empty());
 

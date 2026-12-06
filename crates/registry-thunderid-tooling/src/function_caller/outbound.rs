@@ -30,17 +30,22 @@ pub struct Answer {
     /// A printable redirect origin or an omission notice when the header was unsafe.
     pub location: Option<String>,
     pub outcome_unknown: bool,
+    pub confirmed_not_written: bool,
     pub body: Result<Vec<u8>, CallError>,
 }
 
 impl Answer {
     pub async fn read(response: reqwest::Response, credential: &[u8]) -> Self {
-        let marked_unknown = response
-            .headers()
-            .get_all("registry-function-outcome")
-            .iter()
-            .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
-            .any(|value| value.trim_ascii().eq_ignore_ascii_case(b"unknown"));
+        let has_marker = |marker: &[u8]| {
+            response
+                .headers()
+                .get_all("registry-function-outcome")
+                .iter()
+                .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
+                .any(|value| value.trim_ascii().eq_ignore_ascii_case(marker))
+        };
+        let marked_unknown = has_marker(b"unknown");
+        let confirmed_not_written = !marked_unknown && has_marker(b"not-written");
         let status = response.status();
         let contains_credential = |value: &[u8]| {
             !credential.is_empty()
@@ -62,9 +67,11 @@ impl Answer {
             None
         };
         let body = registry_platform_httputil::read_bounded(response, MAXIMUM_ANSWER_BYTES).await;
-        // A success whose body is incomplete cannot settle the key. A complete
-        // body rejected by the credential check is a separate output error.
-        let outcome_unknown = marked_unknown || (status.is_success() && body.is_err());
+        // Without a recognized marker, a success whose body is incomplete cannot
+        // settle the key. A complete body rejected by the credential check is a
+        // separate output error.
+        let outcome_unknown =
+            marked_unknown || (!confirmed_not_written && status.is_success() && body.is_err());
         let body = body
             .map_err(|_| {
                 Operational("the function answer could not be read within the 4 MiB response bound")
@@ -81,6 +88,7 @@ impl Answer {
             status: status.as_u16(),
             location,
             outcome_unknown,
+            confirmed_not_written,
             body,
         }
     }

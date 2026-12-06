@@ -121,6 +121,10 @@ pub(super) fn call(args: FunctionCall, stdout: &mut dyn Write, stderr: &mut dyn 
             report_unknown_outcome(stderr, &key, generated)?;
             3
         } else {
+            if answer.confirmed_not_written {
+                writeln!(stderr, "rstack: nothing was written.")
+                    .map_err(|_| CallError::Operational("cannot write the function outcome"))?;
+            }
             match answer.status {
                 200..=299 => 0,
                 300..=399 => {
