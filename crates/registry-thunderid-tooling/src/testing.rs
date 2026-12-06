@@ -76,6 +76,7 @@ pub fn synthetic_description() -> IssuerDescription {
             token_attributes: vec!["synthetic_tag".to_owned()],
             access_token_lifetime_seconds: 300,
             token_exchange: None,
+            identity_exchange_only: false,
             unit: None,
         }],
         compatibility_clients: vec![CompatibilityClient {

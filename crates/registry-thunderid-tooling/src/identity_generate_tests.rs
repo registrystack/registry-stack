@@ -36,6 +36,176 @@ fn case() -> Case {
     }
 }
 
+const SESSION_EXCHANGE_RUNTIME: &str = r#"
+apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+issuer:
+  id: https://id.registry.example
+personAudience: urn:breg:example
+modules:
+  - audience: person
+  - audience: urn:casework:review
+    signIns: [citizen]
+    sourceReads:
+      sourceAudience: urn:breg:source
+  - audience: urn:excluded
+    signIns: [staff]
+signIns:
+  citizen:
+    clientId: citizen-external
+    identityProvider:
+      id: https://upstream.example/issuer
+      authorization: https://upstream.example/authorize
+      token: https://upstream.example/token
+      jwks: https://upstream.example/keys
+    productTokens:
+      clientId: citizen-product-exchange
+      signingKeyRef: secret:file/citizen-exchange.jwk
+      scopes: []
+  staff:
+    clientId: staff-portal
+session:
+  absoluteLifetimeSeconds: 900
+"#;
+
+fn run_session_projection(runtime: &str) -> Result<Generated, ToolingError> {
+    let mut case = case();
+    case.jwks.insert(
+        "keys/citizen-product-exchange.jwks.json".to_owned(),
+        fixture("keys/case-portal.jwks.json").into_bytes(),
+    );
+    let facts: Vec<_> = case.facts.iter().map(|(label, value)| Source {
+        label,
+        bytes: value.as_bytes(),
+    }).collect();
+    let (deployment, service) = role_documents(&case.deployment, &facts);
+    generate_with_session_runtime(&Inputs {
+        deployment: Source { label: "deployment.yaml", bytes: &deployment },
+        service: Source { label: "service.yaml", bytes: &service },
+        facts: &facts,
+        public_jwks: &case.jwks,
+    }, Some(Source { label: "session.yaml", bytes: runtime.as_bytes() }))
+}
+
+#[test]
+fn external_session_identity_projects_exchange_only() {
+    let generated = run_session_projection(SESSION_EXCHANGE_RUNTIME).unwrap();
+    let resources = resources(&generated);
+    let connections = of_type(&resources, "connection");
+    let connection = connections.iter().find(|value| {
+        value["issuer"] == "https://upstream.example/issuer"
+    }).unwrap();
+    assert_eq!(connection["type"], "oidc");
+    assert_eq!(connection["jwksEndpoint"], "https://upstream.example/keys");
+    assert_eq!(connection["tokenExchangeEnabled"], true);
+    assert_eq!(connection["trustedTokenAudience"], "citizen-external");
+    assert!(connection.get("attributeConfiguration").is_none());
+    let agent = agent_for(&generated, "citizen-product-exchange");
+    let config = &agent["inboundAuthConfig"][0]["config"];
+    assert_eq!(config["grantTypes"], json!(["urn:ietf:params:oauth:grant-type:token-exchange"]));
+    assert_eq!(config["tokenEndpointAuthMethod"], "private_key_jwt");
+    assert_eq!(config["publicClient"], false);
+    assert_eq!(config["token"]["accessToken"]["userConfig"], json!({
+        "validityPeriod": 900, "attributes": []
+    }));
+    assert!(config["token"]["accessToken"].get("clientConfig").is_none());
+    assert_eq!(agent["attributes"], json!({}));
+    let servers = of_type(&resources, "resource_server");
+    for audience in ["urn:breg:example", "urn:casework:review", "urn:breg:source"] {
+        assert!(servers.iter().any(|server| server["identifier"] == audience), "{audience}");
+    }
+    assert!(!servers.iter().any(|server| server["identifier"] == "urn:excluded"));
+    let legacy = agent_for(&generated, "task-agent");
+    assert_eq!(legacy["inboundAuthConfig"][0]["config"]["grantTypes"][0], "client_credentials");
+    let capped = run_session_projection(&SESSION_EXCHANGE_RUNTIME.replace("900", "7200")).unwrap();
+    assert_eq!(agent_for(&capped, "citizen-product-exchange")["inboundAuthConfig"][0]["config"]
+        ["token"]["accessToken"]["userConfig"]["validityPeriod"], 3600);
+}
+
+#[test]
+fn external_session_identity_refuses_ambiguous_or_reserved_registrations() {
+    for (from, to) in [
+        ("session:\n  absoluteLifetimeSeconds: 900", r#"functions:
+  serviceIdentities:
+    - role: registry-reader
+      clientId: function-client
+      signingKeyRef: secret:file/citizen-exchange.jwk
+session:
+  absoluteLifetimeSeconds: 900"#),
+        ("clientId: citizen-external", "clientId: https://id.registry.example"),
+        ("clientId: citizen-product-exchange", "clientId: task-agent"),
+        ("https://upstream.example/issuer", "https://id.registry.example"),
+        ("scopes: []", "scopes: [records:get]"),
+        ("secret:file/citizen-exchange.jwk", "secret:env/WRONG_PROVIDER"),
+        ("  staff:\n    clientId: staff-portal", r#"  staff:
+    clientId: staff-external
+    identityProvider:
+      id: https://upstream.example/issuer
+      authorization: https://upstream.example/authorize
+      token: https://upstream.example/token
+      jwks: https://upstream.example/keys
+    productTokens:
+      clientId: staff-product-exchange
+      signingKeyRef: secret:file/staff-exchange.jwk
+      scopes: []"#),
+    ] {
+        let runtime = SESSION_EXCHANGE_RUNTIME.replace(from, to);
+        assert_ne!(runtime, SESSION_EXCHANGE_RUNTIME);
+        assert!(matches!(run_session_projection(&runtime), Err(ToolingError::IdentityRefused { .. })));
+    }
+}
+
+#[test]
+fn the_host_keeps_the_exchange_key_in_owner_only_session_custody() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let case = case();
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let facts: Vec<_> = case.facts.iter().map(|(label, value)| Source {
+        label,
+        bytes: value.as_bytes(),
+    }).collect();
+    let (deployment, service) = role_documents(&case.deployment, &facts);
+    let deployment_path = root.join("identity-deployment.yaml");
+    fs::write(&deployment_path, deployment).unwrap();
+    fs::write(root.join("service.yaml"), service).unwrap();
+    fs::create_dir(root.join("keys")).unwrap();
+    for (name, bytes) in &case.jwks {
+        fs::write(root.join(name), bytes).unwrap();
+    }
+    let facts: Vec<_> = case.facts.iter().map(|(label, value)| {
+        let path = root.join(format!("{label}.yaml"));
+        fs::write(&path, value).unwrap();
+        path
+    }).collect();
+    let runtime = root.join("session.yaml");
+    fs::write(&runtime, SESSION_EXCHANGE_RUNTIME).unwrap();
+    let initial = root.join("initial");
+    let next = root.join("next");
+    assert!(matches!(generate_to_directory_with_session_runtime(
+        &deployment_path, &facts, &initial, None, Some(&runtime)
+    ), Err(ToolingError::FunctionKeyHostRequired)));
+    assert!(!initial.exists());
+    for (output, previous) in [(&initial, None), (&next, Some(initial.as_path()))] {
+        generate_on_host_with_session_runtime(&deployment_path, &facts, output, None,
+            FunctionKeyOptions { previous, change: None }, Some(&runtime)).unwrap();
+        let private_path = output.join("secrets/session/citizen-exchange.jwk");
+        assert_eq!(fs::metadata(&private_path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(private_path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        let private = zeroize::Zeroizing::new(fs::read_to_string(private_path).unwrap());
+        let key = registry_platform_crypto::PrivateJwk::parse(&private).unwrap();
+        let registered: Value = serde_json::from_slice(
+            &fs::read(output.join("keys/citizen-product-exchange.jwks.json")).unwrap()
+        ).unwrap();
+        assert_eq!(registered, json!({"keys": [key.public()]}));
+        let receipt = session_receipt::read("receipt.json", &fs::read(output.join(RECEIPT_FILE)).unwrap()).unwrap();
+        assert!(receipt.value.inputs.session_runtime.is_some());
+        assert!(!receipt.value.session_apps.keys().any(|key| key.as_str() == "citizen-external"));
+    }
+    let public = "keys/citizen-product-exchange.jwks.json";
+    assert_eq!(fs::read(initial.join(public)).unwrap(), fs::read(next.join(public)).unwrap());
+}
+
 impl Case {
     fn run(&self) -> Result<Generated, ToolingError> {
         let facts: Vec<Source<'_>> = self

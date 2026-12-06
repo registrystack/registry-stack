@@ -52,6 +52,85 @@ fi
     assert!(!workspace.path("generated").exists());
 }
 
+#[test]
+fn identity_generation_passes_the_session_config_to_the_key_host() {
+    let workspace = Workspace::new();
+    let host = workspace.stub("bregctl", VERSION);
+    let mut script = fs::read_to_string(&host).unwrap();
+    script.insert_str(
+        script.find("set -euo pipefail\n").unwrap() + "set -euo pipefail\n".len(),
+        r#"
+if [[ "$1" == rstack-dev ]]; then
+    [[ "$2" == hosted-function-identity && "$7" == --facts && -s "$8" ]]
+    [[ "$9" == --session-runtime-config && "${10}" == session.yaml ]]
+    printf '%s\n' 'host received Session runtime' >&2
+    exit 1
+fi
+"#,
+    );
+    fs::write(&host, script).unwrap();
+    fs::write(
+        workspace.path("session.yaml"),
+        r#"
+apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+issuer: {id: https://id.example}
+signIns:
+  citizen:
+    clientId: citizen-external
+    identityProvider: {id: https://external.example, jwks: https://external.example/keys}
+    productTokens:
+      clientId: citizen-exchange
+      signingKeyRef: secret:file/citizen-exchange.jwk
+      scopes: []
+modules: [{"audience": "urn:citizen"}]
+"#,
+    )
+    .unwrap();
+    let run = workspace.rstack(
+        &[
+            "identity",
+            "generate",
+            "thunderid",
+            "--deployment",
+            workspace.deployment().to_str().unwrap(),
+            "--output",
+            "generated",
+            "--breg-runtime-config",
+            "runtime.yaml",
+            "--breg-project",
+            "project",
+            "--session-runtime-config",
+            "session.yaml",
+        ],
+        Some(&host),
+    );
+    assert_eq!(run.status.code(), Some(1), "{}", text(&run.stderr));
+    assert_eq!(run.stderr, b"host received Session runtime\n");
+    assert!(!workspace.path("generated").exists());
+    let run = workspace.rstack(
+        &[
+            "identity",
+            "generate",
+            "thunderid",
+            "--deployment",
+            workspace.deployment().to_str().unwrap(),
+            "--output",
+            "generated",
+            "--breg-runtime-config",
+            "runtime.yaml",
+            "--breg-project",
+            "project",
+            "--session-runtime-config",
+            "missing-session.yaml",
+        ],
+        Some(&host),
+    );
+    assert!(!run.status.success());
+    assert!(text(&run.stderr).contains("the Session runtime file must be readable and bounded"));
+    assert!(!workspace.path("generated").exists());
+}
+
 /// A scratch directory with a private temp area, the example deployment and
 /// its key file, and room for stubs and output.
 struct Workspace {

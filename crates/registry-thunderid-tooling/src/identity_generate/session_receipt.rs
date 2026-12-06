@@ -63,6 +63,8 @@ pub struct ThunderId {
 pub struct ReceiptInputs {
     pub deployment: InputDigest,
     pub service: InputDigest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_runtime: Option<InputDigest>,
     pub facts: BTreeMap<LocalId, InputDigest>,
     pub public_jwks: BTreeMap<ExternalId, InputDigest>,
 }
