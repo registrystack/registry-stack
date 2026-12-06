@@ -263,7 +263,21 @@ set `outcomeUnknown: false` in the problem's extras. The binding applies these r
 - If work registered with `ctx.afterResponse` is still pending, the binding reports `true`.
 - If writes have known answers and no work is pending, the binding uses your `false`.
 
-Await outbound calls before declaring that nothing was written because the binding marks the answer while a tracked request is still in flight.
+Await outbound calls before declaring that nothing was written.
+The binding counts a request as in flight from the time the client reports it until response headers
+arrive or the request fails or closes.
+Undici can keep the request in flight until the response ends.
+Headers with a `2xx` or `4xx` status give a write a known answer unless the reply marks the outcome
+unknown.
+The binding reads the marker on native Node.js HTTP and HTTPS replies at header arrival, even when
+you discard the body.
+{/* Evidence: clients/typescript/generate-service.ts installOutboundTracking knownOutboundAnswer */}
+
+When the binding accepts an explicit `outcomeUnknown: false`, it sets
+`Registry-Function-Outcome: not-written` on the error.
+This lets the page client release the retry key even on a custom `5xx` problem.
+If the header carries both values, `unknown` takes precedence.
+{/* Evidence: clients/typescript/generate-service.ts answerHeaders and clients/typescript/core.ts invokeOnce */}
 
 The binding adds the call ID as `traceId`. It maps a refused, busy or unavailable product
 call to a function problem. An unexpected handler error becomes `function.failed`.
@@ -282,7 +296,13 @@ The binding also sets this header on function problems whose `outcomeUnknown` is
 The page client settles a 3xx answer without following it. The result has `redirect: true` and status
 zero if the browser hides the status. A workflow step has no use for a redirect, so Coordinator
 holds a 3xx as uncertain under the same command.
-The binding tracks its generated product calls and counts other outbound HTTP methods besides GET and HEAD as writes.
+The binding tracks its generated product calls and counts other outbound HTTP methods besides
+`GET` and `HEAD` as writes.
+It tracks the request sent through a proxy tunnel and treats the proxy's `CONNECT` as transport.
+An HTTP Upgrade counts as a possible write whatever its method. A `101` leaves its outcome unknown.
+When an error follows work in a tunnel you opened by hand, use `outcomeUnknown: true` to report
+the outcome of that work.
+{/* Evidence: clients/typescript/generate-service.ts installOutboundTracking */}
 When the Node.js fetch, Undici, HTTP or HTTPS diagnostics report another outbound request,
 the binding counts it for every handler running at that point.
 If the binding cannot tell which method a fetch will use, it counts it as a write.
@@ -498,6 +518,8 @@ Omit `--as` to use the default machine caller for a function whose machine calle
 roles. Use `--as` with a service role listed by the function. The command prints its generated idempotency
 key to stderr when you omit `--key`. Pass that key with `--key` to repeat the same call.
 The response body is written to stdout.
+For a confirmed no-write outcome, the command reports that nothing was written on stderr.
+{/* Evidence: crates/registry-rstack-dev/src/function_host.rs call() */}
 
 A function with `asService` gets typed clients on `ctx.asService`. Each client uses the
 declared service role for its product. The first use during a page function call counts against
