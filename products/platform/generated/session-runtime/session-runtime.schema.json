@@ -1467,6 +1467,18 @@
       "additionalProperties": {
         "additionalProperties": false,
         "description": "One kind of sign-in and the confidential client it uses at the provider.",
+        "oneOf": [
+          {
+            "required": [
+              "clientSecretRef"
+            ]
+          },
+          {
+            "required": [
+              "clientSigningKeyRef"
+            ]
+          }
+        ],
         "properties": {
           "clientId": {
             "$ref": "#/$defs/ExternalId",
@@ -1475,6 +1487,11 @@
           "clientSecretRef": {
             "$ref": "#/$defs/SecretReference",
             "description": "Secret reference to the client secret, under a declared provider."
+          },
+          "clientSigningKeyRef": {
+            "$ref": "#/$defs/SecretReference",
+            "description": "File secret reference to a dedicated private JWK for code redemption.",
+            "pattern": "^secret:file/"
           },
           "scopes": {
             "description": "Scopes requested beside `openid`, which the service always requests.",
@@ -1493,7 +1510,6 @@
         },
         "required": [
           "clientId",
-          "clientSecretRef",
           "scopes"
         ],
         "type": "object"
