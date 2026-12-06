@@ -26,6 +26,16 @@ test('BReg refuses paths outside the route scheme', () => {
   const input = { ...document({ type: 'string' }), paths: { '/v1/foreign': {} } }
   assert.throws(() => generate(JSON.stringify(input), { breg: true }), /\/paths\/~1v1~1foreign/)
 })
+test('BReg generates batch Record Gets as read-only POSTs', () => {
+  const path = '/v1/records/entries:get'
+  const operation = { operationId: 'records.entry.get.many', 'x-registry-operation': 'get_many', responses: success }
+  const input = { ...document({ type: 'string' }), paths: { [path]: { post: operation } } }
+  const output = generate(JSON.stringify(input), { breg: true })
+  assert.ok(output.includes(String.raw`\"mutating\":false`))
+  const keyed = { ...operation, parameters: [{ in: 'header', name: 'Idempotency-Key', required: true, schema: { type: 'string' } }] }
+  assert.throws(() => generate(JSON.stringify({ ...input, paths: { [path]: { post: keyed } } }), { breg: true }), /keyed read/u)
+})
+
 test('BReg generates a typed call for Record revision reads', () => {
   const path = '/v1/records/applications/{record_id}/revisions/{revision}'
   const input = { ...document({ type: 'string' }), paths: { [path]: { get: {

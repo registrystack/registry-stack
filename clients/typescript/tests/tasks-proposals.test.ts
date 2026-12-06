@@ -1007,8 +1007,43 @@ test('a command whose write landed but whose read fails reports it with the writ
   assert.match(error.detail ?? '', /saved/i)
 })
 
+test('Proposal read helpers preserve repeated IDs, target titles and page-local notFound', async () => {
+  const absent = '00000000-0000-4000-8000-000000000001'
+  const deferred = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+  const recordId = '00000000-0000-4000-8000-000000000002'
+  const targets = [{ input: 'facility', recordType: 'facility', id: recordId, title: 'North' }]
+  const item = { ...fixture('proposal-draft-optional'), targets }
+  const { seen, commands, client } = register({
+    'GET /v1/proposals': (_request, count) => count === 3
+      ? ok({ items: [], notFound: [deferred] })
+      : ok({ items: [item], nextCursor: proposalId, notFound: [absent] }),
+  })
+  const filter = { id: [deferred, absent, proposalId], include: 'targets' } as const
+  const listing = await commands.list(filter)
+  assert.deepEqual(seen[0]?.query.getAll('id'), filter.id)
+  assert.equal(seen[0]?.query.get('include'), 'targets')
+  assert.equal(seen[0]?.query.get('accessProfile'), accessProfile)
+  assert.deepEqual(listing.items[0]?.targets, targets)
+  assert.deepEqual(listing.notFound, [absent])
+  assert.equal(listing.nextCursor, proposalId)
+  const generated = await client.proposals_listPage({ query: { ...filter, id: [...filter.id], accessProfile } })
+  assert.deepEqual(generated.notFound, [absent])
+  assert.deepEqual(generated.items[0]?.targets, targets)
+  const last = await commands.list({ ...filter, cursor: proposalId })
+  assert.deepEqual(seen[2]?.query.getAll('id'), filter.id)
+  assert.equal(seen[2]?.query.get('cursor'), proposalId)
+  assert.deepEqual(last, { items: [], nextCursor: null, notFound: [deferred] })
+})
+
+test('an empty Proposal ID selector cannot become an unfiltered list', async () => {
+  const { seen, commands, client } = register({ 'GET /v1/proposals': () => ok({ items: [] }) })
+  await assert.rejects(commands.list({ id: [] }))
+  await assert.rejects(client.proposals_listPage({ query: { id: [], accessProfile } }))
+  assert.equal(seen.length, 0)
+})
+
 // H: list whitelist.
-test('list sends only the eight filter members and never the access profile', async () => {
+test('list whitelists filters and keeps the selected access profile', async () => {
   const { seen, commands } = register({ 'GET /v1/proposals': () => ok(fixture('proposal-list-last')) })
   await commands.list({
     turn: 'party', state: 'draft', action: 'a', owner: 'caller', target: 't', pendingManualApplication: true, cursor: 'c', limit: 3,
