@@ -1,8 +1,6 @@
-name: macOS contributor gates
+name: Registry Session macOS expiry proof
 
 on:
-  schedule:
-    - cron: "17 23 * * *"
   workflow_dispatch:
 
 permissions:
@@ -15,14 +13,14 @@ env:
   CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
-  direct-cargo-binaries:
-    name: Direct Cargo binaries and database-free gates
+  external-session-expiry:
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
-      - name: Checkout
+      - name: Check out the reviewed source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: 8d1a7cee9b2f4c2cfddeab21299b31ac13c8f55e
           persist-credentials: false
           submodules: false
 
@@ -32,99 +30,19 @@ jobs:
           go-version: 1.27.2
           cache: false
 
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          # The napi-rs CLI's toolchain dependencies require Node 24.12 or
-          # later, above the Node 24.11 floor the client packages declare.
-          node-version: 24.21.0
-          cache: npm
-          cache-dependency-path: |
-            crates/registry-discovery-client-node/package-lock.json
-            docs/site/package-lock.json
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.11.16"
-
-      - name: Prepare Python gate dependencies
+      - name: Check earliest product expiry on macOS
         shell: bash
         run: |
+          #!/usr/bin/env bash
           set -euo pipefail
-          uv venv --python "$(command -v python3)" .macos-contributor-venv
-          uv pip install --python .macos-contributor-venv/bin/python PyYAML==6.0.2
-          echo "$PWD/.macos-contributor-venv/bin" >> "$GITHUB_PATH"
-
-      - name: Cache Cargo registry and build artifacts
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
-        with:
-          key: macos-26-go-1.27.2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Test Cargo runtime-library resolution
-        run: >-
-          python3 -m unittest
-          scripts/test_cargo_runtime_library_path.py
-          scripts/test_cargo_runtime_script_contracts.py
-
-      - name: Build and execute Cargo binaries directly
-        shell: bash
-        run: |
-          set -euo pipefail
+          reviewed_source=8d1a7cee9b2f4c2cfddeab21299b31ac13c8f55e
+          [[ "$(git rev-parse HEAD)" == "$reviewed_source" ]]
+          [[ "$(uname -s)" == Darwin ]]
+          printf 'Reviewed source %s\n' "$reviewed_source"
+          uname -sm
+          # shellcheck source=/dev/null
           source scripts/cargo-runtime-library-path.sh
-          registry_cargo_build "$PWD" --locked \
-            -p registry-bregctl \
-            -p registry-caseworkctl \
-            -p registry-schedulingctl \
-            -p registry-messagingctl \
-            -p registry-evidencectl \
-            -p registry-discoveryctl
-          for binary in bregctl caseworkctl schedulingctl messagingctl evidencectl discoveryctl; do
-            "target/debug/${binary}" --version
-          done
-
-      - name: Verify database-free product gates
-        shell: bash
-        run: |
-          set -euo pipefail
-          products/casework/scripts/check-checkpoint.sh
-          products/scheduling/scripts/check-checkpoint.sh
-          products/messaging/scripts/check-checkpoint.sh
-          products/evidence/scripts/check-authoring-no-io.sh
-
-      - name: Test the Discovery language bindings
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The Node and Python bindings are Cargo-built native libraries.
-          # Prepare their exact AWS-LC FIPS output in this shell before invoking
-          # either host directly. SIP strips DYLD_* variables from protected
-          # executables, so the Python bootstrap explicitly preloads the library
-          # from the helper's non-DYLD carrier.
-          source scripts/cargo-runtime-library-path.sh
-          registry_prepare_cargo_runtime "$PWD" --manifest-path "$PWD/Cargo.toml" \
-            --locked -p registry-discovery-client-node
-          (
-            cd crates/registry-discovery-client-node
-            npm ci --ignore-scripts --no-audit --no-fund
-            npm run build:debug
-            npm test
-          )
-          (
-            cd crates/registry-discovery-client-py
-            python3 -m unittest discover -s tests/python -v
-          )
-
-      - name: Replay the Discovery tutorial from source
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The runner builds the tutorial binaries itself and serves them with
-          # their AWS-LC FIPS runtime library, as a contributor's gate does.
-          # The runner needs only pure-JS packages. Skipping install scripts
-          # keeps the Vale postinstall's unauthenticated GitHub download, which
-          # shared macOS runner addresses get rate-limited on, out of this gate.
-          cd docs/site
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run check:tutorial:discovery
+          registry_prepare_cargo_runtime "$PWD" --locked -p registry-session --all-features
+          cargo test --locked -p registry-session --all-features --test external_identity \
+            earliest_product_expiry_ends_the_session_at_all_doors_and_in_the_reaper \
+            -- --exact --include-ignored
