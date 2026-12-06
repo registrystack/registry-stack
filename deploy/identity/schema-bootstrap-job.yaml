@@ -1,5 +1,5 @@
 # Run only after the upstream setup Job succeeds and the serving Deployment has
-# been scaled to zero. Upstream 1.0.1 requires this stateful one-shot for the
+# been scaled to zero. Upstream 1.0.3 requires this stateful one-shot for the
 # registry-schema/ output from `rstack identity generate thunderid`. Mount the
 # generated documents beside ThunderID's shipped bootstrap bundle so this uses
 # the same supported setup path as the upstream chart.
@@ -29,7 +29,7 @@ spec:
           type: RuntimeDefault
       initContainers:
         - name: wait-for-postgres
-          image: ghcr.io/thunder-id/thunderid@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e
+          image: ghcr.io/thunder-id/thunderid@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
           imagePullPolicy: IfNotPresent
           command: ["bash", "-ec"]
           args:
@@ -59,7 +59,7 @@ spec:
             runAsNonRoot: true
       containers:
         - name: bootstrap
-          image: ghcr.io/thunder-id/thunderid@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e
+          image: ghcr.io/thunder-id/thunderid@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
           imagePullPolicy: IfNotPresent
           command: ["./setup.sh"]
           env:

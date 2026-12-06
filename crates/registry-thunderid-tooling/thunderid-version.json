@@ -1,10 +1,10 @@
 {
   "schema": "registry.thunderid-pin/v1",
-  "version": "1.0.1",
-  "image": "ghcr.io/thunder-id/thunderid:1.0.1@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e",
+  "version": "1.0.3",
+  "image": "ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6",
   "source": {
-    "commit": "12f517c4384004e360e26eb7eb1ab0501b678bb2",
-    "archiveUrl": "https://codeload.github.com/thunder-id/thunderid/tar.gz/12f517c4384004e360e26eb7eb1ab0501b678bb2",
-    "archiveSha256": "0a572a0c970f5b08bd7c59db94ea21f75ca675291b76df5034e6eaa2aba0aa7e"
+    "commit": "4781138cc2fad783db6a5287358a5aed4987eb53",
+    "archiveUrl": "https://codeload.github.com/thunder-id/thunderid/tar.gz/4781138cc2fad783db6a5287358a5aed4987eb53",
+    "archiveSha256": "ed521f58f49f5ff8b47df89acc1a01e06d3c889787b4952055bff9cea16b58d7"
   }
 }
