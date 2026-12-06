@@ -1,0 +1,460 @@
+// SPDX-License-Identifier: Apache-2.0
+
+mod support;
+
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
+use serde_json::{json, Value};
+use support::{
+    external_kind, page, AuditSink, FakeIssuer, Fault, Harness, Options, TestClock,
+    CASEWORK_AUDIENCE, EXCHANGE_CLIENT, FLOW_COOKIE, PERSON_AUDIENCE, SESSION_COOKIE, STAFF_CLIENT,
+};
+
+async fn setup(options: Options) -> (Harness, FakeIssuer) {
+    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("sign-in key");
+    let mut provider = None;
+    let harness = Harness::start_with_issuer(options, |issuer, secrets, document| {
+        let (external, config) = external_kind(issuer, secrets, &document, STAFF_CLIENT, &key);
+        provider = Some(external);
+        config
+    })
+    .await;
+    (harness, provider.expect("external provider"))
+}
+
+#[tokio::test]
+async fn one_browser_hop_exchanges_the_verified_identity_for_all_audiences() {
+    let (harness, provider) = setup(Options::default()).await;
+    let signed = harness.sign_in("/staff/", "external-person").await;
+    assert_eq!(signed.hops, 1);
+    assert_eq!(harness.issuer.authorize_calls(), 0);
+    assert_eq!(provider.authorize_calls(), 1);
+    assert_eq!(provider.token_calls(), 1);
+    assert_eq!(provider.accepted_client_assertions(), 1);
+    assert!(!provider.authorize_log()[0].contains_key("resource"));
+    assert!(provider.issued_refresh_tokens().is_empty());
+
+    assert_eq!(
+        harness
+            .get("/session/me", Some(&signed.cookie))
+            .await
+            .json()["claims"]["sub"],
+        "external-person"
+    );
+    let requests = harness.issuer.take_exchange_requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0]["subject_token"] == requests[1]["subject_token"]);
+    let expected_fields = [
+        "grant_type",
+        "subject_token",
+        "subject_token_type",
+        "requested_token_type",
+        "resource",
+        "client_id",
+        "client_assertion_type",
+        "client_assertion",
+    ];
+    for (request, resource) in requests.iter().zip([PERSON_AUDIENCE, CASEWORK_AUDIENCE]) {
+        assert_eq!(request.len(), expected_fields.len());
+        assert!(expected_fields
+            .iter()
+            .all(|field| request.contains_key(*field)));
+        assert_eq!(
+            request["grant_type"],
+            "urn:ietf:params:oauth:grant-type:token-exchange"
+        );
+        assert_eq!(
+            request["subject_token_type"],
+            "urn:ietf:params:oauth:token-type:id_token"
+        );
+        assert_eq!(
+            request["requested_token_type"],
+            "urn:ietf:params:oauth:token-type:access_token"
+        );
+        assert_eq!(request["resource"], resource);
+        assert_eq!(request["client_id"], EXCHANGE_CLIENT);
+    }
+    assert_eq!(harness.issuer.accepted_client_assertions(), 2);
+    assert!(!harness.audit_text().contains(&requests[0]["subject_token"]));
+
+    let out = harness
+        .sign_out(Some(&signed.cookie), &[("origin", &harness.public)])
+        .await;
+    assert_eq!(out.status, StatusCode::SEE_OTHER);
+    assert_eq!(out.location(), "/session/signed-out");
+    assert!(out
+        .set_cookie(SESSION_COOKIE)
+        .expect("cleared cookie")
+        .contains("Max-Age=0"));
+    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(provider.token_calls(), 1);
+    assert_eq!(harness.issuer.token_calls(), 2);
+    assert_eq!(provider.revoke_calls(), 0);
+    assert_eq!(harness.issuer.revoke_calls(), 0);
+    assert!(provider.end_session_visits().is_empty());
+}
+
+#[tokio::test]
+async fn the_callback_and_id_token_are_bound_to_the_kind_provider() {
+    let (harness, provider) = setup(Options::default()).await;
+    for issuer in [
+        None,
+        Some(harness.issuer.origin()),
+        Some("https://another-provider.example"),
+    ] {
+        let start = harness.start_sign_in("/staff/").await;
+        let flow = start.cookie_pair(FLOW_COOKIE).expect("flow cookie");
+        let callback = harness.authorize_as(start.location(), "person").await;
+        let mut callback = url::Url::parse(&callback).expect("callback URL");
+        let pairs = callback
+            .query_pairs()
+            .into_owned()
+            .filter(|(name, _)| name != "iss")
+            .collect::<Vec<_>>();
+        let mut query = callback.query_pairs_mut();
+        query.clear().extend_pairs(pairs);
+        if let Some(issuer) = issuer {
+            query.append_pair("iss", issuer);
+        }
+        drop(query);
+        let answer = harness.callback(callback.as_str(), Some(&flow)).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
+    }
+    assert_eq!(provider.token_calls(), 0);
+    for fault in [
+        Fault::ProductIssuerSignature,
+        Fault::WrongAudience,
+        Fault::WrongNonce,
+        Fault::EmptySubject,
+    ] {
+        provider.set_fault(Some(fault));
+        let answer = harness.sign_in_attempt("/staff/", "person").await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{fault:?}");
+        assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
+    }
+    assert_eq!(provider.token_calls(), 4);
+    assert_eq!(harness.issuer.token_calls(), 0);
+}
+
+#[tokio::test]
+async fn refusing_the_second_exchange_keeps_even_the_first_audience_out_of_the_store() {
+    let (harness, _) = setup(Options::default()).await;
+    let wrong_subject = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "someone-else",
+            "aud": CASEWORK_AUDIENCE,
+        }),
+    );
+    let wrong_audience = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "person",
+            "aud": PERSON_AUDIENCE,
+        }),
+    );
+    for failure in [
+        json!({"expires_in": null}),
+        json!({"expires_in": 0}),
+        json!({"expires_in": -1}),
+        json!({"expires_in": 3601}),
+        json!({"token_type": "Basic"}),
+        json!({"access_token": "opaque"}),
+        json!({"access_token": wrong_subject}),
+        json!({"access_token": wrong_audience}),
+    ] {
+        harness.issuer.exchange_answers(vec![json!({}), failure]);
+        let answer = harness.sign_in_attempt("/staff/", "person").await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
+        assert_eq!(harness.store.session_count(), 0);
+        let requests = harness.issuer.take_exchange_requests();
+        assert_eq!(requests.len(), 2);
+        assert!(!harness.audit_text().contains(&requests[0]["subject_token"]));
+    }
+    harness.issuer.exchange_answers(vec![
+        json!({"expires_in": 3600, "refresh_token": "unused-refresh"}),
+    ]);
+    let signed = harness.sign_in("/staff/", "person").await;
+    assert_eq!(signed.hops, 1);
+    assert_eq!(harness.store.session_count(), 1);
+    assert_eq!(harness.issuer.refresh_calls(), 0);
+    assert_eq!(harness.issuer.revoke_calls(), 0);
+}
+
+#[tokio::test]
+async fn casework_source_exchange_requires_the_source_to_be_the_only_audience() {
+    let (harness, _) = setup(Options {
+        source_reads: true,
+        ..Options::default()
+    })
+    .await;
+    let token = harness.issuer.machine_jwt(
+        "at+jwt",
+        json!({
+            "sub": "reviewer",
+            "aud": [PERSON_AUDIENCE, CASEWORK_AUDIENCE],
+        }),
+    );
+    harness
+        .issuer
+        .exchange_answers(vec![json!({"access_token": token})]);
+    let response = harness.sign_in_attempt("/staff/", "reviewer").await;
+    assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    assert!(response.cookie_pair(SESSION_COOKIE).is_none());
+    assert_eq!(harness.store.session_count(), 0);
+    let requests = harness.issuer.take_exchange_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["resource"], PERSON_AUDIENCE);
+}
+
+#[tokio::test]
+async fn the_external_session_still_honors_idle_and_absolute_deadlines() {
+    let clock = TestClock::new();
+    let (harness, _) = setup(Options {
+        clock: Some(clock.clone()),
+        extra_document: "session:\n  absoluteLifetimeSeconds: 700\n  idleLifetimeSeconds: 300\n"
+            .to_owned(),
+        ..Options::default()
+    })
+    .await;
+    harness.issuer.set_access_lifetime(900);
+    let idle = harness.sign_in("/staff/", "idle").await;
+    let active = harness.sign_in("/staff/", "active").await;
+    for _ in 0..3 {
+        clock.advance(Duration::from_secs(200));
+        assert_eq!(
+            harness
+                .get("/session/me", Some(&active.cookie))
+                .await
+                .status,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        harness.get("/session/me", Some(&idle.cookie)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    clock.advance(Duration::from_secs(100));
+    assert_eq!(
+        harness
+            .get("/session/me", Some(&active.cookie))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(harness.issuer.token_calls(), 4);
+}
+
+#[tokio::test]
+async fn product_expiry_during_sign_in_audit_prevents_session_admission() {
+    let clock = TestClock::new();
+    let audit = AuditSink::default();
+    let (harness, _) = setup(Options {
+        clock: Some(clock.clone()),
+        audit_sink: Some(audit.clone()),
+        ..Options::default()
+    })
+    .await;
+    harness.issuer.set_access_lifetime(1);
+    audit.advance_clock_on_next_write(clock, Duration::from_secs(2));
+    let refused = harness.sign_in_attempt("/staff/", "person").await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(refused.cookie_pair(SESSION_COOKIE).is_none());
+    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(harness.issuer.token_calls(), 2);
+}
+
+#[tokio::test]
+async fn configured_exchange_scopes_are_sent_only_to_the_product_issuer() {
+    let (harness, provider) = setup(Options {
+        edit: Box::new(|config| {
+            config.replace(
+                "      scopes: []",
+                "      scopes: [records:read, review:read]",
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    assert_eq!(harness.sign_in("/staff/", "person").await.hops, 1);
+    let requests = harness.issuer.take_exchange_requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests
+        .iter()
+        .all(|request| request["scope"] == "records:read review:read"));
+    assert_eq!(
+        provider.authorize_log()[0]["scope"],
+        "openid registry:read casework:work"
+    );
+}
+
+#[tokio::test]
+async fn earliest_product_expiry_ends_the_session_at_all_doors_and_in_the_reaper() {
+    let clock = TestClock::new();
+    let audit = AuditSink::default();
+    let (harness, provider) = setup(Options {
+        audit_sink: Some(audit.clone()),
+        clock: Some(clock.clone()),
+        functions: true,
+        source_reads: true,
+        ..Options::default()
+    })
+    .await;
+    let mut sessions = Vec::new();
+    for index in 0..3 {
+        harness
+            .issuer
+            .exchange_answers(vec![json!({"expires_in": 120}), json!({"expires_in": 2})]);
+        sessions.push(harness.sign_in("/staff/", &format!("person-{index}")).await);
+        assert_eq!(harness.issuer.take_exchange_requests().len(), 2);
+    }
+    let cookie = &sessions[0].cookie;
+    let function = page(
+        harness
+            .http
+            .post(format!("{}/check/api/functions/renew", harness.check))
+            .header("cookie", cookie)
+            .header("registry-client", "page")
+            .header("origin", &harness.public)
+            .send()
+            .await
+            .expect("response"),
+    )
+    .await;
+    let pass = function.header("registry-call-pass").expect("active pass");
+    let casework = page(
+        harness
+            .http
+            .get(format!(
+                "{}/check/api/casework/v1/review-tasks",
+                harness.check
+            ))
+            .header("cookie", &sessions[1].cookie)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .expect("response"),
+    )
+    .await;
+    let bearer = casework
+        .header("authorization")
+        .expect("active Casework bearer");
+
+    clock.advance(Duration::from_secs(3));
+    let door = harness.pass.as_deref().expect("pass listener");
+    let swap = page(
+        harness
+            .http
+            .get(format!("{door}/pass/products/permits/records"))
+            .header("authorization", format!("Bearer {pass}"))
+            .header("registry-function-authority", "caller")
+            .header(
+                "registry-declaration-digest",
+                "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            )
+            .send()
+            .await
+            .expect("response"),
+    )
+    .await;
+    assert_eq!(swap.status, StatusCode::UNAUTHORIZED);
+    assert!(swap.body.contains("session.expired"));
+    let review = harness.review.as_deref().expect("review listener");
+    let source = page(
+        harness
+            .http
+            .get(format!(
+                "{review}/review/source/v1/registry?accessProfile=reviewer"
+            ))
+            .header("authorization", bearer)
+            .send()
+            .await
+            .expect("response"),
+    )
+    .await;
+    assert_eq!(source.status, StatusCode::UNAUTHORIZED);
+    assert!(source.body.contains("session.expired"));
+
+    let page_check = harness.check("GET", "/staff/", Some(cookie)).await;
+    assert!(page_check.location().contains("/session/sign-in"));
+    let me = harness.get("/session/me", Some(cookie)).await;
+    assert_eq!(me.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(me.json()["code"], "session.expired");
+    let product = harness
+        .check("GET", "/api/registry/v1/records", Some(cookie))
+        .await;
+    assert_eq!(product.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(product.json()["code"], "session.expired");
+    let function = page(
+        harness
+            .http
+            .post(format!("{}/check/api/functions/renew", harness.check))
+            .header("cookie", cookie)
+            .header("registry-client", "page")
+            .header("origin", &harness.public)
+            .send()
+            .await
+            .expect("response"),
+    )
+    .await;
+    assert_eq!(function.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(function.json()["code"], "session.expired");
+    assert_eq!(harness.store.reap().1, 1);
+    audit
+        .wait_for(|text| text.matches("\"action\":\"session-ended\"").count() >= 3)
+        .await;
+    assert_eq!(harness.store.session_count(), 0);
+    assert_eq!(provider.token_calls(), 3);
+    assert_eq!(harness.issuer.token_calls(), 6);
+}
+
+#[tokio::test]
+async fn repeat_sign_in_uses_the_same_issuer_subject_pair_and_audit_pseudonym() {
+    let (harness, provider) = setup(Options {
+        extra_document: "rateLimits:\n  perPerson:\n    requestsPerMinute: 1\n    burst: 7\n"
+            .to_owned(),
+        ..Options::default()
+    })
+    .await;
+    let mut sessions = Vec::new();
+    for _ in 0..4 {
+        sessions.push(harness.sign_in("/staff/", "repeat-person").await);
+    }
+    assert_eq!(harness.store.session_count(), 3);
+    let expired = harness.get("/session/me", Some(&sessions[0].cookie)).await;
+    assert_eq!(expired.status, StatusCode::UNAUTHORIZED);
+    for session in &sessions[1..] {
+        let live = harness.get("/session/me", Some(&session.cookie)).await;
+        assert_eq!(live.json()["claims"]["sub"], "repeat-person");
+    }
+    let audit = harness.audit_text();
+    let records = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("audit envelope"))
+        .filter(|record| record["phase"] == "response" && record["record"]["action"] == "sign-in")
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), 4);
+    let pseudonym = &records[0]["record"]["principalPseudonym"];
+    assert!(pseudonym.is_string());
+    assert!(records
+        .iter()
+        .all(|record| record["record"]["principalPseudonym"] == *pseudonym));
+    let limited = harness.get("/session/me", Some(&sessions[3].cookie)).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    let legacy = harness.sign_in("/apply/", "repeat-person").await;
+    let live = harness.get("/session/me", Some(&legacy.cookie)).await;
+    assert_eq!(live.json()["claims"]["sub"], "repeat-person");
+    assert_eq!(harness.store.session_count(), 4);
+    let audit = harness.audit_text();
+    let legacy_pseudonym = audit
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("audit envelope"))
+        .rfind(|record| record["phase"] == "response" && record["record"]["action"] == "sign-in")
+        .expect("legacy sign-in");
+    assert_ne!(&legacy_pseudonym["record"]["principalPseudonym"], pseudonym);
+    assert_ne!(provider.origin(), harness.issuer.origin());
+}

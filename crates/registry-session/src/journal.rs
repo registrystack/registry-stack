@@ -365,6 +365,20 @@ impl Journal {
         pseudonym(&self.hasher, PRINCIPAL_CLASS, &json!([issuer, subject]))
     }
 
+    /// Record the end of a session after its authority has been removed.
+    pub(crate) async fn session_ended(&self, issuer: &str, subject: &str, kind: &str) {
+        let Ok(person) = self.person_at(issuer, subject) else {
+            tracing::error!("a person pseudonym could not be derived");
+            return;
+        };
+        if let Err(error) = self
+            .record(Action::SessionEnded, kind, Some(&person), Outcome::Ok)
+            .await
+        {
+            tracing::error!(%error, "a session end could not be audited");
+        }
+    }
+
     pub(crate) fn client(&self, client: &str) -> Result<String, PseudonymError> {
         pseudonym(&self.hasher, CLIENT_CLASS, &json!([self.issuer, client]))
     }

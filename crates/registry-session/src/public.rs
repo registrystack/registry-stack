@@ -256,6 +256,9 @@ fn end_session_location<G>(app: &App<G>, kind: &str) -> Option<String> {
         tracing::error!("a session names a kind of sign-in the configuration lacks");
         return None;
     };
+    if sign_in.identity_provider.is_some() {
+        return None;
+    }
     let mut location = url::Url::parse(app.config.issuer.end_session.as_str())
         .expect("the configuration validated the end-session endpoint");
     location
