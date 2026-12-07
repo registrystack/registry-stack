@@ -115,10 +115,10 @@ function browserFetch(page) {
   }
 }
 
-async function withPreviewFetch(browser, report, operation) {
+async function withPreviewFetch(browser, report, operation, actor) {
   const page = await browser.newPage()
   try {
-    await signInPreview(page, report)
+    await signInPreview(page, report, actor)
     return await operation(browserFetch(page))
   } finally {
     await page.close()
@@ -1201,6 +1201,9 @@ journeyFile:`)
     second-registrar:
       breg:
         get: [/v1/records/businesses]
+    business-claimant:
+      breg:
+        get: ["/v1/records/businesses/{recordId}"]
 `)
   // A framework does not need the built-in page source or static directory.
   await rm(join(ui, 'src'), { recursive: true })
@@ -1240,7 +1243,7 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
 `)
   const upstream = `http://127.0.0.1:${port}`
   const report = await dev('start', project, '--ttl', '5m')
-  const origin = loopback(report.preview ?? report.application).origin
+  const origin = loopback(report.application).origin
   const page = await browser.newPage()
   const requestStatus = (path, headers) => new Promise((resolve, reject) => {
     const pending = request(origin + path, { headers }, response => {
@@ -1256,7 +1259,7 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
     pending.end()
   })
   try {
-    assert.deepEqual(report.signInAs, ['registrar', 'second-registrar'])
+    assert.deepEqual(report.signInAs, ['business-claimant', 'registrar', 'second-registrar'])
     assert.equal(report.previewActors, undefined)
     assert.equal(await requestStatus('/', {}), 302)
     for (const actor of report.signInAs) {
@@ -1331,8 +1334,9 @@ async function installReferenceHost(host) {
 }
 
 async function checkBuiltReload(browser, dev, report, source, versions, broken, { watched = true } = {}) {
+  const { run_id: runId } = report
+  const origin = loopback(report.application)
   const page = await browser.newPage()
-  const origin = new URL(report.application)
   const events = '/_rstack/events'
   const generation = async () => {
     const result = await actorCall(origin, events, {}, browserFetch(page))
@@ -1344,7 +1348,7 @@ async function checkBuiltReload(browser, dev, report, source, versions, broken, 
     for (const options of [{}, { headers: { 'Registry-Client': 'page', Origin: 'https://other.example' } }]) {
       assert.equal((await fetch(new URL(events, origin), options)).status, 403)
     }
-    await signInPreview(page, report)
+    await signInPreview(page, report, 'registrar')
     let loads = 0
     page.on('load', () => { loads++ })
     async function title(text) {
@@ -1369,7 +1373,7 @@ async function checkBuiltReload(browser, dev, report, source, versions, broken, 
     await writeFile(source, broken)
     let failed
     for (let attempt = 0; attempt < 60 && !failed; attempt++) {
-      const status = await dev('status', report.run_id)
+      const status = await dev('status', runId)
       failed = status.functionReload?.buildError
       if (!failed) await page.waitForTimeout(500)
     }
@@ -1380,7 +1384,7 @@ async function checkBuiltReload(browser, dev, report, source, versions, broken, 
     await writeFile(source, original.replace(versions[0], versions[2]))
     await title(versions[2])
     assert.equal(await generation(), 4)
-    assert.equal((await dev('status', report.run_id)).functionReload.buildError, undefined)
+    assert.equal((await dev('status', runId)).functionReload.buildError, undefined)
     const recoveredLoads = loads
     await page.waitForTimeout(1700)
     assert.equal(await generation(), 4)
@@ -1432,7 +1436,7 @@ async function builtUiPreview(project, scratch, browser, dev) {
       assert.match(page.headers.get('content-security-policy'), /default-src 'self'/u)
       assert.match(await page.text(), /app\.js/u)
       await registryGet(new URL('/registry/businesses/v1/records/businesses', builtIn.application), get)
-    })
+    }, 'registrar')
     await checkBuiltReload(browser, dev, builtIn, entry, ['Built original', 'Built edited', 'Built recovered'], 'const broken = ;')
   } finally {
     await dev('stop', builtIn.run_id, '--clean')
@@ -1484,7 +1488,7 @@ if (fs.existsSync('add-unserved')) {
           const origin = new URL(report.application)
           assert.equal((await actorCall(origin, '/api/functions/register-business', {}, get)).status, 404)
         }
-      })
+      }, 'registrar')
       if (pageOnly) {
         assert.ok(report.runtimeConfigs?.session, 'The page-only preview must run through Session.')
         const checked = await readFile(service, 'utf8')
