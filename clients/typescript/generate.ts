@@ -869,7 +869,7 @@ export function generate(source: string, settings: Settings = {}): string {
         const name = identifier(id) + 'Page'
         if (pageNames.has(name)) fail(child(pointer, 'operationId'), 'colliding page method')
         pageNames.add(name)
-        const mixedPage = responseMedia.size > 1 && resultTypes.size > 1
+        const mixedPage = responseMedia.size > 1
         const operationInput = 'Operations[' + quote(id) + ']["input"]'
         const pageInput = mixedPage ? 'Omit<' + operationInput + ', "accept">' : operationInput
         const rest = 'options: ' + pageInput + (requiredOptions ? '' : ' = {}') + ', cursor?: string'
@@ -886,15 +886,30 @@ export function generate(source: string, settings: Settings = {}): string {
         const pageAccept = mixedPage ? 'accept: "application/json", ' : ''
         // A route can also return GeoJSON or another representation. Paging is
         // defined by the JSON page schema, while call() keeps every representation.
+        const [cursorContainer, cursorField] = page.cursor.includes('.')
+          ? page.cursor.split('.', 2) as [string, string] : [undefined, page.cursor]
+        const cursorContainerCheck = cursorContainer
+          ? ' || !(' + quote(cursorContainer) + ' in data) || !data.' + cursorContainer +
+            ' || typeof data.' + cursorContainer + ' !== "object"'
+          : ''
+        const cursorValue = cursorContainer
+          ? quote(cursorField) + ' in data.' + cursorContainer + ' ? data.' + cursorContainer + '.' + cursorField + ' : undefined'
+          : quote(cursorField) + ' in data ? data.' + cursorField + ' : undefined'
         const checkPage = mixedPage
-          ? '    if (!data || typeof data !== "object" || !(' + quote(page.items) + ' in data) || !(' +
-            quote(page.cursor.split('.')[0]!) + ' in data)) {\n' +
+          ? '    const contentType = headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()\n' +
+            '    if (contentType !== "application/json" || !data || typeof data !== "object" || !(' +
+            quote(page.items) + ' in data) || !Array.isArray(data.' + page.items + ')' + cursorContainerCheck + ') {\n' +
+            '      throw new TypeError("Expected an application/json page")\n    }\n' +
+            '    const nextCursor = ' + cursorValue + '\n' +
+            '    if (nextCursor !== undefined && nextCursor !== null && typeof nextCursor !== "string") {\n' +
             '      throw new TypeError("Expected an application/json page")\n    }\n'
           : ''
+        const nextCursor = mixedPage ? 'nextCursor' : 'data.' + page.cursor
+        const answer = mixedPage ? '{ data, headers }' : '{ data }'
         pageMethods.push('  async ' + name + '(' + rest + '): Promise<Page<' + page.itemType + '>' + extraPageType + '> {\n' +
-          '    const { data } = await this.call(' + quote(id) + ', { ...options, ' + pageAccept +
+          '    const ' + answer + ' = await this.call(' + quote(id) + ', { ...options, ' + pageAccept +
           'query: cursor === undefined ? options.query : ' + query + ' })\n' + checkPage +
-          '    return { items: data.' + page.items + ', nextCursor: data.' + page.cursor + ' ?? null' + extraPageValue + ' }\n  }')
+          '    return { items: data.' + page.items + ', nextCursor: ' + nextCursor + ' ?? null' + extraPageValue + ' }\n  }')
       }
       const recordType = operation['x-registry-recordType']
       const listProfiles = breg && typeof recordType === 'string' && id === 'records.' + recordType + '.list'
@@ -938,6 +953,7 @@ export function generate(source: string, settings: Settings = {}): string {
         listRules[recordType] = {
           operation: id, requiresAccessProfile,
           accessProfileParameter: Boolean(profileParameter),
+          ...(responseMedia.size > 1 ? { acceptJson: true } : {}),
           ...(limitAndCursor ? { paginationParameters: { size: 'limit', cursor: 'cursor' } } : {}),
           recordProperties: [...new Set(listProfiles.flatMap(entry => [
             ...entry.selectable, ...entry.filterable.map(filter => filter.property), ...entry.sortable.map(sort => sort.property),
@@ -950,15 +966,20 @@ export function generate(source: string, settings: Settings = {}): string {
           }])),
         }
       }
+      const responseShapes = operation['x-registry-responseShapes']
+      const registryRecordSingle = operation['x-registry-responseShape'] === 'RegistryRecordSingleV1'
+        || responseShapes && typeof responseShapes === 'object' && !Array.isArray(responseShapes)
+          && responseShapes['application/json'] === 'RegistryRecordSingleV1'
       if (breg && typeof recordType === 'string' && id === 'records.' + recordType + '.get'
           && operation['x-registry-operation'] === 'get'
-          && operation['x-registry-responseShape'] === 'RegistryRecordSingleV1') {
+          && registryRecordSingle) {
         const profileParameter = parameterMap.get('query:accessProfile')?.value
         const required = profileParameter?.required === true
         const profileType = !profileParameter ? 'never' : profiles?.length ? profile : 'string'
         readTypes.push('  ' + quote(recordType) + ': CallOptions & { accessProfile?: ' + profileType + ' }')
-        readRows.push('  ' + quote(recordType) + ': Operations[' + quote(id) + ']["output"]["data"]')
-        readRoutes[recordType] = { operation: id, takesProfile: Boolean(profileParameter), required, profiles }
+        readRows.push('  ' + quote(recordType) + ': Extract<Operations[' + quote(id) + ']["output"], { data: unknown }>["data"]')
+        readRoutes[recordType] = { operation: id, takesProfile: Boolean(profileParameter), required, profiles,
+          ...(responseMedia.size > 1 ? { acceptJson: true } : {}) }
       }
       const action = operation['x-registry-action']
       const routeKind = operation['x-registry-routeKind']
@@ -1120,13 +1141,13 @@ export function generate(source: string, settings: Settings = {}): string {
       '// The row each list returns, and the list options its query profiles allow.',
       'export interface ListRows {', ...listRowTypes, '}',
       'export interface ListOptions {', ...listTypes, '}',
-      'const listRules: Record<string, ListRules & { operation: string }> = JSON.parse(' + quote(quote(listRules)) + ')',
+      'const listRules: Record<string, ListRules & { operation: string; acceptJson?: boolean }> = JSON.parse(' + quote(quote(listRules)) + ')',
     ] : []),
     ...(readTypes.length ? [
       '',
       'interface ReadRows {', ...readRows, '}',
       'export interface ReadOptions {', ...readTypes, '}',
-      'const readRoutes: Record<string, { operation: string; takesProfile: boolean; required: boolean; profiles?: string[] }> = JSON.parse(' +
+      'const readRoutes: Record<string, { operation: string; takesProfile: boolean; required: boolean; profiles?: string[]; acceptJson?: boolean }> = JSON.parse(' +
         quote(quote(readRoutes)) + ')',
     ] : []),
     ...(listTypes.length || readTypes.length ? [
@@ -1231,7 +1252,7 @@ export function generate(source: string, settings: Settings = {}): string {
         '    if (after !== undefined && (typeof after !== "string" || !after)) throw new TypeError("Use a nonempty cursor for after.")',
         '    const query = listQuery(rules, options, after, this.#transport.profile)',
       ]),
-      '    const { data } = await this.#call<{ items: RecordEnvelope[]; pageInfo: { nextCursor?: string | null }; count?: number }>(rules.operation, { ...call, query })',
+      '    const { data } = await this.#call<{ items: RecordEnvelope[]; pageInfo: { nextCursor?: string | null }; count?: number }>(rules.operation, { ...call, ...(rules.acceptJson ? { accept: "application/json" } : {}), query })',
       '    const page = listPage(data)',
       '    return { ...page, items: page.items.map(recordRow) }',
       '  }',
@@ -1250,7 +1271,7 @@ export function generate(source: string, settings: Settings = {}): string {
       '        throw new TypeError(explicitProfile === undefined ? "The client\'s default access profile is not one this record type publishes, so name one on the call." : "Unknown access profile for reading " + recordType + ".")',
       '      }',
       '    }',
-      '    const { data } = await this.#call<{ data: RecordEnvelope }>(route.operation, { ...call, path: { record_id: id }, query: { accessProfile } })',
+      '    const { data } = await this.#call<{ data: RecordEnvelope }>(route.operation, { ...call, ...(route.acceptJson ? { accept: "application/json" } : {}), path: { record_id: id }, query: { accessProfile } })',
       '    return recordRow(data.data)',
       '  }',
     ] : []),

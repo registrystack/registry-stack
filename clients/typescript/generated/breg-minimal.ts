@@ -54,15 +54,15 @@ export interface ListRows {
 export interface ListOptions {
   "contact": (CallOptions & { accessProfile?: "directory-editor"; where?: never; orderBy?: never; select?: ReadonlyArray<"email" | "jurisdiction" | "name">; count?: never; limit?: number; cursor?: never }) | (CallOptions & { accessProfile?: "directory-editor"; cursor: string; where?: never; orderBy?: never; select?: never; count?: never; limit?: never })
 }
-const listRules: Record<string, ListRules & { operation: string }> = JSON.parse("{\"contact\":{\"operation\":\"records.contact.list\",\"requiresAccessProfile\":false,\"accessProfileParameter\":true,\"paginationParameters\":{\"size\":\"limit\",\"cursor\":\"cursor\"},\"recordProperties\":[\"email\",\"jurisdiction\",\"name\"],\"profiles\":{\"directory-editor\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"email\",\"jurisdiction\",\"name\"],\"filterable\":{},\"sortable\":{}}}}}")
+const listRules: Record<string, ListRules & { operation: string; acceptJson?: boolean }> = JSON.parse("{\"contact\":{\"operation\":\"records.contact.list\",\"requiresAccessProfile\":false,\"accessProfileParameter\":true,\"acceptJson\":true,\"paginationParameters\":{\"size\":\"limit\",\"cursor\":\"cursor\"},\"recordProperties\":[\"email\",\"jurisdiction\",\"name\"],\"profiles\":{\"directory-editor\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"email\",\"jurisdiction\",\"name\"],\"filterable\":{},\"sortable\":{}}}}}")
 
 interface ReadRows {
-  "contact": Operations["records.contact.get"]["output"]["data"]
+  "contact": Extract<Operations["records.contact.get"]["output"], { data: unknown }>["data"]
 }
 export interface ReadOptions {
   "contact": CallOptions & { accessProfile?: "directory-editor" }
 }
-const readRoutes: Record<string, { operation: string; takesProfile: boolean; required: boolean; profiles?: string[] }> = JSON.parse("{\"contact\":{\"operation\":\"records.contact.get\",\"takesProfile\":true,\"required\":false,\"profiles\":[\"directory-editor\"]}}")
+const readRoutes: Record<string, { operation: string; takesProfile: boolean; required: boolean; profiles?: string[]; acceptJson?: boolean }> = JSON.parse("{\"contact\":{\"operation\":\"records.contact.get\",\"takesProfile\":true,\"required\":false,\"profiles\":[\"directory-editor\"],\"acceptJson\":true}}")
 
 type RecordEnvelope = { recordId: string; revisionId: string; domainData: unknown }
 export interface RecordRow<Data> { id: string; revision: string; data: Data }
@@ -275,11 +275,16 @@ export class Client {
     return { items: data.items, nextCursor: data.nextCursor ?? null, ...(data.notFound === undefined ? {} : { notFound: data.notFound }) }
   }
   async records_contact_listPage(options: Omit<Operations["records.contact.list"]["input"], "accept"> = {}, cursor?: string): Promise<Page<({ "domainData": ({ "email"?: (string); "jurisdiction"?: (string); "name"?: (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.contact.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
-    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+    const { data, headers } = await this.call("records.contact.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    const contentType = headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
+    if (contentType !== "application/json" || !data || typeof data !== "object" || !("items" in data) || !Array.isArray(data.items) || !("pageInfo" in data) || !data.pageInfo || typeof data.pageInfo !== "object") {
       throw new TypeError("Expected an application/json page")
     }
-    return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
+    const nextCursor = "nextCursor" in data.pageInfo ? data.pageInfo.nextCursor : undefined
+    if (nextCursor !== undefined && nextCursor !== null && typeof nextCursor !== "string") {
+      throw new TypeError("Expected an application/json page")
+    }
+    return { items: data.items, nextCursor: nextCursor ?? null }
   }
   list<K extends keyof ListOptions>(recordType: K, ...args: {} extends ListOptions[K] ? [options?: ListOptions[K]] : [options: ListOptions[K]]): Promise<ListPage<RecordRow<ListRows[K]["domainData"]>>>
   async list(recordType: string, options: ListRequest & { after?: string; cursor?: string } = {}): Promise<ListPage<RecordRow<unknown>>> {
@@ -294,7 +299,7 @@ export class Client {
     }
     if (continuation !== undefined && (typeof continuation !== "string" || !continuation)) throw new TypeError("Use a nonempty " + continuationName + ".")
     const query = listQuery(rules, options, continuation, this.#transport.profile)
-    const { data } = await this.#call<{ items: RecordEnvelope[]; pageInfo: { nextCursor?: string | null }; count?: number }>(rules.operation, { ...call, query })
+    const { data } = await this.#call<{ items: RecordEnvelope[]; pageInfo: { nextCursor?: string | null }; count?: number }>(rules.operation, { ...call, ...(rules.acceptJson ? { accept: "application/json" } : {}), query })
     const page = listPage(data)
     return { ...page, items: page.items.map(recordRow) }
   }
@@ -311,7 +316,7 @@ export class Client {
         throw new TypeError(explicitProfile === undefined ? "The client's default access profile is not one this record type publishes, so name one on the call." : "Unknown access profile for reading " + recordType + ".")
       }
     }
-    const { data } = await this.#call<{ data: RecordEnvelope }>(route.operation, { ...call, path: { record_id: id }, query: { accessProfile } })
+    const { data } = await this.#call<{ data: RecordEnvelope }>(route.operation, { ...call, ...(route.acceptJson ? { accept: "application/json" } : {}), path: { record_id: id }, query: { accessProfile } })
     return recordRow(data.data)
   }
   invoke(action: "update-contact-email", input: (Schema_action_update_contact_email_invoke_input)["input"], options: CallOptions & { accessProfile?: "directory-editor"; preconditions: NonNullable<(Schema_action_update_contact_email_invoke_input)["preconditions"]> }): Promise<Answer<Operations["actions.update-contact-email.invoke"]["output"]>>
