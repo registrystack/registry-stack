@@ -691,19 +691,48 @@ fn restrict_service_only_module_sign_ins(
     if service_only_module_ids.is_empty() {
         return Ok(());
     }
+    let mut referenced = BTreeSet::new();
+    if let Some(functions) = document.get("functions").filter(|value| !value.is_null()) {
+        let entries = functions
+            .get("entries")
+            .and_then(Value::as_object)
+            .context("the projected Session functions must declare entries as an object")?;
+        for entry in entries.values() {
+            let Some(authority) = entry.get("asService").filter(|value| !value.is_null()) else {
+                continue;
+            };
+            let products = authority
+                .get("products")
+                .and_then(Value::as_array)
+                .context(
+                    "the projected Session asService authority must declare products as a list",
+                )?;
+            for product in products {
+                referenced.insert(
+                    product
+                        .get("module")
+                        .and_then(Value::as_str)
+                        .context("the projected Session asService product must name its module")?
+                        .to_owned(),
+                );
+            }
+        }
+    }
     let configured = document
         .get_mut("modules")
         .and_then(Value::as_array_mut)
         .context("the projected Session runtime must declare modules as a list")?;
-    for module in configured {
-        if module
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| service_only_module_ids.contains(id))
-        {
+    configured.retain_mut(|module| {
+        let Some(id) = module.get("id").and_then(Value::as_str) else {
+            return true;
+        };
+        let service_only = service_only_module_ids.contains(id);
+        let is_referenced = referenced.contains(id);
+        if service_only && is_referenced {
             module["signIns"] = json!([]);
         }
-    }
+        !service_only || is_referenced
+    });
     Ok(())
 }
 
@@ -1407,9 +1436,11 @@ impl<'a> ProductRunner<'a> {
                 native_clients
                     .into_iter()
                     .map(|native| {
-                        caller_actors.extend(people.iter().map(|(alias, subject)| {
-                            json!([native.kind, plan.issuer, subject, alias])
-                        }));
+                        for kind in native.kinds {
+                            caller_actors.extend(people.iter().map(|(alias, subject)| {
+                                json!([kind, plan.issuer, subject, alias])
+                            }));
+                        }
                         native.client
                     })
                     .collect();
@@ -2295,6 +2326,7 @@ impl<'a> ProductRunner<'a> {
             document = esignet_run::project(
                 &authored.file,
                 Some(&authored.digest),
+                &build.deployment_declaration_digest,
                 document,
                 &external.provider_bindings,
                 &external.secret_references,
@@ -6983,11 +7015,18 @@ mod tests {
 
     #[test]
     fn projected_service_only_modules_follow_authored_module_ids() {
-        let mut document = json!({"modules": [
-            {"id": "registration-records", "product": "breg"},
-            {"id": "taxes", "product": "breg", "signIns": ["citizen"]},
-            {"id": "permits", "product": "breg", "signIns": ["citizen"]}
-        ]});
+        let mut document = json!({
+            "modules": [
+                {"id": "registration-records", "product": "breg"},
+                {"id": "taxes", "product": "breg", "signIns": ["citizen"]},
+                {"id": "permits", "product": "breg", "signIns": ["citizen"]}
+            ],
+            "functions": {"entries": {"lookup": {
+                "asService": {"products": [
+                    {"product": "records", "module": "registration-records"}
+                ]}
+            }}}
+        });
         restrict_service_only_module_sign_ins(
             &mut document,
             &BTreeSet::from(["registration-records".to_owned(), "taxes".to_owned()]),
@@ -6995,8 +7034,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(document["modules"][0]["signIns"], json!([]));
-        assert_eq!(document["modules"][1]["signIns"], json!([]));
-        assert_eq!(document["modules"][2]["signIns"], json!(["citizen"]));
+        assert_eq!(document["modules"][1]["id"], json!("permits"));
+        assert_eq!(document["modules"][1]["signIns"], json!(["citizen"]));
     }
 
     #[test]
@@ -7016,6 +7055,88 @@ mod tests {
             admits_people: true,
         }];
         assert_eq!(person_casework_module(&person), Some("reviews"));
+    }
+
+    #[test]
+    fn generated_session_keeps_only_referenced_service_only_aliases() {
+        let root = tempfile::tempdir().unwrap();
+        let functions = serde_json::from_value(json!({
+            "serviceId": "preview",
+            "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+            "entries": {"lookup": {
+                "prefix": "/api/functions/lookup",
+                "callers": {"page": {"signIns": [session_run::SIGN_IN]}},
+                "asService": {
+                    "role": "reader",
+                    "products": [{"product": "archive", "module": "archive-records"}]
+                },
+                "timeoutSeconds": 10
+            }},
+            "serviceIdentities": [{
+                "role": "reader",
+                "clientId": "preview-functions-reader",
+                "signingKeyRef": "secret:file/reader-key",
+                "productSigningKeys": {
+                    "archive": {"signingKeyRef": "secret:file/archive-key"}
+                },
+                "requiredScopes": {"archive": ["registry.read"]}
+            }]
+        }))
+        .unwrap();
+        let modules = [
+            session_run::SessionModule {
+                id: "archive-records",
+                product: "breg",
+                audience: "urn:archive",
+                admits_people: false,
+            },
+            session_run::SessionModule {
+                id: "archive-admin",
+                product: "breg",
+                audience: "urn:archive",
+                admits_people: false,
+            },
+        ];
+        let mut document = SessionRuntime {
+            run_id: "00000000000040008000000000000123",
+            application_origin: "http://127.0.0.1:41000",
+            issuer: "http://127.0.0.1:41001",
+            public: "127.0.0.1:41002".parse().unwrap(),
+            check: "127.0.0.1:41003".parse().unwrap(),
+            pass: Some("127.0.0.1:41004".parse().unwrap()),
+            person_audience: "urn:person",
+            modules: &modules,
+            scopes: &[],
+            functions: Some(&functions),
+            review: None,
+            function_gateway: None,
+        }
+        .document(root.path());
+        restrict_service_only_module_sign_ins(
+            &mut document,
+            &BTreeSet::from(["archive-records".to_owned(), "archive-admin".to_owned()]),
+        )
+        .unwrap();
+        assert_eq!(document["modules"].as_array().unwrap().len(), 1);
+        assert_eq!(document["modules"][0]["id"], json!("archive-records"));
+        assert_eq!(document["modules"][0]["signIns"], json!([]));
+        let path = root.path().canonicalize().unwrap().join("session.json");
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let checked = registry_session::config::check_runtime(
+            &path,
+            false,
+            registry_platform_config::DeclaredPosture {
+                posture: registry_platform_config::Posture::Development,
+                source: registry_platform_config::PostureSource::Flag,
+            },
+        );
+        let errors = checked
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == registry_platform_yaml::Severity::Error)
+            .map(|diagnostic| (&diagnostic.code, &diagnostic.path))
+            .collect::<Vec<_>>();
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
