@@ -215,6 +215,36 @@ cp -R "$REFERENCE_CONFIG/review-keys" "$preview/"
   --breg-project "$preview/project" --breg-runtime-config "$REFERENCE_CONFIG/breg/identity-runtime.yaml" \
   --casework-project "$REFERENCE_CONFIG/casework/project" --casework-runtime-config "$REFERENCE_CONFIG/casework/identity-runtime.yaml" \
   --breg-production --expected-issuer https://identity.reference.test:9443 --output "$generated"
+
+phase 'pair the declared Casework project with the BReg package'
+node --input-type=module - "$yaml" "$generated/identity-receipt.json" "$preview/casework" \
+  "$REFERENCE_CONFIG/breg/admin/package" <<'JS'
+import { copyFile, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const [yaml, receipt, project, bregPackage] = process.argv.slice(2)
+const { parse, stringify } = await import(pathToFileURL(yaml))
+const { clients } = JSON.parse(await readFile(receipt, 'utf8'))
+const producer = clients['registry-producer']
+if (producer?.kind !== 'machine' || !producer.sub) throw new Error('The Casework fixture has no machine subject.')
+const policy = join(project, 'casework.yaml')
+const declaration = parse(await readFile(policy, 'utf8'))
+declaration.trustedProducers.registry.subject = producer.sub
+const exported = JSON.parse(await readFile(join(bregPackage, 'generated/review-context-schemas/index.json'), 'utf8'))
+const { id, revision, digest, path } = exported['correct-status']
+if (!/^generated\/review-context-schemas\/[a-z0-9-]+[.]schema[.]json$/u.test(path)) {
+  throw new Error('The compiled BReg package does not name the review context schema.')
+}
+await copyFile(join(bregPackage, path), join(project, 'schemas/status.schema.json'))
+declaration.reviewPolicies['status-review'].context.contract = { id, revision, schemaDigest: digest }
+await writeFile(policy, stringify(declaration))
+JS
+"$artifacts/caseworkctl" provider pair "$preview/casework" --provider-id registry \
+  --breg-package "$REFERENCE_CONFIG/breg/admin/package" --action-id correct-status \
+  --bregctl-bin "$artifacts/bregctl" --apply
+"$artifacts/caseworkctl" package "$preview/casework" --posture production \
+  --output "$REFERENCE_CONFIG/casework/admin/package" --format json >"$scratch/casework-package.json"
+casework_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/casework-package.json")
 "$artifacts/rstack" service session-functions --service "$preview/service.yaml" --session "$REFERENCE_CONFIG/session.yaml" \
   --identity "$generated/identity-receipt.json" --check
 
@@ -277,34 +307,6 @@ phase 'provision the BReg database and roles'
   --admin-url-file /run/breg/secrets/admin-database-url
 
 phase 'provision and activate Casework'
-node --input-type=module - "$yaml" "$generated/identity-receipt.json" "$REFERENCE_CONFIG/casework/project" \
-  "$REFERENCE_CONFIG/breg/admin/package" <<'JS'
-import { copyFile, readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
-const [yaml, receipt, project, bregPackage] = process.argv.slice(2)
-const { parse, stringify } = await import(pathToFileURL(yaml))
-const { clients } = JSON.parse(await readFile(receipt, 'utf8'))
-const producer = clients['registry-producer']
-if (producer?.kind !== 'machine' || !producer.sub) throw new Error('The Casework fixture has no machine subject.')
-const policy = join(project, 'casework.yaml')
-const declaration = parse(await readFile(policy, 'utf8'))
-declaration.trustedProducers.registry.subject = producer.sub
-const exported = JSON.parse(await readFile(join(bregPackage, 'generated/review-context-schemas/index.json'), 'utf8'))
-const { id, revision, digest, path } = exported['correct-status']
-if (!/^generated\/review-context-schemas\/[a-z0-9-]+[.]schema[.]json$/u.test(path)) {
-  throw new Error('The compiled BReg package does not name the review context schema.')
-}
-await copyFile(join(bregPackage, path), join(project, 'schemas/status.schema.json'))
-declaration.reviewPolicies['status-review'].context.contract = { id, revision, schemaDigest: digest }
-await writeFile(policy, stringify(declaration))
-JS
-"$artifacts/caseworkctl" provider pair "$REFERENCE_CONFIG/casework/project" --provider-id registry \
-  --breg-package "$REFERENCE_CONFIG/breg/admin/package" --action-id correct-status \
-  --bregctl-bin "$artifacts/bregctl" --apply
-"$artifacts/caseworkctl" package "$REFERENCE_CONFIG/casework/project" --posture production \
-  --output "$REFERENCE_CONFIG/casework/admin/package" --format json >"$scratch/casework-package.json"
-casework_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/casework-package.json")
 casework_admin=(docker run --rm --user "$REFERENCE_UID:$REFERENCE_GID" --read-only --cap-drop ALL
   --security-opt no-new-privileges:true --network "${project}_database"
   --volume "$artifacts/caseworkctl:/opt/native/caseworkctl:ro"
@@ -449,14 +451,17 @@ jq -n \
       networkPolicy: {clusterCidrs: ["10.42.0.0/16", "10.43.0.0/16"]}
     }
   }' >"$bundle_values"
+generate_helm_bundle() {
+  python3 -B "$repo/deploy/helm_service_bundle.py" \
+    --service "$preview/service.yaml" --values "$bundle_values" \
+    --session-runtime "$REFERENCE_CONFIG/session.yaml" --identity-receipt "$generated/identity-receipt.json" \
+    --preview-bundle "$REGISTRY_FUNCTIONS_BUNDLE" --preview-report "$scratch/export.json" \
+    --namespace "$namespace" --release "$release" --database-id "$1" \
+    --output "$2" --rstack-bin "$artifacts/rstack" --session-bin "$artifacts/registry-session" \
+    --helm-bin "$helm"
+}
 helm_bundle="$scratch/helm-bundle"
-python3 -B "$repo/deploy/helm_service_bundle.py" \
-  --service "$preview/service.yaml" --values "$bundle_values" \
-  --session-runtime "$REFERENCE_CONFIG/session.yaml" --identity-receipt "$generated/identity-receipt.json" \
-  --preview-bundle "$REGISTRY_FUNCTIONS_BUNDLE" --preview-report "$scratch/export.json" \
-  --namespace "$namespace" --release "$release" --database-id business-registration \
-  --output "$helm_bundle" --rstack-bin "$artifacts/rstack" --session-bin "$artifacts/registry-session" \
-  --helm-bin "$helm"
+generate_helm_bundle business-registration "$helm_bundle"
 helm_bundle_sha256=$(sha256sum "$helm_bundle/bundle.json" | cut -d' ' -f1)
 diff -qr "$REGISTRY_FUNCTIONS_BUNDLE" "$helm_bundle/application" >/dev/null ||
   refuse 'The generated application differs from the exported preview bundle.'
@@ -560,9 +565,28 @@ kubectl -n "$namespace" create secret generic session-gateway-tls \
 kubectl -n "$namespace" create secret generic chart-connection \
   --from-file=credentials.json="$scratch/connection-credentials.json"
 
+operator_cli=(python3 -B "$repo/deploy/stack_operator.py" --helm-bin "$helm" --kube-context "k3d-$cluster")
+
+phase 'refuse a reviewed database ID that differs from the BReg runtime'
+mismatched_bundle="$scratch/mismatched-helm-bundle"
+generate_helm_bundle other-business-registry "$mismatched_bundle"
+mismatched_digest=$(sha256sum "$mismatched_bundle/bundle.json" | cut -d' ' -f1)
+if "${operator_cli[@]}" --bundle "$mismatched_bundle" --bundle-manifest-sha256 "$mismatched_digest" \
+  install --operator-reference chart-cluster-mismatch >"$scratch/database-mismatch.log" 2>&1; then
+  refuse 'The operator accepted a reviewed database ID that differs from the BReg runtime.'
+fi
+if ! grep -q 'apply[.]database[.]expected-id-mismatch' "$scratch/database-mismatch.log"; then
+  refuse 'The install did not report the expected database identity refusal.'
+fi
+gateway_configmap=$(kubectl -n "$namespace" get configmap one-host-gateway --ignore-not-found -o name)
+[[ -z "$gateway_configmap" ]] || refuse 'The refused install staged the generated gateway ConfigMap.'
+installed_release=$("$helm" --kube-context "k3d-$cluster" --namespace "$namespace" list --filter "^$release$" --short)
+[[ -z "$installed_release" ]] || refuse 'The refused install created a Helm release.'
+activation_jobs=$(kubectl -n "$namespace" get jobs -l registry.stack/operation=apply-initial -o name)
+[[ -z "$activation_jobs" ]] || refuse 'The refused install started an activation Job.'
+
 phase 'install with the operator'
-operator=(python3 -B "$repo/deploy/stack_operator.py" --helm-bin "$helm" --kube-context "k3d-$cluster"
-  --bundle "$helm_bundle" --bundle-manifest-sha256 "$helm_bundle_sha256")
+operator=("${operator_cli[@]}" --bundle "$helm_bundle" --bundle-manifest-sha256 "$helm_bundle_sha256")
 "${operator[@]}" install --operator-reference chart-cluster-run
 
 phase 'status, stop and reopen with the operator'
@@ -722,6 +746,7 @@ jq --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --arg package "$package_dige
     cluster: {k3s: $k3s},
     helmBundleManifestSha256: $helm,
     sessionRuntimeFromCompose: true,
+    databaseIdentityGuardProven: true,
     gatewaySha256: $gateway,
     previewBundleSha256: $bundle,
     packageDigest: $package,

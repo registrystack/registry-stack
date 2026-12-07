@@ -10142,6 +10142,7 @@ fn plan_and_status_refuse_before_database_authority_and_name_the_next_command() 
         "--runtime-config <ABSOLUTE_FILE>",
         "--package <ABSOLUTE_DIRECTORY>",
         "--backup <BINDING_PATH=BINDING_FILE>",
+        "--expected-database-id <DATABASE_ID>",
     ] {
         assert!(plan_help.contains(required), "{plan_help}");
     }
@@ -10432,6 +10433,112 @@ fn apply_and_plan_refuse_a_package_other_than_the_expected_digest_before_databas
             VERIFY_MIGRATION_DATABASE_SECRET_CANARY,
         ] {
             assert!(!rendered.contains(forbidden), "{rendered}");
+        }
+    }
+}
+
+#[test]
+fn apply_initial_and_plan_bind_the_expected_database_id_before_database_contact() {
+    let fixture = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
+
+    for command in ["apply", "plan"] {
+        let run = |expected: Option<&str>| {
+            let mut arguments = vec![
+                "--format",
+                "json",
+                command,
+                "--runtime-config",
+                path(&fixture.runtime_config),
+                "--package",
+                path(&fixture.package),
+            ];
+            if command == "apply" {
+                arguments.push("--initial");
+            }
+            if let Some(expected) = expected {
+                arguments.extend(["--expected-database-id", expected]);
+            }
+            bregctl_with_unreachable_database(&arguments)
+        };
+
+        // Omitting the backwards-compatible guard, or naming the runtime
+        // identity exactly, preserves the existing path to database authority.
+        for reached in [run(None), run(Some(PACKAGE_DATABASE))] {
+            assert_eq!(reached.status.code(), Some(3), "{reached:?}");
+            assert_eq!(
+                json_stdout(&reached)["diagnostics"][0]["code"],
+                "apply.database.unavailable",
+                "{command}"
+            );
+        }
+
+        let unexpected = "other-database";
+        let refused = run(Some(unexpected));
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        assert!(refused.stderr.is_empty(), "{refused:?}");
+        let report = json_stdout(&refused);
+        assert_eq!(report["ok"], false);
+        assert_eq!(report["command"], command);
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "apply.database.expected-id-mismatch");
+        assert_eq!(diagnostic["path"], "identity.databaseId");
+        assert_tool_diagnostic(
+            diagnostic,
+            "runtime-configuration",
+            "correct-runtime-configuration",
+        );
+        let message = diagnostic["message"].as_str().expect("message is text");
+        assert!(message.contains(unexpected), "{message}");
+        assert!(message.contains(PACKAGE_DATABASE), "{message}");
+        assert!(message.contains("Nothing was changed"), "{message}");
+        let rendered = String::from_utf8_lossy(&refused.stdout);
+        for forbidden in [
+            path(&fixture.runtime_config),
+            path(&fixture.package),
+            VERIFY_RUNTIME_DATABASE_SECRET_CANARY,
+            VERIFY_MIGRATION_DATABASE_SECRET_CANARY,
+        ] {
+            assert!(!rendered.contains(forbidden), "{rendered}");
+        }
+    }
+}
+
+#[test]
+fn apply_and_plan_refuse_malformed_expected_database_ids_as_usage() {
+    let fixture = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
+    let oversized = "d".repeat(257);
+    for command in ["apply", "plan"] {
+        for malformed in [
+            "",
+            " database",
+            "database ",
+            "data\nbase",
+            oversized.as_str(),
+        ] {
+            let output = bregctl(&[
+                "--format",
+                "json",
+                command,
+                "--runtime-config",
+                path(&fixture.runtime_config),
+                "--package",
+                path(&fixture.package),
+                "--expected-database-id",
+                malformed,
+            ]);
+            assert_eq!(output.status.code(), Some(2), "{command} {malformed:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let report = json_stdout(&output);
+            let diagnostic = &report["diagnostics"][0];
+            assert_eq!(diagnostic["code"], "usage.invalid");
+            let message = diagnostic["message"].as_str().expect("message is text");
+            assert!(
+                message.contains("--expected-database-id")
+                    && message.contains(
+                        "1 to 256 bytes without surrounding whitespace or control characters"
+                    ),
+                "{message}"
+            );
         }
     }
 }

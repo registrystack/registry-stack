@@ -652,6 +652,18 @@ class BregOperationTest(ChartTest):
             "A successor apply needs the candidate package claim and digest",
         )
 
+    def test_reviewed_database_id_reaches_plan_and_initial_apply(self):
+        for kind in ("plan", "apply-initial", "status", "doctor"):
+            with self.subTest(kind=kind):
+                docs = self.render(kind, "--set-string", "breg.operation.expectedDatabaseId=reviewed-database")
+                job = named(docs, "Job", f"pilot-registry-stack-breg-{kind}-001")
+                args = container(job, "bregctl")["args"]
+                flag = "--expected-database-id"
+                if kind in ("plan", "apply-initial"):
+                    self.assertEqual(args[args.index(flag) + 1], "reviewed-database")
+                else:
+                    self.assertNotIn(flag, args)
+
     def test_operator_reference_reaches_apply_only(self):
         for kind in ("apply-initial", "apply-successor"):
             with self.subTest(kind=kind):

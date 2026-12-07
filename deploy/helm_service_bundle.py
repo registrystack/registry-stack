@@ -11,7 +11,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-from stack_operator import CHART, DIGEST, breg_operation_values, release_values
+from stack_operator import (
+    BREG_JOB_TEMPLATE, BUNDLE_OPERATIONS, CHART, DIGEST,
+    bundle_operation_values, bundle_release_renders, release_values,
+)
 from state_bundle import DNS_LABEL, BundleError, file_hashes
 
 PRODUCTS = {"breg", "casework", "coordinator", "evidence", "messaging"}
@@ -60,13 +63,18 @@ def enable_workloads(values, plan):
     if "breg" not in declared or not plan.get("ui"):
         raise BundleError("Declare a BReg project and a UI in service.yaml for this Helm bundle.")
     for product in sorted(PRODUCTS | {"appKit"}):
-        if values.get(product, {}).get("ingress", {}).get("enabled"):
+        settings = values.get(product, {})
+        if settings.get("ingress", {}).get("enabled"):
             raise BundleError(f"Use session.ingress for the public service. Remove {product}.ingress from the settings.")
+        if product not in declared and settings.get("enabled"):
+            raise BundleError(f"{product} is not declared in service.yaml. Disable it in the deployment settings.")
     for component in sorted(declared | {"session", "application"}):
         settings = json_object(values.get(component), f"Helm settings for {component}")
         if settings.get("enabled") is False or settings.get("serve") is False:
             raise BundleError(f"Helm settings disable {component}, which this service needs to serve.")
         settings.update(enabled=True, serve=True)
+    if values["breg"].get("operation", {}).get("candidate"):
+        raise BundleError("Remove breg.operation.candidate. A Helm service bundle covers the initial BReg package.")
     package = json_object(values["breg"].get("package"), "breg.package")
     if not package.get("existingClaim") or not DIGEST.fullmatch(str(package.get("expectedDigest", ""))):
         raise BundleError("Supply breg.package.existingClaim and the sealed breg.package.expectedDigest.")
@@ -181,14 +189,15 @@ def render_chart(args, stage, values):
     shutil.copytree(CHART, stage / "chart", ignore=shutil.ignore_patterns("tests"))
     write_json(stage / "values.json", values)
     helm = [args.helm_bin, "template", args.release, str(stage / "chart"), "--namespace", args.namespace, "-f", "-"]
-    workloads = checked_command(helm, "Helm rendering of serving workloads", data=json.dumps(values))
-    (stage / "workloads.yaml").write_text(workloads, encoding="utf-8")
+    for file, workload_values in bundle_release_renders(values).items():
+        manifest = checked_command(helm, f"Helm rendering of {file}", data=json.dumps(workload_values))
+        (stage / file).write_text(manifest, encoding="utf-8")
     operations = stage / "operations"
     operations.mkdir()
-    for kind in ("plan", "apply-initial"):
-        operation = breg_operation_values(values, kind, f"review-{kind}")
+    for kind in BUNDLE_OPERATIONS:
+        operation = bundle_operation_values(values, kind, args.database_id)
         manifest = checked_command(
-            [*helm, "--show-only", "templates/breg-operation-job.yaml"],
+            [*helm, "--show-only", BREG_JOB_TEMPLATE],
             f"Helm rendering of the BReg {kind} Job", data=json.dumps(operation),
         )
         (operations / f"breg-{kind}.yaml").write_text(manifest, encoding="utf-8")

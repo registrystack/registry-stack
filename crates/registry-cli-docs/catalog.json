@@ -6004,6 +6004,15 @@
               "environment": null
             },
             {
+              "display": "--expected-database-id <DATABASE_ID>",
+              "description": "Database identity the runtime configuration must name. Apply refuses another identity before any database contact",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Emit the selected command's report in this format",
               "always_required": false,
@@ -6077,6 +6086,15 @@
             {
               "display": "--expected-digest <SHA256_DIGEST>",
               "description": "Package digest the target package must have, as package prints it; plan refuses another package before any database contact",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--expected-database-id <DATABASE_ID>",
+              "description": "Database identity the runtime configuration must name. Plan refuses another identity before any database contact",
               "always_required": false,
               "repeatable": false,
               "default_values": [],

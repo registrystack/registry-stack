@@ -119,6 +119,10 @@ spec:
             - {{ $targetPath }}
             - --expected-digest
             - {{ $targetDigest | quote }}
+          {{- with .Values.breg.operation.expectedDatabaseId }}
+            - --expected-database-id
+            - {{ . | quote }}
+          {{- end }}
           {{- else if eq .Values.breg.operation.kind "apply-initial" }}
             - apply
             - --initial
@@ -128,6 +132,10 @@ spec:
             - /var/lib/breg/package
             - --expected-digest
             - {{ .Values.breg.package.expectedDigest | quote }}
+          {{- with .Values.breg.operation.expectedDatabaseId }}
+            - --expected-database-id
+            - {{ . | quote }}
+          {{- end }}
           {{- with .Values.breg.operation.operatorReference }}
             - --operator-reference
             - {{ . | quote }}

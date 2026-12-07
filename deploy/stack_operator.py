@@ -42,6 +42,10 @@ FRONT = ("session", "application")
 # BReg records an operator reference only for package activations. The chart
 # accepts up to 256 characters; BReg accepts up to 512 bytes.
 ACTIVATION_KINDS = ("apply-initial", "apply-successor")
+BUNDLE_OPERATIONS = ("plan", "apply-initial", "status", "doctor")
+BUNDLE_CHANGE_REFERENCE = "reviewed-change-reference"
+OPERATION_ID = "registrystack.org/operation-id"
+BREG_JOB_TEMPLATE = "templates/breg-operation-job.yaml"
 MAX_OPERATOR_REFERENCE_BYTES = 256
 BREG_SUCCESSOR_WARNINGS = (
     "warning: Review authority bindings are absent; affected retained Proposals will require rebase or cancellation after activation.",
@@ -147,6 +151,23 @@ def breg_operation_values(target, kind, name, operator_reference=None, overrides
     return without_front({
         **release, "breg": {**target["breg"], **override, "serve": False, "operation": operation},
     })
+
+
+def bundle_release_renders(target):
+    serving = release_values(target, serve=True)
+    return {
+        "workloads.yaml": serving,
+        "workloads-without-front.yaml": without_front(serving),
+        "workloads-stopped.yaml": release_values(target, serve=False),
+    }
+
+
+def bundle_operation_values(target, kind, database_id):
+    if kind not in BUNDLE_OPERATIONS:
+        raise OperationError("The bundle does not review that BReg operation. For upgrades, use the ordinary operator path.")
+    guard = {"expectedDatabaseId": database_id} if kind in ("plan", "apply-initial") else {}
+    reference = BUNDLE_CHANGE_REFERENCE if kind == "apply-initial" else None
+    return breg_operation_values(target, kind, f"review-{kind}", reference, {"breg": {"operation": guard}})
 
 
 def require_install_retry(target, deployed):
@@ -330,6 +351,36 @@ def rendered_operation(output):
     return job, policies[0] if policies else None, digest
 
 
+def name_reviewed_operation(job, policy, kind, operation_id, reference):
+    """Fill only the documented runtime inputs of the reviewed Job and policy."""
+    reviewed_id = f"review-{kind}"
+    prefix, found, suffix = job["metadata"]["name"].rpartition(reviewed_id)
+    labels = [job["metadata"]["labels"], job["spec"]["template"]["metadata"]["labels"]]
+    if policy is not None:
+        if policy["metadata"]["name"] != job["metadata"]["name"]:
+            raise OperationError("The reviewed NetworkPolicy must name the reviewed Job.")
+        labels.extend([policy["metadata"]["labels"], policy["spec"]["podSelector"]["matchLabels"]])
+    if not found or suffix or any(
+        item.get(OPERATION_ID) != reviewed_id or item.get("registry.stack/operation") != kind for item in labels
+    ):
+        raise OperationError("The reviewed Job and policy must match their operation and review name.")
+    for resource in (job, policy):
+        if resource is not None:
+            resource["metadata"]["name"] = prefix + operation_id
+    for item in labels:
+        item[OPERATION_ID] = operation_id
+    if kind == "apply-initial":
+        containers = job["spec"]["template"]["spec"]["containers"]
+        args = next((item.get("args", []) for item in containers if item["name"] == "bregctl"), [])
+        flag = "--operator-reference"
+        if args.count(flag) != 1:
+            raise OperationError("The reviewed initial activation must contain one change reference.")
+        position = args.index(flag) + 1
+        if args[position:position + 1] != [BUNDLE_CHANGE_REFERENCE]:
+            raise OperationError("The reviewed initial activation must contain the change-reference placeholder.")
+        args[position] = reference
+
+
 def named_item(item):
     """A listed object with a name and, if any, annotations and a deletion time."""
     metadata = item.get("metadata")
@@ -423,12 +474,22 @@ class Installation:
             reference = getattr(self.args, "operator_reference", None)
             if not reference:
                 raise OperationError("A package activation needs --operator-reference.")
+        review = getattr(self.args, "bundle_review", None)
+        if review is not None:
+            if kind not in BUNDLE_OPERATIONS or overrides is not None:
+                raise OperationError("The bundle does not review that BReg operation. For upgrades, use the ordinary operator path.")
+            manifest = (review / "operations" / f"breg-{kind}.yaml").read_text(encoding="utf-8")
+            job, policy, digest = rendered_operation(
+                self.kubectl("create", "--dry-run=client", "-f", "-", "-o", "json", data=manifest)
+            )
+            name_reviewed_operation(job, policy, kind, name, reference)
+            return job, policy, digest
         # Values travel over standard input so the reference is never parsed
         # as a Helm --set expression.
         values = breg_operation_values(self.target, kind, name, reference, overrides)
         manifest = command_output([
             *self.helm, "template", self.args.release, str(self.chart), "-f", "-",
-            "--show-only", "templates/breg-operation-job.yaml",
+            "--show-only", BREG_JOB_TEMPLATE,
         ], f"Render the BReg {kind} Job", data=json.dumps(values))
         return rendered_operation(
             self.kubectl("create", "--dry-run=client", "-f", "-", "-o", "json", data=manifest)
@@ -519,6 +580,8 @@ class Installation:
         # Keep the release's recorded inputs, which name the active package,
         # and record serve=false so any later Helm apply keeps it stopped.
         recorded = self.values(all_values=False) or {}
+        if getattr(self.args, "bundle_review", None) is not None:
+            require_install_retry(self.target, recorded)
         stopped = release_values(recorded, serve=False)
         if recorded != stopped:
             front_stopped = without_front(recorded)
@@ -598,6 +661,17 @@ class Installation:
             time.sleep(min(2, max(0, deadline - time.monotonic())))
         raise OperationError(message)
 
+    def check_reviewed_render(self, reviewed, values, *options):
+        try:
+            manifest = command_output(
+                [*self.helm, "template", self.args.release, str(self.chart), "-f", "-", *options],
+                "Render reviewed Helm inputs", data=json.dumps(values),
+            )
+        except OperationError as error:
+            raise OperationError(f"Helm refused the reviewed inputs for {reviewed.name}. Check them with Helm.") from error
+        if manifest != reviewed.read_text(encoding="utf-8"):
+            raise OperationError(f"The Helm render differs from the reviewed {reviewed.name}. Regenerate and review the bundle.")
+
     def check_serving_render(self):
         """Refuse serving values the chart rejects, before anything changes.
 
@@ -605,6 +679,17 @@ class Installation:
         would otherwise first judge the serving front at the final apply,
         after a stop or a package activation.
         """
+        review = getattr(self.args, "bundle_review", None)
+        if review is not None:
+            for file, values in bundle_release_renders(self.target).items():
+                self.check_reviewed_render(review / file, values)
+            for kind in BUNDLE_OPERATIONS:
+                self.check_reviewed_render(
+                    review / "operations" / f"breg-{kind}.yaml",
+                    bundle_operation_values(self.target, kind, self.args.database_id),
+                    "--show-only", BREG_JOB_TEMPLATE,
+                )
+            return
         try:
             command_output(
                 [*self.helm, "template", self.args.release, str(self.chart), "-f", "-"],
@@ -614,8 +699,30 @@ class Installation:
             raise OperationError(f"The chart refuses the serving values. Nothing was changed. {error}") from error
 
     def apply_values(self, values, label):
+        review = getattr(self.args, "bundle_review", None)
+        if review is None:
+            self.helm_apply(self.chart, values, label)
+            return
+        reviewed = next((review / file for file, expected in bundle_release_renders(self.target).items()
+                         if values == expected), None)
+        if reviewed is None:
+            raise OperationError("These Helm values have no reviewed workload manifest. Use the ordinary operator path.")
+        # Helm still owns release history and wait semantics. Its only template
+        # emits the reviewed resources as a file, without evaluating their contents.
+        with tempfile.TemporaryDirectory(prefix="registry-stack-reviewed-chart-") as directory:
+            chart = Path(directory)
+            for file in ("Chart.yaml", "values.yaml", "values.schema.json"):
+                if (self.chart / file).is_file():
+                    shutil.copyfile(self.chart / file, chart / file)
+            templates = chart / "templates"
+            templates.mkdir()
+            shutil.copyfile(reviewed, chart / "reviewed.yaml")
+            (templates / "reviewed.yaml").write_text('{{ .Files.Get "reviewed.yaml" }}\n', encoding="utf-8")
+            self.helm_apply(chart, values, label)
+
+    def helm_apply(self, chart, values, label):
         command_output([
-            *self.helm, "upgrade", "--install", self.args.release, str(self.chart),
+            *self.helm, "upgrade", "--install", self.args.release, str(chart),
             "-f", "-", "--wait", f"--timeout={self.args.timeout}s",
         ], label, data=json.dumps(values), timeout=self.args.timeout + 30)
 
@@ -810,7 +917,6 @@ class Installation:
                     "An upgrade that keeps the active package does not."
                 )
 
-        self.stage_bundle_configmaps()
         if action == "apply-successor" and record is None:
             record = self.create_upgrade_record({
                 **identity, "previousPackageDigest": previous, "previousActivationId": activation_id,
@@ -851,6 +957,10 @@ class Installation:
             require_install_retry(self.target, self.values(all_values=False))
         digest = self.target["breg"]["package"]["expectedDigest"]
         plan, _ = self.job("plan", digest)
+        if getattr(self.args, "bundle_review", None) is not None and plan.get("databaseId") != self.args.database_id:
+            raise OperationError(
+                "The plan did not verify the reviewed BReg database ID. Check identity.databaseId in runtime.yaml."
+            )
         action = activation_action(plan, digest, "install")
         if not existing and action is None:
             raise OperationError("The database is already active outside this Helm release. Use the recovery procedure.")
@@ -885,7 +995,6 @@ class Installation:
         # that has not been adopted. Nothing changes until it matches the receipt.
         restored, _ = self.job("status", digest)
         verify_restored_database(restored, receipt, self.args.database_id, digest)
-        self.stage_bundle_configmaps()
         if not claim["matches"]:
             self.job("claim-adopt", digest)
         status = self.verify_ready(digest)
@@ -912,11 +1021,17 @@ def bind_service_bundle(args, snapshot):
         args.chart = snapshot / "chart"
         args.values = snapshot / "values.json"
         args.bundle_configmaps = snapshot / "configmaps.json"
+        args.bundle_review = snapshot
         shutil.copytree(args.bundle / "chart", args.chart, symlinks=True)
         shutil.copyfile(args.bundle / "values.json", args.values, follow_symlinks=False)
         shutil.copyfile(args.bundle / "configmaps.json", args.bundle_configmaps, follow_symlinks=False)
+        reviewed_manifests = (*bundle_release_renders({}),
+                              *(f"operations/breg-{kind}.yaml" for kind in BUNDLE_OPERATIONS))
+        (snapshot / "operations").mkdir()
+        for file in reviewed_manifests:
+            shutil.copyfile(args.bundle / file, snapshot / file, follow_symlinks=False)
         helm_hashes = {file: digest for file, digest in hashes.items()
-                       if file in {"values.json", "configmaps.json"} or file.startswith("chart/")}
+                       if file in {"values.json", "configmaps.json", *reviewed_manifests} or file.startswith("chart/")}
         if file_hashes(snapshot) != helm_hashes:
             raise OperationError("Helm service bundle changed while staging the reviewed inputs.")
         maps = decode_json(args.bundle_configmaps.read_text(encoding="utf-8"), "Bundle ConfigMaps")
@@ -983,6 +1098,10 @@ def main():
     explicit = (args.namespace, args.release, args.database_id, args.values, args.chart)
     if args.bundle and any(value is not None for value in explicit):
         parser.error("Use --bundle or explicit namespace, release, database ID, chart and values.")
+    if args.bundle and args.action not in ("install", "status", "stop"):
+        parser.error(
+            "A bundle covers initial install, exact reopen, status and stop. For other operations, use the ordinary operator path."
+        )
     if args.bundle and not DIGEST.fullmatch(f"sha256:{args.bundle_manifest_sha256}"):
         parser.error("Supply the reviewed bundle manifest SHA-256 with --bundle-manifest-sha256.")
     if not args.bundle and args.bundle_manifest_sha256 is not None:
@@ -1023,6 +1142,8 @@ def run_operation(args):
     if args.action != "stop":
         installation.require_staged_package()
     with installation.lock():
+        if getattr(args, "bundle_review", None) is not None and args.action in ("status", "stop"):
+            installation.check_serving_render()
         if args.action == "status":
             status, digest = installation.job("status")
             verify_active(status, digest, args.database_id)
