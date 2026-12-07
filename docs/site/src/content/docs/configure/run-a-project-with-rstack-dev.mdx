@@ -1831,6 +1831,12 @@ client identifiers. It generates run keys and a private Session configuration
 that points to the local provider. The provider keeps the same subject for a
 person and provider client when you restart with kept data.
 
+Declare the same preview page functions in `service.yaml` and under
+`functions.entries` in the Session file. Each page function entry needs `callers.page`. For a preview without page functions,
+use a Session file without function entries. Keep local machine and Coordinator
+callers in `service.yaml`. For a current-source Casework review, add `sourceReads`
+to the Casework Session module.
+
 With a built preview, set each Session page prefix to an HTML path the preview
 serves, such as `/review.html` or `/revoke.html`. A directory URL like `/review/`
 returns `404 Unknown preview route` unless the preview serves that exact path.

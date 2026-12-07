@@ -1600,7 +1600,7 @@ pub(crate) fn check(
     let (decoded, authored_digests, review_access) = read_plan(root, true, terminate)?;
     validate_plan(root, &decoded)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
-    check_preview_session_ui(&decoded, preview.as_ref(), true)?;
+    check_preview_session(&decoded, preview.as_ref(), true)?;
     let external_sign_ins = preview
         .as_ref()
         .and_then(|preview| preview.authored_session.as_ref())
@@ -1631,6 +1631,11 @@ pub(crate) fn check(
             ))
         }
     };
+    if let Some(preview) = &preview {
+        preview
+            .check_authored_review_source(inspection.preview_review_source.is_some())
+            .map_err(|error| authored_error(&decoded.document, decoded.sources.as_ref(), error))?;
+    }
     validate_application_authority(&decoded.value, &inspection)
         .map_err(|refusal| refusal_report(&decoded, &refusal))?;
     let mut report = decoded.document.warnings();
@@ -1664,11 +1669,17 @@ pub(super) fn application_ui(
     Ok(Some(ui))
 }
 
-fn load_with_mode(root: &Path, terminate: &AtomicBool, use_dev_ui: bool) -> Result<LoadedPlan> {
+fn load_with_mode(
+    root: &Path,
+    terminate: &AtomicBool,
+    use_dev_ui: Option<bool>,
+) -> Result<LoadedPlan> {
     let (decoded, authored_digests, review_access) = read_plan(root, false, terminate)?;
     validate_plan(root, &decoded)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
-    check_preview_session_ui(&decoded, preview.as_ref(), use_dev_ui)?;
+    if let Some(use_dev_ui) = use_dev_ui {
+        check_preview_session(&decoded, preview.as_ref(), use_dev_ui)?;
+    }
     let external_sign_ins = preview
         .as_ref()
         .and_then(|preview| preview.authored_session.as_ref())
@@ -1692,7 +1703,7 @@ fn load_with_mode(root: &Path, terminate: &AtomicBool, use_dev_ui: bool) -> Resu
 }
 
 pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<LoadedPlan> {
-    load_with_mode(root, terminate, false)
+    load_with_mode(root, terminate, None)
 }
 
 pub(super) fn load_for_start(
@@ -1700,7 +1711,7 @@ pub(super) fn load_for_start(
     terminate: &AtomicBool,
     strict: bool,
 ) -> Result<LoadedPlan> {
-    load_with_mode(root, terminate, !strict)
+    load_with_mode(root, terminate, Some(!strict))
 }
 
 #[cfg(test)]
@@ -1708,7 +1719,7 @@ pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
     load_with_signals(root, &AtomicBool::new(false))
 }
 
-fn check_preview_session_ui<Person>(
+fn check_preview_session<Person>(
     decoded: &AuthoredPlan<Person>,
     preview: Option<&super::preview::BuildPlan>,
     use_dev_ui: bool,
@@ -1717,7 +1728,7 @@ fn check_preview_session_ui<Person>(
         return Ok(());
     };
     preview
-        .check_session_ui(use_dev_ui)
+        .check_authored_session(use_dev_ui)
         .map_err(|error| authored_error(&decoded.document, decoded.sources.as_ref(), error))
 }
 

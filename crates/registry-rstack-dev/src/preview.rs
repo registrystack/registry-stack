@@ -315,15 +315,34 @@ pub(super) fn coordinator_client(project: &str) -> String {
 }
 
 impl BuildPlan {
-    pub(super) fn check_session_ui(&self, use_dev_ui: bool) -> Result<()> {
-        if self.ui.dev.is_none() {
-            return Ok(());
-        }
-        let Some(authored) = &self.authored_session else {
+    pub(super) fn check_authored_session(&self, use_dev_ui: bool) -> Result<()> {
+        let Some(document) = self.checked_authored_session()? else {
             return Ok(());
         };
-        let document = super::esignet_run::read_authored(&authored.file, Some(&authored.digest))?;
-        check_session_ui_pages(&document, use_dev_ui).map_err(Into::into)
+        super::esignet_run::check_preview_function_entries(
+            document.get("functions"),
+            self.page_functions().map(|function| function.id.as_str()),
+        )?;
+        check_session_ui_pages(&document, use_dev_ui && self.ui.dev.is_some()).map_err(Into::into)
+    }
+
+    pub(super) fn check_authored_review_source(&self, runs_review_relay: bool) -> Result<()> {
+        if let Some(document) = self.checked_authored_session()? {
+            super::esignet_run::check_preview_review_source(
+                document.get("modules"),
+                runs_review_relay,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn checked_authored_session(&self) -> Result<Option<Value>> {
+        self.authored_session
+            .as_ref()
+            .map(|authored| {
+                super::esignet_run::read_authored(&authored.file, Some(&authored.digest))
+            })
+            .transpose()
     }
 
     fn page_functions(&self) -> impl Iterator<Item = &ManifestFunction> {

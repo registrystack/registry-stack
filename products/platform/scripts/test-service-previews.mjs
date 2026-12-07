@@ -1850,7 +1850,26 @@ async function main() {
     const project = await installProject('business-registration', 'esignet-business-registration')
     await stageEsignetPreview(project, replaceIn)
     keepScratch = true
+    const session = join(project, 'session.yaml')
+    const authoredSession = await readFile(session, 'utf8')
+    const withoutFunctions = authoredSession.replace(/^functions:\n[\s\S]*?(?=^signIns:)/mu, '')
+    assert.notEqual(withoutFunctions, authoredSession)
+    await writeFile(session, withoutFunctions)
+    try {
+      for (const args of [['check'], ['start'], ['start', '--strict']]) {
+        await assert.rejects(execute(rstack, devArgs(...args, project), { env, timeout: 30_000 }), error => {
+          assert.ok(Number.isInteger(error.code) && error.code !== 0)
+          assert.ok((error.stdout + error.stderr)
+            .includes('Declare matching page functions in the Session file, or remove the page callers from service.yaml.'))
+          return true
+        })
+      }
+    } finally {
+      await writeFile(session, authoredSession)
+    }
     const result = await esignetPreview(browser, project, dev, async runtimeConfig => {
+      await execute(env.RSTACK_SESSION_BIN,
+        ['--posture', 'development', '--runtime-config', runtimeConfig, 'check', '--format', 'json'], { env })
       await assert.rejects(execute(env.RSTACK_SESSION_BIN,
         ['--posture', 'production', '--runtime-config', runtimeConfig, 'check', '--format', 'json'], { env }),
         error => Number.isInteger(error.code) && error.code !== 0 && /platform\.posture\./u.test(error.stdout + error.stderr))
