@@ -947,7 +947,9 @@ rehearsal also builds BReg and bregctl, activates a package with the exact
 released binaries, and writes a Record. It tests and builds a successor
 against the original seal, plans and applies it with the predecessor still
 pinned in the runtime configuration, and checks that the restarted service
-serves the same Record with the successor active.
+serves the same Record with the successor active. A cross-release rehearsal uses
+the unchanged registry model. A rehearsal with the same compiler release on
+both sides adds one optional field to exercise activation.
 
 Evidence's normalized model starts at `v0.42.0`. Earlier releases wrote split
 question/source projects and targets containing `governance.yaml` and
@@ -977,8 +979,8 @@ that by itself: it starts from the newest published release, which for a patch
 release is the previous release of the same line. To rehearse a patch release
 from the floor, dispatch the workflow with `-f from_tag=<floor tag>`.
 The release PR adds its manifest under `release/manifests/`, which starts
-`release-upgrade-rehearsal.yml` on that PR. The workflow builds Evidence and
-Messaging from the PR and runs `release/scripts/rehearse-upgrade.py`. The script
+`release-upgrade-rehearsal.yml` on that PR. The workflow builds Evidence,
+Messaging, and BReg from the PR and runs `release/scripts/rehearse-upgrade.py`. The script
 downloads the previous published release's binaries for eligible products,
 authenticates `SHA256SUMS` with its protected-main Sigstore identity, and checks
 each asset against it as `release/VERIFY.md` describes. Evidence uses

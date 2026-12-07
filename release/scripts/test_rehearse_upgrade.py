@@ -400,7 +400,7 @@ class ProductSelectionTest(unittest.TestCase):
                 with self.assertRaisesRegex(Error, "v0.54.0"):
                     MODULE.select_products(["breg"], "v0.53.0", platform, True)
 
-    def test_casework_scheduling_and_breg_name_the_fresh_baselines_of_0_44_0(self) -> None:
+    def test_casework_and_scheduling_name_the_fresh_baselines_of_0_44_0(self) -> None:
         for product in ("casework", "scheduling"):
             with self.subTest(product=product):
                 reason = MODULE.RETIRED_PRODUCTS[product]
@@ -741,6 +741,32 @@ def load_json(path: Path) -> object:
 
 def dump_json(path: Path, document: object) -> None:
     path.write_text(json.dumps(document), encoding="utf-8")
+
+
+class BregSuccessorRehearsalTest(unittest.TestCase):
+    def test_different_releases_use_the_existing_registry_model(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            manifest = project / "registry.yaml"
+            source = b"recordTypes:\n  contact:\n    fields: []\n"
+            manifest.write_bytes(source)
+
+            release_only = MODULE.prepare_breg_successor(project, "bregctl 0.54.0", "bregctl 0.55.0-dev")
+
+            self.assertTrue(release_only)
+            self.assertEqual(manifest.read_bytes(), source)
+
+    def test_same_release_uses_a_compatible_addition(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            manifest = project / "registry.yaml"
+            manifest.write_text("recordTypes:\n  contact:\n    fields: []\n")
+
+            release_only = MODULE.prepare_breg_successor(project, "bregctl 0.55.0", "bregctl 0.55.0-dev")
+
+            self.assertFalse(release_only)
+            fields = MODULE.load_yaml(manifest)["recordTypes"]["contact"]["fields"]
+            self.assertEqual([field["id"] for field in fields], ["notes"])
 
 
 class MessagingUpgradeTest(unittest.TestCase):
