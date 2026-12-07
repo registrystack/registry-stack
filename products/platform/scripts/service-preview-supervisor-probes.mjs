@@ -108,7 +108,7 @@ export async function failedStart({
     assert.ok((await stat(runtime)).isFile(), 'The installed preview runtime is missing.')
     await writeFile(runtime, `
 import { createServer } from 'node:http'
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 const config = JSON.parse(await readFile(process.env.RSTACK_PREVIEW_CONFIG, 'utf8'))
 const { origin, port, runId, breg, preview } = config
@@ -120,9 +120,15 @@ if (!session || preview.authorizationFile) throw new Error('Expected a Session-b
 const sessionReady = await fetch(new URL('/healthz', session.checkOrigin), { signal: AbortSignal.timeout(2_000) })
 if (!sessionReady.ok) throw new Error('Session was not ready.')
 await sessionReady.body?.cancel()
-const credentialFile = join(dirname(process.env.RSTACK_PREVIEW_CONFIG), 'session-client-secret')
-const credential = await stat(credentialFile)
-if (!credential.isFile() || (credential.mode & 0o077) !== 0) throw new Error('Expected a private Session credential.')
+const run = dirname(process.env.RSTACK_PREVIEW_CONFIG)
+const authorizationFiles = (await readdir(run))
+  .filter(name => name.startsWith('application-preview-actor-authorization-')
+    || name.startsWith('application-preview-authorization-service-'))
+const credentialFiles = ['session-client-secret', ...authorizationFiles].map(name => join(run, name))
+for (const file of credentialFiles) {
+  const credential = await stat(file)
+  if (!credential.isFile() || (credential.mode & 0o077) !== 0) throw new Error('Expected a private preview credential.')
+}
 // The supervisor must observe a failed poll, and its pooled connection must
 // close so Node can exit with the listener still open and unreferenced.
 const server = createServer((_request, response) => response.writeHead(503, { connection: 'close' }).end())
@@ -132,7 +138,7 @@ await new Promise((resolve, reject) => {
   server.listen(port, '127.0.0.1', resolve)
 })
 await writeFile(${JSON.stringify(marker)}, JSON.stringify({
-  runId, credentialFile, listeners: [origin, breg.baseUrl, session.publicOrigin, session.checkOrigin, session.passCheckOrigin],
+  runId, credentialFiles, listeners: [origin, breg.baseUrl, session.publicOrigin, session.checkOrigin, session.passCheckOrigin],
 }), { flag: 'wx', mode: 0o600 })
 await firstProbe
 server.unref()
@@ -162,8 +168,10 @@ throw new Error('Synthetic preview initialization refusal.')
   if (afterBreg) {
     const observed = JSON.parse(await readFile(marker, 'utf8'))
     assert.equal(observed.runId, runId)
-    assert.equal(dirname(observed.credentialFile), join(state, runId))
-    await assert.rejects(stat(observed.credentialFile), { code: 'ENOENT' })
+    for (const file of observed.credentialFiles) {
+      assert.equal(dirname(file), join(state, runId))
+      await assert.rejects(stat(file), { code: 'ENOENT' })
+    }
     assert.equal(observed.listeners.length, 5)
     await Promise.all(observed.listeners.map(assertClosed))
     listenersClosed = observed.listeners.length
