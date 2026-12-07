@@ -90,13 +90,13 @@ export interface ListOptions {
   "facility-assignment": (CallOptions & { accessProfile?: "facility-reader"; where?: { "facility"?: Filter<FieldValue<ListRows["facility-assignment"], "facility">, "equals" | "in" | "is-null" | "is-not-null">; "operator"?: Filter<FieldValue<ListRows["facility-assignment"], "operator">, "equals" | "in" | "is-null" | "is-not-null"> }; orderBy?: never; select?: ReadonlyArray<"facility" | "jurisdiction" | "operator">; count?: never; limit?: number; cursor?: never }) | (CallOptions & { accessProfile?: "facility-reader"; cursor: string; where?: never; orderBy?: never; select?: never; count?: never; limit?: never })
   "operator": (CallOptions & { accessProfile?: "facility-reader"; where?: never; orderBy?: never; select?: ReadonlyArray<"jurisdiction" | "operatorCode" | "status">; count?: never; limit?: number; cursor?: never }) | (CallOptions & { accessProfile?: "facility-reader"; cursor: string; where?: never; orderBy?: never; select?: never; count?: never; limit?: never }) | (CallOptions & { accessProfile?: "operator-editor"; where?: never; orderBy?: never; select?: ReadonlyArray<"jurisdiction" | "operatorCode" | "status">; count?: never; limit?: number; cursor?: never }) | (CallOptions & { accessProfile?: "operator-editor"; cursor: string; where?: never; orderBy?: never; select?: never; count?: never; limit?: never })
 }
-const listRules: Record<string, ListRules & { operation: string }> = JSON.parse("{\"directory-entry\":{\"operation\":\"records.directory-entry.list\",\"requiresAccessProfile\":false,\"accessProfileParameter\":true,\"paginationParameters\":{\"size\":\"limit\",\"cursor\":\"cursor\"},\"recordProperties\":[\"email\",\"jurisdiction\",\"name\"],\"profiles\":{\"directory-editor\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"email\",\"jurisdiction\",\"name\"],\"filterable\":{},\"sortable\":{}}}},\"facility\":{\"operation\":\"records.facility.list\",\"requiresAccessProfile\":false,\"accessProfileParameter\":true,\"paginationParameters\":{\"size\":\"limit\",\"cursor\":\"cursor\"},\"recordProperties\":[\"addressLine\",\"city\",\"facilityCode\",\"jurisdiction\",\"name\",\"postalCode\",\"status\"],\"profiles\":{\"facility-reader\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"addressLine\",\"city\",\"facilityCode\",\"jurisdiction\",\"name\",\"postalCode\",\"status\"],\"filterable\":{},\"sortable\":{}}}},\"facility-assignment\":{\"operation\":\"records.facility-assignment.list\",\"requiresAccessProfile\":false,\"accessProfileParameter\":true,\"paginationParameters\":{\"size\":\"limit\",\"cursor\":\"cursor\"},\"recordProperties\":[\"facility\",\"jurisdiction\",\"operator\"],\"profiles\":{\"facility-reader\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"facility\",\"jurisdiction\",\"operator\"],\"filterable\":{\"facility\":[\"equals\",\"in\",\"is-null\",\"is-not-null\"],\"operator\":[\"equals\",\"in\",\"is-null\",\"is-not-null\"]},\"sortable\":{}}}},\"operator\":{\"operation\":\"records.operator.list\",\"requiresAccessProfile\":false,\"accessProfileParameter\":true,\"paginationParameters\":{\"size\":\"limit\",\"cursor\":\"cursor\"},\"recordProperties\":[\"jurisdiction\",\"operatorCode\",\"status\"],\"profiles\":{\"facility-reader\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"jurisdiction\",\"operatorCode\",\"status\"],\"filterable\":{},\"sortable\":{}},\"operator-editor\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"jurisdiction\",\"operatorCode\",\"status\"],\"filterable\":{},\"sortable\":{}}}}}")
+const listRules: Record<string, ListRules & { operation: string; acceptJson?: boolean }> = JSON.parse("{\"directory-entry\":{\"operation\":\"records.directory-entry.list\",\"requiresAccessProfile\":false,\"accessProfileParameter\":true,\"acceptJson\":true,\"paginationParameters\":{\"size\":\"limit\",\"cursor\":\"cursor\"},\"recordProperties\":[\"email\",\"jurisdiction\",\"name\"],\"profiles\":{\"directory-editor\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"email\",\"jurisdiction\",\"name\"],\"filterable\":{},\"sortable\":{}}}},\"facility\":{\"operation\":\"records.facility.list\",\"requiresAccessProfile\":false,\"accessProfileParameter\":true,\"acceptJson\":true,\"paginationParameters\":{\"size\":\"limit\",\"cursor\":\"cursor\"},\"recordProperties\":[\"addressLine\",\"city\",\"facilityCode\",\"jurisdiction\",\"name\",\"postalCode\",\"status\"],\"profiles\":{\"facility-reader\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"addressLine\",\"city\",\"facilityCode\",\"jurisdiction\",\"name\",\"postalCode\",\"status\"],\"filterable\":{},\"sortable\":{}}}},\"facility-assignment\":{\"operation\":\"records.facility-assignment.list\",\"requiresAccessProfile\":false,\"accessProfileParameter\":true,\"acceptJson\":true,\"paginationParameters\":{\"size\":\"limit\",\"cursor\":\"cursor\"},\"recordProperties\":[\"facility\",\"jurisdiction\",\"operator\"],\"profiles\":{\"facility-reader\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"facility\",\"jurisdiction\",\"operator\"],\"filterable\":{\"facility\":[\"equals\",\"in\",\"is-null\",\"is-not-null\"],\"operator\":[\"equals\",\"in\",\"is-null\",\"is-not-null\"]},\"sortable\":{}}}},\"operator\":{\"operation\":\"records.operator.list\",\"requiresAccessProfile\":false,\"accessProfileParameter\":true,\"acceptJson\":true,\"paginationParameters\":{\"size\":\"limit\",\"cursor\":\"cursor\"},\"recordProperties\":[\"jurisdiction\",\"operatorCode\",\"status\"],\"profiles\":{\"facility-reader\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"jurisdiction\",\"operatorCode\",\"status\"],\"filterable\":{},\"sortable\":{}},\"operator-editor\":{\"maximumPageSize\":100,\"allowCount\":false,\"selectable\":[\"jurisdiction\",\"operatorCode\",\"status\"],\"filterable\":{},\"sortable\":{}}}}}")
 
 interface ReadRows {
-  "directory-entry": Operations["records.directory-entry.get"]["output"]["data"]
-  "facility": Operations["records.facility.get"]["output"]["data"]
-  "facility-assignment": Operations["records.facility-assignment.get"]["output"]["data"]
-  "operator": Operations["records.operator.get"]["output"]["data"]
+  "directory-entry": Extract<Operations["records.directory-entry.get"]["output"], { data: unknown }>["data"]
+  "facility": Extract<Operations["records.facility.get"]["output"], { data: unknown }>["data"]
+  "facility-assignment": Extract<Operations["records.facility-assignment.get"]["output"], { data: unknown }>["data"]
+  "operator": Extract<Operations["records.operator.get"]["output"], { data: unknown }>["data"]
 }
 export interface ReadOptions {
   "directory-entry": CallOptions & { accessProfile?: "directory-editor" }
@@ -104,7 +104,7 @@ export interface ReadOptions {
   "facility-assignment": CallOptions & { accessProfile?: "facility-reader" }
   "operator": CallOptions & { accessProfile?: "facility-reader" | "operator-editor" }
 }
-const readRoutes: Record<string, { operation: string; takesProfile: boolean; required: boolean; profiles?: string[] }> = JSON.parse("{\"directory-entry\":{\"operation\":\"records.directory-entry.get\",\"takesProfile\":true,\"required\":false,\"profiles\":[\"directory-editor\"]},\"facility\":{\"operation\":\"records.facility.get\",\"takesProfile\":true,\"required\":false,\"profiles\":[\"facility-reader\",\"proposal-reviewer\"]},\"facility-assignment\":{\"operation\":\"records.facility-assignment.get\",\"takesProfile\":true,\"required\":false,\"profiles\":[\"facility-reader\"]},\"operator\":{\"operation\":\"records.operator.get\",\"takesProfile\":true,\"required\":false,\"profiles\":[\"facility-reader\",\"operator-editor\"]}}")
+const readRoutes: Record<string, { operation: string; takesProfile: boolean; required: boolean; profiles?: string[]; acceptJson?: boolean }> = JSON.parse("{\"directory-entry\":{\"operation\":\"records.directory-entry.get\",\"takesProfile\":true,\"required\":false,\"profiles\":[\"directory-editor\"],\"acceptJson\":true},\"facility\":{\"operation\":\"records.facility.get\",\"takesProfile\":true,\"required\":false,\"profiles\":[\"facility-reader\",\"proposal-reviewer\"],\"acceptJson\":true},\"facility-assignment\":{\"operation\":\"records.facility-assignment.get\",\"takesProfile\":true,\"required\":false,\"profiles\":[\"facility-reader\"],\"acceptJson\":true},\"operator\":{\"operation\":\"records.operator.get\",\"takesProfile\":true,\"required\":false,\"profiles\":[\"facility-reader\",\"operator-editor\"],\"acceptJson\":true}}")
 
 type RecordEnvelope = { recordId: string; revisionId: string; domainData: unknown }
 export interface RecordRow<Data> { id: string; revision: string; data: Data }
@@ -549,39 +549,64 @@ export class Client {
     return { items: data.items, nextCursor: data.nextCursor ?? null, ...(data.notFound === undefined ? {} : { notFound: data.notFound }) }
   }
   async records_directory_entry_listPage(options: Omit<Operations["records.directory-entry.list"]["input"], "accept"> = {}, cursor?: string): Promise<Page<({ "domainData": ({ "email"?: (string); "jurisdiction"?: (string); "name"?: (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.directory-entry.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
-    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+    const { data, headers } = await this.call("records.directory-entry.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    const contentType = headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
+    if (contentType !== "application/json" || !data || typeof data !== "object" || !("items" in data) || !Array.isArray(data.items) || !("pageInfo" in data) || !data.pageInfo || typeof data.pageInfo !== "object") {
       throw new TypeError("Expected an application/json page")
     }
-    return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
+    const nextCursor = "nextCursor" in data.pageInfo ? data.pageInfo.nextCursor : undefined
+    if (nextCursor !== undefined && nextCursor !== null && typeof nextCursor !== "string") {
+      throw new TypeError("Expected an application/json page")
+    }
+    return { items: data.items, nextCursor: nextCursor ?? null }
   }
   async records_facility_listPage(options: Omit<Operations["records.facility.list"]["input"], "accept"> = {}, cursor?: string): Promise<Page<({ "domainData": ({ "addressLine"?: (string); "city"?: (string); "facilityCode"?: (string); "jurisdiction"?: (string); "name"?: (string); "postalCode"?: (string); "status"?: ("active" | "inactive") & (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.facility.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
-    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+    const { data, headers } = await this.call("records.facility.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    const contentType = headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
+    if (contentType !== "application/json" || !data || typeof data !== "object" || !("items" in data) || !Array.isArray(data.items) || !("pageInfo" in data) || !data.pageInfo || typeof data.pageInfo !== "object") {
       throw new TypeError("Expected an application/json page")
     }
-    return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
+    const nextCursor = "nextCursor" in data.pageInfo ? data.pageInfo.nextCursor : undefined
+    if (nextCursor !== undefined && nextCursor !== null && typeof nextCursor !== "string") {
+      throw new TypeError("Expected an application/json page")
+    }
+    return { items: data.items, nextCursor: nextCursor ?? null }
   }
   async records_facility_path_operatorsPage(options: Omit<Operations["records.facility.path.operators"]["input"], "accept">, cursor?: string): Promise<Page<({ "domainData": ({ "jurisdiction"?: (string); "operatorCode"?: (string); "status"?: ("active" | "inactive") & (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.facility.path.operators", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
-    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+    const { data, headers } = await this.call("records.facility.path.operators", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    const contentType = headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
+    if (contentType !== "application/json" || !data || typeof data !== "object" || !("items" in data) || !Array.isArray(data.items) || !("pageInfo" in data) || !data.pageInfo || typeof data.pageInfo !== "object") {
       throw new TypeError("Expected an application/json page")
     }
-    return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
+    const nextCursor = "nextCursor" in data.pageInfo ? data.pageInfo.nextCursor : undefined
+    if (nextCursor !== undefined && nextCursor !== null && typeof nextCursor !== "string") {
+      throw new TypeError("Expected an application/json page")
+    }
+    return { items: data.items, nextCursor: nextCursor ?? null }
   }
   async records_facility_assignment_listPage(options: Omit<Operations["records.facility-assignment.list"]["input"], "accept"> = {}, cursor?: string): Promise<Page<({ "domainData": ({ "facility"?: (string); "jurisdiction"?: (string); "operator"?: (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.facility-assignment.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
-    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+    const { data, headers } = await this.call("records.facility-assignment.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    const contentType = headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
+    if (contentType !== "application/json" || !data || typeof data !== "object" || !("items" in data) || !Array.isArray(data.items) || !("pageInfo" in data) || !data.pageInfo || typeof data.pageInfo !== "object") {
       throw new TypeError("Expected an application/json page")
     }
-    return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
+    const nextCursor = "nextCursor" in data.pageInfo ? data.pageInfo.nextCursor : undefined
+    if (nextCursor !== undefined && nextCursor !== null && typeof nextCursor !== "string") {
+      throw new TypeError("Expected an application/json page")
+    }
+    return { items: data.items, nextCursor: nextCursor ?? null }
   }
   async records_operator_listPage(options: Omit<Operations["records.operator.list"]["input"], "accept"> = {}, cursor?: string): Promise<Page<({ "domainData": ({ "jurisdiction"?: (string); "operatorCode"?: (string); "status"?: ("active" | "inactive") & (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.operator.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
-    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+    const { data, headers } = await this.call("records.operator.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    const contentType = headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()
+    if (contentType !== "application/json" || !data || typeof data !== "object" || !("items" in data) || !Array.isArray(data.items) || !("pageInfo" in data) || !data.pageInfo || typeof data.pageInfo !== "object") {
       throw new TypeError("Expected an application/json page")
     }
-    return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
+    const nextCursor = "nextCursor" in data.pageInfo ? data.pageInfo.nextCursor : undefined
+    if (nextCursor !== undefined && nextCursor !== null && typeof nextCursor !== "string") {
+      throw new TypeError("Expected an application/json page")
+    }
+    return { items: data.items, nextCursor: nextCursor ?? null }
   }
   list<K extends keyof ListOptions>(recordType: K, ...args: {} extends ListOptions[K] ? [options?: ListOptions[K]] : [options: ListOptions[K]]): Promise<ListPage<RecordRow<ListRows[K]["domainData"]>>>
   async list(recordType: string, options: ListRequest & { after?: string; cursor?: string } = {}): Promise<ListPage<RecordRow<unknown>>> {
@@ -596,7 +621,7 @@ export class Client {
     }
     if (continuation !== undefined && (typeof continuation !== "string" || !continuation)) throw new TypeError("Use a nonempty " + continuationName + ".")
     const query = listQuery(rules, options, continuation, this.#transport.profile)
-    const { data } = await this.#call<{ items: RecordEnvelope[]; pageInfo: { nextCursor?: string | null }; count?: number }>(rules.operation, { ...call, query })
+    const { data } = await this.#call<{ items: RecordEnvelope[]; pageInfo: { nextCursor?: string | null }; count?: number }>(rules.operation, { ...call, ...(rules.acceptJson ? { accept: "application/json" } : {}), query })
     const page = listPage(data)
     return { ...page, items: page.items.map(recordRow) }
   }
@@ -613,7 +638,7 @@ export class Client {
         throw new TypeError(explicitProfile === undefined ? "The client's default access profile is not one this record type publishes, so name one on the call." : "Unknown access profile for reading " + recordType + ".")
       }
     }
-    const { data } = await this.#call<{ data: RecordEnvelope }>(route.operation, { ...call, path: { record_id: id }, query: { accessProfile } })
+    const { data } = await this.#call<{ data: RecordEnvelope }>(route.operation, { ...call, ...(route.acceptJson ? { accept: "application/json" } : {}), path: { record_id: id }, query: { accessProfile } })
     return recordRow(data.data)
   }
   invoke(action: "register-facility", input: (Schema_action_register_facility_invoke_input)["input"], options?: CallOptions & { accessProfile?: "facility-registrar"; preconditions?: never }): Promise<Answer<Operations["actions.register-facility.invoke"]["output"]>>
