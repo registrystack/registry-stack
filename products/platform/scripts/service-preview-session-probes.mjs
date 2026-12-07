@@ -10,6 +10,7 @@ import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { removeClaimAssets } from '../../../deploy/examples/business-registration/tests/claim-config.mjs'
 import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
 
 const execute = promisify(execFile)
@@ -62,19 +63,9 @@ function shellQuote(value) {
 async function writeFixture(project, archive, { pageAsService = false } = {}) {
   await cp(example, project, {
     recursive: true,
-    filter: file => file !== join(example, 'node_modules') && file !== join(example, 'functions', 'claim-business'),
+    filter: file => file !== join(example, 'node_modules'),
   })
-  // The fixture declares only the registration page and its own probe functions.
-  const pageSource = join(project, 'web', 'src', 'page.ts')
-  const source = await readFile(pageSource, 'utf8')
-  const claimSource = source.indexOf('\n// The mount and preview query select the view.')
-  assert.ok(claimSource > 0, 'The business example claim view boundary no longer matches.')
-  await writeFile(pageSource, source.slice(0, claimSource))
-  const pageHtml = join(project, 'web', 'public', 'index.html')
-  const html = await readFile(pageHtml, 'utf8')
-  const registrationHtml = html.replace(/^    <template id="claimant-view">\n[\s\S]*?^    <\/template>\n/mu, '')
-  assert.notEqual(registrationHtml, html, 'The business example claim template no longer matches.')
-  await writeFile(pageHtml, registrationHtml)
+  await removeClaimAssets(project)
   await stagePreviewClient(project, archive, { pin: true })
   await writeFile(join(project, 'dev.yaml'), `# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
