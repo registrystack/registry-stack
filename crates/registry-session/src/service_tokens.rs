@@ -121,7 +121,6 @@ impl ServiceTokens {
                             let audience = audience.clone();
                             config = config.with_scopes(scopes.iter().cloned())
                                 .with_client_credentials_scope_check(
-                                    token_scope_claim,
                                     move |missing| tracing::warn!(
                                         service_role = %role, %audience, missing_scopes = ?missing,
                                         "the service identity received a token without its required scopes"
@@ -228,10 +227,4 @@ impl ServiceTokens {
         }
         Some(token)
     }
-}
-
-fn token_scope_claim(token: &BearerToken) -> Option<serde_json::Value> {
-    let authorization = token.authorization_header_value();
-    let bearer = authorization.to_str().ok()?.strip_prefix("Bearer ")?;
-    jwt_claims(bearer)?.as_object_mut()?.remove("scope")
 }
