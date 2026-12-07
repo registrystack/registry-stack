@@ -7,7 +7,9 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use registry_casework::RuntimeConfig;
-use registry_platform_config::{DatabaseMember, DeclaredPosture, SecretError, SecretResolver};
+use registry_platform_config::{
+    DatabaseMember, DeclaredPosture, Posture, SecretError, SecretResolver,
+};
 use registry_platform_provision::cli::OutputFormat;
 use registry_platform_provision::{
     provision_transport, read_ca_bundle, run_provision, secret_refusal, secret_refusal_code,
@@ -46,7 +48,16 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         )]
     })?;
     let development = config.development;
-    let explicit_settings = config.posture.explicit_setting_notices();
+    let mut explicit_settings = config.posture.explicit_setting_notices();
+    if declared.posture == Posture::Development {
+        for notice in &mut explicit_settings {
+            *notice = notice.replacen(
+                "Explicit production setting ",
+                "Explicit setting (development posture) ",
+                1,
+            );
+        }
+    }
     let config = config.config;
     let secrets = config
         .secret_providers
