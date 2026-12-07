@@ -56,6 +56,96 @@ test('root-relative assets remain public across multiple Session pages while a n
   assert.deepEqual(checked, ['/review.html', '/apply/app.js'])
 })
 
+test('a live frontend keeps shared root and HMR assets public while pages and scoped assets stay checked', async t => {
+  const sessionPeer = await listen(t, (request, response) => {
+    if (['/check/review.html', '/check/@vite/client'].includes(request.url)) {
+      response.writeHead(200, {
+        'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+      }).end()
+      return
+    }
+    response.writeHead(302, {
+      location: '/session/sign-in?return=' + encodeURIComponent(request.url.slice('/check'.length)),
+      'registry-session-answer': '1',
+      'cache-control': 'no-store',
+    }).end()
+  })
+  const frontend = await listen(t, (request, response) => {
+    if (request.url === '/cached.js') {
+      response.writeHead(304).end()
+      return
+    }
+    const html = request.url.endsWith('.html') || request.url === '/fallback.js'
+    const css = request.url.endsWith('.css')
+    const image = request.url.endsWith('.svg')
+    const font = request.url.endsWith('.woff2')
+    const type = html ? 'text/html; charset=utf-8' : css ? 'text/css; charset=utf-8'
+      : image ? 'image/svg+xml' : font ? 'font/woff2' : 'text/javascript; charset=utf-8'
+    response.writeHead(200, { 'content-type': type })
+      .end(html ? '<p>live frontend</p>' : css ? 'body { color: green }' : image ? '<svg></svg>'
+        : font ? 'fixture font' : 'globalThis.live = true')
+  })
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin,
+    checkOrigin: sessionPeer.origin,
+    actorProfiles: { reviewer: null },
+    timeoutMilliseconds: 500,
+  })
+  const options = {
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
+    devUiUrl: new URL(frontend.origin), session,
+    sessionProducts: { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' } },
+    sessionPages: ['/', '/review.html', '/apply/'],
+    preview: { page: '/', functions: [], actors: { reviewer: { breg: {} } } },
+  }
+  const gateway = await startPreviewGateway(options)
+  t.after(() => gateway.close())
+  const headers = {
+    cookie: sessionCookie + '; application=ordinary',
+    authorization: 'Bearer browser-forged',
+    'registry-client': 'page',
+    'registry-call-pass': 'browser-forged',
+    'registry-source-profile': 'browser-forged',
+  }
+  const get = (path, destination) => fetch(gateway.origin + path, {
+    headers: { ...headers, 'sec-fetch-dest': destination }, redirect: 'manual',
+  })
+
+  assert.equal((await get('/review.html', 'document')).status, 200)
+  assert.equal((await get('/app.js', 'script')).status, 200)
+  assert.equal((await get('/main.css', 'style')).status, 200)
+  assert.equal((await get('/logo.svg', 'image')).status, 200)
+  assert.equal((await get('/main.woff2', 'font')).status, 200)
+  assert.equal((await get('/cached.js', 'script')).status, 304)
+  const fallback = await get('/fallback.js', 'script')
+  assert.equal(fallback.status, 404)
+  assert.equal(await fallback.text(), '')
+  assert.equal((await get('/apply/app.js', 'script')).status, 302)
+  assert.equal((await get('/', 'document')).status, 302)
+  assert.equal((await get('/@vite/client', 'script')).status, 200)
+  assert.equal((await get('/app.js', 'document')).status, 302)
+  assert.deepEqual(sessionPeer.calls.map(call => call.url), [
+    '/check/review.html', '/check/apply/app.js', '/check/', '/check/app.js',
+  ])
+  assert.deepEqual(frontend.calls.map(call => call.url), [
+    '/review.html', '/app.js', '/main.css', '/logo.svg', '/main.woff2', '/cached.js', '/fallback.js', '/@vite/client',
+  ])
+  for (const call of frontend.calls) {
+    assert.equal(call.headers.cookie, undefined)
+    assert.equal(call.headers.authorization, undefined)
+    assert.equal(call.headers['registry-call-pass'], undefined)
+    assert.equal(call.headers['registry-source-profile'], undefined)
+  }
+  const native = await startPreviewGateway({ ...options, sessionPages: [] })
+  t.after(() => native.close())
+  const callsBefore = frontend.calls.length
+  const nativeAsset = await fetch(native.origin + '/app.js', {
+    headers: { 'sec-fetch-dest': 'script' }, redirect: 'manual',
+  })
+  assert.equal(nativeAsset.status, 302, 'A native live preview checks asset requests.')
+  assert.equal(frontend.calls.length, callsBefore)
+})
+
 async function listen(t, handler) {
   const calls = []
   const server = createServer(async (request, response) => {
@@ -980,10 +1070,26 @@ test('foreign Session passes use the pass door while local machine service passe
   assert.equal(passCalls.length, checkCount)
 })
 
-test('Session checks an HMR WebSocket before the dev UI receives it', async t => {
-  const sessionPeer = await listen(t, (_request, response) => response.writeHead(200, {
-    'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
-  }).end())
+test('Session authenticates an HMR WebSocket before the dev UI receives it', async t => {
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url === '/session/me') {
+      if (request.headers.cookie !== sessionCookie) {
+        response.writeHead(401, { 'registry-session-answer': '1' }).end()
+        return
+      }
+      response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ signIn: 'reviewer', claims: { sub: 'reviewer-subject' } }))
+      return
+    }
+    if (request.url === '/check/apply/hmr') {
+      response.writeHead(403, { 'registry-session-answer': '1' }).end()
+      return
+    }
+    assert.equal(request.url, '/check/hmr')
+    response.writeHead(200, {
+      'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+    }).end()
+  })
   const upgrades = []
   const uiServer = createServer()
   uiServer.on('upgrade', (request, socket) => {
@@ -1002,24 +1108,39 @@ test('Session checks an HMR WebSocket before the dev UI receives it', async t =>
   })
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', devUiUrl: new URL(uiOrigin), session,
+    sessionPages: ['/', '/review.html', '/apply/'],
     preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
   })
   t.after(() => gateway.close())
-  const status = await new Promise((resolve, reject) => {
-    const request = httpRequest(gateway.origin + '/@vite/client', { headers: {
-      connection: 'Upgrade', upgrade: 'websocket', origin: gateway.origin, cookie: sessionCookie,
+  const native = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', devUiUrl: new URL(uiOrigin), session,
+    preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
+  })
+  t.after(() => native.close())
+  const upgrade = (origin, path, cookie) => new Promise((resolve, reject) => {
+    const request = httpRequest(origin + path, { headers: {
+      connection: 'Upgrade', upgrade: 'websocket', origin, ...(cookie && { cookie }),
+      authorization: 'Bearer browser-forged',
       'sec-websocket-key': randomBytes(16).toString('base64'), 'sec-websocket-version': '13',
     } })
     request.once('upgrade', (response, socket) => { socket.destroy(); resolve(response.statusCode) })
     request.once('response', response => { response.resume(); resolve(response.statusCode) })
     request.once('error', reject).end()
   })
-  assert.equal(status, 101)
-  assert.deepEqual(sessionPeer.calls.map(call => [call.url, call.headers.cookie]), [
-    ['/check/@vite/client', sessionCookie],
+  assert.equal(await upgrade(gateway.origin, '/hmr', undefined), 401)
+  assert.equal(upgrades.length, 0)
+  assert.equal(await upgrade(gateway.origin, '/hmr', sessionCookie), 101)
+  assert.equal(await upgrade(gateway.origin, '/apply/hmr', sessionCookie), 403)
+  assert.equal(await upgrade(native.origin, '/hmr', sessionCookie), 101)
+  assert.deepEqual(sessionPeer.calls.map(call => [call.url, call.headers.cookie, call.headers.authorization]), [
+    ['/session/me', undefined, undefined], ['/session/me', sessionCookie, undefined],
+    ['/check/apply/hmr', sessionCookie, undefined], ['/check/hmr', sessionCookie, undefined],
   ])
-  assert.equal(upgrades.length, 1)
-  assert.equal(upgrades[0].headers.cookie, undefined)
+  assert.deepEqual(upgrades.map(request => request.url), ['/hmr', '/hmr'])
+  for (const request of upgrades) {
+    assert.equal(request.headers.cookie, undefined)
+    assert.equal(request.headers.authorization, undefined)
+  }
 })
 
 async function deadlineGateway(t, session, timeoutMs) {

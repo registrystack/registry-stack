@@ -34,6 +34,16 @@ function holdsPrefix(prefix, path) {
   return path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : prefix + '/')
 }
 
+const devUiAssetDestinations = new Set(['font', 'image', 'script', 'style'])
+
+function isDevUiAsset(path, headersDistinct) {
+  const destinations = headersDistinct['sec-fetch-dest']
+  if (destinations?.length !== 1 || !devUiAssetDestinations.has(destinations[0])) return false
+  const type = staticContentType(path)
+  return (type !== undefined && type !== 'text/html; charset=utf-8')
+    || path === '/@vite/client' || path.endsWith('/@vite/client')
+}
+
 // Envoy compares the original host and port without normalizing them. An
 // absent or empty Origin falls back to Referer. An opaque Origin refuses.
 function csrfSourceAuthority({ origin, referer }) {
@@ -600,6 +610,8 @@ export async function startPreviewGateway({
   const signedIn = actor ?? preview.actor ?? null
   const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts, sessionProducts })
   const moduleRoutes = sessionRoutes?.slice().sort((first, second) => second.prefix.length - first.prefix.length)
+  const scopedSessionPage = path => sessionPages.some(prefix => prefix !== '/' && holdsPrefix(prefix, path))
+  const sharedAuthoredSessionPath = path => sessionPages.includes('/') && !scopedSessionPage(path)
   function moduleRoute(path) {
     const module = moduleRoutes?.find(route => holdsPrefix(route.prefix, path))
     if (module === undefined || sessionPages.some(prefix => prefix.length > module.prefix.length && holdsPrefix(prefix, path))) {
@@ -1031,9 +1043,10 @@ export async function startPreviewGateway({
       }
     }
     const isApi = isApiPath(rawPath) || authoredModule !== undefined
-    const publicAsset = !devUi && method === 'GET' && rawPath !== '/' && !isApi
-      && !sessionPages.some(prefix => prefix !== '/' && holdsPrefix(prefix, rawPath))
-      && files?.get(rawPath)?.type !== 'text/html; charset=utf-8' && files?.has(rawPath)
+    const assetType = files?.get(rawPath)?.type
+    const publicAsset = method === 'GET' && rawPath !== '/' && !isApi
+      && (devUi ? sharedAuthoredSessionPath(rawPath) && isDevUiAsset(rawPath, request.headersDistinct)
+        : !scopedSessionPage(rawPath) && assetType !== undefined && assetType !== 'text/html; charset=utf-8')
     const sessionChecked = session === undefined || publicAsset
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')
       ? undefined : await session.check(sessionRequest(), { deadline: pageDeadline })
@@ -1066,7 +1079,7 @@ export async function startPreviewGateway({
     }
     if (devUi && !isApi && ['GET', 'HEAD'].includes(method)) {
       if (devUiRequestPath(rawTarget) === undefined) throw new RequestError(404, 'Unknown preview route')
-      await devUi.page(request, response, origin)
+      await devUi.page(request, response, origin, { asset: publicAsset })
       return
     }
     if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||
@@ -1288,10 +1301,22 @@ export async function startPreviewGateway({
           return
         }
         if (session !== undefined) {
-          const decision = await session.check({ method: request.method, target: request.url, headers: new Headers(request.headers) })
-          if (decision.kind === 'answer') {
-            rejectUpgrade(socket, decision.response.status)
-            return
+          if (sharedAuthoredSessionPath(path)) {
+            const headers = new Headers()
+            if (request.headers.cookie !== undefined) headers.set('cookie', request.headers.cookie)
+            const answer = await session.public({ method: 'GET', target: '/session/me', headers })
+            const status = answer.status
+            await answer.body?.cancel()
+            if (status !== 200) {
+              rejectUpgrade(socket, status)
+              return
+            }
+          } else {
+            const decision = await session.check({ method: request.method, target: request.url, headers: new Headers(request.headers) })
+            if (decision.kind === 'answer') {
+              rejectUpgrade(socket, decision.response.status)
+              return
+            }
           }
         }
         devUi.upgrade(request, socket, head)

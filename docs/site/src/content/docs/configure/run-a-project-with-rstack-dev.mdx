@@ -1823,6 +1823,10 @@ client identifiers. It generates run keys and a private Session configuration
 that points to the local provider. The provider keeps the same subject for a
 person and provider client when you restart with kept data.
 
+With a built preview, set each Session page prefix to an HTML path the preview
+serves, such as `/review.html` or `/revoke.html`. A directory URL like `/review/`
+returns `404 Unknown preview route` unless the preview serves that exact path.
+
 Use `clientSigningKeyRef` for the eSignet client. Give the `productTokens`
 client its own signing key, and name that client in the product profile it
 should use. Each audience admitted by a sign-in kind receives the same
@@ -1838,6 +1842,8 @@ block. Use the `preview` cluster for pages and name the product clusters for
 modules. On the Casework module, add `sourceReads` with the BReg module's
 audience as `sourceAudience`, the reviewer kind and its BReg profile under
 `sourceProfiles`, and the BReg module's upstream cluster as `upstream`.
+Give each synthetic reviewer the mapped BReg profile. The BReg module's
+`signIns` still decides which kinds can call BReg directly from a page.
 
 When a startup Casework journey reads live source data as a person, it signs
 in through a page whose sign-in kind the Casework module admits. The journey

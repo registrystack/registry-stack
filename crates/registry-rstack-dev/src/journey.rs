@@ -162,6 +162,28 @@ fn bounded_reason(text: &str) -> String {
     text.chars().take(REASON_LIMIT).collect()
 }
 
+fn bounded_sign_out_reason(primary: &str, sign_out: &str) -> String {
+    const CONTEXT: &str = ". Journey Session sign-out also failed: ";
+    let available = REASON_LIMIT.saturating_sub(CONTEXT.chars().count());
+    let primary_len = primary.chars().count();
+    let sign_out_len = sign_out.chars().count();
+    let mut primary_limit = available / 2;
+    let mut sign_out_limit = available - primary_limit;
+    if primary_len < primary_limit {
+        sign_out_limit += primary_limit - primary_len;
+        primary_limit = primary_len;
+    } else if sign_out_len < sign_out_limit {
+        primary_limit += sign_out_limit - sign_out_len;
+        sign_out_limit = sign_out_len;
+    }
+    format!(
+        "{}{}{}",
+        primary.chars().take(primary_limit).collect::<String>(),
+        CONTEXT,
+        sign_out.chars().take(sign_out_limit).collect::<String>()
+    )
+}
+
 /// What one step observed. `reason` is set when the step failed.
 struct StepOutcome {
     status: u16,
@@ -281,9 +303,7 @@ fn finish(journey_result: Result<JourneyReport>, sign_out: Result<()>) -> Result
                     .reason
                     .take()
                     .unwrap_or_else(|| "journey step failed".to_owned());
-                step.reason = Some(bounded_reason(&format!(
-                    "{original}. Journey Session sign-out also failed: {sign_out:#}"
-                )));
+                step.reason = Some(bounded_sign_out_reason(&original, &format!("{sign_out:#}")));
             }
             Ok(report)
         }
@@ -906,6 +926,8 @@ mod tests {
 
     #[test]
     fn failed_step_report_survives_a_later_session_sign_out_failure() {
+        let original = "p".repeat(REASON_LIMIT * 2);
+        let cleanup = "s".repeat(REASON_LIMIT * 2);
         let report = JourneyReport {
             id: "startup".to_owned(),
             result: "failed",
@@ -914,18 +936,16 @@ mod tests {
                 status: 409,
                 expected_status: 201,
                 result: "failed",
-                reason: Some("the seed was refused".to_owned()),
+                reason: Some(original.clone()),
                 problem: None,
             }],
         };
-        let report = finish(
-            Ok(report),
-            Err(anyhow::anyhow!("Registry Session sign-out was refused")),
-        )
-        .unwrap();
+        let report = finish(Ok(report), Err(anyhow::anyhow!(cleanup.clone()))).unwrap();
         let reason = report.steps[0].reason.as_deref().unwrap();
-        assert!(reason.starts_with("the seed was refused"), "{reason}");
+        assert!(reason.starts_with(&original[..32]), "{reason}");
         assert!(reason.contains("sign-out also failed"), "{reason}");
+        assert!(reason.ends_with(&cleanup[..32]), "{reason}");
+        assert!(reason.chars().count() <= REASON_LIMIT, "{reason}");
     }
 
     fn no_capture(_: &str) -> Result<Value> {
