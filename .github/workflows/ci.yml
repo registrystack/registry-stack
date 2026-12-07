@@ -4728,6 +4728,12 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      - name: Install uv for the BReg claim proof
+        if: matrix.profile == 'breg'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.16"
+
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -4764,12 +4770,6 @@ jobs:
           npm --prefix "$recipe" ci --ignore-scripts --no-audit --no-fund
           node --test "$recipe/tests/function-node.test.mjs"
           bash "$recipe/tests/test-egress.sh"
-
-      - name: Install uv for the BReg claim proof
-        if: matrix.profile == 'breg'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.11.16"
 
       - name: Verify BReg claim configuration and PostgreSQL state
         if: matrix.profile == 'breg'

@@ -4634,6 +4634,10 @@ on:
             step for step in job["steps"]
             if step.get("name") == "Verify BReg claim configuration and PostgreSQL state"
         )
+        uv = next(step for step in job["steps"] if step.get("name") == "Install uv for the BReg claim proof")
+        node = next(step for step in job["steps"] if step.get("name") == "Setup Node")
+        self.assertEqual(uv["if"], "matrix.profile == 'breg'")
+        self.assertLess(job["steps"].index(uv), job["steps"].index(node))
         self.assertEqual(claim["if"], "matrix.profile == 'breg'")
         self.assertEqual([shlex.split(line) for line in claim["run"].splitlines()], [
             ["set", "-euo", "pipefail"],
