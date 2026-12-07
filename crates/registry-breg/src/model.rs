@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_hooks::HookHandlerKind;
-use serde::{Deserialize, Serialize};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::artifacts::GeneratedArtifacts;
 use crate::contract::{
@@ -30,6 +31,7 @@ fn is_false(value: &bool) -> bool {
 
 #[cfg(feature = "runtime")]
 pub(crate) const MAX_TARGET_CONTEXT_FIELDS: usize = 128;
+pub(crate) const GENERATED_IDENTIFIER_CONSTRAINT_PREFIX: &str = "generated:";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -1286,6 +1288,7 @@ pub struct CompiledEntity {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_control: Option<CompiledChangeControl>,
     pub fields: BTreeMap<String, CompiledField>,
+    #[serde(deserialize_with = "deserialize_compiled_constraints")]
     pub constraints: BTreeMap<String, ConstraintSource>,
     pub indexes: BTreeMap<String, Vec<String>>,
     pub access_profiles: BTreeMap<String, AccessProfileSource>,
@@ -1324,6 +1327,43 @@ pub struct CompiledEntity {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub external_link_fields: BTreeSet<String>,
     pub definition_revision: String,
+}
+
+fn deserialize_compiled_constraints<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, ConstraintSource>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    BTreeMap::<String, Value>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(key, mut value)| {
+            let Some(field) = key.strip_prefix(GENERATED_IDENTIFIER_CONSTRAINT_PREFIX) else {
+                return serde_json::from_value(value)
+                    .map(|constraint| (key, constraint))
+                    .map_err(D::Error::custom);
+            };
+            let id = value
+                .get_mut("id")
+                .filter(|id| id.as_str() == Some(key.as_str()))
+                .ok_or_else(|| D::Error::custom("generated constraint ID must match its key"))?;
+            // The authored decoder checks the field's LocalId. Restore the exact
+            // compiler-owned ID after checking the generated constraint's shape.
+            *id = Value::String(field.to_owned());
+            let mut constraint = serde_json::from_value(value).map_err(D::Error::custom)?;
+            match &mut constraint {
+                ConstraintSource::Unique {
+                    id,
+                    fields,
+                    when: None,
+                } if fields.last().is_some_and(|last| last == field) => {
+                    *id = Some(key.clone());
+                }
+                _ => return Err(D::Error::custom("invalid generated identifier constraint")),
+            }
+            Ok((key, constraint))
+        })
+        .collect()
 }
 
 /// One compiled disclosure condition. Its literals are type-checked against
