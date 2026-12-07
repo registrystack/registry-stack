@@ -229,18 +229,24 @@ test('spatial Record read and list helpers select JSON while raw calls retain Ge
   const Client = await generatedClient(t, 'registry-spatial-record-', document, true)
   const accepts: Array<string | null> = []
   const row = { recordId: 'site-1', revisionId: '1', domainData: { name: 'Marindi' } }
-  const geo = { type: 'Feature', id: 'site-1' }
+  const malformedRow = { recordId: 'site-1', revisionId: 2, domainData: 'not a Record' }
+  const geo = { type: 'Feature', id: 'site-1', data: malformedRow }
+  const geoCollection = {
+    type: 'FeatureCollection', features: [], items: [malformedRow], pageInfo: { nextCursor: 3 },
+  }
+  let ignoreAccept = false
   const client = new Client(new Transport({
     baseUrl, token: () => 'test-actor',
     fetch: async (url, init) => {
       const accept = new Headers(init?.headers).get('accept')
       accepts.push(accept)
-      if (accept === 'application/geo+json') {
-        return Response.json(geo, { headers: { 'content-type': 'application/geo+json' } })
-      }
-      return new URL(String(url)).pathname === '/v1/records/sites'
-        ? Response.json({ items: [row], pageInfo: { nextCursor: null } })
-        : Response.json({ data: row })
+      const list = new URL(String(url)).pathname === '/v1/records/sites'
+      if (ignoreAccept || accept === 'application/geo+json') return Response.json(list ? geoCollection : geo,
+        { headers: { 'content-type': 'application/geo+json' } })
+      return list
+        ? Response.json({ items: [row], pageInfo: { nextCursor: null } },
+          { headers: { 'content-type': 'application/json; charset=utf-8' } })
+        : Response.json({ data: row }, { headers: { 'content-type': 'application/json; charset=utf-8' } })
     },
   }))
   assert.deepEqual(await client.list('site'), {
@@ -252,5 +258,13 @@ test('spatial Record read and list helpers select JSON while raw calls retain Ge
   assert.deepEqual((await client.call('records.site.get', {
     path: { record_id: 'site-1' }, accept: 'application/geo+json',
   })).data, geo)
-  assert.deepEqual(accepts, ['application/json', 'application/json', 'application/geo+json'])
+  ignoreAccept = true
+  const mismatches = await Promise.allSettled([client.list('site'), client.read('site', 'site-1')])
+  assert.deepEqual(mismatches.map(result => result.status), ['rejected', 'rejected'])
+  for (const result of mismatches) {
+    if (result.status === 'rejected') assert.match(String(result.reason), /Expected an application\/json response/u)
+  }
+  assert.deepEqual(accepts, [
+    'application/json', 'application/json', 'application/geo+json', 'application/json', 'application/json',
+  ])
 })

@@ -524,6 +524,7 @@ export function generate(source: string, settings: Settings = {}): string {
   const definitions: Node = Object.create(null)
   const pageMethods: string[] = []
   const pageNames = new Set<string>()
+  let checksJsonMedia = false
   const listTypes: string[] = []
   const listRowTypes: string[] = []
   const listRules: Node = Object.create(null)
@@ -870,6 +871,7 @@ export function generate(source: string, settings: Settings = {}): string {
         if (pageNames.has(name)) fail(child(pointer, 'operationId'), 'colliding page method')
         pageNames.add(name)
         const mixedPage = responseMedia.size > 1
+        if (mixedPage) checksJsonMedia = true
         const operationInput = 'Operations[' + quote(id) + ']["input"]'
         const pageInput = mixedPage ? 'Omit<' + operationInput + ', "accept">' : operationInput
         const rest = 'options: ' + pageInput + (requiredOptions ? '' : ' = {}') + ', cursor?: string'
@@ -896,8 +898,7 @@ export function generate(source: string, settings: Settings = {}): string {
           ? quote(cursorField) + ' in data.' + cursorContainer + ' ? data.' + cursorContainer + '.' + cursorField + ' : undefined'
           : quote(cursorField) + ' in data ? data.' + cursorField + ' : undefined'
         const checkPage = mixedPage
-          ? '    const contentType = headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase()\n' +
-            '    if (contentType !== "application/json" || !data || typeof data !== "object" || !(' +
+          ? '    if (!receivedJson(headers) || !data || typeof data !== "object" || !(' +
             quote(page.items) + ' in data) || !Array.isArray(data.' + page.items + ')' + cursorContainerCheck + ') {\n' +
             '      throw new TypeError("Expected an application/json page")\n    }\n' +
             '    const nextCursor = ' + cursorValue + '\n' +
@@ -950,10 +951,12 @@ export function generate(source: string, settings: Settings = {}): string {
         })
         listTypes.push('  ' + quote(recordType) + ': ' + alternatives.join(' | '))
         listRowTypes.push('  ' + quote(recordType) + ': ' + listShape.itemType)
+        const acceptJson = responseMedia.size > 1
+        if (acceptJson) checksJsonMedia = true
         listRules[recordType] = {
           operation: id, requiresAccessProfile,
           accessProfileParameter: Boolean(profileParameter),
-          ...(responseMedia.size > 1 ? { acceptJson: true } : {}),
+          ...(acceptJson ? { acceptJson: true } : {}),
           ...(limitAndCursor ? { paginationParameters: { size: 'limit', cursor: 'cursor' } } : {}),
           recordProperties: [...new Set(listProfiles.flatMap(entry => [
             ...entry.selectable, ...entry.filterable.map(filter => filter.property), ...entry.sortable.map(sort => sort.property),
@@ -976,10 +979,12 @@ export function generate(source: string, settings: Settings = {}): string {
         const profileParameter = parameterMap.get('query:accessProfile')?.value
         const required = profileParameter?.required === true
         const profileType = !profileParameter ? 'never' : profiles?.length ? profile : 'string'
+        const acceptJson = responseMedia.size > 1
+        if (acceptJson) checksJsonMedia = true
         readTypes.push('  ' + quote(recordType) + ': CallOptions & { accessProfile?: ' + profileType + ' }')
         readRows.push('  ' + quote(recordType) + ': Extract<Operations[' + quote(id) + ']["output"], { data: unknown }>["data"]')
         readRoutes[recordType] = { operation: id, takesProfile: Boolean(profileParameter), required, profiles,
-          ...(responseMedia.size > 1 ? { acceptJson: true } : {}) }
+          ...(acceptJson ? { acceptJson: true } : {}) }
       }
       const action = operation['x-registry-action']
       const routeKind = operation['x-registry-routeKind']
@@ -1112,6 +1117,8 @@ export function generate(source: string, settings: Settings = {}): string {
   const compiledRules = [...validationRoots].sort().map(pointer => [pointer, compileRule(pointer)] as const)
   const sourceHash = createHash('sha256').update(source).digest('hex')
   const canonicalListOptions = Object.values(listRules).some(rule => rule.paginationParameters)
+  const mixedRecordLists = Object.values(listRules).some(rule => rule.acceptJson)
+  const mixedRecordReads = Object.values(readRoutes).some(route => route.acceptJson)
   return [
     generatedVersionComment,
     '// Source SHA-256 ' + sourceHash,
@@ -1156,6 +1163,12 @@ export function generate(source: string, settings: Settings = {}): string {
       'export interface RecordRow<Data> { id: string; revision: string; data: Data }',
       'function recordRow<Data>(record: RecordEnvelope & { domainData: Data }): RecordRow<Data> {',
       '  return { id: record.recordId, revision: record.revisionId, data: record.domainData }',
+      '}',
+    ] : []),
+    ...(checksJsonMedia ? [
+      '',
+      'function receivedJson(headers: Headers): boolean {',
+      '  return headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === "application/json"',
       '}',
     ] : []),
     ...(conditionalAnswers.length ? [
@@ -1252,7 +1265,11 @@ export function generate(source: string, settings: Settings = {}): string {
         '    if (after !== undefined && (typeof after !== "string" || !after)) throw new TypeError("Use a nonempty cursor for after.")',
         '    const query = listQuery(rules, options, after, this.#transport.profile)',
       ]),
-      '    const { data } = await this.#call<{ items: RecordEnvelope[]; pageInfo: { nextCursor?: string | null }; count?: number }>(rules.operation, { ...call, ...(rules.acceptJson ? { accept: "application/json" } : {}), query })',
+      '    const ' + (mixedRecordLists ? '{ data, headers }' : '{ data }') +
+        ' = await this.#call<{ items: RecordEnvelope[]; pageInfo: { nextCursor?: string | null }; count?: number }>(rules.operation, { ...call, ...(rules.acceptJson ? { accept: "application/json" } : {}), query })',
+      ...(mixedRecordLists ? [
+        '    if (rules.acceptJson && !receivedJson(headers)) throw new TypeError("Expected an application/json response")',
+      ] : []),
       '    const page = listPage(data)',
       '    return { ...page, items: page.items.map(recordRow) }',
       '  }',
@@ -1271,7 +1288,11 @@ export function generate(source: string, settings: Settings = {}): string {
       '        throw new TypeError(explicitProfile === undefined ? "The client\'s default access profile is not one this record type publishes, so name one on the call." : "Unknown access profile for reading " + recordType + ".")',
       '      }',
       '    }',
-      '    const { data } = await this.#call<{ data: RecordEnvelope }>(route.operation, { ...call, ...(route.acceptJson ? { accept: "application/json" } : {}), path: { record_id: id }, query: { accessProfile } })',
+      '    const ' + (mixedRecordReads ? '{ data, headers }' : '{ data }') +
+        ' = await this.#call<{ data: RecordEnvelope }>(route.operation, { ...call, ...(route.acceptJson ? { accept: "application/json" } : {}), path: { record_id: id }, query: { accessProfile } })',
+      ...(mixedRecordReads ? [
+        '    if (route.acceptJson && !receivedJson(headers)) throw new TypeError("Expected an application/json response")',
+      ] : []),
       '    return recordRow(data.data)',
       '  }',
     ] : []),
