@@ -1840,6 +1840,37 @@ fn service_schema_explains_who_may_call_from_a_machine_or_coordinator() {
 }
 
 #[test]
+fn development_ui_url_keeps_the_shared_syntax_and_loopback_http_policy() {
+    for (url, accepted) in [
+        ("http://localhost/staff/", true),
+        ("http://127.0.0.2:5173/staff/", true),
+        ("http://[::1]:5173/staff/", true),
+        ("http://127.1:5173/staff/", false),
+        ("https://localhost:5173/staff/", false),
+        ("http://192.0.2.1:5173/staff/", false),
+        ("http://localhost:0/staff/", false),
+        ("http://localhost:65536/staff/", false),
+        ("http://user@localhost:5173/staff/", false),
+        ("http://localhost:5173/team@staff/", false),
+        ("http://localhost:5173/staff/?", false),
+        ("http://localhost:5173/staff/#", false),
+        ("/staff/", false),
+    ] {
+        let fixture = Directory::new("").service(&format!(
+            "ui:\n  project: registry\n  output: dist\n  dev:\n    command: [node, front.mjs]\n    url: '{url}'\n"
+        ));
+        let compiled = plan(&fixture.root.join("service.yaml"), Options::default());
+        if accepted {
+            let dev = compiled.unwrap().ui.unwrap().dev.unwrap();
+            assert_eq!(serde_json::to_value(dev).unwrap()["url"], url);
+        } else {
+            let diagnostic = refusal(compiled.err().expect(url));
+            assert_eq!(diagnostic.path, "/ui/dev/url", "{url}");
+        }
+    }
+}
+
+#[test]
 fn application_ui_requires_a_dedicated_canonical_page_prefix() {
     for (path, accepted) in [
         ("/staff/", true),

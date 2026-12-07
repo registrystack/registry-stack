@@ -625,7 +625,17 @@ pub(super) struct Grant {
 #[derive(Deserialize, Serialize)]
 pub(super) struct BregRole {
     pub kind: registry_platform_config::identity_facts::ActorKind,
-    pub scope_free_profiles: BTreeSet<String>,
+    #[serde(serialize_with = "serialize_scope_free_profiles")]
+    pub scope_free_profiles: UniqueList<String>,
+}
+
+fn serialize_scope_free_profiles<S: serde::Serializer>(
+    profiles: &UniqueList<String>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    let mut ordered: Vec<_> = profiles.iter().collect();
+    ordered.sort_unstable();
+    ordered.serialize(serializer)
 }
 
 impl Grant {
@@ -2708,6 +2718,37 @@ pub(super) fn paired_test_plan() -> Plan {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn scope_free_profiles_reject_duplicates_and_serialize_in_order() {
+        let decode = |profiles: &str| {
+            let source = format!(
+                "apiVersion: {API_VERSION}\nkind: RStackDev\nrole:\n  kind: human\n  scope_free_profiles: {profiles}\n"
+            );
+            Reader::new("dev.yaml")
+                .read(source.as_bytes(), &Expect::one(&FORMAT))
+                .unwrap()
+                .decode_at::<BregRole>("/role")
+        };
+        let role = decode("[second, first]")
+            .unwrap_or_else(|report| panic!("distinct profiles should decode: {report}"));
+        assert_eq!(
+            serde_json::to_value(&role).unwrap(),
+            json!({"kind": "human", "scope_free_profiles": ["first", "second"]})
+        );
+        let duplicate = decode("[second, first, second]")
+            .err()
+            .expect("the reader refuses a repeated scope-free profile");
+        let [diagnostic] = duplicate.diagnostics() else {
+            panic!("expected one duplicate-item diagnostic: {duplicate}");
+        };
+        assert_eq!(diagnostic.code, "config.duplicate-item");
+        assert_eq!(diagnostic.path, "/role/scope_free_profiles/2");
+        assert!(serde_json::from_value::<BregRole>(json!({
+            "kind": "human", "scope_free_profiles": ["first", "first"]
+        }))
+        .is_err());
+    }
 
     fn read_snapshot_fixture_plan(root: &Path) -> Result<AuthoredPlan> {
         let path = root.join("dev.yaml");
