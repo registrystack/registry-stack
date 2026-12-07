@@ -5,6 +5,9 @@ use anyhow::{ensure, Context, Result};
 use registry_platform_config::service_compiler::{self as service, ProductKind, UiReference};
 use registry_platform_config::session_functions::{PassCaps, SessionFunctionsBlock};
 use registry_platform_config::{SecretProvider, SecretReference};
+use registry_platform_httputil::client::{
+    unverified_jwt_claims, PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider,
+};
 use registry_platform_yaml::{Diagnostic, LocalId, Report, Severity, UniqueList};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -14,6 +17,7 @@ use std::fs;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use zeroize::Zeroizing;
 
 pub(super) const VERSION: &str = concat!("registry-preview ", env!("CARGO_PKG_VERSION"));
@@ -1311,6 +1315,7 @@ pub(super) fn authorization(
     input: &RunInput,
     signer: &Issuer,
     run_expires: u64,
+    service_credential: impl Fn(&str, &str, u64) -> Result<PrivateKeyJwtConfig>,
 ) -> Result<PreviewAuthorization> {
     let preview = input.plan.preview.as_ref().context("missing preview")?;
     let expires = issuer::token_expiry(run_expires, clock()?);
@@ -1376,6 +1381,7 @@ pub(super) fn authorization(
         written.actors.insert(name.as_str().to_owned(), files);
     }
     if let Some(build) = &input.preview {
+        let mut token_runtime = None;
         for (role, person) in &input.plan.function_identities {
             let mut files = BTreeMap::new();
             for product in build
@@ -1390,17 +1396,99 @@ pub(super) fn authorization(
                     .plan
                     .product_for_reference(product, &input.plan)
                     .context("missing preview service product")?;
+                let grant = person
+                    .grant_for(entry)
+                    .context("missing preview service grant")?;
                 let file = root.join(format!(
                     "{AUTHORIZATION_FILE}-service-{}-{role}-{}",
                     role.len(),
                     entry.key()
                 ));
-                files.insert(product.as_str().to_owned(), write(file, person, entry)?);
+                let file = if grant.scopes.is_empty() {
+                    write(file, person, entry)?
+                } else {
+                    if token_runtime.is_none() {
+                        token_runtime = Some(
+                            tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()?,
+                        );
+                    }
+                    let line = token_runtime
+                        .as_ref()
+                        .expect("runtime for scoped preview credentials")
+                        .block_on(scoped_authorization_line(
+                            service_credential(role, product.as_str(), run_expires),
+                            role,
+                            product.as_str(),
+                            &entry.audience,
+                            grant,
+                            run_expires,
+                        ))?;
+                    write_private(&file, line.as_bytes())?;
+                    file
+                };
+                files.insert(product.as_str().to_owned(), file);
             }
             written.services.insert(role.clone(), files);
         }
     }
     Ok(written)
+}
+
+async fn scoped_authorization_line(
+    config: Result<PrivateKeyJwtConfig>,
+    role: &str,
+    product: &str,
+    audience: &str,
+    grant: &plan::Grant,
+    run_expires: u64,
+) -> Result<Zeroizing<String>> {
+    let guidance = |scopes: &[String]| {
+        format!(
+            "Function service role {role} could not acquire scope {} for {product}. Check requiredScopes on access profile {}.",
+            scopes.join(", "),
+            grant.profile
+        )
+    };
+    let missing = Arc::new(OnceLock::new());
+    let recorded = missing.clone();
+    let config = config.with_context(|| guidance(&grant.scopes))?;
+    let provider = PrivateKeyJwt::new(config.with_client_credentials_scope_check(move |scopes| {
+        recorded.get_or_init(|| {
+            scopes
+                .iter()
+                .map(|scope| (*scope).to_owned())
+                .collect::<Vec<_>>()
+        });
+    }))
+    .with_context(|| guidance(&grant.scopes))?;
+    let token = provider
+        .bearer_token()
+        .await
+        .with_context(|| guidance(missing.get().unwrap_or(&grant.scopes)))?;
+    let authorization = token.authorization_header_value();
+    let header = authorization
+        .to_str()
+        .context("the development issuer returned an unreadable service token")?;
+    let claims = header
+        .strip_prefix("Bearer ")
+        .and_then(unverified_jwt_claims)
+        .context("the development issuer returned an unreadable service token")?;
+    let audience_matches = match &claims["aud"] {
+        Value::String(value) => value == audience,
+        Value::Array(values) => values.len() == 1 && values[0].as_str() == Some(audience),
+        _ => false,
+    };
+    let now = clock()?;
+    ensure!(
+        audience_matches
+            && claims["exp"]
+                .as_u64()
+                .is_some_and(|expiry| now < expiry && expiry <= run_expires),
+        "Function service role {role} received an unusable token for {product}."
+    );
+    Ok(Zeroizing::new(format!("Authorization: {header}\n")))
 }
 
 pub(super) fn helper(root: &Path) -> Result<PathBuf> {
@@ -2160,7 +2248,14 @@ functions:
             plan: build,
         });
         let signer = Issuer::create(root.path()).unwrap();
-        let files = authorization(root.path(), &input, &signer, clock().unwrap() + 1800).unwrap();
+        let files = authorization(
+            root.path(),
+            &input,
+            &signer,
+            clock().unwrap() + 1800,
+            unexpected_scoped_credential,
+        )
+        .unwrap();
         assert_eq!(
             claims(&files.actors["officer"][Product::Render.name()])["aud"],
             "urn:render"
@@ -2740,6 +2835,31 @@ functions:
         .unwrap()
     }
 
+    fn attach_preview_service_role(input: &mut RunInput, service: Value) -> String {
+        input.plan.function_identities.insert(
+            "auditor".to_owned(),
+            serde_json::from_value(service).unwrap(),
+        );
+        let mut plan = BuildPlan::serving(&["review"], &[]);
+        plan.function_service_products.insert(
+            LocalId::new("review").unwrap(),
+            FunctionServiceProducts {
+                role: LocalId::new("auditor").unwrap(),
+                products: vec![plan.product.id.clone()],
+            },
+        );
+        let product = plan.product.id.as_str().to_owned();
+        input.preview = Some(Build {
+            helper: PathBuf::new(),
+            plan,
+        });
+        product
+    }
+
+    fn unexpected_scoped_credential(_: &str, _: &str, _: u64) -> Result<PrivateKeyJwtConfig> {
+        panic!("this preview must keep its direct scope-free signing path");
+    }
+
     #[test]
     fn preview_actor_and_service_authorization_files_do_not_collide() {
         let root = tempfile::tempdir().unwrap();
@@ -2760,34 +2880,76 @@ functions:
         let mut service = serde_json::to_value(&reviewer).unwrap();
         service["subject"] = json!("synthetic-service");
         service["client"] = json!("synthetic-client");
+        service["grants"]["breg"]["scopes"] = json!([]);
         input
             .plan
             .people
             .insert(actor.as_str().to_owned(), reviewer);
-        input.plan.function_identities.insert(
-            "auditor".to_owned(),
-            serde_json::from_value(service).unwrap(),
-        );
-        let mut plan = BuildPlan::serving(&["review"], &[]);
-        plan.function_service_products.insert(
-            LocalId::new("review").unwrap(),
-            FunctionServiceProducts {
-                role: LocalId::new("auditor").unwrap(),
-                products: vec![plan.product.id.clone()],
-            },
-        );
-        let product = plan.product.id.as_str().to_owned();
-        input.preview = Some(Build {
-            helper: PathBuf::new(),
-            plan,
-        });
+        let product = attach_preview_service_role(&mut input, service);
 
-        let written = authorization(root.path(), &input, &signer, clock().unwrap() + 1800).unwrap();
+        let written = authorization(
+            root.path(),
+            &input,
+            &signer,
+            clock().unwrap() + 1800,
+            unexpected_scoped_credential,
+        )
+        .unwrap();
         let human = &written.actors[actor.as_str()]["breg"];
         let service = &written.services["auditor"][&product];
         assert_ne!(human, service);
         assert_eq!(claims(human)["sub"], "officer");
         assert_eq!(claims(service)["sub"], "synthetic-service");
+    }
+
+    #[test]
+    fn scoped_preview_reports_a_missing_issuer_binding_before_writing_a_token() {
+        let root = tempfile::tempdir().unwrap();
+        let signer = Issuer::create(root.path()).unwrap();
+        let mut input = run_input();
+        let mut service = serde_json::to_value(&input.plan.people["officer"]).unwrap();
+        service["client"] = json!("synthetic-client");
+        service["grants"]["breg"] =
+            json!({"profile": "business-claim-service", "scopes": ["registry:business:claim"]});
+        let product = attach_preview_service_role(&mut input, service);
+
+        let error = authorization(
+            root.path(),
+            &input,
+            &signer,
+            clock().unwrap() + 1800,
+            |role, reference, _| {
+                assert_eq!(role, "auditor");
+                assert_eq!(reference, product);
+                let key = registry_platform_crypto::generate_private_jwk(
+                    registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+                )
+                .unwrap();
+                Ok(PrivateKeyJwtConfig::new(
+                    "http://127.0.0.1:1/oauth2/token".parse().unwrap(),
+                    "synthetic-client",
+                    key,
+                )
+                .with_audience("http://127.0.0.1:1")
+                .with_resource("urn:permits"))
+            },
+        )
+        .err()
+        .expect("the issuer has no scoped binding");
+        let message = format!("{error:#}");
+        for expected in [
+            "auditor",
+            &product,
+            "registry:business:claim",
+            "requiredScopes",
+            "business-claim-service",
+        ] {
+            assert!(message.contains(expected), "{message}");
+        }
+        assert!(!root
+            .path()
+            .join(format!("{AUTHORIZATION_FILE}-service-7-auditor-breg"))
+            .exists());
     }
 
     #[test]
@@ -2808,7 +2970,14 @@ functions:
             .get_mut(&LocalId::new("officer").unwrap())
             .unwrap()
             .breg = Routes::default();
-        let written = authorization(root.path(), &input, &signer, clock().unwrap() + 1800).unwrap();
+        let written = authorization(
+            root.path(),
+            &input,
+            &signer,
+            clock().unwrap() + 1800,
+            unexpected_scoped_credential,
+        )
+        .unwrap();
         assert!(written.single.is_none());
         let expected = [
             ("applicant", Product::Breg, "urn:permits", "applicant"),
