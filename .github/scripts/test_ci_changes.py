@@ -2878,6 +2878,15 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["breg_tutorial"])
 
+    def test_casework_node_setup_follows_uv(self) -> None:
+        steps = self.workflow_jobs["casework-tutorial"]["steps"]
+        actions = [step.get("uses", "").split("@", 1)[0] for step in steps]
+        self.assertLess(
+            actions.index("astral-sh/setup-uv"),
+            actions.index("actions/setup-node"),
+            "setup-uv must add its tool directories before setup-node pins Node on PATH",
+        )
+
     def test_casework_tutorial_inputs_cover_every_replayed_tutorial(self) -> None:
         # Each page's tutorial_test frontmatter is the source of truth for
         # which tutorials the gate replays. A replayed page missing here would
