@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import {
   callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionDoorHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
-  plainSegment,
+  plainSegment, releasePath,
 } from './call-pass.mjs'
 import {
   defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxFunctionTimeoutSeconds, maxPageFunctionTimeoutSeconds, readAuthorization,
@@ -39,9 +39,9 @@ const devUiAssetDestinations = new Set(['font', 'image', 'script', 'style'])
 function isDevUiAsset(path, headersDistinct) {
   const destinations = headersDistinct['sec-fetch-dest']
   if (destinations?.length !== 1 || !devUiAssetDestinations.has(destinations[0])) return false
+  if (destinations[0] === 'script') return true
   const type = staticContentType(path)
-  return (type !== undefined && type !== 'text/html; charset=utf-8')
-    || path === '/@vite/client' || path.endsWith('/@vite/client')
+  return type !== undefined && type !== 'text/html; charset=utf-8'
 }
 
 // Envoy compares the original host and port without normalizing them. An
@@ -1079,7 +1079,8 @@ export async function startPreviewGateway({
     }
     if (devUi && !isApi && ['GET', 'HEAD'].includes(method)) {
       if (devUiRequestPath(rawTarget) === undefined) throw new RequestError(404, 'Unknown preview route')
-      await devUi.page(request, response, origin, { asset: publicAsset })
+      const script = publicAsset && request.headersDistinct['sec-fetch-dest']?.[0] === 'script'
+      await devUi.page(request, response, origin, { asset: publicAsset, script })
       return
     }
     if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||
@@ -1294,14 +1295,19 @@ export async function startPreviewGateway({
     server.on('upgrade', (request, socket, head) => {
       void (async () => {
         const path = devUiRequestPath(request.url)
+        const privatePath = path !== undefined && (
+          (session !== undefined && (holdsPrefix('/session', path) || holdsPrefix(releasePath, path)))
+          || (privateSourceRelay && holdsPrefix('/source/v1', path))
+        )
         if (!ownHost(request) || request.headersDistinct.origin?.length !== 1 || request.headers.origin !== origin
           || request.method !== 'GET' || request.headers.upgrade?.toLowerCase() !== 'websocket'
-          || path === undefined || isApiPath(path) || moduleRoute(path) !== undefined) {
+          || path === undefined || privatePath || isApiPath(path) || moduleRoute(path) !== undefined) {
           rejectUpgrade(socket, 403)
           return
         }
+        const viteHmr = devUi.isHmr(request)
         if (session !== undefined) {
-          if (sharedAuthoredSessionPath(path)) {
+          if (sharedAuthoredSessionPath(path) && viteHmr) {
             const headers = new Headers()
             if (request.headers.cookie !== undefined) headers.set('cookie', request.headers.cookie)
             const answer = await session.public({ method: 'GET', target: '/session/me', headers })
@@ -1319,7 +1325,7 @@ export async function startPreviewGateway({
             }
           }
         }
-        devUi.upgrade(request, socket, head)
+        devUi.upgrade(request, socket, head, { viteHmr })
       })().catch(() => rejectUpgrade(socket, 503))
     })
   }
