@@ -74,10 +74,14 @@ Set `url` to the server's HTTP loopback address, including its base path if it h
 Install the frontend dependencies in `ui.project` before starting the run.
 Stack runs the argument list in that directory with only `PATH` and `HOME` from its environment.
 Open the application URL from `rstack dev start` and sign in.
-The gateway checks the session before it forwards pages or a WebSocket connection.
+The gateway checks the Session route before it forwards a frontend request or a WebSocket connection.
 The frontend server receives page traffic without session cookies or product credentials.
-With multiple authored Session sign-in kinds, use Vite's default hot-reload socket
-at the frontend base path in `ui.dev.url` to share hot reload across the pages.
+
+If the authored Session file has pages for more than one sign-in kind, give each
+kind its own non-root page prefix to use `ui.dev`. When one page owns `/`,
+remove `ui.dev` and start the built preview. On Linux with Bubblewrap, you can
+keep the declaration and run `rstack dev start PROJECT --strict` to serve the
+built files.
 
 If the development server exits, the run stops. In the run state directory, check
 `failed/<run-id>/logs/ui-dev-runtime.log`, fix the command or URL, and start again.

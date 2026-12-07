@@ -1441,7 +1441,7 @@ fn start(
         )
     })?;
     let signals = signals()?;
-    let loaded = plan::load_with_signals(&project, &signals)?;
+    let loaded = plan::load_for_start(&project, &signals, strict)?;
     let mut plan = loaded.plan;
     products::require_canonical_review_pair(&project, &plan)?;
     ensure!(

@@ -56,9 +56,13 @@ test('root-relative assets remain public across multiple Session pages while a n
   assert.deepEqual(checked, ['/review.html', '/apply/app.js'])
 })
 
-test('a live frontend keeps shared root and HMR assets public while pages and scoped assets stay checked', async t => {
+test('a live frontend sends every page, asset and module through Session route checks', async t => {
   const sessionPeer = await listen(t, (request, response) => {
-    if (['/check/review.html', '/check/@vite/client', '/check/apply/reviewer.ts?import'].includes(request.url)) {
+    if ([
+      '/check/review.html', '/check/app.js', '/check/main.css', '/check/logo.svg', '/check/main.woff2',
+      '/check/cached.js', '/check/src/main.ts', '/check/src/main.ts?import', '/check/apply/reviewer.ts?import',
+      '/check/@vite/client',
+    ].includes(request.url)) {
       response.writeHead(200, {
         'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
       }).end()
@@ -75,8 +79,8 @@ test('a live frontend keeps shared root and HMR assets public while pages and sc
       response.writeHead(304).end()
       return
     }
-    const html = request.url.endsWith('.html') || request.url === '/fallback.js'
-    const css = request.url.endsWith('.css') || request.url === '/src/theme.ts'
+    const html = request.url.endsWith('.html')
+    const css = request.url.endsWith('.css')
     const image = request.url.endsWith('.svg')
     const font = request.url.endsWith('.woff2')
     const type = html ? 'text/html; charset=utf-8' : css ? 'text/css; charset=utf-8'
@@ -94,6 +98,7 @@ test('a live frontend keeps shared root and HMR assets public while pages and sc
   const options = {
     origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
     devUiUrl: new URL(frontend.origin), session,
+    generations: { current: () => ({ staticFiles: new Map([['/app.js', { type: 'text/javascript; charset=utf-8' }]]) }) },
     sessionProducts: { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' } },
     sessionPages: ['/', '/review.html', '/apply/'],
     preview: { page: '/', functions: [], actors: { reviewer: { breg: {} } } },
@@ -119,10 +124,6 @@ test('a live frontend keeps shared root and HMR assets public while pages and sc
   assert.equal((await get('/cached.js', 'script')).status, 304)
   assert.equal((await get('/src/main.ts', 'script')).status, 200)
   assert.equal((await get('/src/%6dain.ts?import', 'script')).status, 200)
-  assert.equal((await get('/src/theme.ts', 'script')).status, 404)
-  const fallback = await get('/fallback.js', 'script')
-  assert.equal(fallback.status, 404)
-  assert.equal(await fallback.text(), '')
   assert.equal((await get('/apply/app.js', 'script')).status, 302)
   const scopedModule = await get('/%61pply/main.ts?import', 'script')
   assert.equal(scopedModule.status, 302)
@@ -133,14 +134,15 @@ test('a live frontend keeps shared root and HMR assets public while pages and sc
   }
   assert.equal((await get('/', 'document')).status, 302)
   assert.equal((await get('/@vite/client', 'script')).status, 200)
-  assert.equal((await get('/app.js', 'document')).status, 302)
+  assert.equal((await get('/app.js', 'document')).status, 200)
   assert.deepEqual(sessionPeer.calls.map(call => call.url), [
-    '/check/review.html', '/check/apply/app.js', '/check/apply/main.ts?import', '/check/apply/reviewer.ts?import',
-    '/check/', '/check/app.js',
+    '/check/review.html', '/check/app.js', '/check/main.css', '/check/logo.svg', '/check/main.woff2',
+    '/check/cached.js', '/check/src/main.ts', '/check/src/main.ts?import', '/check/apply/app.js',
+    '/check/apply/main.ts?import', '/check/apply/reviewer.ts?import', '/check/', '/check/@vite/client', '/check/app.js',
   ])
   assert.deepEqual(frontend.calls.map(call => call.url), [
     '/review.html', '/app.js', '/main.css', '/logo.svg', '/main.woff2', '/cached.js', '/src/main.ts', '/src/%6dain.ts?import',
-    '/src/theme.ts', '/fallback.js', '/%61pply/reviewer.ts?import', '/@vite/client',
+    '/%61pply/reviewer.ts?import', '/@vite/client', '/app.js',
   ])
   for (const call of frontend.calls) {
     assert.equal(call.headers.cookie, undefined)
@@ -154,8 +156,9 @@ test('a live frontend keeps shared root and HMR assets public while pages and sc
   const nativeAsset = await fetch(native.origin + '/app.js', {
     headers: { 'sec-fetch-dest': 'script' }, redirect: 'manual',
   })
-  assert.equal(nativeAsset.status, 302, 'A native live preview checks asset requests.')
-  assert.equal(frontend.calls.length, callsBefore)
+  assert.equal(nativeAsset.status, 200, 'A native live preview checks asset requests.')
+  assert.equal(sessionPeer.calls.at(-1).url, '/check/app.js')
+  assert.equal(frontend.calls.length, callsBefore + 1)
 })
 
 async function listen(t, handler) {
@@ -1082,15 +1085,16 @@ test('foreign Session passes use the pass door while local machine service passe
   assert.equal(passCalls.length, checkCount)
 })
 
-test('Session authenticates only the configured Vite HMR WebSocket before the dev UI receives it', { timeout: 5000 }, async t => {
+test('Session route-checks live WebSockets and refuses private or invalid paths before the dev UI', { timeout: 5000 }, async t => {
   const sessionPeer = await listen(t, (request, response) => {
-    if (request.url === '/session/me') {
+    if (['/check/?token=unsigned', '/check/?token=reviewer'].includes(request.url)) {
       if (request.headers.cookie !== sessionCookie) {
         response.writeHead(401, { 'registry-session-answer': '1' }).end()
         return
       }
-      response.writeHead(200, { 'content-type': 'application/json' })
-        .end(JSON.stringify({ signIn: 'reviewer', claims: { sub: 'reviewer-subject' } }))
+      response.writeHead(200, {
+        'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+      }).end()
       return
     }
     if (request.url === '/check/?token=native') {
@@ -1107,9 +1111,8 @@ test('Session authenticates only the configured Vite HMR WebSocket before the de
     upgrades.push(request)
     const accept = createHash('sha1').update(request.headers['sec-websocket-key']
       + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
-    const protocol = request.url.includes('badProtocol') ? 'application-socket' : 'vite-hmr'
     socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
-      + 'Sec-WebSocket-Accept: ' + accept + '\r\nSec-WebSocket-Protocol: ' + protocol + '\r\n\r\n')
+      + 'Sec-WebSocket-Accept: ' + accept + '\r\nSec-WebSocket-Protocol: vite-hmr\r\n\r\n')
   })
   await new Promise(resolve => uiServer.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => uiServer.close(resolve)))
@@ -1153,15 +1156,14 @@ test('Session authenticates only the configured Vite HMR WebSocket before the de
   assert.equal((await upgrade(gateway.origin, '/registry-call-pass', sessionCookie, 'vite-hmr')).status, 403)
   assert.equal((await upgrade(gateway.origin, '/registry-call-pass/other', sessionCookie, 'vite-hmr')).status, 403)
   assert.equal((await upgrade(gateway.origin, '/source/v1/records', sessionCookie, 'vite-hmr')).status, 403)
+  assert.equal((await upgrade(gateway.origin, '/src/%invalid', sessionCookie, 'vite-hmr')).status, 403)
   assert.deepEqual(await upgrade(native.origin, '/?token=native', sessionCookie, 'vite-hmr'), { status: 101, protocol: 'vite-hmr' })
-  assert.equal((await upgrade(gateway.origin, '/?badProtocol=1', sessionCookie, 'vite-hmr')).status, 502)
   assert.deepEqual(sessionPeer.calls.map(call => [call.url, call.headers.cookie, call.headers.authorization]), [
-    ['/session/me', undefined, undefined], ['/session/me', sessionCookie, undefined],
+    ['/check/?token=unsigned', undefined, undefined], ['/check/?token=reviewer', sessionCookie, undefined],
     ['/check/socket', sessionCookie, undefined], ['/check/hmr', sessionCookie, undefined],
     ['/check/apply/hmr', sessionCookie, undefined], ['/check/?token=native', sessionCookie, undefined],
-    ['/session/me', sessionCookie, undefined],
   ])
-  assert.deepEqual(upgrades.map(request => request.url), ['/?token=reviewer', '/?token=native', '/?badProtocol=1'])
+  assert.deepEqual(upgrades.map(request => request.url), ['/?token=reviewer', '/?token=native'])
   for (const request of upgrades) {
     assert.equal(request.headers.cookie, undefined)
     assert.equal(request.headers.authorization, undefined)

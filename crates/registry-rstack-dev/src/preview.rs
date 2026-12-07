@@ -315,6 +315,17 @@ pub(super) fn coordinator_client(project: &str) -> String {
 }
 
 impl BuildPlan {
+    pub(super) fn check_session_ui(&self, use_dev_ui: bool) -> Result<()> {
+        if self.ui.dev.is_none() {
+            return Ok(());
+        }
+        let Some(authored) = &self.authored_session else {
+            return Ok(());
+        };
+        let document = super::esignet_run::read_authored(&authored.file, Some(&authored.digest))?;
+        check_session_ui_pages(&document, use_dev_ui).map_err(Into::into)
+    }
+
     fn page_functions(&self) -> impl Iterator<Item = &ManifestFunction> {
         self.manifest_functions.iter().filter(|function| {
             self.preview["functions"]
@@ -1325,6 +1336,28 @@ fn capture_external_session(file: &Path) -> Result<Option<AuthoredSession>> {
     }))
 }
 
+fn check_session_ui_pages(document: &Value, use_dev_ui: bool) -> plan::SemanticResult<()> {
+    if !use_dev_ui {
+        return Ok(());
+    }
+    let pages = document["pages"].as_array().into_iter().flatten();
+    let root_kind = pages
+        .clone()
+        .find(|page| page["prefix"].as_str() == Some("/"))
+        .and_then(|page| page["signIn"].as_str());
+    let mixed_root = root_kind.is_some_and(|root_kind| {
+        pages
+            .filter_map(|page| page["signIn"].as_str())
+            .any(|kind| kind != root_kind)
+    });
+    plan::require(
+        !mixed_root,
+        "/preview",
+        "A live development UI cannot combine a root Session page with pages of another sign-in kind.",
+        "Use the built preview or give each sign-in kind its own non-root page prefix.",
+    )
+}
+
 /// Bounded literal /v1/ paths with at most one product ID placeholder.
 fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
     for (method, routes) in routes.by_method() {
@@ -2139,6 +2172,48 @@ functions:
             error.contains("Checked Session routes are unsupported in local browser previews."),
             "{error}"
         );
+    }
+
+    #[test]
+    fn live_ui_refuses_a_root_session_page_shared_with_another_sign_in_kind() {
+        let document = json!({"pages": [
+            {"prefix": "/", "signIn": "applicant"},
+            {"prefix": "/review/", "signIn": "reviewer"}
+        ]});
+        let error = check_session_ui_pages(&document, true)
+            .expect_err("a root owner cannot safely share live UI assets with another kind")
+            .to_string();
+        assert!(error.contains("/preview"), "{error}");
+        assert!(
+            error.contains(
+                "Use the built preview or give each sign-in kind its own non-root page prefix."
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn one_kind_live_and_built_multi_kind_session_pages_are_allowed() {
+        let one_kind = json!({"pages": [
+            {"prefix": "/", "signIn": "applicant"},
+            {"prefix": "/apply/", "signIn": "applicant"}
+        ]});
+        check_session_ui_pages(&one_kind, true).unwrap();
+
+        let multi_kind = json!({"pages": [
+            {"prefix": "/", "signIn": "applicant"},
+            {"prefix": "/review/", "signIn": "reviewer"}
+        ]});
+        check_session_ui_pages(&multi_kind, false).unwrap();
+    }
+
+    #[test]
+    fn live_ui_allows_different_kinds_with_disjoint_non_root_prefixes() {
+        let document = json!({"pages": [
+            {"prefix": "/apply/", "signIn": "applicant"},
+            {"prefix": "/review/", "signIn": "reviewer"}
+        ]});
+        check_session_ui_pages(&document, true).unwrap();
     }
 
     #[test]
