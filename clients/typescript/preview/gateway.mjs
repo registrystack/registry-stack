@@ -1094,8 +1094,12 @@ export async function startPreviewGateway({
       await devUi.page(request, response, origin)
       return
     }
+    const suffixStart = authoredModule === undefined
+      ? 1
+      : authoredModule.prefix.length + (authoredModule.prefix.endsWith('/') ? 0 : 1)
+    const routeSuffix = rawPath.slice(suffixStart)
     if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||
-      (!functionPrefix && rawPath !== '/' && !rawPath.slice(1).split('/').every(part => segment.test(part)))) {
+      (!functionPrefix && rawPath !== '/' && !routeSuffix.split('/').every(part => segment.test(part)))) {
       throw new RequestError(404, 'Unknown preview route')
     }
     if (functionPrefix && !cleanFunctionPath(rawPath)) {

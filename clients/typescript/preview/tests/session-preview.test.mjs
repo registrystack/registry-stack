@@ -284,12 +284,16 @@ test('one Session-backed gateway forwards public routes and checks pages and aut
   assert.ok(sessionPeer.calls.every(call => call.url !== '/session/me'), 'Direct product calls use the checked product identity.')
 })
 
-test('an authored product prefix uses the checked bearer without exposing an actor in who-am-I', async t => {
+test('an authored product prefix may start with an underscore without relaxing its request suffix', async t => {
   const payload = Buffer.from(JSON.stringify({ rstack_dev_actor: 'applicant' })).toString('base64url')
   const bearer = 'Bearer e30.' + payload + '.signature'
   let authorized = true
   const sessionPeer = await listen(t, (request, response) => {
-    assert.equal(request.url, '/check/service/records/permits?limit=5')
+    assert.ok([
+      '/check/_staff/permits?limit=5',
+      '/check/_staff/_private?limit=5',
+      '/check/_staff//permits?limit=5',
+    ].includes(request.url), request.url)
     response.writeHead(200, {
       ...(authorized && { authorization: bearer }),
       'x-envoy-auth-headers-to-remove': 'cookie',
@@ -307,19 +311,27 @@ test('an authored product prefix uses the checked bearer without exposing an act
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: product.origin, publicDirectory: root, session,
     sessionProducts: { permits: { origin: product.origin, kind: 'breg' } },
-    sessionRoutes: [{ product: 'permits', prefix: '/service/records/', rewrite: '/v1/records/' }],
+    sessionRoutes: [{ product: 'permits', prefix: '/_staff/', rewrite: '/v1/records/' }],
     sessionPages: ['/'],
     preview: { page: '/', functions: [], actors: {
       applicant: { breg: { get: ['/v1/records/permits'] } },
     } },
   })
   t.after(() => gateway.close())
-  const url = gateway.origin + '/service/records/permits?limit=5'
+  const url = gateway.origin + '/_staff/permits?limit=5'
   const headers = { cookie: sessionCookie, 'registry-client': 'page', authorization: bearer }
   assert.equal((await fetch(url, { headers })).status, 204)
   assert.deepEqual(product.calls.map(call => [call.url, call.headers.authorization, call.headers.cookie]), [
     ['/v1/records/permits?limit=5&accessProfile=permit-applicant', bearer, undefined],
   ])
+  assert.equal((await fetch(gateway.origin + '/_staff/_private?limit=5', { headers })).status, 404)
+  assert.equal((await fetch(gateway.origin + '/_staff//permits?limit=5', { headers })).status, 404)
+  assert.deepEqual(sessionPeer.calls.map(call => call.url), [
+    '/check/_staff/permits?limit=5',
+    '/check/_staff/_private?limit=5',
+    '/check/_staff//permits?limit=5',
+  ])
+  assert.equal(product.calls.length, 1)
   authorized = false
   assert.equal((await fetch(url, { headers })).status, 403)
   assert.equal(product.calls.length, 1)
