@@ -65,6 +65,7 @@ test('the check preserves the raw method and target and sends only Session check
       cookie: 'registry-session-' + runNamespace + '=opaque; application=kept',
       origin: 'http://127.0.0.1:41000',
       'registry-call-id': 'browser-forgery',
+      'registry-call-timeout': '1000',
       'registry-client': 'page',
       'registry-source-authorization': 'Bearer source-forgery',
       'registry-source-profile': 'reviewer',
@@ -90,6 +91,7 @@ test('the check preserves the raw method and target and sends only Session check
   assert.equal(decision.headers.get('authorization'), 'Bearer from-session')
   assert.equal(decision.headers.get('cookie'), null)
   assert.equal(decision.headers.get('registry-call-id'), '1'.repeat(32))
+  assert.equal(decision.headers.get('registry-call-timeout'), null)
   assert.equal(decision.headers.get('registry-source-authorization'), null)
   assert.equal(decision.headers.get('x-envoy-auth-headers-to-remove'), null)
   assert.equal(decision.headers.get('x-private'), 'browser-private')
@@ -229,18 +231,32 @@ test('a checked pass can be released only through the pinned private pass door',
 })
 
 test('the pass check forwards the exact product target and only the pass-door headers', async t => {
-  const { session, peer } = await gateway(t, (_request, response) => {
+  const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
+  const traceparent = '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01'
+  const { session, peer } = await gateway(t, (request, response) => {
+    if (request.url.startsWith('/check/')) {
+      response.writeHead(200, {
+        'registry-call-pass': pass,
+        'registry-call-id': '1'.repeat(32),
+        'registry-call-timeout': '1000',
+        'registry-call-caller': 'eyJraW5kIjoicGVyc29uIn0',
+        traceparent,
+        'x-envoy-auth-headers-to-remove': 'cookie,authorization',
+      }).end()
+      return
+    }
     response.writeHead(200, {
       authorization: 'Bearer product-token',
-      traceparent: '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01',
+      traceparent: '00-' + '3'.repeat(32) + '-' + '4'.repeat(16) + '-01',
       'x-envoy-auth-headers-to-remove': 'cookie,registry-function-authority,registry-declaration-digest,registry-bundle-digest',
     }).end()
   })
+  assert.equal((await session.check(request('/api/functions/render'))).kind, 'allow')
   const target = '/products/permits/v1/records/abc?accessProfile=reader'
   const decision = await session.passCheck(request(target, {
     method: 'POST',
     headers: {
-      authorization: 'Bearer rsp1_abcdefgh_' + 'A'.repeat(43),
+      authorization: 'Bearer ' + pass,
       'content-type': 'application/json',
       cookie: 'forbidden=1',
       'registry-bundle-digest': 'b'.repeat(64),
@@ -251,12 +267,12 @@ test('the pass check forwards the exact product target and only the pass-door he
     },
   }))
 
-  assert.equal(peer.calls.length, 1)
-  assert.equal(peer.calls[0].method, 'POST')
-  assert.equal(peer.calls[0].url, '/pass' + target)
-  assert.deepEqual(Object.fromEntries(Object.entries(peer.calls[0].headers)
+  assert.equal(peer.calls.length, 2)
+  assert.equal(peer.calls[1].method, 'POST')
+  assert.equal(peer.calls[1].url, '/pass' + target)
+  assert.deepEqual(Object.fromEntries(Object.entries(peer.calls[1].headers)
     .filter(([name]) => !['connection', 'content-length', 'host'].includes(name))), {
-    authorization: 'Bearer rsp1_abcdefgh_' + 'A'.repeat(43),
+    authorization: 'Bearer ' + pass,
     cookie: 'forbidden=1',
     'registry-bundle-digest': 'b'.repeat(64),
     'registry-declaration-digest': 'd'.repeat(64),
@@ -271,7 +287,10 @@ test('the pass check forwards the exact product target and only the pass-door he
   assert.equal(decision.headers.get('registry-declaration-digest'), null)
   assert.equal(decision.headers.get('registry-bundle-digest'), null)
   assert.equal(decision.headers.get('registry-source-profile'), 'forbidden')
-  assert.equal(decision.headers.get('traceparent'), '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01')
+  assert.equal(decision.headers.get('traceparent'), traceparent)
+  assert.equal(decision.headers.get('registry-call-id'), '1'.repeat(32))
+  assert(Number(decision.headers.get('registry-call-timeout')) >= 1)
+  assert(Number(decision.headers.get('registry-call-timeout')) <= 1000)
 })
 
 test('public Session forwarding preserves each Set-Cookie and does not expose the internal origin', async t => {
@@ -345,7 +364,6 @@ test('actor profiles come only from checked configuration and a trusted Session 
     { actor: 'applicant', profile: null })
   assert.deepEqual(session.accessActor(new Headers({ authorization: 'Bearer e30.' + payload + '.signature' }), 'casework'),
     { actor: 'applicant', profile: null })
-  assert.equal(session.profile('applicant', 'casework'), null)
   assert.equal(session.accessActor(new Headers({ authorization: 'Bearer e30.'
     + Buffer.from(JSON.stringify({ rstack_dev_actor: 'undeclared' })).toString('base64url') + '.signature' })), undefined)
   assert.equal(session.accessActor(new Headers({ authorization: 'Bearer browser-supplied' })), undefined)

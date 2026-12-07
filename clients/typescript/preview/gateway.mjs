@@ -123,6 +123,21 @@ export function actorGatewayOptions(artifact, actors) {
   })
 }
 
+// A product reference can outlive the Session target set when only a machine
+// function reaches that product. Session checks and forwards only its own
+// configured targets, so aliases outside that set stay on the local path.
+export function sessionProductAliases(routeProducts = [], products = {}) {
+  const targets = new Set(Object.keys(products))
+  return new Map(routeProducts
+    .filter(product => product.functionReference !== undefined && targets.has(product.id))
+    .map(product => [product.functionReference, product.id]))
+}
+
+export function browserProduct(products, id, primaryId) {
+  const product = products.get(id)
+  return product?.kind === 'breg' && id !== primaryId ? undefined : product
+}
+
 export function previewPolicy(preview) {
   const page = preview.page === '/' ? '/index.html' : preview.page
   if (typeof page !== 'string' || !/^\/(?:[A-Za-z0-9][A-Za-z0-9_-]*\/)*[A-Za-z0-9][A-Za-z0-9_-]*\.html$/u.test(page)) {
@@ -410,7 +425,7 @@ function gatewayProducts({ productId, profile, breg, authorization, preview, pro
   }
   if (!localId.test(productId)) throw new Error('The preview needs a local product ID.')
   return new Map([[productId, {
-    origin: loopbackOrigin(breg), profile, authorization, allows: compileRoutes(preview.breg),
+    origin: loopbackOrigin(breg), kind: 'breg', profile, authorization, allows: compileRoutes(preview.breg),
   }]])
 }
 
@@ -436,6 +451,13 @@ export function createSessionPassForwarder({ session, productId, breg, products,
       await sendFetchResponse(response, decision.response)
       return
     }
+    const remaining = Number(decision.headers.get(functionCallHeaders.timeout))
+    const callId = decision.headers.get(functionCallHeaders.id)
+    if (!Number.isSafeInteger(remaining) || remaining < 1 || remaining > maxPageFunctionTimeoutSeconds * 1000
+      || !/^[0-9a-f]{32}$/u.test(callId ?? '')) {
+      sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
+      return
+    }
     const [rawPath, ...query] = request.url.split('?')
     const [root, prefix, id, ...parts] = rawPath.split('/')
     const runtimeId = aliases.get(id) ?? id
@@ -459,15 +481,27 @@ export function createSessionPassForwarder({ session, productId, breg, products,
       url.searchParams.set('accessProfile', selected.profile)
     }
     const headers = new Headers()
-    for (const name of ['accept', 'authorization', 'content-type', 'idempotency-key', 'if-match', 'if-none-match', 'traceparent']) {
+    const length = decision.headers.get('content-length')
+    const carriesBody = !['GET', 'HEAD'].includes(request.method)
+      && ((length !== null && length !== '0') || decision.headers.has('transfer-encoding'))
+    for (const name of ['accept', 'authorization', 'content-type', ...(carriesBody && length !== null ? ['content-length'] : []),
+      'idempotency-key', 'if-match', 'if-none-match', 'traceparent']) {
       const value = decision.headers.get(name)
       if (value !== null) headers.set(name, value)
     }
-    const body = ['GET', 'HEAD'].includes(request.method) ? undefined : request.iterator({ destroyOnReturn: false })
-    const upstream = await fetch(url, {
-      method: request.method, headers, body, duplex: 'half', redirect: 'error', signal: AbortSignal.timeout(timeout),
-    })
-    const answer = await readResponseBody(upstream)
+    const body = carriesBody ? request.iterator({ destroyOnReturn: false }) : undefined
+    let upstream
+    let answer
+    try {
+      upstream = await fetch(url, {
+        method: request.method, headers, body, duplex: 'half', redirect: 'error', signal: AbortSignal.timeout(remaining),
+      })
+      answer = await readResponseBody(upstream)
+    } catch (error) {
+      if (error?.name !== 'TimeoutError') throw error
+      sendFunctionProblem(response, 504, callId, functionTimeout)
+      return
+    }
     const result = { ...responseSecurity }
     for (const name of ['content-type', 'etag', 'retry-after', 'traceparent']) {
       const value = upstream.headers.get(name)
@@ -844,11 +878,17 @@ export async function startPreviewGateway({
     const files = active?.staticFiles ?? initialFiles
     const built = !devUi && active?.staticFiles !== undefined
     const eventsRequest = built && rawPath === eventsPath
+    const [, prefix, id, ...rest] = rawPath.split('/')
+    const product = prefix !== 'registry' ? undefined
+      : session === undefined ? products.get(id) : browserProduct(products, id, productId)
     const readablePageRequest = headers['registry-client'] === 'page'
       && (headers.origin === undefined || headers.origin === origin)
       && (headers['sec-fetch-site'] === undefined || headers['sec-fetch-site'] === 'same-origin')
     if ((eventsRequest || (session !== undefined && rawPath.startsWith('/registry/'))) && !readablePageRequest) {
       throw new RequestError(403, 'Open the service page to make this request')
+    }
+    if (session !== undefined && prefix === 'registry' && products.has(id) && product === undefined) {
+      throw new RequestError(404, 'Unknown preview route')
     }
     if (session !== undefined && rawTarget === '/_rstack/actor') {
       throw new RequestError(404, 'Unknown preview route')
@@ -1065,25 +1105,27 @@ export async function startPreviewGateway({
         undefined, undefined, checkedHeaders)
       return
     }
-    const [, prefix, id, ...rest] = rawPath.split('/')
-    const product = prefix === 'registry' ? products.get(id) : undefined
     if (product && rest.length) {
       const productPath = '/' + rest.join('/')
       let allows = product.allows
       let selectedProfile = product.profile
+      let authorization = product.authorization
       if (session !== undefined) {
-        const selected = await session.actor(sessionRequest(), new Set(policy.actors.keys()))
-        if (selected.kind === 'answer') {
-          await sendFetchResponse(response, selected.response)
+        authorization = checkedHeaders?.get('authorization')
+        if (typeof authorization !== 'string') {
+          sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
+          return
+        }
+        const selected = session.accessActor(checkedHeaders, sessionProducts === undefined ? undefined : id)
+        if (selected === undefined || !policy.actors.has(selected.actor)) {
+          sendSessionProblem(response, 403, ['refused', 'Forbidden'])
           return
         }
         allows = policy.actors.get(selected.actor)?.[product.kind] ?? (() => false)
-        selectedProfile = sessionProducts === undefined ? selected.profile : session.profile(selected.actor, id)
+        selectedProfile = selected.profile
       }
       if (allows(method, productPath)) {
-        if (session !== undefined && selectedProfile === undefined) {
-          throw new RequestError(403, 'The signed-in actor has no checked product mapping')
-        } else if (session === undefined && (selectedProfile === null || selectedProfile === undefined)) {
+        if (session === undefined && (selectedProfile === null || selectedProfile === undefined)) {
           // A product that selects no profile by query takes no query at all.
           if (url.search) throw new RequestError(404, 'Unknown preview route')
         } else if (selectedProfile !== null) {
@@ -1094,11 +1136,6 @@ export async function startPreviewGateway({
           if (product.kind !== 'scheduling' || schedulingProfilePaths.has(productPath)) {
             url.searchParams.set('accessProfile', selectedProfile)
           }
-        }
-        const authorization = session === undefined ? product.authorization : checkedHeaders?.get('authorization')
-        if (session !== undefined && typeof authorization !== 'string') {
-          sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
-          return
         }
         await relay(request, response, product.origin + productPath + url.search, authorization)
         return

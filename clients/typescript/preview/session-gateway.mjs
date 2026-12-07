@@ -33,6 +33,9 @@ const legacySessionCookies = new Set([
 const namespacedSessionCookie = /^registry-(?:session|signin)-[0-9a-f]{32}$/u
 const browserIssuerCookie = /^rstack_dev_session_[0-9a-f]{32}$/u
 const callPass = /^rsp1_[a-z2-7]{8}_[A-Za-z0-9_-]{43}$/u
+const callPassHeader = 'registry-call-pass'
+const callTimeoutHeader = 'registry-call-timeout'
+const maximumPassLifetimeMilliseconds = 60_000
 const headerName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u
 const localId = /^[a-z][a-z0-9_-]{0,63}$/u
 
@@ -196,7 +199,9 @@ function allowed(original, upstream, additions) {
   }
   const headers = new Headers(original)
   headers.delete(removalHeader)
-  for (const [name] of headers) if (name.startsWith('registry-call-')) headers.delete(name)
+  headers.delete('authorization')
+  headers.delete('traceparent')
+  for (const name of [...headers.keys()]) if (name.startsWith('registry-call-')) headers.delete(name)
   for (const name of remove) headers.delete(name)
   for (const [name, value] of upstream.headers) if (additions.has(name)) headers.set(name, value)
   return { kind: 'allow', headers }
@@ -267,6 +272,42 @@ export function createSessionGateway({
     throw new TypeError('products must map runtime product IDs to loopback origins and actor profiles.')
   }
   const profilesByProduct = new Map(productEntries.map(([id, product]) => [id, new Map(Object.entries(product.actorProfiles))]))
+  const passDeadlines = new Map()
+
+  function forgetPass(pass, expected) {
+    const entry = passDeadlines.get(pass)
+    if (entry === undefined || (expected !== undefined && entry !== expected)) return
+    passDeadlines.delete(pass)
+    clearTimeout(entry.timer)
+  }
+
+  function rememberPass(headers) {
+    const pass = headers.get(callPassHeader)
+    const callId = headers.get('registry-call-id')
+    const rawTimeout = headers.get(callTimeoutHeader)
+    const traceparent = headers.get('traceparent')
+    const remaining = /^[1-9][0-9]{0,4}$/u.test(rawTimeout ?? '') ? Number(rawTimeout) : NaN
+    if (!callPass.test(pass ?? '') || !Number.isSafeInteger(remaining)
+      || remaining < 1 || remaining > maximumPassLifetimeMilliseconds
+      || !/^[0-9a-f]{32}$/u.test(callId ?? '')
+      || !/^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u.test(traceparent ?? '')) return
+    forgetPass(pass)
+    const entry = { deadline: performance.now() + remaining, callId, traceparent }
+    entry.timer = setTimeout(() => forgetPass(pass, entry), remaining)
+    entry.timer.unref()
+    passDeadlines.set(pass, entry)
+  }
+
+  function presentedPass(request) {
+    try {
+      const authorization = inputHeaders(request).get('authorization')
+      const pass = typeof authorization === 'string' && authorization.startsWith('Bearer ')
+        ? authorization.slice('Bearer '.length) : undefined
+      return callPass.test(pass ?? '') ? pass : undefined
+    } catch {
+      return undefined
+    }
+  }
 
   async function door(request, endpoint, prefix, sent, additions) {
     let method
@@ -289,9 +330,9 @@ export function createSessionGateway({
     }
   }
 
-  // Read only a bearer returned by Session's pass check. Signature validation
-  // belongs to BReg; this projection selects the authored profile paired with
-  // the signed development actor claim and grants nothing for any other shape.
+  // Read only a bearer returned by a checked Session product decision. The
+  // product verifies the signature. This selects the profile paired with the
+  // development actor and grants nothing for any other shape.
   function accessActor(headers, productId) {
     if (!(headers instanceof Headers)) return undefined
     const value = headers.get('authorization')
@@ -330,9 +371,35 @@ export function createSessionGateway({
     }
   }
 
+  async function check(request) {
+    const result = await door(request, checkEndpoint, '/check', checkRequestHeaders, checkAllowHeaders)
+    if (result.kind === 'allow') rememberPass(result.headers)
+    return result
+  }
+
+  async function passCheck(request) {
+    const pass = presentedPass(request)
+    const result = await door(request, passEndpoint, '/pass', passRequestHeaders, passAllowHeaders)
+    if (result.kind === 'answer') {
+      if (request?.method === 'DELETE' && request?.target === '/registry-call-pass'
+        && result.response.status === 204 && pass !== undefined) forgetPass(pass)
+      return result
+    }
+    const entry = pass === undefined ? undefined : passDeadlines.get(pass)
+    const remaining = entry === undefined ? NaN : Math.floor(entry.deadline - performance.now())
+    if (!Number.isSafeInteger(remaining) || remaining < 1) {
+      if (pass !== undefined) forgetPass(pass, entry)
+      return unavailable()
+    }
+    result.headers.set(callTimeoutHeader, String(remaining))
+    result.headers.set('registry-call-id', entry.callId)
+    result.headers.set('traceparent', entry.traceparent)
+    return result
+  }
+
   return Object.freeze({
-    check: request => door(request, checkEndpoint, '/check', checkRequestHeaders, checkAllowHeaders),
-    passCheck: request => door(request, passEndpoint, '/pass', passRequestHeaders, passAllowHeaders),
+    check,
+    passCheck,
     async release(pass, status) {
       if (typeof pass !== 'string' || !callPass.test(pass)
         || !Number.isSafeInteger(status) || status < 100 || status > 599) return false
@@ -344,7 +411,9 @@ export function createSessionGateway({
           'registry-function-status': String(status),
         }),
       }, passEndpoint, '/pass', passRequestHeaders, passAllowHeaders)
-      return result.kind === 'answer' && result.response.status === 204
+      const released = result.kind === 'answer' && result.response.status === 204
+      if (released) forgetPass(pass)
+      return released
     },
     public: publicRequest,
     async actor(request, declaredActors) {
@@ -375,9 +444,5 @@ export function createSessionGateway({
     stripRequestSessionCookies,
     stripResponseSessionCookies,
     accessActor,
-    profile(actor, productId) {
-      const productProfiles = productId === undefined ? profileByActor : profilesByProduct.get(productId)
-      return productProfiles?.has(actor) ? productProfiles.get(actor) : undefined
-    },
   })
 }
