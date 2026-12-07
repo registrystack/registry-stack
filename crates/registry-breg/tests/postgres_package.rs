@@ -571,16 +571,20 @@ fn verified_package_loads_the_previous_derived_authoring_format() {
     let verified = load_package(root.path(), &local_context()).unwrap();
     assert_eq!(verified.package_digest(), digest);
     assert_eq!(verified.registry(), prepared.registry());
-    let predecessor = load_predecessor_package(root.path(), &local_context()).unwrap();
-    assert_eq!(predecessor.package_digest(), digest);
+    assert_eq!(
+        predecessor_load_error(root.path(), &local_context()),
+        PackageError::PredecessorAlphaFormat
+    );
     #[cfg(feature = "tooling")]
     {
-        let (_, baseline) = registry_breg::package::load_predecessor_rehearsal_baseline(
-            root.path(),
-            &local_context(),
-        )
-        .unwrap();
-        assert_eq!(&baseline, prepared.registry());
+        assert_eq!(
+            registry_breg::package::load_predecessor_rehearsal_baseline(
+                root.path(),
+                &local_context(),
+            )
+            .err(),
+            Some(PackageError::PredecessorAlphaFormat)
+        );
     }
 
     // The verified reader accepts only the actual previous tag, and only in
@@ -1150,7 +1154,7 @@ fn predecessor_package_refuses_altered_or_forged_closure_bytes() {
     assert_ne!(forged.digest(), active_revision);
     assert_eq!(
         predecessor_load_error(forged.root.path(), &context),
-        PackageError::Derivation
+        PackageError::PredecessorUnreadable
     );
 }
 
@@ -2359,7 +2363,7 @@ fn predecessor_package_refuses_a_temporal_value_kind_its_fields_do_not_have() {
     });
     assert_eq!(
         predecessor_load_error(older.root.path(), &local_context()),
-        PackageError::Derivation
+        PackageError::PredecessorUnreadable
     );
 }
 
@@ -2374,7 +2378,7 @@ fn predecessor_package_refuses_temporal_bindings_without_a_value_kind() {
     });
     assert_eq!(
         predecessor_load_error(older.root.path(), &local_context()),
-        PackageError::Derivation
+        PackageError::PredecessorUnreadable
     );
 }
 
@@ -2384,7 +2388,7 @@ fn predecessor_package_refuses_temporal_scope_fields() {
     rewrite_temporal_metadata(older.root.path(), true, |_| {});
     assert_eq!(
         predecessor_load_error(older.root.path(), &local_context()),
-        PackageError::Derivation
+        PackageError::PredecessorUnreadable
     );
 }
 
