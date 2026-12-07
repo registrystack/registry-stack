@@ -250,8 +250,12 @@ async function officer() {
 
 // The page bundles as a classic script, so it starts from one async call.
 async function start() {
-  const whoami = await call('/_rstack/actor')
-  const actor = field(whoami.body, 'actor')
+  const whoami = await call('/session/me')
+  if (whoami.status === 401) {
+    window.location.assign('/session/sign-in?return=%2F')
+    return
+  }
+  const actor = field(whoami.body, 'claims', 'sub')
   element('actor').textContent = String(actor ?? '')
   if (actor === 'applicant') await applicant()
   else if (actor === 'officer') await officer()

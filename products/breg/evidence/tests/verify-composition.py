@@ -542,6 +542,8 @@ def verify_live_public_check(workspace: Path, binaries: dict[str, Path]) -> dict
                     )
                     try:
                         with client.open(request, timeout=15) as result:
+                            assert "Authorization" not in result.headers
+                            assert "Registry-Session-Answer" not in result.headers
                             return result.status, json.load(result)
                     except HTTPError as error:
                         with error:

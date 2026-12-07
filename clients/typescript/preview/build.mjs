@@ -74,7 +74,7 @@ export function generatorArguments(plan, staged) {
     ...(plan.registers ?? []).flatMap(register => ['--register', register.member + '=' + (plan.sourceProjects?.[register.id] ?? register.project),
       '--route-prefix', register.member + '=/registry/' + register.id]),
     ...(used.has('adapter') ? ['--register', 'adapter=' + plan.adapterProject, '--route-prefix', 'adapter=/registry/adapter'] : []),
-    ...(plan.preview.actors === undefined ? [profile] : plan.proposalAuthorProfiles ?? [])
+    ...(plan.preview.actors === undefined ? [profile].filter(author => author !== null) : plan.proposalAuthorProfiles ?? [])
       .flatMap(author => ['--author-profile', member + '=' + author]),
     ...(products.length ? ['--products', products.join(',')] : []),
     '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', pageFunction(name)]),
@@ -258,7 +258,8 @@ export function previewManifest(plan, functions, staticOutput) {
 }
 
 export async function buildPreview(plan, directory, { generation = false, devUi = false } = {}) {
-  if (!isAbsolute(directory) || !localId.test(plan.product?.id) || typeof plan.product.profile !== 'string') {
+  if (!isAbsolute(directory) || !localId.test(plan.product?.id)
+    || (plan.product.profile !== null && typeof plan.product.profile !== 'string')) {
     throw new Error('The preview build needs a checked plan and absolute artifact directory.')
   }
   const workspace = await realpath(plan.workspaceRoot)

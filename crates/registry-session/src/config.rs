@@ -48,10 +48,11 @@ pub const RUNTIME_KIND: &str = "PlatformSessionRuntimeConfig";
 /// page prefix may sit at or below it.
 pub const SESSION_PREFIX: &str = "/session/";
 
-/// The host-only session cookie shared by both postures.
+/// The default host-only session cookie.
 pub const SESSION_COOKIE: &str = "__Host-registry-session";
-/// The host-only cookie for a pending sign-in.
+/// The default host-only cookie for a pending sign-in.
 pub const FLOW_COOKIE: &str = "__Host-registry-signin";
+const DEV_ACTOR_CLAIM: &str = "rstack_dev_actor";
 
 /// The most audiences one sign-in kind may hold. Each further audience is one
 /// more top-level token request at sign-in.
@@ -199,6 +200,17 @@ pub struct RuntimeConfig {
     /// plain http is accepted only on a loopback host under
     /// `development-loopback`.
     pub public_origin: Url,
+    /// The run ID for development-loopback browser cookies.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "String",
+            regex(pattern = "^[0-9a-f]{32}$"),
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    cookie_namespace: Option<String>,
     pub secret_providers: SecretProvidersConfig,
     pub issuer: IssuerConfig,
     /// The audience several modules share, written once. A module takes it by
@@ -1211,6 +1223,16 @@ impl RuntimeConfig {
         self.listener.tls_termination == TlsTermination::DevelopmentLoopback
     }
 
+    pub(crate) fn cookie_namespace(&self) -> Option<&str> {
+        self.cookie_namespace
+            .as_deref()
+            .filter(|_| self.development())
+    }
+
+    pub(crate) fn preview_root(&self) -> bool {
+        self.cookie_namespace().is_some() && self.gateway.is_none()
+    }
+
     /// The `:authority` the gateway matches signed-in routes on: the
     /// configured one, else the host and port of `publicOrigin`. `None` when
     /// the file has no `gateway` block.
@@ -1317,6 +1339,18 @@ impl RuntimeConfig {
             .find(|function| prefix_holds(&function.prefix(), path))
         {
             return Some(Route::Function(function));
+        }
+        if self.preview_root()
+            && [
+                SESSION_PREFIX.trim_end_matches('/'),
+                FUNCTIONS_PREFIX.trim_end_matches('/'),
+                MACHINE_FUNCTIONS_PREFIX.trim_end_matches('/'),
+                RELEASE_PATH,
+            ]
+            .iter()
+            .any(|prefix| prefix_holds(prefix, path))
+        {
+            return None;
         }
         let module = self
             .modules
@@ -1636,6 +1670,43 @@ fn sign_in_authentication_findings(
 fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Finding> {
     let mut findings = Vec::new();
     listener_findings(config, defers, &mut findings);
+    if let Some(namespace) = config.cookie_namespace.as_deref() {
+        if !config.development() && !defers(TLS_TERMINATION_POINTER) {
+            findings.push(Finding::new(
+                "platform.session-runtime.cookie-namespace-requires-loopback",
+                "/cookieNamespace",
+                "the cookie namespace requires development-loopback TLS termination",
+                "Remove cookieNamespace or use a development-loopback listener in development posture.",
+            ));
+        }
+        if namespace.len() != 32
+            || !namespace
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.invalid-cookie-namespace",
+                "/cookieNamespace",
+                "the cookie namespace is not a development run ID",
+                "Use the run ID, written as 32 lower-case hexadecimal digits.",
+            ));
+        }
+    }
+    if !config.development() && !defers(TLS_TERMINATION_POINTER) {
+        if let Some(index) = config
+            .who_am_i
+            .claim_names()
+            .iter()
+            .position(|name| *name == DEV_ACTOR_CLAIM)
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.dev-actor-claim-requires-loopback",
+                &format!("/me/claims/{index}"),
+                "the run actor claim requires development-loopback TLS termination",
+                "Remove rstack_dev_actor from the list of claims.",
+            ));
+        }
+    }
     let blocks = [
         config.secret_providers.check(),
         config.audit.key.check(&config.secret_providers),
@@ -1937,7 +2008,9 @@ fn route_findings(
                  segment, percent sign, backslash, query, or fragment",
                 "Write the prefix as an exact path such as /api/registry/ or /api/renew.",
             ));
-        } else if prefix_holds(prefix, SESSION_PREFIX) || prefix_holds(SESSION_PREFIX, prefix) {
+        } else if (prefix_holds(prefix, SESSION_PREFIX) || prefix_holds(SESSION_PREFIX, prefix))
+            && !(prefix == "/" && pointer.starts_with("/pages/") && config.preview_root())
+        {
             findings.push(Finding::new(
                 "platform.session-runtime.prefix-under-session",
                 &pointer,
@@ -2873,6 +2946,69 @@ audit:
         let loaded = RuntimeConfig::load(&path, TEST_DEVELOPMENT).expect("development");
         assert!(loaded.development.is_some());
         assert!(loaded.config.development());
+    }
+
+    #[test]
+    fn cookie_namespace_requires_a_development_loopback_listener() {
+        let namespace = "cookieNamespace: \"00000000000040008000000000000123\"";
+        let text = format!("{}\n{namespace}\n", document());
+        let (_directory, path) = written(&text);
+        for posture in [TEST_PRODUCTION, TEST_DEVELOPMENT] {
+            let error = RuntimeConfig::load(&path, posture).expect_err("TLS listener refuses");
+            assert!(error.diagnostics.iter().any(|finding| {
+                finding.code == "platform.session-runtime.cookie-namespace-requires-loopback"
+                    && finding.path == "/cookieNamespace"
+            }));
+        }
+        let text = format!("{}\n{namespace}\n", development());
+        let (_directory, path) = written(&text);
+        RuntimeConfig::load(&path, TEST_DEVELOPMENT).expect("loopback cookie namespace");
+        let error = RuntimeConfig::load(&path, TEST_PRODUCTION).expect_err("production refuses");
+        assert!(error.diagnostics.iter().any(|finding| {
+            finding.code == DEVELOPMENT_LOOPBACK.code && finding.path == TLS_TERMINATION_POINTER
+        }));
+    }
+
+    #[test]
+    fn the_development_actor_claim_requires_a_loopback_listener() {
+        let me = "me: {claims: [sub, rstack_dev_actor]}";
+        let production = format!("{}\n{me}\n", document());
+        let (_directory, path) = written(&production);
+        for posture in [TEST_PRODUCTION, TEST_DEVELOPMENT] {
+            let error = RuntimeConfig::load(&path, posture).expect_err("TLS listener refuses");
+            assert!(error.diagnostics.iter().any(|finding| {
+                finding.code == "platform.session-runtime.dev-actor-claim-requires-loopback"
+                    && finding.path == "/me/claims/1"
+            }));
+        }
+        let development = format!("{}\n{me}\n", development());
+        let config = load(&development).expect("loopback accepts the run actor claim");
+        assert_eq!(config.who_am_i.claim_names(), ["sub", "rstack_dev_actor"]);
+    }
+
+    #[test]
+    fn a_development_preview_root_page_cannot_cover_session_routes() {
+        let text = format!(
+            "{}\ncookieNamespace: \"00000000000040008000000000000123\"\n",
+            development().replace("prefix: /apply/", "prefix: /"),
+        );
+        let config = load(&text).expect("preview can serve its root page");
+        for path in ["/", "/assets/page.js"] {
+            assert!(matches!(config.route(path), Some(Route::Page(page)) if page.prefix == "/"));
+        }
+        assert!(matches!(
+            config.route("/api/registry/records"),
+            Some(Route::Module(_))
+        ));
+        for path in [
+            "/session",
+            "/session/me",
+            "/api/functions/unknown",
+            "/api/machine/functions/unknown",
+            "/registry-call-pass",
+        ] {
+            assert!(config.route(path).is_none(), "{path}");
+        }
     }
 
     #[test]

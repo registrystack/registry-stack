@@ -1061,8 +1061,23 @@ const first = await call(person, 'ReGiStRy-SeSsIoN=opaque')
 assert.deepEqual(first.headers.getSetCookie(), [preference])
 assert.deepEqual(await first.json(), { cookie: null })
 const ownCookie = first.headers.getSetCookie()[0].split(';')[0]
-const cookies = 'ReGiStRy-SiGnIn=opaque; ' + ownCookie + '; __HOST-Registry-Session=opaque, __Host-Registry-SignIn=opaque'
-assert.deepEqual(await (await call(person, cookies)).json(), { cookie: ownCookie })
+const runNamespace = '00000000000040008000000000000123'
+const otherRunNamespace = '00000000000040008000000000000456'
+const ordinaryCookies = [ownCookie, 'registry-session-preference=harmless', 'registry-signin-return=harmless',
+  'rstack_dev_session_preference=harmless']
+const cookies = [
+  'ReGiStRy-SiGnIn=opaque',
+  '__HOST-Registry-Session=opaque',
+  '__Host-Registry-SignIn=opaque',
+  'registry-session-' + runNamespace + '=opaque',
+  'registry-signin-' + runNamespace + '=opaque',
+  'registry-session-' + otherRunNamespace + '=opaque',
+  'registry-signin-' + otherRunNamespace + '=opaque',
+  'rstack_dev_session_' + runNamespace + '=opaque',
+  'rstack_dev_session_' + otherRunNamespace + '=opaque',
+  ...ordinaryCookies,
+].join('; ')
+assert.deepEqual(await (await call(person, cookies)).json(), { cookie: ordinaryCookies.join('; ') })
 assert.deepEqual(await (await call(coordinator, cookies)).json(), { cookie: null })
 `, compile())
 })

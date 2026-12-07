@@ -14,6 +14,7 @@ PLATFORMS = ("linux-amd64", "linux-arm64", "macos-arm64")
 SCHEMA_VERSION = "registry-stack.components.v1"
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z")
+SESSION_COMPONENT_FIRST_RELEASE = (0, 55, 0)
 
 # Binary names are the publication roster's exact asset stems. A product only
 # becomes installable where all baseline binaries have been published.
@@ -78,11 +79,17 @@ PRODUCTS = {
         "optional": (),
         "runtime": "adapter",
     },
+    "session": {
+        "entrypoint": "registry-session",
+        "baseline": ("registry-session",),
+        "optional": (),
+        "runtime": "registry-session",
+    },
 }
 
 # These release binaries are consumed directly and are deliberately not
 # installed as product components by rstack.
-DISTRIBUTION_ONLY_BINARIES = {"registry-language-server", "registry-session"}
+DISTRIBUTION_ONLY_BINARIES = {"registry-language-server"}
 
 
 def _binary_name(asset_name: str, tag: str) -> tuple[str, str]:
@@ -139,12 +146,15 @@ def build_component_manifest(version: str, payloads: list[dict[str, Any]]) -> di
         launcher[platform] = binaries[platform]["rstack"]
 
     classified = {"rstack", *DISTRIBUTION_ONLY_BINARIES}
+    standalone_session = tuple(map(int, version.split("."))) < SESSION_COMPONENT_FIRST_RELEASE
     components: dict[str, dict[str, Any]] = {}
     for name, spec in PRODUCTS.items():
         baseline = spec["baseline"]
         optional = spec["optional"]
         group = set(baseline) | set(optional)
         classified.update(group)
+        if name == "session" and standalone_session:
+            continue
         supported: dict[str, dict[str, Any]] = {}
         for platform, published in binaries.items():
             present = group & published.keys()

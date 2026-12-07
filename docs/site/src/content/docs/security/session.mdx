@@ -215,7 +215,10 @@ Session records the admission before returning a call pass, and the gateway remo
    Envoy and Session enforce the live routing and sign-in policy.
 5. Terminate TLS in front of the public listener.
    The service accepts `development-loopback` only in development posture.
-   Use it for local HTTP in a browser that supports `Secure` cookies on loopback.
+   With default cookies, use a browser that supports `Secure` cookies on loopback HTTP.
+   A development run can set `cookieNamespace` to use host-only HTTP cookies with a run-specific name.
+   The service refuses `cookieNamespace` with production TLS termination.
+   The development gateway removes those cookies before it forwards calls to functions.
    For checked browser route export, use the dedicated loopback HTTPS Envoy assembly and deploy
    the verified configuration. The browser verifies the ingress certificate. The operator
    controls the gateway namespace, private Session sockets and upstream endpoints.

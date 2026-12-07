@@ -16,8 +16,9 @@ use axum::Router;
 use registry_platform_ratelimit::token_bucket::{TokenBucketError, TokenBucketLimiter};
 use serde_json::{json, Value};
 
-use crate::check::{session_cookie, single_header};
-use crate::config::{RuntimeConfig, SESSION_COOKIE};
+use crate::check::single_header;
+use crate::config::RuntimeConfig;
+use crate::cookies::BrowserCookie;
 use crate::grants::{Grants, Redeemer};
 use crate::journal::{Action, Journal, Outcome};
 use crate::pages;
@@ -62,18 +63,6 @@ impl<G> App<G> {
     pub(crate) async fn admit_sign_in(&self) -> Result<(), Duration> {
         Self::admit(&self.global_sign_in, GLOBAL_SIGN_IN_KEY).await
     }
-}
-
-/// A host-only, secure `Set-Cookie` header for either posture.
-pub(crate) fn cookie(name: &str, value: &str, max_age: u64) -> HeaderValue {
-    HeaderValue::from_str(&format!(
-        "{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Lax; Secure"
-    ))
-    .expect("cookie names, tokens and attributes are header-safe")
-}
-
-pub(crate) fn clear_cookie(name: &str) -> HeaderValue {
-    cookie(name, "", 0)
 }
 
 pub(crate) fn rate_limited(retry_after: Duration) -> Response {
@@ -153,7 +142,7 @@ pub(crate) fn html(status: StatusCode, body: String) -> Response {
 
 /// `GET /session/me`: the session behind the cookie, without renewing it.
 async fn me<G: Grants + Redeemer>(State(app): State<Arc<App<G>>>, headers: HeaderMap) -> Response {
-    let cookie = session_cookie(&headers, SESSION_COOKIE);
+    let cookie = BrowserCookie::Session.read(&app.config, &headers);
     let found = cookie.map(SessionKey::of_cookie).and_then(|key| {
         let live = app.store.live(&key)?;
         let claims = app.store.claims(&key)?;
@@ -211,7 +200,8 @@ async fn sign_out<G: Grants + Redeemer>(
     if !same_origin(&headers, &app.config.origin()) {
         return problem(ProblemKind::Refused, StatusCode::FORBIDDEN);
     }
-    let ended = session_cookie(&headers, SESSION_COOKIE)
+    let ended = BrowserCookie::Session
+        .read(&app.config, &headers)
         .and_then(|cookie| app.store.remove(&SessionKey::of_cookie(cookie)));
     let mut response = match ended {
         Some(session) => {
@@ -241,9 +231,10 @@ async fn sign_out<G: Grants + Redeemer>(
         }
         None => redirect(StatusCode::SEE_OTHER, "/session/signed-out"),
     };
-    response
-        .headers_mut()
-        .append(header::SET_COOKIE, clear_cookie(SESSION_COOKIE));
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        BrowserCookie::Session.clear(&app.config),
+    );
     response
 }
 

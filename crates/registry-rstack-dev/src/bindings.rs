@@ -2392,6 +2392,7 @@ mod tests {
             application_node: None,
             preview: None,
             preview_review_source: None,
+            session_binary: None,
             automatic_review: false,
             plan,
             scenarios: Vec::new(),

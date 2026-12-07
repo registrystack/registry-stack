@@ -251,6 +251,58 @@ fn dev_wiring(value: &Value) -> Value {
     wiring
 }
 
+fn session_declaration_restart(
+    before: &Value,
+    after: &Value,
+    active_digest: &str,
+    edited_digest: &str,
+    run_id: &str,
+) -> Option<String> {
+    if edited_digest.strip_prefix("sha256:") == Some(active_digest) {
+        return None;
+    }
+    let previous = before["functions"].as_object();
+    let edited = after["functions"].as_object();
+    let names: BTreeSet<_> = previous
+        .into_iter()
+        .chain(edited)
+        .flat_map(|functions| functions.keys())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let changes: Vec<_> = names
+        .into_iter()
+        .filter(|name| LocalId::new(name.as_str()).is_ok())
+        .filter_map(|name| {
+            match (
+                previous.and_then(|items| items.get(name)),
+                edited.and_then(|items| items.get(name)),
+            ) {
+                (None, Some(_)) => Some(format!("function {name} added")),
+                (Some(_), None) => Some(format!("function {name} removed")),
+                (Some(original), Some(updated)) if original["limits"] != updated["limits"] => {
+                    Some(format!("{name} limits changed"))
+                }
+                (Some(original), Some(updated)) if original != updated => {
+                    Some(format!("function {name} changed"))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    let reason = if !changes.is_empty() {
+        changes.join(", ")
+    } else if before == after {
+        "formatting or comments changed".to_owned()
+    } else {
+        "the service declaration changed".to_owned()
+    };
+    Some(format!(
+        "Restart needed because service.yaml changed ({reason}). The running preview still serves the previous declarations. Run `rstack dev stop {run_id}` and repeat your `rstack dev start` command."
+    ))
+}
+
 fn restart_needed(before: &Value, after: &Value, host: bool) -> Option<String> {
     let refusal = |name, field| Some(format!("restart needed: {name} {field} changed"));
     if without(before, &["functions"]) != without(after, &["functions"]) {
@@ -585,7 +637,20 @@ impl Watcher {
         let restart = if dev_wiring(&dev) != dev_wiring(&self.dev) {
             Some("restart needed: development preview wiring changed".to_owned())
         } else {
-            restart_needed(&self.service, &service, self.host)
+            input
+                .session_binary
+                .as_ref()
+                .and(input.preview.as_ref())
+                .and_then(|preview| {
+                    session_declaration_restart(
+                        &self.service,
+                        &service,
+                        &preview.plan.declaration_digest,
+                        &service_digest,
+                        &input.run_id,
+                    )
+                })
+                .or_else(|| restart_needed(&self.service, &service, self.host))
         };
         if let Some(message) = restart {
             eprintln!("{message}");

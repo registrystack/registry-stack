@@ -1,6 +1,6 @@
 # Apply for a reviewed permit
 
-This preview runs one permit application through four products. The applicant
+This preview runs one permit application through BReg, Casework and Coordinator. The applicant
 submits it to BReg and starts a Coordinator run that names only the
 application. The Coordinator reads the application under its own BReg
 profile, asks Casework to review the content it read, and waits. An officer
@@ -10,21 +10,20 @@ decision in BReg.
 
 Start it using the [preview instructions](../README.md). It also needs
 `casework`, `caseworkctl`, `coordinator` and `coordinatorctl` from the same
-release. `rstack dev start` prints one URL per actor. Every URL serves the same
-built page, and each origin acts for one synthetic person:
+release. Open the `Application` address printed by `rstack dev start`.
+Choose one of the synthetic people:
 
-- the applicant's origin submits an application, starts the run and follows it.
-- the officer's origin lists the queue with the content under review, claims a
+- The applicant submits an application, starts the run and follows it.
+- The officer lists the queue with the content under review, claims a
   task, approves it, and reads an application from the register.
-- the neighbour's origin is a second applicant, whose application the startup
+- The neighbour is a second applicant, whose application the startup
   journey submits. It cannot follow the applicant's run.
 
-From the applicant's origin, enter a task ID in **Decide a review task**.
+While signed in as the applicant, enter a task ID in **Decide a review task**.
 Casework refuses that decision with 403, because the applicant's Casework
 profile may ask for a review but never decide one.
 
-Serving each actor from its own origin is a development substitution for a
-real sign-in. A deployment serves one origin and signs each person in.
+Open the same address in a private window to sign in as another person.
 
 ## What the applicant controls
 
@@ -74,8 +73,8 @@ the review.
   actor's preview routes.
 - [The startup journeys](dev-journeys.yaml) staff the officers' queue and submit
   the neighbour's application.
-- [The page code](web/src/page.ts) asks its origin which actor it serves and
-  shows that actor's controls.
+- [The page code](web/src/page.ts) reads who is signed in from `/session/me`
+  and shows the controls for that person.
 
 A waiting run does not survive a restart of `rstack dev`, because the restarted
 Casework has a new origin. Stop the preview with `--clean` and start again.

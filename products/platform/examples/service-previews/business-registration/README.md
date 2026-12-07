@@ -1,7 +1,7 @@
 # Register a business
 
 Start this project using the [preview instructions](../README.md). Open the
-printed URL, enter a synthetic business name and registration number such as
+`Application` address and sign in as the registrar. Enter a synthetic business name and registration number such as
 `BR-BROWSER-2026-001` and select **Register business**. The confirmation reads
 the new business Record from BReg.
 

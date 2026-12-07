@@ -259,6 +259,67 @@ test('prepare binds the run to the declaration, product, audience and loopback a
   await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run }), /declaration changed/i)
 })
 
+test('prepare accepts one checked Session gateway and exact authored actor profiles', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-session-config-'))
+  t.after(() => rm(root, { recursive: true }))
+  const deployment = join(root, 'service.yaml')
+  await writeFile(deployment, 'session preview declaration')
+  const declarationDigest = createHash('sha256').update('session preview declaration').digest('hex')
+  const artifact = {
+    declarationDigest,
+    product: { id: 'permits', member: 'permits', audience: 'urn:permits', profile: 'permit-reader' },
+    routeProducts: [{ id: 'casework', kind: 'casework', audience: 'urn:casework' }],
+    preview: { page: '/', functions: [], actors: {
+      applicant: { breg: {}, casework: {} }, officer: { breg: {}, casework: {} },
+    } },
+  }
+  const session = {
+    publicOrigin: 'http://127.0.0.1:45671',
+    checkOrigin: 'http://127.0.0.1:45672',
+    actorProfiles: { applicant: null, officer: 'permit-officer' },
+    products: {
+      permits: {
+        origin: 'http://127.0.0.1:45673',
+        actorProfiles: { applicant: null, officer: 'permit-officer' },
+      },
+      casework: {
+        origin: 'http://127.0.0.1:45676',
+        actorProfiles: { applicant: null, officer: 'permit-officer' },
+      },
+    },
+  }
+  const run = {
+    schema: 'registry-stack.local-service-preview/v1', runId: '00000000000040008000000000000123',
+    origin: 'http://127.0.0.1:45670', port: 45670, insecureLocal: true,
+    breg: { baseUrl: 'http://127.0.0.1:45673', audience: 'urn:permits' },
+    preview: { productId: 'permits', profile: 'permit-reader', declarationDigest, session },
+  }
+  const prepared = await prepareRuntimeConfig({ artifact, deployment, run })
+  assert.deepEqual(prepared.preview.session, session)
+  for (const changed of [
+    { ...session, actorProfiles: { applicant: 'permit-applicant' } },
+    { ...session, actorProfiles: { ...session.actorProfiles, invented: 'permit-reader' } },
+    { ...session, actorProfiles: { ...session.actorProfiles, applicant: 'not a profile' } },
+    { ...session, publicOrigin: run.origin },
+    { ...session, checkOrigin: session.publicOrigin },
+    { ...session, passCheckOrigin: 'http://example.test:45674' },
+  ]) {
+    await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: {
+      ...run, preview: { ...run.preview, session: changed },
+    } }), /Session/u)
+  }
+
+  const withFunction = { ...artifact, preview: { ...artifact.preview, functions: ['draft'] } }
+  const functionHost = { port: 45675, keyFile: join(root, 'function-key') }
+  await assert.rejects(prepareRuntimeConfig({ artifact: withFunction, deployment, run: {
+    ...run, preview: { ...run.preview, functionHost },
+  } }), /pass check listener/u)
+  const preparedFunction = await prepareRuntimeConfig({ artifact: withFunction, deployment, run: {
+    ...run, preview: { ...run.preview, functionHost, session: { ...session, passCheckOrigin: 'http://127.0.0.1:45674' } },
+  } })
+  assert.equal(preparedFunction.preview.session.passCheckOrigin, 'http://127.0.0.1:45674')
+})
+
 test('the preview gateway serves fonts and refuses unknown built assets', async t => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-fonts-'))
   t.after(() => rm(root, { recursive: true }))
@@ -767,7 +828,8 @@ test('a run gives each function only its declared secrets, connections and produ
       + ' timeout: Number(request.headers.get("registry-call-timeout")), path: new URL(request.url).pathname,'
       + ' handoff: { options: Object.keys(host).sort(),'
       + ' args: (globalThis as any).process.argv.slice(2), argv: (globalThis as any).process.execArgv,'
-      + ' environment: Object.keys((globalThis as any).process.env),'
+      + ' environment: Object.keys((globalThis as any).process.env).filter(key =>'
+      + ' (globalThis as any).process.platform !== "darwin" || key !== "__CF_USER_TEXT_ENCODING"),'
       + ' authorization: request.headers.has("authorization") },'
       + ' module: new URL(import.meta.url).protocol }, { headers: { "x-fixture-request-bytes": String(received) } }) } }')
   }

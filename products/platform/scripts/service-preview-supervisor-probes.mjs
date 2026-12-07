@@ -109,13 +109,20 @@ export async function failedStart({
     await writeFile(runtime, `
 import { createServer } from 'node:http'
 import { readFile, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 const config = JSON.parse(await readFile(process.env.RSTACK_PREVIEW_CONFIG, 'utf8'))
 const { origin, port, runId, breg, preview } = config
 const ready = await fetch(new URL('/ready', breg.baseUrl), { signal: AbortSignal.timeout(2_000) })
 if (!ready.ok) throw new Error('BReg was not ready.')
 await ready.body?.cancel()
-const authorization = await stat(preview.authorizationFile)
-if (!authorization.isFile() || (authorization.mode & 0o077) !== 0) throw new Error('Expected private authorization.')
+const session = preview.session
+if (!session || preview.authorizationFile) throw new Error('Expected a Session-backed preview.')
+const sessionReady = await fetch(new URL('/healthz', session.checkOrigin), { signal: AbortSignal.timeout(2_000) })
+if (!sessionReady.ok) throw new Error('Session was not ready.')
+await sessionReady.body?.cancel()
+const credentialFile = join(dirname(process.env.RSTACK_PREVIEW_CONFIG), 'session-client-secret')
+const credential = await stat(credentialFile)
+if (!credential.isFile() || (credential.mode & 0o077) !== 0) throw new Error('Expected a private Session credential.')
 // The supervisor must observe a failed poll, and its pooled connection must
 // close so Node can exit with the listener still open and unreferenced.
 const server = createServer((_request, response) => response.writeHead(503, { connection: 'close' }).end())
@@ -125,7 +132,7 @@ await new Promise((resolve, reject) => {
   server.listen(port, '127.0.0.1', resolve)
 })
 await writeFile(${JSON.stringify(marker)}, JSON.stringify({
-  origin, breg: breg.baseUrl, runId, authorizationFile: preview.authorizationFile,
+  runId, credentialFile, listeners: [origin, breg.baseUrl, session.publicOrigin, session.checkOrigin, session.passCheckOrigin],
 }), { flag: 'wx', mode: 0o600 })
 await firstProbe
 server.unref()
@@ -151,12 +158,15 @@ throw new Error('Synthetic preview initialization refusal.')
     : buildFailure.diagnostic).test(detail),
   'The owner-only log did not contain the expected diagnostic.')
 
+  let listenersClosed = 0
   if (afterBreg) {
     const observed = JSON.parse(await readFile(marker, 'utf8'))
     assert.equal(observed.runId, runId)
-    assert.equal(dirname(observed.authorizationFile), join(state, runId))
-    await assert.rejects(stat(observed.authorizationFile), { code: 'ENOENT' })
-    await Promise.all([assertClosed(observed.origin), assertClosed(observed.breg)])
+    assert.equal(dirname(observed.credentialFile), join(state, runId))
+    await assert.rejects(stat(observed.credentialFile), { code: 'ENOENT' })
+    assert.equal(observed.listeners.length, 5)
+    await Promise.all(observed.listeners.map(assertClosed))
+    listenersClosed = observed.listeners.length
   }
   await assert.rejects(stat(join(state, runId)), { code: 'ENOENT' })
   const stateEntries = await readdir(state, { withFileTypes: true })
@@ -169,5 +179,5 @@ throw new Error('Synthetic preview initialization refusal.')
   assert.equal(volumes.trim(), '', 'A failed start retained a new managed volume.')
   assert.equal(containers.trim(), '', 'A failed start retained a managed PostgreSQL container.')
   return { name: afterBreg ? 'post-breg-startup-refusal' : buildFailure.name + '-refusal', readyUrl: false,
-    listenersClosed: afterBreg ? 2 : 0, authorizationFile: false, newDatabaseState: false }
+    listenersClosed, credentialFile: false, newDatabaseState: false }
 }

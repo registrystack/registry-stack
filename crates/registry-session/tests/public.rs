@@ -123,6 +123,64 @@ fn assert_host_cookie(page: &support::Page, name: &str) {
 }
 
 #[tokio::test]
+async fn development_can_use_namespaced_cookies_over_http() {
+    let namespace = "00000000000040008000000000000123";
+    let harness = Harness::start_with(Options {
+        extra_document: format!("cookieNamespace: \"{namespace}\"\n"),
+        ..Options::default()
+    })
+    .await;
+    let start = harness.start_sign_in("/apply/").await;
+    assert_eq!(start.status, StatusCode::FOUND);
+    let flow_name = &format!("registry-signin-{namespace}");
+    let session_name = &format!("registry-session-{namespace}");
+    let flow = start
+        .cookie_pair(flow_name)
+        .expect("namespaced sign-in cookie");
+    let callback = harness.authorize_as(start.location(), "citizen-a").await;
+    let completed = harness.callback(&callback, Some(&flow)).await;
+    assert_eq!(completed.status, StatusCode::OK);
+    let session = completed
+        .cookie_pair(session_name)
+        .expect("namespaced session cookie");
+    let me = harness.get("/session/me", Some(&session)).await;
+    assert_eq!(me.status, StatusCode::OK);
+    assert_eq!(me.json()["claims"]["sub"], "citizen-a");
+    let allowed = harness
+        .check("GET", "/api/registry/records", Some(&session))
+        .await;
+    assert_eq!(allowed.status, StatusCode::OK);
+    let out = harness
+        .sign_out(Some(&session), &[("origin", &harness.public)])
+        .await;
+    assert_eq!(out.status, StatusCode::SEE_OTHER);
+    let check = harness
+        .check("GET", "/api/registry/records", Some(&session))
+        .await;
+    assert_eq!(check.status, StatusCode::UNAUTHORIZED);
+
+    for (page, name, cleared) in [
+        (&start, flow_name, false),
+        (&completed, flow_name, true),
+        (&completed, session_name, false),
+        (&out, session_name, true),
+    ] {
+        let value = page.set_cookie(name).expect("cookie");
+        let attributes: Vec<_> = value.split(';').skip(1).map(str::trim).collect();
+        for attribute in ["HttpOnly", "SameSite=Lax", "Path=/"] {
+            assert!(attributes.contains(&attribute), "{name} needs {attribute}");
+        }
+        assert!(!attributes.contains(&"Secure"));
+        assert!(!attributes
+            .iter()
+            .any(|attribute| attribute.starts_with("Domain=")));
+        assert_eq!(attributes.contains(&"Max-Age=0"), cleared);
+        assert!(page.set_cookie(SESSION_COOKIE).is_none());
+        assert!(page.set_cookie(FLOW_COOKIE).is_none());
+    }
+}
+
+#[tokio::test]
 async fn the_authorization_request_carries_the_flow_the_service_promises() {
     let harness = Harness::start().await;
     let start = harness.start_sign_in("/apply/").await;

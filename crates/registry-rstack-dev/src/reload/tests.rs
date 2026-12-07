@@ -2,6 +2,54 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn a_session_declaration_edit_explains_the_restart_and_retained_generation() {
+    let before = json!({"functions": {
+        "draft": {"limits": {"timeout": "2s"}},
+        "old": {}
+    }});
+    let after = json!({"functions": {
+        "draft": {"limits": {"timeout": "3s"}},
+        "new": {}
+    }});
+    let message = session_declaration_restart(
+        &before,
+        &after,
+        "old-digest",
+        "sha256:new-digest",
+        "synthetic-run",
+    )
+    .expect("the Session declaration digest changed");
+    for expected in [
+        "service.yaml",
+        "draft limits changed",
+        "function new added",
+        "function old removed",
+        "running preview still serves the previous declarations",
+        "rstack dev stop synthetic-run",
+        "rstack dev start",
+    ] {
+        assert!(message.contains(expected), "missing {expected}: {message}");
+    }
+    assert!(session_declaration_restart(
+        &before,
+        &before,
+        "old-digest",
+        "sha256:old-digest",
+        "synthetic-run",
+    )
+    .is_none());
+    assert!(session_declaration_restart(
+        &before,
+        &before,
+        "old-digest",
+        "sha256:comments-changed",
+        "synthetic-run",
+    )
+    .unwrap()
+    .contains("formatting or comments changed"));
+}
+
+#[test]
 fn function_limits_and_secret_names_reload_but_callers_and_outbound_require_restart() {
     let mut before = json!({"functions":{"draft":{
         "callers":{"page":["officer"]},"limits":{"timeout":"2s"},"secrets":["original"]

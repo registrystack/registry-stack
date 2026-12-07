@@ -605,6 +605,14 @@ function connectionNames(headers: Headers): string[] {
 }
 
 const sessionCookieNames = ["__host-registry-session", "registry-session", "__host-registry-signin", "registry-signin"]
+const namespacedSessionCookieName = /^registry-(?:session|signin)-[0-9a-f]{32}$/u
+const browserIssuerCookieName = /^rstack_dev_session_[0-9a-f]{32}$/u
+
+function isPrivateBrowserCookieName(name: string): boolean {
+  const canonical = name.trim().toLowerCase()
+  return sessionCookieNames.includes(canonical) || namespacedSessionCookieName.test(canonical)
+    || browserIssuerCookieName.test(canonical)
+}
 
 // Strip platform credentials and headers, and headers owned by the connection.
 function handlerHeaders(headers: Headers, page: boolean): Headers {
@@ -616,7 +624,7 @@ function handlerHeaders(headers: Headers, page: boolean): Headers {
     if (name === "cookie") {
       if (page) {
         const cookies = value.split(/[;,]/u).map(pair => pair.trim()).filter(pair =>
-          pair && !sessionCookieNames.includes(pair.split("=", 1)[0]!.trim().toLowerCase()))
+          pair && !isPrivateBrowserCookieName(pair.split("=", 1)[0]!))
         if (cookies.length) kept.set(name, cookies.join("; "))
       }
       continue

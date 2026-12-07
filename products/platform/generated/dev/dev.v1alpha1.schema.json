@@ -554,13 +554,13 @@
       "properties": {
         "actor": {
           "$ref": "#/$defs/LocalId",
-          "description": "Synthetic development identity whose checked BReg grant is used on the server. Use with `breg`, or use `actors` instead."
+          "description": "Synthetic identity offered at preview sign-in. Use with `breg`, or use `actors` instead."
         },
         "actors": {
           "additionalProperties": {
             "$ref": "#/$defs/ActorRoutes"
           },
-          "description": "One to eight synthetic identities, each served on its own loopback gateway origin over the same page, with the product paths it may reach. Use instead of `actor` and `breg`. Every actor needs a BReg grant, and a grant for each other product it reaches.",
+          "description": "One to eight synthetic identities offered at preview sign-in, with the product paths each may reach. Use instead of `actor` and `breg`.",
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
           },

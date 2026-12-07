@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The development-loopback Session runtime for a browser preview.
+
+use std::{
+    collections::BTreeSet,
+    env,
+    net::{Ipv4Addr, SocketAddr, TcpListener},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{ensure, Context, Result};
+use registry_platform_config::session_functions::SessionFunctionsBlock;
+use serde_json::{json, Value};
+
+pub(super) const SIGN_IN: &str = "preview";
+pub(super) const CLIENT: &str = "rstack-preview";
+pub(super) const CALLBACK_PATH: &str = "/session/callback";
+pub(super) const CLIENT_SECRET: &str = "session-client-secret";
+pub(super) const AUDIT_KEY: &str = "session-audit-key";
+pub(super) const RUNTIME_FILE: &str = "session-runtime.json";
+
+pub(super) fn binary() -> Result<PathBuf> {
+    let binary = env::var_os("RSTACK_SESSION_BIN")
+        .map(PathBuf::from)
+        .context("Browser previews need Registry Session. Run rstack install session, or set RSTACK_SESSION_BIN to a source build of registry-session.")?;
+    let binary = binary
+        .canonicalize()
+        .context("Registry Session binary not found. Check RSTACK_SESSION_BIN or run rstack install session.")?;
+    ensure!(binary.is_file(), "Registry Session binary must be a file");
+    Ok(binary)
+}
+
+pub(super) fn reserve_listener() -> Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .context("cannot reserve a Registry Session loopback listener")
+        .map_err(super::operational)
+}
+
+pub(super) struct SessionModule<'a> {
+    pub id: &'a str,
+    pub product: &'a str,
+    pub audience: &'a str,
+}
+
+pub(super) fn check_audiences(modules: &[SessionModule<'_>]) -> Result<()> {
+    let audiences = modules
+        .iter()
+        .map(|module| module.audience)
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        audiences.len() <= 4,
+        "A preview sign-in supports four product audiences. This preview reaches {}.",
+        modules
+            .iter()
+            .map(|module| module.id)
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    Ok(())
+}
+
+pub(super) struct SessionRuntime<'a> {
+    pub run_id: &'a str,
+    pub application_origin: &'a str,
+    pub issuer: &'a str,
+    pub public: SocketAddr,
+    pub check: SocketAddr,
+    pub pass: Option<SocketAddr>,
+    pub person_audience: &'a str,
+    pub modules: &'a [SessionModule<'a>],
+    pub scopes: &'a [String],
+    pub functions: Option<&'a SessionFunctionsBlock>,
+}
+
+impl SessionRuntime<'_> {
+    pub(super) fn document(&self, run: &Path) -> Value {
+        let issuer = self.issuer;
+        let modules: Vec<_> = self
+            .modules
+            .iter()
+            .map(|module| {
+                json!({
+                    "id": module.id,
+                    "product": module.product,
+                    "prefix": format!("/registry/{}/", module.id),
+                    "audience": module.audience,
+                })
+            })
+            .collect();
+        let mut document = json!({
+            "apiVersion": "id.registrystack.org/formats/platform/session-runtime/v1alpha1",
+            "kind": "PlatformSessionRuntimeConfig",
+            "listener": {
+                "bind": self.public,
+                "tlsTermination": "development-loopback",
+            },
+            "checkListener": self.check,
+            "publicOrigin": self.application_origin,
+            "cookieNamespace": self.run_id,
+            "secretProviders": {"file": {"root": run}},
+            "issuer": {
+                "id": issuer,
+                "authorization": format!("{issuer}/authorize"),
+                "token": format!("{issuer}/token"),
+                "endSession": format!("{issuer}/logout"),
+                "revocation": format!("{issuer}/revoke"),
+                "jwks": format!("{issuer}/jwks"),
+            },
+            "personAudience": self.person_audience,
+            "modules": modules,
+            "pages": [{"prefix": "/", "signIn": SIGN_IN}],
+            "signIns": {
+                (SIGN_IN): {
+                    "clientId": CLIENT,
+                    "clientSecretRef": format!("secret:file/{CLIENT_SECRET}"),
+                    "scopes": self.scopes,
+                }
+            },
+            "me": {"claims": ["sub", "name", "rstack_dev_actor"]},
+            "audit": {
+                "hashKeyRef": format!("secret:file/{AUDIT_KEY}"),
+                "path": run.join("session-audit.jsonl"),
+            },
+        });
+        if let Some(functions) = self.functions {
+            document["functions"] = json!(functions);
+        }
+        if let Some(pass) = self.pass {
+            document["passCheckListener"] = json!(pass);
+        }
+        document
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fifth_preview_audience_is_refused_with_the_product_names() {
+        let names = ["businesses", "permits", "casework", "flow", "messages"];
+        let modules = names.map(|name| SessionModule {
+            id: name,
+            product: "breg",
+            audience: name,
+        });
+        assert!(check_audiences(&modules[..4]).is_ok());
+        let error = check_audiences(&modules).expect_err("a fifth audience is refused");
+        let message = error.to_string();
+        assert!(message.contains("four"));
+        for name in names {
+            assert!(message.contains(name), "missing product {name}");
+        }
+    }
+}

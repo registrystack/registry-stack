@@ -1,0 +1,352 @@
+import { request as sendHttp } from 'node:http'
+
+const defaultMaximumResponseBytes = 4 * 1024 * 1024
+const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
+const sessionStatusHeader = 'registry-session-status'
+const removalHeader = 'x-envoy-auth-headers-to-remove'
+
+const checkRequestHeaders = new Set([
+  'cookie', 'origin', 'sec-fetch-site', 'registry-client', 'registry-source-profile',
+])
+const passRequestHeaders = new Set([
+  'authorization', 'registry-function-authority', 'registry-declaration-digest', 'registry-bundle-digest',
+  'registry-function-status', 'cookie', 'registry-source-profile',
+])
+const publicRequestHeaders = new Set([
+  'accept', 'content-type', 'cookie', 'origin', 'sec-fetch-site', 'registry-client',
+])
+const checkAllowHeaders = new Set([
+  'authorization', 'registry-call-pass', 'registry-call-id', 'registry-call-timeout', 'registry-call-caller', 'traceparent',
+])
+const passAllowHeaders = new Set(['authorization', 'traceparent'])
+const deniedResponseHeaders = new Set([
+  'cache-control', 'content-type', 'location', 'retry-after', 'registry-session-answer', 'registry-call-id',
+])
+const hopByHopHeaders = new Set([
+  'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer',
+  'transfer-encoding', 'upgrade',
+])
+const legacySessionCookies = new Set([
+  '__host-registry-session', 'registry-session', '__host-registry-signin', 'registry-signin',
+])
+const namespacedSessionCookie = /^registry-(?:session|signin)-[0-9a-f]{32}$/u
+const browserIssuerCookie = /^rstack_dev_session_[0-9a-f]{32}$/u
+const headerName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u
+const localId = /^[a-z][a-z0-9_-]{0,63}$/u
+
+function loopbackOrigin(value, label) {
+  const url = typeof value === 'string' ? URL.parse(value) : null
+  if (url?.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.origin !== value
+    || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new TypeError(label + ' must be an exact IPv4 loopback HTTP origin with an explicit port.')
+  }
+  return Object.freeze({ hostname: '127.0.0.1', port: Number(url.port), origin: url.origin })
+}
+
+function boundedInteger(value, minimum, maximum, label) {
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
+    throw new TypeError(label + ' is outside its supported bound.')
+  }
+  return value
+}
+
+function rawTarget(value) {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 8192 || !value.startsWith('/')
+    || value.startsWith('//') || value.includes('#') || !value.split('').every(character => {
+      const code = character.charCodeAt(0)
+      return code >= 0x21 && code <= 0x7e
+    })) {
+    throw new TypeError('Session target must be an absolute raw path and optional query.')
+  }
+  return value
+}
+
+function methodToken(value) {
+  if (typeof value !== 'string' || !/^[A-Z]+$/u.test(value)) throw new TypeError('Session method must be an HTTP method token.')
+  return value
+}
+
+function inputHeaders(request) {
+  if (!(request?.headers instanceof Headers)) throw new TypeError('Session request headers must be a Headers object.')
+  return new Headers(request.headers)
+}
+
+function selectedHeaders(headers, allowed) {
+  const selected = Object.create(null)
+  for (const [name, value] of headers) if (allowed.has(name)) selected[name] = value
+  return selected
+}
+
+function responseHeaders(rawHeaders) {
+  const headers = new Headers()
+  for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
+    const name = rawHeaders[index].toLowerCase()
+    if (!hopByHopHeaders.has(name)) headers.append(name, rawHeaders[index + 1])
+  }
+  return headers
+}
+
+function responseBodyAllowed(method, status) {
+  return method !== 'HEAD' && status !== 204 && status !== 205 && status !== 304
+}
+
+function localRequest(endpoint, { method, target, headers, body }, timeoutMilliseconds, maximumResponseBytes) {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (action, value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      action(value)
+    }
+    const outgoing = sendHttp({
+      hostname: endpoint.hostname,
+      port: endpoint.port,
+      method,
+      path: target,
+      headers,
+      agent: false,
+    }, incoming => {
+      const chunks = []
+      let length = 0
+      incoming.on('data', chunk => {
+        length += chunk.length
+        if (length > maximumResponseBytes) {
+          incoming.destroy(new Error('Session answer exceeded its size limit.'))
+          return
+        }
+        chunks.push(chunk)
+      })
+      incoming.once('error', error => finish(reject, error))
+      incoming.once('end', () => finish(resolve, {
+        status: incoming.statusCode ?? 502,
+        headers: responseHeaders(incoming.rawHeaders),
+        body: Buffer.concat(chunks, length),
+      }))
+    })
+    outgoing.once('error', error => finish(reject, error))
+    const timer = setTimeout(() => outgoing.destroy(new Error('Session request timed out.')), timeoutMilliseconds)
+    if (body === undefined || body === null) outgoing.end()
+    else outgoing.end(body)
+  })
+}
+
+function makeResponse(method, status, headers, body) {
+  const responseBody = responseBodyAllowed(method, status) ? body : null
+  return new Response(responseBody, { status, headers })
+}
+
+function sessionProblem(kind, title, status) {
+  return new Response(JSON.stringify({
+    type: sessionProblemType + kind, title, status, code: 'session.' + kind,
+  }), {
+    status,
+    headers: {
+      'cache-control': 'no-store',
+      'content-type': 'application/problem+json',
+      'registry-session-answer': '1',
+    },
+  })
+}
+
+function unavailable() {
+  return { kind: 'answer', response: sessionProblem('unavailable', 'Session service unavailable', 503) }
+}
+
+function refused() {
+  return { kind: 'answer', response: sessionProblem('refused', 'Forbidden', 403) }
+}
+
+function denial(method, upstream) {
+  const carried = upstream.status === 424 ? upstream.headers.get(sessionStatusHeader) : null
+  const status = carried === '503' ? 503 : upstream.status
+  const headers = new Headers()
+  for (const [name, value] of upstream.headers) if (deniedResponseHeaders.has(name)) headers.append(name, value)
+  return { kind: 'answer', response: makeResponse(method, status, headers, upstream.body) }
+}
+
+function removals(headers) {
+  const value = headers.get(removalHeader)
+  if (value === null) return undefined
+  const names = value.split(',').map(name => name.trim().toLowerCase())
+  if (!names.length || names.some(name => !headerName.test(name))) return undefined
+  return names
+}
+
+function allowed(original, upstream, additions) {
+  const remove = removals(upstream.headers)
+  if (remove === undefined) return unavailable()
+  const headers = new Headers(original)
+  headers.delete(removalHeader)
+  for (const [name] of headers) if (name.startsWith('registry-call-')) headers.delete(name)
+  for (const name of remove) headers.delete(name)
+  for (const [name, value] of upstream.headers) if (additions.has(name)) headers.set(name, value)
+  return { kind: 'allow', headers }
+}
+
+function cookieName(value) {
+  const equals = value.indexOf('=')
+  return (equals === -1 ? value : value.slice(0, equals)).trim().toLowerCase()
+}
+
+function isSessionCookie(name) {
+  return legacySessionCookies.has(name) || namespacedSessionCookie.test(name)
+}
+
+function isPrivateBrowserCookie(name) {
+  return isSessionCookie(name) || browserIssuerCookie.test(name)
+}
+
+function stripRequestSessionCookies(headers) {
+  const filtered = new Headers(headers)
+  const cookie = filtered.get('cookie')
+  if (cookie === null) return filtered
+  const kept = cookie.split(';').map(pair => pair.trim()).filter(pair => pair && !isPrivateBrowserCookie(cookieName(pair)))
+  if (kept.length) filtered.set('cookie', kept.join('; '))
+  else filtered.delete('cookie')
+  return filtered
+}
+
+function stripResponseSessionCookies(headers) {
+  const filtered = new Headers()
+  for (const [name, value] of headers) if (name !== 'set-cookie') filtered.append(name, value)
+  for (const cookie of headers.getSetCookie()) if (!isPrivateBrowserCookie(cookieName(cookie))) filtered.append('set-cookie', cookie)
+  return filtered
+}
+
+export function createSessionGateway({
+  checkOrigin,
+  passCheckOrigin,
+  publicOrigin,
+  actorProfiles = {},
+  products = {},
+  sessionCookieNames = [],
+  timeoutMilliseconds = 3000,
+  maximumResponseBytes = defaultMaximumResponseBytes,
+}) {
+  const checkEndpoint = loopbackOrigin(checkOrigin, 'checkOrigin')
+  const passEndpoint = passCheckOrigin === undefined ? undefined : loopbackOrigin(passCheckOrigin, 'passCheckOrigin')
+  const publicEndpoint = loopbackOrigin(publicOrigin, 'publicOrigin')
+  boundedInteger(timeoutMilliseconds, 1, 15_000, 'timeoutMilliseconds')
+  boundedInteger(maximumResponseBytes, 1, defaultMaximumResponseBytes, 'maximumResponseBytes')
+  if (!Array.isArray(sessionCookieNames) || sessionCookieNames.some(name => typeof name !== 'string' || !isSessionCookie(name.toLowerCase()))) {
+    throw new TypeError('sessionCookieNames must contain only fixed or run-namespaced Session cookie names.')
+  }
+  const profilesObject = typeof actorProfiles === 'object' && actorProfiles !== null && !Array.isArray(actorProfiles)
+  const profiles = profilesObject ? Object.entries(actorProfiles) : []
+  if (!profilesObject || profiles.some(([actor, profile]) => !localId.test(actor)
+    || (profile !== null && (typeof profile !== 'string' || !localId.test(profile))))) {
+    throw new TypeError('actorProfiles must map local actor aliases to BReg access profiles or no grant.')
+  }
+  const profileByActor = new Map(profiles)
+  const productsObject = typeof products === 'object' && products !== null && !Array.isArray(products)
+  const productEntries = productsObject ? Object.entries(products) : []
+  if (!productsObject || productEntries.some(([id, product]) => !localId.test(id) || typeof product !== 'object' || product === null
+    || Array.isArray(product) || loopbackOrigin(product.origin, 'products.' + id + '.origin') === undefined
+    || typeof product.actorProfiles !== 'object' || product.actorProfiles === null || Array.isArray(product.actorProfiles)
+    || Object.entries(product.actorProfiles).some(([actor, profile]) => !localId.test(actor)
+      || (profile !== null && (typeof profile !== 'string' || !localId.test(profile)))))) {
+    throw new TypeError('products must map runtime product IDs to loopback origins and actor profiles.')
+  }
+  const profilesByProduct = new Map(productEntries.map(([id, product]) => [id, new Map(Object.entries(product.actorProfiles))]))
+
+  async function door(request, endpoint, prefix, sent, additions) {
+    let method
+    let target
+    let original
+    try {
+      if (endpoint === undefined) return unavailable()
+      method = methodToken(request?.method)
+      target = rawTarget(request?.target)
+      original = inputHeaders(request)
+      const upstream = await localRequest(endpoint, {
+        method,
+        target: prefix + target,
+        headers: selectedHeaders(original, sent),
+      }, timeoutMilliseconds, maximumResponseBytes)
+      if (upstream.status === 200) return allowed(original, upstream, additions)
+      return denial(method, upstream)
+    } catch {
+      return unavailable()
+    }
+  }
+
+  // Read only a bearer returned by Session's pass check. Signature validation
+  // belongs to BReg; this projection selects the authored profile paired with
+  // the signed development actor claim and grants nothing for any other shape.
+  function accessActor(headers, productId) {
+    if (!(headers instanceof Headers)) return undefined
+    const value = headers.get('authorization')
+    const payload = typeof value === 'string'
+      ? /^Bearer [A-Za-z0-9_-]{1,8192}\.([A-Za-z0-9_-]{1,8192})\.[A-Za-z0-9_-]{1,8192}$/u.exec(value)?.[1]
+      : undefined
+    if (payload === undefined) return undefined
+    try {
+      const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+      const actor = claims?.rstack_dev_actor
+      const productProfiles = productId === undefined ? profileByActor : profilesByProduct.get(productId)
+      if (typeof actor !== 'string' || productProfiles === undefined || !productProfiles.has(actor)) return undefined
+      return { actor, profile: productProfiles.get(actor) }
+    } catch {
+      return undefined
+    }
+  }
+
+  async function publicRequest(request) {
+    let method
+    try {
+      method = methodToken(request?.method)
+      const target = rawTarget(request?.target)
+      const headers = inputHeaders(request)
+      const upstream = await localRequest(publicEndpoint, {
+        method,
+        target,
+        headers: selectedHeaders(headers, publicRequestHeaders),
+        body: request.body,
+      }, timeoutMilliseconds, maximumResponseBytes)
+      upstream.headers.delete(sessionStatusHeader)
+      upstream.headers.delete(removalHeader)
+      return makeResponse(method, upstream.status, upstream.headers, upstream.body)
+    } catch {
+      return unavailable().response
+    }
+  }
+
+  return Object.freeze({
+    check: request => door(request, checkEndpoint, '/check', checkRequestHeaders, checkAllowHeaders),
+    passCheck: request => door(request, passEndpoint, '/pass', passRequestHeaders, passAllowHeaders),
+    public: publicRequest,
+    async actor(request, declaredActors) {
+      if (!(declaredActors instanceof Set) || [...declaredActors].some(actor => typeof actor !== 'string')) return refused()
+      let headers
+      try {
+        headers = inputHeaders(request)
+      } catch {
+        return refused()
+      }
+      const meHeaders = new Headers()
+      const cookie = headers.get('cookie')
+      if (cookie !== null) meHeaders.set('cookie', cookie)
+      const response = await publicRequest({ method: 'GET', target: '/session/me', headers: meHeaders })
+      if (response.status !== 200) return { kind: 'answer', response }
+      try {
+        const value = await response.json()
+        const actor = value?.claims?.rstack_dev_actor
+        if (typeof actor === 'string' && /^[a-z][a-z0-9_-]{0,63}$/u.test(actor) && declaredActors.has(actor)) {
+          const profile = profileByActor.get(actor)
+          return { kind: 'actor', actor, ...(profile === undefined ? {} : { profile }) }
+        }
+      } catch {
+        // A malformed success from the fixed Session listener grants nothing.
+      }
+      return refused()
+    },
+    stripRequestSessionCookies,
+    stripResponseSessionCookies,
+    accessActor,
+    profile(actor, productId) {
+      const productProfiles = productId === undefined ? profileByActor : profilesByProduct.get(productId)
+      return productProfiles?.has(actor) ? productProfiles.get(actor) : undefined
+    },
+  })
+}

@@ -258,6 +258,15 @@ fn distribution_only_session_needs_no_component() {
 }
 
 #[test]
+fn session_binary_must_belong_to_a_component_in_v0_55() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&stack_v3_document().to_string().replace("0.44.0", "0.55.0")).unwrap();
+    push_binary_payload(&mut value, "registry-session-v0.55.0-linux-amd64");
+    let error = ReleaseManifest::parse(&serde_json::to_vec(&value).unwrap()).unwrap_err();
+    assert!(error.contains("registry-session-v0.55.0-linux-amd64 is not classified"));
+}
+
+#[test]
 fn unclassified_binary_payload_is_rejected() {
     for name in [
         "unclassified-v0.44.0-linux-amd64",

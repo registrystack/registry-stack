@@ -27,10 +27,13 @@ use tokio::sync::{OwnedMutexGuard, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
 use crate::call_ends::{CallEnds, LiveCalls};
+#[cfg(test)]
+use crate::config::SESSION_COOKIE;
 use crate::config::{
     prefix_holds, FunctionConfig, ModuleConfig, ModuleProduct, Route, RuntimeConfig,
-    FUNCTIONS_PREFIX, SESSION_COOKIE,
+    FUNCTIONS_PREFIX,
 };
+use crate::cookies::BrowserCookie;
 use crate::grants::{GrantError, Grants};
 use crate::journal::{Action, CallFacts, Journal, Outcome};
 use crate::pass::{BootId, MintError, Pass, PassGrant, PassHolder, PassProduct, PassTable};
@@ -409,7 +412,7 @@ impl<G: Grants> Checker<G> {
         // prefix, so a path under it that no function holds names a function
         // that does not exist. It is no call: it gets no call id and no
         // journal entry, whoever asks.
-        if !config.functions().is_empty()
+        if (config.preview_root() || !config.functions().is_empty())
             && prefix_holds(FUNCTIONS_PREFIX, path)
             && !matches!(route, Some(Route::Function(_)))
         {
@@ -510,7 +513,9 @@ impl<G: Grants> Checker<G> {
         if !allowed {
             return Decision::Refused;
         }
-        let key = session_cookie(headers, SESSION_COOKIE).map(SessionKey::of_cookie);
+        let key = BrowserCookie::Session
+            .read(config, headers)
+            .map(SessionKey::of_cookie);
         let live = key.and_then(|key| self.inner.store.live(&key).map(|live| (key, live)));
         let Some((key, live)) = live else {
             return match route {

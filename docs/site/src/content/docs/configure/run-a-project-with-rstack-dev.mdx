@@ -26,6 +26,7 @@ binding, isolation and recovery.
 Copy either maintained example, `medical-renewal` or `business-registration`, from
 `products/platform/examples/service-previews/` in the matching Stack source.
 Install Node.js 24, Docker, and the matching `rstack`, `breg`, and `bregctl` components.
+Run `rstack install session` to add the session service.
 Both examples run functions. See [Preview function isolation](#preview-function-isolation)
 for when the local runner uses a sandbox and what that means for your run credentials.
 
@@ -44,6 +45,8 @@ rstack dev stop RUN_ID --clean
 
 Open the loopback application URL from `start`. The medical example renews one synthetic
 licence. The business example creates a synthetic Record in its own database.
+Choose the test person on the sign-in page, then select **Sign in** and **Continue**.
+Use a private window or a separate browser profile to sign in as another person at the same address.
 Use the run ID from the same output in `status` and `stop`.
 Use `rstack dev status ./medical-renewal` to list the project's live runs and their IDs.
 The `--clean` flag permanently removes that example's managed development data.
@@ -69,9 +72,9 @@ ui:
 Set `url` to the server's HTTP loopback address, including its base path if it has one.
 Install the frontend dependencies in `ui.project` before starting the run.
 Stack runs the argument list in that directory with only `PATH` and `HOME` from its environment.
-Open the actor URL from `rstack dev start`. All actors share the same server and receive page updates through their own gateway origin.
-The gateway forwards page and WebSocket traffic without credentials or the built preview's page policy.
-The gateway still applies the existing access checks to product and function requests.
+Open the application URL from `rstack dev start` and sign in.
+The gateway checks the session before it forwards pages or a WebSocket connection.
+The frontend server receives page traffic without session cookies or product credentials.
 
 If the development server exits, the run stops. In the run state directory, check
 `failed/<run-id>/logs/ui-dev-runtime.log`, fix the command or URL, and start again.
@@ -108,24 +111,18 @@ Identity deployments can use a service file that declares only roles. A browser
 preview requires the BReg project inventory as well.
 The build runs when you explicitly start a preview. Use a trusted workstation or an
 isolated runner, trusted project code, and synthetic data.
-The gateway authorizes browser-origin requests for one synthetic actor and supplies
-that actor's credential server-side on the declared routes. BReg applies its native
-access profile and Action rules.
-The numeric loopback listener is local to the host. Other processes and operating
-system users on the same host can reach it. The gateway's headers enforce browser
-origin policy and provide no authentication of local processes.
+The session service keeps the signed-in person's product tokens on the server.
+The gateway checks the routes the development plan declares for that person.
+Each product applies its own access rules.
+Other processes and users on the same host can reach the loopback listener.
+Use a trusted machine, trusted project code and synthetic data.
 When the page calls a function, the gateway uses a private handoff to a separate
 listener. The listener returns 401 to an anonymous request for a selected function.
 
-To show several identities at once, replace `actor` and `breg` with `actors`. Each actor is a
-declared person with a BReg grant, and lists the BReg, Casework and Coordinator paths it may
-reach, with a grant for each of those products. The run serves the same built page to each
-actor on its own loopback gateway origin, with that actor's own credential and profile for each
-product. The terminal prints one `Actor NAME URL` line for each actor, and the JSON report
-lists the same origins under `previewActors`. The `application` URL is the first actor's, in
-name order. One origin per actor is a development substitution for one origin with real
-sign-in: the terminal prints it on a `Substitution` line, and the JSON report lists it under
-`substitutions`.
+To offer several people on the sign-in page, replace `actor` and `breg` with `actors`.
+Each actor names a declared person and lists the product paths that person may reach.
+For previews with live Casework context or a page function that uses service authority,
+the start report gives the existing actor addresses and explains the reason.
 Casework and the Coordinator are reachable only through `actors`, by their service product ID
 under `/registry/`, and the Coordinator path takes no query. Direct page routes reach one
 Casework project and one Coordinator project at most. Functions can reach several named Coordinator
@@ -138,10 +135,10 @@ Preview sign-ins represent individual development people. Run `rstack service se
 {/* Evidence: crates/registry-rstack-dev/src/preview.rs serve_functions;
     crates/registry-rstack/src/session_functions.rs session_functions_block. */}
 
-One built page serves every actor, so it asks its own origin which actor it serves:
-`GET /_rstack/actor` answers `{"actor": NAME}`. It carries no credential and selects nothing,
-and it answers only the page: a request without `Registry-Client: page`, or with a foreign
-`Origin` or a cross-site `Sec-Fetch-Site`, gets 403.
+Use `GET /session/me` to find the signed-in person. The response includes the
+allowed identity claims. Submit a same-origin form to `POST /session/sign-out`
+to end the session and return to the signed-out page.
+Previews that start with actor addresses still use `GET /_rstack/actor`.
 For a register with Proposals, give an actor a BReg Proposal start route and a profile that can start Proposals.
 The generated client takes its author profiles from the actors with those routes.
 The gateway still checks the actor's declared routes and pins that actor's BReg profile.
@@ -667,10 +664,12 @@ Use `rstack dev start --strict` to serve the built UI and require a working sand
 If the sandbox is unavailable, strict mode reports what is missing and refuses to start the functions.
 Page-only runs need no Bubblewrap. These rules also apply with `--no-watch`.
 
-An active function host rebuilds changes to function code, limits, and declared secrets.
-It can add or remove functions within the run's existing wiring. Restart a page-only preview
-when you add its first function, so the runner can start a function host. Restart when you
-change callers, roles, products or connections.
+An active function host rebuilds changes to function code and declared secret values.
+For a Session-backed preview with page functions, the running preview keeps its previous function declarations until you run `rstack dev stop RUN_ID` and `rstack dev start PROJECT` after editing them in `service.yaml`.
+Actor-address previews can rebuild changes to limits and add or remove functions within
+the run's existing wiring. Restart a page-only preview when you add its first function,
+so the runner can start a function host. Restart when you change callers, roles, products
+or connections.
 Function reload works the same with or without the sandbox. If a rebuild fails, the last good
 generation keeps serving.
 

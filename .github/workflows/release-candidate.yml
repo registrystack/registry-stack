@@ -2591,6 +2591,9 @@ jobs:
           )
           destination="${RUNNER_TEMP}/rstack-install-smoke"
           components=(breg evidence)
+          if jq -e '.components.components | has("session")' candidate/release-candidate-manifest.json >/dev/null; then
+            components+=(session)
+          fi
           # The permit-review preview also needs Casework and the Coordinator.
           # A release that ships them must install and pass it; the preview
           # smoke skips it only for a release without the Coordinator. The

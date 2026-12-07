@@ -4733,6 +4733,7 @@ on:
             "clients/typescript/preview/host.mjs",
             "products/platform/examples/service-previews/medical-renewal/dev.yaml",
             "products/platform/scripts/test-service-previews.mjs",
+            "products/platform/scripts/service-preview-session-probes.mjs",
             # The end-to-end export check serves the bundle with the reference host.
             "deploy/examples/business-registration/host.mjs",
             "deploy/examples/business-registration/static-types.json",
@@ -4742,6 +4743,7 @@ on:
             "crates/registry-casework/src/lib.rs",
             "crates/registry-caseworkctl/src/main.rs",
             "crates/registry-coordinator/src/lib.rs",
+            "crates/registry-session/src/lib.rs",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
@@ -4752,10 +4754,11 @@ on:
         browser = next(step for step in steps if step.get("name") == "Run installed service previews in Chromium")
         self.assertIn("needs.changes.outputs.service_previews", browser["if"])
         self.assertIn("test-service-previews.mjs", browser["run"])
+        self.assertIn("service-preview-session-probes.mjs", browser["run"])
         build = next(step for step in steps if step.get("name") == "Build the preview launcher and product tools")
-        for package in ("registry-casework", "registry-caseworkctl", "registry-coordinator"):
+        for package in ("registry-casework", "registry-caseworkctl", "registry-coordinator", "registry-session"):
             self.assertIn(f"-p {package}", build["run"])
-        for name in ("CASEWORK", "CASEWORKCTL", "COORDINATOR", "COORDINATORCTL"):
+        for name in ("CASEWORK", "CASEWORKCTL", "COORDINATOR", "COORDINATORCTL", "SESSION"):
             self.assertIn(f"RSTACK_{name}_BIN", browser["env"])
         # A candidate whose release ships the Coordinator installs it and must
         # pass permit-review; only one without it may skip, through the roster.

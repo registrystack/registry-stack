@@ -228,14 +228,27 @@ async fn product_read(
 #[test]
 #[ignore = "requires the released v0.53.0 executable via REGISTRY_SESSION_BIN"]
 fn released_session_signs_in_refreshes_and_revokes_at_the_run_issuer() {
-    let binary = std::env::var_os("REGISTRY_SESSION_BIN")
-        .expect("absolute path to registry-session v0.53.0");
+    run_session_journey("0.53.0", None);
+}
+
+#[test]
+#[ignore = "requires the current executable via REGISTRY_SESSION_BIN"]
+fn preview_session_renews_after_access_expiry_and_revokes_on_sign_out() {
+    run_session_journey(env!("CARGO_PKG_VERSION"), Some(RUN_ID));
+}
+
+fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
+    let binary =
+        std::env::var_os("REGISTRY_SESSION_BIN").expect("absolute path to registry-session");
     assert!(std::path::Path::new(&binary).is_absolute());
     let version = Command::new(&binary).arg("--version").output().unwrap();
     assert!(version.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&version.stdout).trim(),
-        "registry-session 0.53.0"
+    let reported = String::from_utf8_lossy(&version.stdout);
+    assert!(
+        reported.trim() == format!("registry-session {expected_version}")
+            || (namespace.is_some()
+                && reported.trim() == format!("registry-session {expected_version}-dev")),
+        "unexpected Session version: {reported}"
     );
 
     let scratch = tempfile::tempdir().unwrap();
@@ -323,6 +336,17 @@ fn released_session_signs_in_refreshes_and_revokes_at_the_run_issuer() {
         fs::create_dir(&audit).unwrap();
         fs::set_permissions(&audit, fs::Permissions::from_mode(0o700)).unwrap();
         let runtime = scratch.path().join("session.yaml");
+        let namespace_config = namespace
+            .map(|run| format!("cookieNamespace: {run}\n"))
+            .unwrap_or_default();
+        let state_cookie_name = namespace.map_or_else(
+            || "__Host-registry-signin".to_owned(),
+            |run| format!("registry-signin-{run}"),
+        );
+        let session_cookie_name = namespace.map_or_else(
+            || "__Host-registry-session".to_owned(),
+            |run| format!("registry-session-{run}"),
+        );
         fs::write(
             &runtime,
             format!(
@@ -332,7 +356,7 @@ listener:
   bind: {public_address}
   tlsTermination: development-loopback
 checkListener: {check_address}
-publicOrigin: {public}
+{namespace_config}publicOrigin: {public}
 secretProviders:
   file:
     root: '{}'
@@ -409,7 +433,7 @@ audit:
             .await
             .unwrap();
         assert_eq!(start.status(), StatusCode::FOUND, "Session sign-in start");
-        let state = cookie(&start, "__Host-registry-signin");
+        let state = cookie(&start, &state_cookie_name);
         let picker = http.get(location(&start)).send().await.unwrap();
         assert_eq!(picker.status(), StatusCode::OK, "run issuer authorization");
         let page = picker.text().await.unwrap();
@@ -442,7 +466,7 @@ audit:
             StatusCode::OK,
             "released Session callback"
         );
-        let session = cookie(&callback, "__Host-registry-session");
+        let session = cookie(&callback, &session_cookie_name);
         let first_refresh = tokens
             .try_recv()
             .expect("code exchange issued a refresh token");
@@ -461,6 +485,16 @@ audit:
             "Session admitted initial product read"
         );
         let initial_jti = product_read(&http, product, initial.headers(), &jwk, &origin).await;
+        if namespace.is_some() {
+            let missing = http
+                .get(format!("{check}/check/api/functions/missing"))
+                .header(header::COOKIE, &**session)
+                .header("registry-client", "page")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        }
         while clock().unwrap() <= first_expiry {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

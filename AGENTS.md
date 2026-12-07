@@ -376,7 +376,7 @@ directions. It runs as one replica, with check, review and pass listeners
 private to the gateway. Numbered releases ship its binary from v0.51.0, as
 `SESSION_FIRST_RELEASE` in `release/scripts/release_roster.py` sets.
 `SESSION_IMAGE_FIRST_RELEASE` adds its container image from v0.52.0.
-`rstack` does not install it.
+`rstack install session` adds the binary on v0.55.0 and later.
 
 The adopter demo is maintained separately in
 [`registrystack/solmara-lab`](https://github.com/registrystack/solmara-lab).

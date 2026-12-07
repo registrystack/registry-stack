@@ -1,7 +1,7 @@
 # Renew a medical licence
 
 Start this project using the [preview instructions](../README.md). Open the
-printed URL, review the synthetic holder's medical licence and select
+`Application` address and sign in as the holder. Review the synthetic medical licence and select
 **Renew licence**. The confirmation reads the updated expiry of 30 June 2028
 from BReg.
 

@@ -859,7 +859,9 @@ test('a function answer keeps its own headers and cookies, but cannot set a sess
           'registry-call-timeout': '500' })
         for (const cookie of ['__Host-registry-session=forged; Path=/; Secure; HttpOnly', 'registry-session=forged',
           '__Host-registry-signin=forged; Path=/; Secure', 'registry-signin=forged', '__HOST-Registry-Session=forged; Path=/; Secure',
-          'theme=dark; Path=/']) headers.append('set-cookie', cookie)
+          'registry-session-00000000000040008000000000000123=forged; Path=/',
+          'rstack_dev_session_00000000000040008000000000000123=forged; Path=/',
+          'rstack_dev_session_preference=harmless; Path=/', 'theme=dark; Path=/']) headers.append('set-cookie', cookie)
         return new Response('plain', { status: 200, headers })
       },
     },
@@ -876,7 +878,7 @@ test('a function answer keeps its own headers and cookies, but cannot set a sess
   assert.equal(answer.headers.get(functionCallHeaders.id), answer.headers.get('x-fixture-call-id'))
   assert.equal(answer.headers.get(functionCallHeaders.timeout), null)
   assert.equal(answer.headers.get('registry-session-answer'), null)
-  assert.deepEqual(answer.headers.getSetCookie(), ['theme=dark; Path=/'])
+  assert.deepEqual(answer.headers.getSetCookie(), ['rstack_dev_session_preference=harmless; Path=/', 'theme=dark; Path=/'])
 })
 
 test("a pass reaches Casework review routes with only the caller's Casework credential", async t => {

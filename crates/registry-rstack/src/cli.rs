@@ -1931,10 +1931,10 @@ fn selected_state(
 }
 
 fn list_components(cli: &Cli, format: ReportFormat) -> Result<(), CliFailure> {
+    let names = || PRODUCTS.into_iter().chain(["session"]);
     let selected = selected_state(cli)?;
     let Some((lease, selection, manifest)) = selected else {
-        let components: Vec<Value> = PRODUCTS
-            .iter()
+        let components: Vec<Value> = names()
             .map(|name| {
                 json!({
                     "name":name,
@@ -1950,7 +1950,7 @@ fn list_components(cli: &Cli, format: ReportFormat) -> Result<(), CliFailure> {
         match format {
             ReportFormat::Human => {
                 reportln!("No installation selected.");
-                for name in PRODUCTS {
+                for name in names() {
                     reportln!("  {name}: availability unknown, version unavailable, path none");
                 }
             }
@@ -1961,10 +1961,9 @@ fn list_components(cli: &Cli, format: ReportFormat) -> Result<(), CliFailure> {
         }
         return Ok(());
     };
-    let components: Vec<Value> = PRODUCTS
-        .iter()
+    let components: Vec<Value> = names()
         .map(|name| {
-            let component = manifest.components.components.get(*name);
+            let component = manifest.components.components.get(name);
             let payload =
                 component.and_then(|component| component.platforms.get(&selection.platform));
             let available = payload.is_some();
@@ -1972,13 +1971,13 @@ fn list_components(cli: &Cli, format: ReportFormat) -> Result<(), CliFailure> {
                 && selection
                     .components
                     .iter()
-                    .any(|selected| selected.as_str() == *name);
+                    .any(|selected| selected.as_str() == name);
             let path = installed.then(|| {
                 let entrypoint = &component.expect("available component exists").entrypoint;
                 lease
                     .path()
                     .join("components")
-                    .join(*name)
+                    .join(name)
                     .join(entrypoint)
                     .join(entrypoint)
             });
@@ -2960,6 +2959,7 @@ fn set_selected_generation_environment(
         ("adapter", "adapterctl", "RSTACK_ADAPTERCTL_BIN"),
         ("adapter", "adapter", "RSTACK_ADAPTER_BIN"),
         ("render", "registry-render", "RSTACK_RENDER_BIN"),
+        ("session", "registry-session", "RSTACK_SESSION_BIN"),
     ] {
         if !selection
             .components
