@@ -2397,6 +2397,25 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
+    pub(super) fn preview_authorization(
+        &self,
+        signer: &Issuer,
+        expires: u64,
+    ) -> Result<super::preview::PreviewAuthorization> {
+        super::preview::authorization(
+            self.root,
+            &self.input,
+            signer,
+            expires,
+            |role, product, run_expires| {
+                self.bindings
+                    .as_ref()
+                    .context("missing development issuer bindings")?
+                    .preview_service_credential(role, product, run_expires)
+            },
+        )
+    }
+
     pub(super) fn report_client_credentials(&self, report: &mut Value, expires: u64) {
         if let Some(bindings) = &self.bindings {
             bindings.report_client_credentials(report, expires);

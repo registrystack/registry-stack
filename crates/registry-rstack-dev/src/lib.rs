@@ -2265,7 +2265,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             .filter(|_| products.has_review_door())
         {
             let authorization =
-                preview::authorization(root, &input, &issuer, clock()? + input.ttl_seconds)?;
+                products.preview_authorization(&issuer, clock()? + input.ttl_seconds)?;
             let running = products.start_preview_application(&urls, artifact, &authorization)?;
             Some((authorization, running))
         } else {
@@ -2339,12 +2339,8 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             let products::RunningPreview { origin, actors } = match early_preview {
                 Some((_, running)) => running,
                 None => {
-                    let authorization = preview::authorization(
-                        root,
-                        &input,
-                        &issuer,
-                        clock()? + input.ttl_seconds,
-                    )?;
+                    let authorization =
+                        products.preview_authorization(&issuer, clock()? + input.ttl_seconds)?;
                     if input.session_binary.is_some() {
                         let prepared = products
                             .prepare_application(&urls, Some((artifact, &authorization)))?;
@@ -2381,7 +2377,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         }
         let expires_at = clock()? + input.ttl_seconds;
         if let Some(signer) = &preview_signer {
-            preview::authorization(root, &input, signer, expires_at)?;
+            products.preview_authorization(signer, expires_at)?;
         }
         if let Some(browser) = &browser {
             browser.activate(expires_at);
@@ -2515,9 +2511,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                     }
                     if Instant::now() >= refresh {
                         if let (Some(signer), Some(expires_at)) = (&preview_signer, expiry) {
-                            if let Err(error) =
-                                preview::authorization(root, &input, signer, expires_at)
-                            {
+                            if let Err(error) = products.preview_authorization(signer, expires_at) {
                                 failure = Some(WorkerReply::failed(&error));
                                 break;
                             }
