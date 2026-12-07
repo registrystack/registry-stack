@@ -1490,6 +1490,11 @@ fn start(
             .verify_preview_projects(&preview.plan)?;
     }
     let inspection = inspection?;
+    if let Some(preview) = &preview {
+        preview
+            .plan
+            .check_authored_review_source(inspection.preview_review_source.is_some())?;
+    }
     plan::validate_application_authority(&plan, &inspection)?;
     plan.order_products_for_start();
     let named = |variable| env::var_os(variable).is_some_and(|value| !value.is_empty());

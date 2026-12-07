@@ -44,6 +44,16 @@ export function productKinds(plan) {
 
 const plainObject = value => typeof value === 'object' && value !== null && !Array.isArray(value)
 
+// The exact path-prefix grammar Registry Session checks before matching a
+// module or page route.
+const cleanPrefix = value => typeof value === 'string'
+  && Buffer.byteLength(value) <= 256
+  && value.startsWith('/')
+  && /^[\x21-\x7e]+$/u.test(value)
+  && !/[\\%?#]/u.test(value)
+  && !value.includes('//')
+  && value.split('/').every(segment => segment !== '.' && segment !== '..')
+
 // A function's timeout when it declares none, the longest a page caller may
 // wait, and the longest any call may run.
 export const defaultFunctionTimeoutSeconds = 10
@@ -280,15 +290,13 @@ function checkSession(artifact, run) {
         && (profile === null || (typeof profile === 'string' && localId.test(profile))))
   })
   const primary = plainObject(session?.products?.[artifact.product.id]) ? session.products[artifact.product.id] : undefined
-  const pathPrefix = value => typeof value === 'string' && value.length <= 256
-    && /^\/(?:[A-Za-z0-9][A-Za-z0-9._~-]*(?:\/[A-Za-z0-9][A-Za-z0-9._~-]*)*\/?)?$/u.test(value)
   const validRoutes = session?.moduleRoutes === undefined && session?.pagePrefixes === undefined && session?.callerActors === undefined
     || Array.isArray(session?.moduleRoutes) && Array.isArray(session?.pagePrefixes)
       && session.moduleRoutes.every(route => plainObject(route) && Object.hasOwn(session.products ?? {}, route.product)
-        && pathPrefix(route.prefix) && (route.rewrite === null || pathPrefix(route.rewrite))
+        && cleanPrefix(route.prefix) && (route.rewrite === null || cleanPrefix(route.rewrite))
         && (route.signIns === null
           || (Array.isArray(route.signIns) && route.signIns.every(kind => typeof kind === 'string' && localId.test(kind)))))
-      && session.pagePrefixes.every(pathPrefix)
+      && session.pagePrefixes.every(cleanPrefix)
       && Array.isArray(session?.callerActors) && session.callerActors.every(entry => Array.isArray(entry) && entry.length === 4
         && entry.slice(0, 3).every(field => typeof field === 'string' && field.length > 0)
         && aliases.includes(entry[3]))

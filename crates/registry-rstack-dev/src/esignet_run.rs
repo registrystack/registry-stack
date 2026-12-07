@@ -586,6 +586,109 @@ fn private_directory(path: &Path) -> Result<()> {
         .with_context(|| format!("cannot create private run directory {}", path.display()))
 }
 
+/// Check that authored Session entries can serve the preview's page functions.
+pub(super) fn check_preview_function_entries<'a>(
+    functions: Option<&Value>,
+    page_functions: impl IntoIterator<Item = &'a str>,
+) -> plan::SemanticResult<()> {
+    let expected = page_functions.into_iter().collect::<BTreeSet<_>>();
+    let entries = functions
+        .and_then(|functions| functions.get("entries"))
+        .and_then(Value::as_object);
+    if expected.is_empty() {
+        return plan::require(
+            entries.is_none_or(Map::is_empty),
+            "/preview",
+            "The Session file declares function entries, but the service has no preview page functions.",
+            "Use a Session file without function entries for this preview, or declare matching page callers in service.yaml.",
+        );
+    }
+
+    let machine_audience = functions
+        .and_then(|functions| functions.get("machineAudience"))
+        .is_some_and(|value| !value.is_null());
+    let machine_callers = entries.into_iter().flatten().any(|(_, entry)| {
+        ["/callers/machine", "/callers/coordinator"]
+            .iter()
+            .any(|field| {
+                entry
+                    .pointer(field)
+                    .and_then(Value::as_array)
+                    .is_some_and(|callers| !callers.is_empty())
+            })
+    });
+    plan::require(
+        !machine_audience && !machine_callers,
+        "/preview",
+        "The authored Session file includes machine or Coordinator function settings.",
+        "Use a Session file with page function callers for this preview. Keep local machine and Coordinator callers in service.yaml.",
+    )?;
+
+    let actual = entries
+        .into_iter()
+        .flatten()
+        .filter(|(_, entry)| entry.pointer("/callers/page").is_some_and(Value::is_object))
+        .map(|(id, _)| id.as_str())
+        .collect::<BTreeSet<_>>();
+    let missing = expected.difference(&actual).copied().collect::<Vec<_>>();
+    let extra = entries
+        .into_iter()
+        .flat_map(Map::keys)
+        .map(String::as_str)
+        .filter(|id| !expected.contains(id))
+        .collect::<Vec<_>>();
+    if missing.is_empty() && extra.is_empty() {
+        return Ok(());
+    }
+    let mut details = Vec::new();
+    if !missing.is_empty() {
+        details.push(format!(
+            "Missing Session page callers for {}.",
+            missing.join(", ")
+        ));
+    }
+    if !extra.is_empty() {
+        details.push(format!(
+            "Only Session declares page callers for {}.",
+            extra.join(", ")
+        ));
+    }
+    plan::refuse(
+        "/preview",
+        &format!("Session and service.yaml declare different preview page functions. {}", details.join(" ")),
+        "Declare matching page functions in the Session file, or remove the page callers from service.yaml.",
+    )
+}
+
+/// Keep the authored Casework source route aligned with the checked review relay.
+pub(super) fn check_preview_review_source(
+    modules: Option<&Value>,
+    runs_review_relay: bool,
+) -> plan::SemanticResult<()> {
+    let has_source_reads = modules
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|module| {
+            module
+                .get("sourceReads")
+                .is_some_and(|reads| !reads.is_null())
+        });
+    match (runs_review_relay, has_source_reads) {
+        (true, false) => plan::refuse(
+            "/preview",
+            "The preview runs current-source Casework review, but the Session file declares no sourceReads.",
+            "Declare sourceReads on the Casework module in the Session file, or remove the current-source review binding from the development project.",
+        ),
+        (false, true) => plan::refuse(
+            "/preview",
+            "The Session file declares sourceReads, but the preview has no current-source Casework review binding.",
+            "Configure the paired Casework review source for this development project, or use a Session file without sourceReads.",
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// Project one checked authored Session file onto an already generated
 /// development-loopback runtime skeleton.
 ///
@@ -625,6 +728,10 @@ pub(super) fn project(
     );
 
     let generated_functions = development.get("functions").cloned();
+    check_preview_review_source(
+        authored.get("modules"),
+        development.contains_key("reviewCheckListener"),
+    )?;
     let mut used_references = BTreeSet::new();
     for setting in RETAINED_SETTINGS {
         match authored.get(*setting) {
@@ -654,16 +761,16 @@ pub(super) fn project(
         "a generated Session secret reference does not replace an authored reference"
     );
     if let Some(generated) = generated_functions {
-        if let Some(functions) = development.get_mut("functions") {
-            bind_preview_service_keys(functions, generated, deployment_declaration_digest)?;
-        } else {
-            ensure!(
-                generated["serviceIdentities"]
-                    .as_array()
-                    .is_some_and(Vec::is_empty),
-                "the authored Session file must declare its checked page service functions"
-            );
-        }
+        let page_functions = generated["entries"]
+            .as_object()
+            .into_iter()
+            .flat_map(|entries| entries.keys())
+            .map(String::as_str);
+        check_preview_function_entries(development.get("functions"), page_functions)?;
+        let functions = development
+            .get_mut("functions")
+            .context("missing checked Session preview functions")?;
+        bind_preview_service_keys(functions, generated, deployment_declaration_digest)?;
     }
 
     let sign_ins = development
@@ -1374,7 +1481,54 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
     }
 
     #[test]
-    fn as_caller_only_functions_stay_closed_when_authored_session_omits_functions() {
+    fn preview_function_entries_must_match_served_page_callers() {
+        let page = json!({"callers": {"page": {"signIns": ["staff"]}}});
+        let match_entry = json!({"entries": {"lookup": page.clone()}});
+        check_preview_function_entries(Some(&match_entry), ["lookup"]).unwrap();
+        check_preview_function_entries(None, []).unwrap();
+        let unexpected = check_preview_function_entries(Some(&match_entry), []).unwrap_err();
+        assert!(unexpected
+            .to_string()
+            .contains("has no preview page functions"));
+
+        let different = json!({"entries": {"other": page}});
+        let error = check_preview_function_entries(Some(&different), ["lookup"]).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Missing Session page callers for lookup."));
+        assert!(error.to_string().contains("for other."));
+
+        let without_page = json!({"entries": {"lookup": {"callers": {}}}});
+        let error = check_preview_function_entries(Some(&without_page), ["lookup"]).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Missing Session page callers for lookup."));
+
+        for caller in ["machine", "coordinator"] {
+            let mut with_machine = match_entry.clone();
+            with_machine["entries"]["lookup"]["callers"][caller] =
+                json!([{"clientId": "local-worker"}]);
+            let error =
+                check_preview_function_entries(Some(&with_machine), ["lookup"]).unwrap_err();
+            assert!(error.to_string().contains("machine or Coordinator"));
+        }
+    }
+
+    #[test]
+    fn preview_review_relay_and_authored_source_reads_need_each_other() {
+        let with_source = json!([{"sourceReads": {"sourceAudience": "urn:records"}}]);
+        check_preview_review_source(Some(&with_source), true).unwrap();
+        check_preview_review_source(None, false).unwrap();
+        let missing = check_preview_review_source(None, true).unwrap_err();
+        assert!(missing.to_string().contains("declares no sourceReads"));
+        let unexpected = check_preview_review_source(Some(&with_source), false).unwrap_err();
+        assert!(unexpected
+            .to_string()
+            .contains("has no current-source Casework review binding"));
+    }
+
+    #[test]
+    fn as_caller_only_functions_require_authored_session_entries() {
         let root = tempfile::tempdir().unwrap();
         let text = AUTHORED.replace(
             "functions:\n  entries:\n    lookup:\n      callers: {page: {}}\n      serviceIdentity: service-reader\n  serviceIdentities:\n    service-reader: {role: reader, clientId: lookup-service, signingKeyRef: secret:file/authored-function-key}\n",
@@ -1398,7 +1552,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             "serviceIdentities": [],
         });
 
-        let projection = project(
+        let error = project(
             &authored,
             None,
             DEPLOYMENT_DECLARATION_DIGEST,
@@ -1406,8 +1560,10 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             &prepared.provider_bindings,
             &prepared.secret_references,
         )
-        .expect("an omitted authored asCaller-only function block stays closed");
-        assert!(projection.get("functions").is_none());
+        .expect_err("an omitted authored asCaller-only function block is refused");
+        assert!(error
+            .to_string()
+            .contains("Missing Session page callers for lookup."));
     }
 
     #[test]

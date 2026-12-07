@@ -400,6 +400,53 @@ test('prepare accepts one checked Session gateway and exact authored actor profi
   }), /credential for each declared service role and product/u)
 })
 
+test('prepare accepts exactly the clean Registry Session path-prefix grammar', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-session-prefix-'))
+  t.after(() => rm(root, { recursive: true }))
+  const deployment = join(root, 'service.yaml')
+  await writeFile(deployment, 'session prefix declaration')
+  const declarationDigest = createHash('sha256').update('session prefix declaration').digest('hex')
+  const artifact = {
+    declarationDigest,
+    product: { id: 'permits', member: 'permits', audience: 'urn:permits', profile: 'permit-reader' },
+    routeProducts: [{ id: 'casework', kind: 'casework', audience: 'urn:casework' }],
+    preview: { page: '/', functions: [], actors: { applicant: { breg: {}, casework: {} } } },
+  }
+  const session = {
+    publicOrigin: 'http://127.0.0.1:45671',
+    checkOrigin: 'http://127.0.0.1:45672',
+    actorProfiles: { applicant: 'permit-applicant' },
+    products: {
+      permits: { origin: 'http://127.0.0.1:45673', actorProfiles: { applicant: 'permit-applicant' } },
+      casework: { origin: 'http://127.0.0.1:45674', actorProfiles: { applicant: 'caseworker' } },
+    },
+    moduleRoutes: [{ product: 'permits', prefix: '/_staff/', rewrite: '/', signIns: ['staff'] }],
+    pagePrefixes: ['/.portal/', '/' + 'a'.repeat(255)],
+    callerActors: [['staff', 'https://issuer.example', 'subject', 'applicant']],
+  }
+  const run = {
+    schema: 'registry-stack.local-service-preview/v1', runId: '00000000000040008000000000000123',
+    origin: 'http://127.0.0.1:45670', port: 45670, insecureLocal: true,
+    breg: { baseUrl: session.products.permits.origin, audience: 'urn:permits' },
+    preview: { productId: 'permits', profile: 'permit-reader', declarationDigest, session },
+  }
+
+  const prepared = await prepareRuntimeConfig({ artifact, deployment, run })
+  assert.deepEqual(prepared.preview.session.moduleRoutes, session.moduleRoutes)
+  assert.deepEqual(prepared.preview.session.pagePrefixes, session.pagePrefixes)
+
+  for (const prefix of [
+    '', 'staff/', '/staff//records', '/staff/./records', '/staff/../records',
+    '/staff%2Frecords', '/staff\\records', '/staff?records', '/staff#records',
+    '/staff records', '/staff/\n', '/staff/\r', '/staff/\t', '/staff/\u007f', '/staff/\u0080', '/' + 'a'.repeat(256),
+  ]) {
+    await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: {
+      ...run,
+      preview: { ...run.preview, session: { ...session, pagePrefixes: [prefix] } },
+    } }), /Session preview needs distinct checked listeners/u)
+  }
+})
+
 test('the preview gateway serves fonts and refuses unknown built assets', async t => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-fonts-'))
   t.after(() => rm(root, { recursive: true }))
