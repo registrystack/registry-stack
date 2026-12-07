@@ -1446,6 +1446,19 @@ BREG_EXAMPLE = ROOT / "products/breg/examples/minimal"
 BREG_KID = "upgrade-rehearsal-breg-issuer"
 
 
+def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: str) -> bool:
+    """Return whether the rehearsal changes compiler release without changing the model."""
+    if previous_tool.removesuffix("-dev") != candidate_tool.removesuffix("-dev"):
+        return True
+    # Identical compiler releases need an additive change to exercise activation.
+    manifest = project / "registry.yaml"
+    model = load_yaml(manifest)
+    model["recordTypes"]["contact"]["fields"].append(
+        {"id": "notes", "type": "string", "maximumLength": 120, "classification": "internal"})
+    dump_yaml(manifest, model)
+    return False
+
+
 def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
                   report: dict[str, Any]) -> None:
     private_directory(work)
@@ -1559,14 +1572,14 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     finally:
         service.stop()
 
-    # A compatible additive change exercises activation even when the same
-    # source build stands on both sides of the rehearsal.
-    manifest = project / "registry.yaml"
-    model = load_yaml(manifest)
-    model["recordTypes"]["contact"]["fields"].append(
-        {"id": "notes", "type": "string", "maximumLength": 120, "classification": "internal"})
-    dump_yaml(manifest, model)
+    release_only = prepare_breg_successor(project, report["fromVersions"]["bregctl"],
+                                         report["toVersions"]["bregctl"])
     successor, digest = build(new, "successor", baseline)
+    migration = json.loads((successor / "package.json").read_text(encoding="utf-8"))["manifest"]["migrationPlan"]
+    model_changes = len(migration.get("changes", []))
+    migration_statements = len(migration.get("statements", []))
+    if release_only and (model_changes or migration_statements):
+        raise RehearsalError("BReg release-only successor changed the registry model or emitted migration statements")
     target = ["--package", str(successor), "--expected-digest", digest]
     plan = new.run_json("bregctl", "plan", *old_runtime, *target, "--format", "json")
     if (plan["activePackageDigest"] != old_digest or plan["packageDigest"] != digest
@@ -1586,7 +1599,8 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     finally:
         service.stop()
     report["breg"] = {"predecessorPackageDigest": old_digest, "activePackageDigest": digest,
-                      "recordsRetained": 1}
+                      "recordsRetained": 1, "releaseOnly": release_only,
+                      "modelChanges": model_changes, "migrationStatements": migration_statements}
 
 
 # ---------------------------------------------------------------------------
