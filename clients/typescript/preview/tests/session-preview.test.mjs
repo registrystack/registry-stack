@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import { browserProduct, startPreviewGateway } from '../gateway.mjs'
 import { createSessionPassForwarder } from '../gateway.mjs'
 import { createCallPasses, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
+import { startFunctionHost } from '../host.mjs'
 import { createSessionGateway } from '../session-gateway.mjs'
 
 const runId = '00000000000040008000000000000123'
@@ -215,15 +216,18 @@ test('a page function receives only the call pass and caller Session admitted', 
   assert.equal(answer.headers.get('registry-call-id'), callId)
   assert.equal(received.length, 1)
   assert.equal(received[0].url, '/functions/who?literal=%2F')
-  assert.deepEqual(Object.fromEntries([
+  const forwardedCall = Object.fromEntries([
     'registry-call-pass', 'registry-call-id', 'registry-call-timeout', 'registry-call-caller', 'traceparent',
-  ].map(name => [name, received[0].headers[name]])), {
+  ].map(name => [name, received[0].headers[name]]))
+  const forwardedTimeout = Number(forwardedCall['registry-call-timeout'])
+  delete forwardedCall['registry-call-timeout']
+  assert.deepEqual(forwardedCall, {
     'registry-call-pass': pass,
     'registry-call-id': callId,
-    'registry-call-timeout': '9000',
     'registry-call-caller': caller,
     traceparent,
   })
+  assert(forwardedTimeout >= 1 && forwardedTimeout <= 9000, String(forwardedTimeout))
   assert.equal(received[0].headers.authorization, undefined)
   assert.equal(received[0].headers.cookie, 'rstack_dev_session_preference=harmless; theme=dark')
   malformed = 'caller'
@@ -247,6 +251,160 @@ test('a page function receives only the call pass and caller Session admitted', 
     ['DELETE', 'Bearer ' + pass, '503'],
     ['DELETE', 'Bearer ' + pass, '503'],
   ])
+})
+
+test('Session page functions enforce per-caller concurrency per signed-in person', { timeout: 3000 }, async t => {
+  const started = new Map(['alice', 'bob'].map(subject => [subject, Promise.withResolvers()]))
+  const streams = new Map()
+  const module = {
+    handle(request) {
+      const caller = JSON.parse(Buffer.from(request.headers.get('registry-call-caller'), 'base64url').toString('utf8'))
+      const subject = caller.person.subject
+      started.get(subject)?.resolve()
+      return new Response(new ReadableStream({
+        start(controller) {
+          streams.set(subject, controller)
+          controller.enqueue(new TextEncoder().encode(subject))
+        },
+      }))
+    },
+    notStarted: () => Response.json({ code: 'function.not-started' }, { status: 503, headers: { 'retry-after': '1' } }),
+  }
+  const host = await startFunctionHost(new Map([['who', module]]), {
+    authorize: () => 'gateway', coordinatorOnly: new Set(), machineFunctions: new Set(),
+    functionLimits: { who: { timeoutSeconds: 10, bodyBytes: 1, concurrency: { perCaller: 1, total: 2 } } },
+  })
+  t.after(async () => {
+    for (const stream of streams.values()) stream.close()
+    await host.close()
+  })
+  let call = 0
+  const session = {
+    actor: async () => ({ kind: 'actor', actor: 'applicant', profile: 'permit-applicant' }),
+    check: async ({ headers }) => {
+      const subject = /person=(alice|bob)/u.exec(headers.get('cookie') ?? '')?.[1]
+      assert(subject)
+      const digit = String(++call)
+      const caller = Buffer.from(JSON.stringify({
+        kind: 'person', via: 'page', person: {
+          subject, issuer: 'https://issuer.example', signInKind: 'preview', claims: { rstack_dev_actor: 'applicant' },
+        },
+      })).toString('base64url')
+      return { kind: 'allow', headers: new Headers({
+        'registry-call-pass': 'rsp1_foreign2_' + digit.repeat(43),
+        'registry-call-id': digit.repeat(32),
+        'registry-call-timeout': '1000',
+        'registry-call-caller': caller,
+        traceparent: '00-' + digit.repeat(32) + '-' + digit.repeat(16) + '-01',
+      }) }
+    },
+    release: async () => true,
+  }
+  const root = await mkdtemp(join(tmpdir(), 'registry-session-concurrency-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', publicDirectory: root,
+    application: host.origin, session,
+    preview: {
+      page: '/', functions: ['who'], actors: { applicant: { breg: {} } }, functionActors: { who: ['applicant'] },
+    },
+    functionProducts: { who: ['permits'] },
+    functionLimits: { who: { bodyBytes: 1 } },
+    declarationDigest: 'd'.repeat(64),
+  })
+  t.after(() => gateway.close())
+  const invoke = subject => fetch(gateway.origin + '/api/functions/who', {
+    headers: {
+      cookie: sessionCookie + '; person=' + subject, origin: gateway.origin, 'registry-client': 'page',
+      'x-registry-preview-caller': 'request-forgery',
+    },
+  })
+
+  const alice = invoke('alice')
+  await started.get('alice').promise
+  const bob = invoke('bob')
+  const bobOutcome = await Promise.race([
+    started.get('bob').promise.then(() => 'started'),
+    bob.then(answer => 'answered:' + answer.status),
+  ])
+  assert.equal(bobOutcome, 'started')
+  const duplicate = await invoke('alice')
+  assert.equal(duplicate.status, 503)
+  assert.equal((await duplicate.json()).code, 'function.not-started')
+
+  streams.get('alice').close()
+  streams.get('bob').close()
+  streams.clear()
+  assert.deepEqual(await Promise.all([alice, bob].map(async pending => {
+    const answer = await pending
+    return [answer.status, await answer.text()]
+  })), [
+    [200, 'alice'], [200, 'bob'],
+  ])
+})
+
+test('a Session function upload consumes the timeout forwarded to the host', { timeout: 3000 }, async t => {
+  const admitted = Promise.withResolvers()
+  const callId = '6'.repeat(32)
+  const caller = Buffer.from(JSON.stringify({
+    kind: 'person', via: 'page', person: {
+      subject: 'applicant-subject', issuer: 'https://issuer.example', signInKind: 'preview',
+      claims: { rstack_dev_actor: 'applicant' },
+    },
+  })).toString('base64url')
+  const session = {
+    actor: async () => ({ kind: 'actor', actor: 'applicant', profile: 'permit-applicant' }),
+    check: async () => {
+      admitted.resolve()
+      return { kind: 'allow', headers: new Headers({
+        'registry-call-pass': 'rsp1_foreign2_' + 'F'.repeat(43),
+        'registry-call-id': callId,
+        'registry-call-timeout': '500',
+        'registry-call-caller': caller,
+        traceparent: '00-' + callId + '-' + '7'.repeat(16) + '-01',
+      }) }
+    },
+    release: async () => true,
+  }
+  const host = await listen(t, (_request, response) => response.writeHead(204).end())
+  const root = await mkdtemp(join(tmpdir(), 'registry-session-upload-timeout-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', publicDirectory: root,
+    application: host.origin, session,
+    preview: {
+      page: '/', functions: ['who'], actors: { applicant: { breg: {} } }, functionActors: { who: ['applicant'] },
+    },
+    functionProducts: { who: ['permits'] },
+    functionLimits: { who: { bodyBytes: 2 } },
+    declarationDigest: 'd'.repeat(64),
+  })
+  t.after(() => gateway.close())
+  const answer = new Promise((resolve, reject) => {
+    const upload = httpRequest(gateway.origin + '/api/functions/who', {
+      method: 'POST',
+      headers: {
+        cookie: sessionCookie, origin: gateway.origin, 'registry-client': 'page', 'content-length': '2',
+      },
+    }, response => {
+      response.resume()
+      response.once('end', () => resolve(response))
+    })
+    upload.once('error', reject)
+    upload.write('a')
+    void admitted.promise.then(async () => {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      upload.end('b')
+    })
+  })
+
+  assert.equal((await answer).statusCode, 204)
+  assert.equal(host.calls.length, 1)
+  assert.equal(host.calls[0].body, 'ab')
+  const remaining = Number(host.calls[0].headers['registry-call-timeout'])
+  assert(remaining >= 1 && remaining < 450, String(remaining))
 })
 
 test('page function origin, availability and actor rules refuse before Session admits a pass', async t => {

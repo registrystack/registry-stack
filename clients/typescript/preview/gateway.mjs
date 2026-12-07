@@ -338,13 +338,34 @@ function sendSessionProblem(response, status, [kind, title] = sessionProblems.ge
 const answerTraceContext = /^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u
 const checkedPass = /^rsp1_[a-z2-7]{8}_[A-Za-z0-9_-]{43}$/u
 const checkedCaller = /^[A-Za-z0-9_-]{1,16384}$/u
+const callerVia = /^[a-z0-9-]{1,64}$/u
+const callerFact = value => typeof value === 'string' && value.length >= 1 && value.length <= 1024
+  && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)
+const plainObject = value => typeof value === 'object' && value !== null && !Array.isArray(value)
+const exactObject = (value, keys) => plainObject(value) && Object.keys(value).length === keys.length
+  && keys.every(key => Object.hasOwn(value, key))
+const personCallerKey = person => createHash('sha256').update(JSON.stringify([person.issuer, person.subject])).digest('hex')
+function checkedPersonCallerKey(value) {
+  if (!checkedCaller.test(value ?? '')) return undefined
+  try {
+    const caller = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
+    if (!exactObject(caller, ['kind', 'via', 'person']) || caller.kind !== 'person' || !callerVia.test(caller.via)) return undefined
+    const { person } = caller
+    if (!exactObject(person, ['subject', 'issuer', 'signInKind', 'claims'])
+      || !callerFact(person.subject) || !callerFact(person.issuer) || !callerFact(person.signInKind)
+      || !plainObject(person.claims)) return undefined
+    return personCallerKey(person)
+  } catch {
+    return undefined
+  }
+}
 function validSessionCall(headers) {
   if (!(headers instanceof Headers)) return false
   const timeout = Number(headers.get(functionCallHeaders.timeout))
   return checkedPass.test(headers.get(functionCallHeaders.pass) ?? '')
     && /^[0-9a-f]{32}$/u.test(headers.get(functionCallHeaders.id) ?? '')
     && Number.isSafeInteger(timeout) && timeout >= 1 && timeout <= maxPageFunctionTimeoutSeconds * 1000
-    && checkedCaller.test(headers.get(functionCallHeaders.caller) ?? '')
+    && checkedPersonCallerKey(headers.get(functionCallHeaders.caller)) !== undefined
     && answerTraceContext.test(headers.get('traceparent') ?? '')
 }
 const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === functionOutcomeHeader
@@ -353,7 +374,8 @@ const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === f
 // the call and outcome headers, which the platform owns.
 const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length', 'cookie', 'expect', 'host', 'keep-alive',
   'proxy-authorization', 'proxy-connection', 'te', 'traceparent', 'trailer', 'transfer-encoding', 'upgrade',
-  'x-registry-preview-function', 'x-registry-preview-origin', previewGenerationHeader, previewMachineHeader, ...sourceHeaders, ...coordinatorHeaders])
+  'x-registry-preview-function', 'x-registry-preview-origin', previewCallerHeader, previewGenerationHeader, previewMachineHeader,
+  ...sourceHeaders, ...coordinatorHeaders])
 // A function's answer passes on its own headers and cookies, except the
 // connection's own headers, the encoding the relay already undid, the session
 // service's answer marker and the call headers, which only the gateway may
@@ -570,8 +592,7 @@ export async function startPreviewGateway({
     throw new Error('A page function acts for the person the preview signs in as. Name preview.actor in dev.yaml.')
   }
   const caller = session === undefined && applicationOrigin && person !== null ? callerHeader(pageCaller(person)) : undefined
-  const callerKey = caller === undefined ? undefined
-    : createHash('sha256').update(JSON.stringify([person.issuer, person.subject])).digest('hex')
+  const callerKey = caller === undefined ? undefined : personCallerKey(person)
   const devUi = devUiUrl === undefined ? undefined : createDevUiForwarder(devUiUrl, timeout)
   const initialFiles = devUi || generations?.current()?.staticFiles ? undefined : await collectStaticFiles(publicDirectory)
   if (initialFiles && !initialFiles.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
@@ -664,6 +685,13 @@ export async function startPreviewGateway({
     }
     const timeout = Math.min(generation?.functionTimeouts[name] ?? initialTimeoutFor(name), run?.timeout ?? Infinity, checkedTimeout)
     const deadline = performance.now() + timeout
+    const pageCallerKey = machineCall ? undefined : sessionCall === undefined
+      ? callerKey : checkedPersonCallerKey(sessionCall.get(functionCallHeaders.caller))
+    if (!machineCall && pageCallerKey === undefined) {
+      if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 503)
+      sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
+      return
+    }
     const signal = AbortSignal.timeout(timeout)
     const checkDeadline = () => {
       if (performance.now() >= deadline) throw new DOMException('The call deadline passed.', 'TimeoutError')
@@ -724,7 +752,7 @@ export async function startPreviewGateway({
     if (generation) headers.set(previewGenerationHeader, String(generation.id))
     headers.set('x-registry-preview-origin', origin)
     if (machineCall) headers.set(previewMachineHeader, '1')
-    if (!machineCall && sessionCall === undefined) headers.set(previewCallerHeader, callerKey)
+    if (!machineCall) headers.set(previewCallerHeader, pageCallerKey)
     let traceparent
     if (sessionCall === undefined) {
       headers.set(functionCallHeaders.pass, pass)
@@ -737,6 +765,7 @@ export async function startPreviewGateway({
         : caller)
     } else {
       for (const name of Object.values(functionCallHeaders)) headers.set(name, sessionCall.get(name))
+      headers.set(functionCallHeaders.timeout, String(Math.max(0, Math.floor(deadline - performance.now()))))
       traceparent = sessionCall.get('traceparent')
       headers.set('traceparent', traceparent)
     }
