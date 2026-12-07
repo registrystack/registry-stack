@@ -230,8 +230,8 @@ pub(super) struct BuildPlan {
     pub declaration_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) authored_session: Option<AuthoredSession>,
-    /// Deployment pin for portable exports from this checked declaration.
-    #[serde(skip)]
+    /// Checked deployment pin for portable exports and private Session startup.
+    #[serde(default)]
     pub deployment_declaration_digest: String,
     /// Service declaration warnings for the CLI.
     #[serde(skip)]
@@ -1971,6 +1971,34 @@ functions:
 
     fn build(preview: Value) -> Result<BuildPlan> {
         build_with(preview, |_| {})
+    }
+
+    #[test]
+    fn captured_preview_plan_preserves_checked_deployment_digest() {
+        let built = build_with(actors(), |root| {
+            let original_ui = "ui: {project: web, output: dist}";
+            let live_ui = "ui:\n  project: web\n  output: dist\n  dev:\n    command: [node, --version]\n    url: http://127.0.0.1:5173/";
+            assert!(SERVICE.contains(original_ui));
+            fs::write(root.join("service.yaml"), SERVICE.replace(original_ui, live_ui)).unwrap();
+        })
+        .unwrap();
+        assert_ne!(
+            built.declaration_digest,
+            built.deployment_declaration_digest
+        );
+        let mut serialized = serde_json::to_value(&built).unwrap();
+        let captured: BuildPlan = serde_json::from_value(serialized.clone()).unwrap();
+        assert_eq!(
+            captured.deployment_declaration_digest,
+            built.deployment_declaration_digest
+        );
+        assert_eq!(captured.declaration_digest, built.declaration_digest);
+
+        serialized
+            .as_object_mut()
+            .unwrap()
+            .remove("deploymentDeclarationDigest");
+        assert!(serde_json::from_value::<BuildPlan>(serialized).is_ok());
     }
 
     /// The service roles each development person holds.

@@ -65,9 +65,9 @@ pub(super) struct PreparedProvider {
     pub(super) client: EsignetClient,
 }
 
-/// One authored native sign-in kind registered at the run issuer.
+/// One native browser client and the authored sign-in kinds sharing it.
 pub(super) struct PreparedNativeClient {
-    pub(super) kind: String,
+    pub(super) kinds: BTreeSet<String>,
     pub(super) client: super::browser::BrowserClient,
 }
 
@@ -169,7 +169,7 @@ pub(super) fn prepare_external_sign_ins(
     let mut provider_bindings = BTreeMap::new();
     let mut providers = Vec::new();
     let mut exchanges = Vec::new();
-    let mut native_clients = Vec::new();
+    let mut native_clients: BTreeMap<String, (String, PreparedNativeClient)> = BTreeMap::new();
     let mut facts = Vec::new();
     for (kind, sign_in) in sign_ins {
         ensure!(
@@ -203,15 +203,30 @@ pub(super) fn prepare_external_sign_ins(
                 .with_context(|| format!("native sign-in kind {kind} has no generated secret"))?;
             let secret = std::str::from_utf8(secret)
                 .with_context(|| format!("native sign-in kind {kind} has an invalid secret"))?;
-            native_clients.push(PreparedNativeClient {
-                kind: kind.clone(),
-                client: super::browser::BrowserClient::for_callback(
-                    required_text(sign_in, "clientId", kind)?,
-                    Zeroizing::new(secret.to_owned()),
-                    &callback_origin,
-                    "/session/callback",
-                ),
-            });
+            let client_id = required_text(sign_in, "clientId", kind)?;
+            if let Some((registered_reference, registered)) = native_clients.get_mut(&client_id) {
+                ensure!(
+                    registered_reference.as_str() == reference,
+                    "native sign-in kinds sharing a clientId must use the same clientSecretRef"
+                );
+                registered.kinds.insert(kind.clone());
+            } else {
+                native_clients.insert(
+                    client_id.clone(),
+                    (
+                        reference.to_owned(),
+                        PreparedNativeClient {
+                            kinds: BTreeSet::from([kind.clone()]),
+                            client: super::browser::BrowserClient::for_callback(
+                                client_id,
+                                Zeroizing::new(secret.to_owned()),
+                                &callback_origin,
+                                "/session/callback",
+                            ),
+                        },
+                    ),
+                );
+            }
             continue;
         }
         let provider = provider
@@ -339,7 +354,10 @@ pub(super) fn prepare_external_sign_ins(
     }
     providers.sort_by(|left, right| left.kind.cmp(&right.kind));
     exchanges.sort_by(|left, right| left.kind.cmp(&right.kind));
-    native_clients.sort_by(|left, right| left.kind.cmp(&right.kind));
+    let native_clients = native_clients
+        .into_values()
+        .map(|(_, client)| client)
+        .collect();
     facts.sort_by(|left, right| left.kind.cmp(&right.kind));
     Ok(PreparedExternalSignIns {
         secret_references,
@@ -577,6 +595,7 @@ fn private_directory(path: &Path) -> Result<()> {
 pub(super) fn project(
     authored: &Path,
     expected_digest: Option<&str>,
+    deployment_declaration_digest: &str,
     mut development: Value,
     providers: &BTreeMap<String, ProviderBinding>,
     secret_references: &BTreeMap<String, String>,
@@ -605,14 +624,7 @@ pub(super) fn project(
         "the development Session runtime lacks its run issuer or secret provider"
     );
 
-    let generated_functions = development
-        .get("functions")
-        .filter(|functions| {
-            functions["serviceIdentities"]
-                .as_array()
-                .is_some_and(|identities| !identities.is_empty())
-        })
-        .cloned();
+    let generated_functions = development.get("functions").cloned();
     let mut used_references = BTreeSet::new();
     for setting in RETAINED_SETTINGS {
         match authored.get(*setting) {
@@ -642,10 +654,16 @@ pub(super) fn project(
         "a generated Session secret reference does not replace an authored reference"
     );
     if let Some(generated) = generated_functions {
-        let functions = development
-            .get_mut("functions")
-            .context("the authored Session file must declare its checked page service functions")?;
-        bind_preview_service_keys(functions, generated)?;
+        if let Some(functions) = development.get_mut("functions") {
+            bind_preview_service_keys(functions, generated, deployment_declaration_digest)?;
+        } else {
+            ensure!(
+                generated["serviceIdentities"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty),
+                "the authored Session file must declare its checked page service functions"
+            );
+        }
     }
 
     let sign_ins = development
@@ -748,11 +766,20 @@ pub(super) fn project(
     Ok(Value::Object(std::mem::take(development)))
 }
 
-fn bind_preview_service_keys(functions: &mut Value, generated: Value) -> Result<()> {
+fn bind_preview_service_keys(
+    functions: &mut Value,
+    generated: Value,
+    deployment_declaration_digest: &str,
+) -> Result<()> {
     let mut authored: SessionFunctionsBlock = serde_json::from_value(functions.clone())
         .context("cannot load the authored Session functions for preview")?;
     let generated: SessionFunctionsBlock = serde_json::from_value(generated)
         .context("cannot load the generated preview service function bindings")?;
+    ensure!(
+        authored.declaration_digest == generated.declaration_digest
+            || authored.declaration_digest.hex() == deployment_declaration_digest,
+        "the authored Session function declaration digest must match the checked service.yaml"
+    );
     let expected = generated
         .entries
         .iter()
@@ -804,6 +831,7 @@ fn bind_preview_service_keys(functions: &mut Value, generated: Value) -> Result<
         identity.signing_key_ref = local.signing_key_ref.clone();
         identity.product_signing_keys = local.product_signing_keys.clone();
     }
+    authored.declaration_digest = generated.declaration_digest;
     *functions = serde_json::to_value(authored)?;
     Ok(())
 }
@@ -917,6 +945,9 @@ rateLimits: {}
 audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
 "#;
 
+    const DEPLOYMENT_DECLARATION_DIGEST: &str =
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
     fn development() -> Value {
         json!({
             "apiVersion": API_VERSION,
@@ -986,7 +1017,10 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         assert_eq!(first.exchanges.len(), 1);
         assert_eq!(first.facts.len(), 1);
         assert_eq!(first.native_clients.len(), 1);
-        assert_eq!(first.native_clients[0].kind, "staff");
+        assert_eq!(
+            first.native_clients[0].kinds,
+            BTreeSet::from(["staff".to_owned()])
+        );
         assert_eq!(first.native_clients[0].client.id, "staff-login");
         assert_eq!(first.providers[0].kind, "resident");
         assert!(first.providers[0]
@@ -1036,6 +1070,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         let projection = project(
             &authored,
             None,
+            DEPLOYMENT_DECLARATION_DIGEST,
             development(),
             &second.provider_bindings,
             &second.secret_references,
@@ -1077,6 +1112,57 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         assert_eq!(
             prepared.provider_bindings["citizen_portal"].issuer,
             prepared.exchanges[0].provider_issuer
+        );
+    }
+
+    #[test]
+    fn native_sign_in_kinds_sharing_client_registration_are_grouped() {
+        let root = tempfile::tempdir().unwrap();
+        let text = AUTHORED.replace(
+            "  staff:\n",
+            "  citizen_portal:\n    clientId: staff-login\n    clientSecretRef: secret:file/authored-native-secret\n    scopes: [citizen]\n  staff:\n",
+        );
+        let authored = authored(root.path(), &text);
+        let prepared = prepared(
+            &authored,
+            &root.path().join("run"),
+            &root.path().join("retained"),
+        );
+        assert_eq!(
+            prepared.native_clients[0].kinds,
+            BTreeSet::from(["citizen_portal".to_owned(), "staff".to_owned()])
+        );
+        assert_eq!(prepared.native_clients.len(), 1);
+    }
+
+    #[test]
+    fn native_sign_in_kinds_cannot_share_a_client_id_across_secret_references() {
+        let root = tempfile::tempdir().unwrap();
+        let text = AUTHORED.replace(
+            "  staff:\n",
+            "  citizen_portal:\n    clientId: staff-login\n    clientSecretRef: secret:file/other-native-secret\n    scopes: [citizen]\n  staff:\n",
+        );
+        let authored = authored(root.path(), &text);
+        let bytes = std::fs::read(&authored).unwrap();
+        let error = prepare_external_sign_ins(
+            &authored,
+            &registry_platform_config::sha256_uri(&bytes),
+            &root.path().join("run"),
+            Some(&root.path().join("retained")),
+            "http://127.0.0.1:45100",
+            &BTreeMap::from([("alice".to_owned(), "person-alice".to_owned())]),
+            &BTreeMap::from([(
+                "resident".to_owned(),
+                BTreeMap::from([("records".to_owned(), "urn:registry:records".to_owned())]),
+            )]),
+        )
+        .err()
+        .expect("one native client ID cannot select two secret references");
+        assert!(
+            error.to_string().contains(
+                "native sign-in kinds sharing a clientId must use the same clientSecretRef"
+            ),
+            "{error:#}"
         );
     }
 
@@ -1201,6 +1287,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         let projection = project(
             &authored,
             None,
+            DEPLOYMENT_DECLARATION_DIGEST,
             development(),
             &prepared.provider_bindings,
             &prepared.secret_references,
@@ -1223,6 +1310,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         let projection = project(
             &authored,
             None,
+            DEPLOYMENT_DECLARATION_DIGEST,
             development(),
             &BTreeMap::from([(
                 "resident".to_owned(),
@@ -1286,7 +1374,44 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
     }
 
     #[test]
-    fn authored_service_functions_use_the_keys_registered_for_this_preview() {
+    fn as_caller_only_functions_stay_closed_when_authored_session_omits_functions() {
+        let root = tempfile::tempdir().unwrap();
+        let text = AUTHORED.replace(
+            "functions:\n  entries:\n    lookup:\n      callers: {page: {}}\n      serviceIdentity: service-reader\n  serviceIdentities:\n    service-reader: {role: reader, clientId: lookup-service, signingKeyRef: secret:file/authored-function-key}\n",
+            "",
+        );
+        assert_ne!(text, AUTHORED);
+        let authored = authored(root.path(), &text);
+        let prepared = prepared(
+            &authored,
+            &root.path().join("run"),
+            &root.path().join("retained"),
+        );
+        let mut generated = development();
+        generated["functions"] = json!({
+            "serviceId": "preview",
+            "declarationDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "entries": {"lookup": {
+                "prefix": "/api/functions/lookup",
+                "callers": {"page": {"signIns": ["preview"]}},
+            }},
+            "serviceIdentities": [],
+        });
+
+        let projection = project(
+            &authored,
+            None,
+            DEPLOYMENT_DECLARATION_DIGEST,
+            generated,
+            &prepared.provider_bindings,
+            &prepared.secret_references,
+        )
+        .expect("an omitted authored asCaller-only function block stays closed");
+        assert!(projection.get("functions").is_none());
+    }
+
+    #[test]
+    fn authored_service_functions_project_checked_deployment_to_raw_preview_digest() {
         let root = tempfile::tempdir().unwrap();
         let mut generated = development();
         generated["functions"] = json!({
@@ -1306,6 +1431,8 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             }],
         });
         let mut authored = generated.clone();
+        authored["functions"]["declarationDigest"] =
+            json!("sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         authored["signIns"] = json!({"staff": {
             "clientId": "staff-login", "clientSecretRef": "secret:file/staff-client", "scopes": [],
         }});
@@ -1328,20 +1455,77 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         ]);
         let file = root.path().join("authored.yaml");
         std::fs::write(&file, serde_json::to_vec(&authored).unwrap()).unwrap();
-        let projected =
-            project(&file, None, generated.clone(), &BTreeMap::new(), &secrets).unwrap();
+        let projected = project(
+            &file,
+            None,
+            DEPLOYMENT_DECLARATION_DIGEST,
+            generated.clone(),
+            &BTreeMap::new(),
+            &secrets,
+        )
+        .unwrap();
         assert_eq!(
             projected["functions"]["serviceIdentities"],
             generated["functions"]["serviceIdentities"]
+        );
+        assert_eq!(
+            projected["functions"]["declarationDigest"],
+            generated["functions"]["declarationDigest"]
         );
         assert_eq!(
             projected["functions"]["entries"]["lookup"]["callers"]["page"]["signIns"],
             json!(["staff"]),
         );
 
+        authored["functions"]["declarationDigest"] =
+            generated["functions"]["declarationDigest"].clone();
+        std::fs::write(&file, serde_json::to_vec(&authored).unwrap()).unwrap();
+        let raw = project(
+            &file,
+            None,
+            DEPLOYMENT_DECLARATION_DIGEST,
+            generated.clone(),
+            &BTreeMap::new(),
+            &secrets,
+        )
+        .expect("the exact generated raw declaration digest remains valid");
+        assert_eq!(
+            raw["functions"]["declarationDigest"],
+            generated["functions"]["declarationDigest"]
+        );
+
+        authored["functions"]["declarationDigest"] =
+            json!("sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc");
+        std::fs::write(&file, serde_json::to_vec(&authored).unwrap()).unwrap();
+        let error = project(
+            &file,
+            None,
+            DEPLOYMENT_DECLARATION_DIGEST,
+            generated.clone(),
+            &BTreeMap::new(),
+            &secrets,
+        )
+        .expect_err("an unrelated declaration digest is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("function declaration digest must match"),
+            "{error:#}"
+        );
+
+        authored["functions"]["declarationDigest"] =
+            json!("sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         authored["functions"]["serviceIdentities"][0]["clientId"] = json!("other-client");
         std::fs::write(&file, serde_json::to_vec(&authored).unwrap()).unwrap();
-        let error = project(&file, None, generated, &BTreeMap::new(), &secrets).unwrap_err();
+        let error = project(
+            &file,
+            None,
+            DEPLOYMENT_DECLARATION_DIGEST,
+            generated,
+            &BTreeMap::new(),
+            &secrets,
+        )
+        .expect_err("an unrelated service client remains refused");
         assert!(error.to_string().contains("client"), "{error:#}");
     }
 
@@ -1353,6 +1537,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         let missing = project(
             &authored,
             None,
+            DEPLOYMENT_DECLARATION_DIGEST,
             development(),
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -1378,6 +1563,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         let projection = project(
             &authored,
             None,
+            DEPLOYMENT_DECLARATION_DIGEST,
             development(),
             &BTreeMap::new(),
             &BTreeMap::from([
