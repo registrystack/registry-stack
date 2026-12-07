@@ -3486,6 +3486,12 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.16"
+      # Pin Node after uv adds its tool directories to PATH. The managed BReg
+      # application fixture needs Node 24, even when the runner has older Node.
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -3504,11 +3510,6 @@ jobs:
         # The maintained submitted-review journey owns its disposable Docker
         # database and verifies public binaries plus Rust/Node/Python facades.
         run: products/casework/scripts/check-review-journeys.sh
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          version: "0.11.16"
 
       - name: Install docs dependencies
         working-directory: docs/site
