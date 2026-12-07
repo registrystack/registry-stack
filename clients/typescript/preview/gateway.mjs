@@ -49,16 +49,6 @@ function devUiRoute(target) {
   }
 }
 
-const devUiAssetDestinations = new Set(['font', 'image', 'script', 'style'])
-
-function isDevUiAsset(path, headersDistinct) {
-  const destinations = headersDistinct['sec-fetch-dest']
-  if (destinations?.length !== 1 || !devUiAssetDestinations.has(destinations[0])) return false
-  if (destinations[0] === 'script') return true
-  const type = staticContentType(path)
-  return type !== undefined && type !== 'text/html; charset=utf-8'
-}
-
 // Envoy compares the original host and port without normalizing them. An
 // absent or empty Origin falls back to Referer. An opaque Origin refuses.
 function csrfSourceAuthority({ origin, referer }) {
@@ -626,7 +616,6 @@ export async function startPreviewGateway({
   const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts, sessionProducts })
   const moduleRoutes = sessionRoutes?.slice().sort((first, second) => second.prefix.length - first.prefix.length)
   const scopedSessionPage = path => sessionPages.some(prefix => prefix !== '/' && holdsPrefix(prefix, path))
-  const sharedAuthoredSessionPath = path => sessionPages.includes('/') && !scopedSessionPage(path)
   const privateDevUiPath = path => (session !== undefined && (holdsPrefix('/session', path) || holdsPrefix(releasePath, path)))
     || (privateSourceRelay && holdsPrefix('/source/v1', path))
   function moduleRoute(path) {
@@ -1069,9 +1058,8 @@ export async function startPreviewGateway({
       }
     }
     const assetType = files?.get(rawPath)?.type
-    const publicAsset = method === 'GET' && rawPath !== '/' && !isApi
-      && (liveRoute ? sharedAuthoredSessionPath(liveRoute.path) && isDevUiAsset(liveRoute.path, request.headersDistinct)
-        : !scopedSessionPage(rawPath) && assetType !== undefined && assetType !== 'text/html; charset=utf-8')
+    const publicAsset = !devUi && method === 'GET' && rawPath !== '/' && !isApi
+      && !scopedSessionPage(rawPath) && assetType !== undefined && assetType !== 'text/html; charset=utf-8'
     const sessionChecked = session === undefined || publicAsset
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')
       ? undefined : await session.check(sessionRequest(liveRoute?.target), { deadline: pageDeadline })
@@ -1103,8 +1091,7 @@ export async function startPreviewGateway({
       return
     }
     if (liveRoute !== undefined) {
-      const script = publicAsset && request.headersDistinct['sec-fetch-dest']?.[0] === 'script'
-      await devUi.page(request, response, origin, { asset: publicAsset, script })
+      await devUi.page(request, response, origin)
       return
     }
     if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||
@@ -1325,27 +1312,14 @@ export async function startPreviewGateway({
           rejectUpgrade(socket, 403)
           return
         }
-        const viteHmr = devUi.isHmr(request)
         if (session !== undefined) {
-          if (sharedAuthoredSessionPath(route.path) && viteHmr) {
-            const headers = new Headers()
-            if (request.headers.cookie !== undefined) headers.set('cookie', request.headers.cookie)
-            const answer = await session.public({ method: 'GET', target: '/session/me', headers })
-            const status = answer.status
-            await answer.body?.cancel()
-            if (status !== 200) {
-              rejectUpgrade(socket, status)
-              return
-            }
-          } else {
-            const decision = await session.check({ method: request.method, target: route.target, headers: new Headers(request.headers) })
-            if (decision.kind === 'answer') {
-              rejectUpgrade(socket, decision.response.status)
-              return
-            }
+          const decision = await session.check({ method: request.method, target: route.target, headers: new Headers(request.headers) })
+          if (decision.kind === 'answer') {
+            rejectUpgrade(socket, decision.response.status)
+            return
           }
         }
-        devUi.upgrade(request, socket, head, { viteHmr })
+        devUi.upgrade(request, socket, head)
       })().catch(() => rejectUpgrade(socket, 503))
     })
   }

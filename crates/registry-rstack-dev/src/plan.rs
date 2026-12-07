@@ -1600,6 +1600,7 @@ pub(crate) fn check(
     let (decoded, authored_digests, review_access) = read_plan(root, true, terminate)?;
     validate_plan(root, &decoded)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
+    check_preview_session_ui(&decoded, preview.as_ref(), true)?;
     let external_sign_ins = preview
         .as_ref()
         .and_then(|preview| preview.authored_session.as_ref())
@@ -1663,10 +1664,11 @@ pub(super) fn application_ui(
     Ok(Some(ui))
 }
 
-pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<LoadedPlan> {
+fn load_with_mode(root: &Path, terminate: &AtomicBool, use_dev_ui: bool) -> Result<LoadedPlan> {
     let (decoded, authored_digests, review_access) = read_plan(root, false, terminate)?;
     validate_plan(root, &decoded)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
+    check_preview_session_ui(&decoded, preview.as_ref(), use_dev_ui)?;
     let external_sign_ins = preview
         .as_ref()
         .and_then(|preview| preview.authored_session.as_ref())
@@ -1689,9 +1691,34 @@ pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<L
     })
 }
 
+pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<LoadedPlan> {
+    load_with_mode(root, terminate, false)
+}
+
+pub(super) fn load_for_start(
+    root: &Path,
+    terminate: &AtomicBool,
+    strict: bool,
+) -> Result<LoadedPlan> {
+    load_with_mode(root, terminate, !strict)
+}
+
 #[cfg(test)]
 pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
     load_with_signals(root, &AtomicBool::new(false))
+}
+
+fn check_preview_session_ui<Person>(
+    decoded: &AuthoredPlan<Person>,
+    preview: Option<&super::preview::BuildPlan>,
+    use_dev_ui: bool,
+) -> Result<()> {
+    let Some(preview) = preview else {
+        return Ok(());
+    };
+    preview
+        .check_session_ui(use_dev_ui)
+        .map_err(|error| authored_error(&decoded.document, decoded.sources.as_ref(), error))
 }
 
 /// The service roles each authored person holds.
