@@ -87,7 +87,7 @@ modules:
     product: breg
     prefix: /registry/breg/
     audience: urn:example:facility-registry
-    signIns: [esignet-applicant, esignet-reviewer]
+    signIns: [esignet-applicant]
     upstream:
       cluster: breg
       prefixRewrite: /
@@ -448,6 +448,9 @@ async function exerciseCurrentSourceReview(browser, report, { external = false, 
       const context = await read(reviewer, taskPath + '/context')
       assert.equal(context.status, 200)
       assert.equal(context.body.context.projection.display.currentAddressLine, '1 Example Road')
+      const directRegistry = await read(reviewer, '/registry/breg/v1/proposals/' + task.subject.id)
+      assert.equal(directRegistry.status, 403, 'The reviewer can reach BReg through Casework only.')
+      assert.equal(directRegistry.body.code, 'session.refused')
       const functionContext = await read(
         reviewer, '/api/functions/review-context', 'POST', {
           body: pageAsService ? { taskId: task.taskId, proposalId: task.subject.id } : { taskId: task.taskId },
@@ -469,6 +472,7 @@ async function exerciseCurrentSourceReview(browser, report, { external = false, 
       assert.equal(casework.body.code, 'session.refused')
       return {
         context: 'current-source', functionContext: 'current-source', applicant: 'breg-only',
+        reviewerDirectBreg: 'refused',
         ...(pageAsService ? { pageAsService: 'session' } : {}),
         privateListener: new URL(readUrl).origin,
       }

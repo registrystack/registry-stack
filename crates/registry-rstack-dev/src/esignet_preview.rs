@@ -26,12 +26,20 @@ struct Module {
     audience: String,
     sign_ins: Option<Vec<String>>,
     upstream: Option<Upstream>,
+    source_reads: Option<SourceReads>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Upstream {
     prefix_rewrite: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceReads {
+    source_audience: String,
+    source_profiles: BTreeMap<String, String>,
 }
 
 pub(super) struct ProductBinding<'a> {
@@ -112,14 +120,47 @@ fn bind_modules(document: &Value, inventory: &[ProductBinding<'_>]) -> Result<Mo
             "Session module {} has an ambiguous local product",
             module.id
         );
+        ensure!(
+            module.source_reads.is_none() || module.product == "casework",
+            "Session module {} has sourceReads outside Casework",
+            module.id
+        );
         for (kind, products) in &mut audiences {
-            if module
+            let admitted = module
                 .sign_ins
                 .as_ref()
-                .is_none_or(|kinds| kinds.contains(kind))
-            {
+                .is_none_or(|kinds| kinds.contains(kind));
+            if admitted {
                 products.insert(entry.key.to_owned(), entry.audience.to_owned());
             }
+            let Some(reads) = module.source_reads.as_ref() else {
+                continue;
+            };
+            if !admitted || !reads.source_profiles.contains_key(kind) {
+                continue;
+            }
+            let source_audience = if reads.source_audience == "person" {
+                document["personAudience"]
+                    .as_str()
+                    .context("the Session preview must declare personAudience")?
+            } else {
+                &reads.source_audience
+            };
+            let mut sources = inventory
+                .iter()
+                .filter(|entry| entry.kind == "breg" && entry.audience == source_audience);
+            let source = sources.next().with_context(|| {
+                format!(
+                    "Session module {} has no local BReg source with its source audience",
+                    module.id
+                )
+            })?;
+            ensure!(
+                sources.next().is_none(),
+                "Session module {} has an ambiguous local BReg source",
+                module.id
+            );
+            products.insert(source.key.to_owned(), source.audience.to_owned());
         }
         routes.push(ModuleRoute {
             product: entry.id.to_owned(),
@@ -422,6 +463,60 @@ mod tests {
         let mut wrong_audience = document;
         wrong_audience["modules"][0]["audience"] = json!("urn:products:cases");
         assert!(bind_modules(&wrong_audience, &inventory).is_err());
+    }
+
+    #[test]
+    fn casework_source_reads_add_the_source_audience_without_widening_its_browser_route() {
+        let document = json!({
+            "personAudience": "urn:products:registry",
+            "signIns": {
+                "applicant": {"identityProvider": {}},
+                "reviewer": {"identityProvider": {}}
+            },
+            "modules": [
+                {
+                    "id": "records", "product": "breg", "audience": "person",
+                    "prefix": "/registry/", "signIns": ["applicant"],
+                    "upstream": {"cluster": "registry"}
+                },
+                {
+                    "id": "review", "product": "casework", "audience": "urn:products:cases",
+                    "prefix": "/review/", "signIns": ["reviewer"],
+                    "sourceReads": {
+                        "sourceAudience": "person",
+                        "sourceProfiles": {"reviewer": "reviewer"},
+                        "upstream": "registry"
+                    }
+                }
+            ]
+        });
+        let inventory = [
+            ProductBinding {
+                id: "registrations",
+                key: "breg",
+                kind: "breg",
+                audience: "urn:products:registry",
+            },
+            ProductBinding {
+                id: "cases",
+                key: "casework",
+                kind: "casework",
+                audience: "urn:products:cases",
+            },
+        ];
+
+        let bindings = bind_modules(&document, &inventory).unwrap();
+        assert_eq!(
+            bindings.audiences["reviewer"],
+            BTreeMap::from([
+                ("breg".to_owned(), "urn:products:registry".to_owned()),
+                ("casework".to_owned(), "urn:products:cases".to_owned()),
+            ])
+        );
+        assert_eq!(
+            bindings.routes[0].sign_ins.as_deref(),
+            Some(["applicant".to_owned()].as_slice())
+        );
     }
 
     #[test]

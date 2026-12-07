@@ -4,6 +4,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use registry_platform_config::{
     identity_facts::{ActorKind, ACTOR_KIND_CLAIM},
+    session_functions::{FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX},
     DatabaseTransport,
 };
 use registry_platform_yaml::LocalId;
@@ -629,18 +630,40 @@ pub(super) struct ProductRunner<'a> {
     dev_ui_url: Option<url::Url>,
 }
 
+fn route_prefix_holds(prefix: &str, path: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|suffix| prefix.ends_with('/') || suffix.is_empty() || suffix.starts_with('/'))
+}
+
 fn sign_in_return_path(document: &Value, preview_path: &str, kind: &str) -> Option<String> {
     let pages = document["pages"].as_array()?;
-    let winning = pages
+    let page = pages
         .iter()
         .filter_map(|page| page["prefix"].as_str().map(|prefix| (page, prefix)))
-        .filter(|(_, prefix)| {
-            preview_path.strip_prefix(prefix).is_some_and(|suffix| {
-                prefix.ends_with('/') || suffix.is_empty() || suffix.starts_with('/')
-            })
-        })
+        .filter(|(_, prefix)| route_prefix_holds(prefix, preview_path))
         .max_by_key(|(_, prefix)| prefix.len());
-    if winning.is_some_and(|(page, _)| page["signIn"].as_str() == Some(kind)) {
+    let module = document["modules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|module| module["prefix"].as_str())
+        .filter(|prefix| route_prefix_holds(prefix, preview_path))
+        .max_by_key(|prefix| prefix.len());
+    // Registry Session reserves these paths in previews, including function
+    // paths that have no matching declaration.
+    let reserved = [
+        "/session",
+        FUNCTIONS_PREFIX.trim_end_matches('/'),
+        MACHINE_FUNCTIONS_PREFIX.trim_end_matches('/'),
+        "/registry-call-pass",
+    ]
+    .into_iter()
+    .any(|prefix| route_prefix_holds(prefix, preview_path));
+    let page_wins = !reserved
+        && page.is_some_and(|(_, page_prefix)| {
+            module.is_none_or(|module_prefix| page_prefix.len() > module_prefix.len())
+        });
+    if page_wins && page.is_some_and(|(page, _)| page["signIn"].as_str() == Some(kind)) {
         return Some(preview_path.to_owned());
     }
     pages.iter().find_map(|page| {
@@ -6844,10 +6867,19 @@ mod tests {
 
     #[test]
     fn external_sign_in_report_uses_the_globally_selected_page_for_each_kind() {
-        let document = json!({"pages": [
-            {"prefix": "/", "signIn": "applicant"},
-            {"prefix": "/review.html", "signIn": "reviewer"}
-        ]});
+        let document = json!({
+            "pages": [
+                {"prefix": "/", "signIn": "applicant"},
+                {"prefix": "/apply/", "signIn": "applicant"},
+                {"prefix": "/review.html", "signIn": "reviewer"}
+            ],
+            "modules": [
+                {"prefix": "/apply/source/"}
+            ],
+            "functions": {"entries": {
+                "lookup": {"prefix": "/api/functions/lookup"}
+            }}
+        });
         assert_eq!(
             sign_in_return_path(&document, "/review.html", "applicant").as_deref(),
             Some("/")
@@ -6856,6 +6888,26 @@ mod tests {
             sign_in_return_path(&document, "/review.html", "reviewer").as_deref(),
             Some("/review.html")
         );
+        assert_eq!(
+            sign_in_return_path(&document, "/apply/source/form.html", "applicant").as_deref(),
+            Some("/")
+        );
+        assert_eq!(
+            sign_in_return_path(&document, "/api/functions/lookup", "applicant").as_deref(),
+            Some("/")
+        );
+        for reserved in [
+            "/session/guide.html",
+            "/api/functions/undeclared.html",
+            "/api/machine/functions/guide.html",
+            "/registry-call-pass/guide.html",
+        ] {
+            assert_eq!(
+                sign_in_return_path(&document, reserved, "applicant").as_deref(),
+                Some("/"),
+                "Session reserves {reserved}"
+            );
+        }
     }
 
     #[test]

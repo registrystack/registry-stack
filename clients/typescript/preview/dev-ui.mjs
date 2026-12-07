@@ -12,6 +12,11 @@ const upgradeHeaders = new Set([
 const connectionHeaders = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade',
 ])
+const assetMediaTypes = new Set([
+  'application/javascript', 'text/javascript', 'text/css',
+  'image/png', 'image/svg+xml', 'image/x-icon',
+  'font/otf', 'font/ttf', 'font/woff', 'font/woff2',
+])
 
 function connectionTokens(value) {
   return new Set(value?.toLowerCase().split(',').map(token => token.trim()))
@@ -53,6 +58,13 @@ function answerHeaders(response, endpoint, browserOrigin, application) {
   return headers
 }
 
+function assetAnswer(response) {
+  if (response.statusCode === 304) return true
+  const values = response.headersDistinct['content-type']
+  if (values?.length !== 1) return false
+  return assetMediaTypes.has(values[0].split(';', 1)[0].trim().toLowerCase())
+}
+
 export function devUiRequestPath(target) {
   const path = target.split('?', 1)[0]
   if (!path.startsWith('/') || path.startsWith('//') || target.length > 8192 || /[\\#\s]/u.test(target)) return undefined
@@ -87,7 +99,7 @@ export function createDevUiForwarder(configuredUrl, timeout, { application = fal
   }
 
   return {
-    async page(incoming, outgoing, browserOrigin) {
+    async page(incoming, outgoing, browserOrigin, { asset = false } = {}) {
       const relay = dispatch(incoming)
       outgoing.once('close', () => {
         if (!outgoing.writableFinished) relay.destroy()
@@ -107,6 +119,11 @@ export function createDevUiForwarder(configuredUrl, timeout, { application = fal
           outgoing.writeHead(502, { connection: 'close', 'content-type': 'text/plain; charset=utf-8' })
           outgoing.end('Local dev UI unavailable')
         }
+        return
+      }
+      if (asset && !assetAnswer(upstream)) {
+        upstream.destroy()
+        outgoing.writeHead(404, { 'content-length': '0' }).end()
         return
       }
       outgoing.writeHead(upstream.statusCode, answerHeaders(upstream, endpoint, browserOrigin, application))
