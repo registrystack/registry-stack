@@ -4060,15 +4060,23 @@ impl Plan {
                 .map(|application| application.client.as_str());
             let mut candidates = BTreeMap::new();
             let mut uses = Vec::new();
-            for (alias, person) in &self.people {
+            let people = self.people.iter().map(|(alias, person)| {
+                (
+                    person,
+                    browser_client.filter(|_| self.browser_eligible(alias, person)),
+                )
+            });
+            let functions = self
+                .function_identities
+                .values()
+                .map(|identity| (identity, None));
+            for (person, browser_client) in people.chain(functions) {
                 let Some(role) = person
                     .grant_for(entry)
                     .and_then(|grant| grant.breg_role.as_ref())
                 else {
                     continue;
                 };
-                let browser_client =
-                    browser_client.filter(|_| self.browser_eligible(alias, person));
                 for client in std::iter::once(person.client.as_str()).chain(browser_client) {
                     if !role.scope_free_profiles.is_empty() {
                         let declaration =
@@ -9567,6 +9575,30 @@ exit 1
         assert_eq!(
             config["authentication"]["oidc"]["issuers"]["main"]["clientActorKinds"],
             json!({"reader-client": "human", "browser-client": "human"})
+        );
+    }
+
+    #[test]
+    fn scopeless_breg_runtime_declares_the_generated_function_client() {
+        let scratch = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let mut input = scopeless_breg_input();
+        input.plan.function_identities = serde_json::from_value(json!({
+            "read-record": {"subject": "read-record", "client": "function-reader", "grants": {"breg": {
+                "profile": "function-read", "scopes": [],
+                "breg_role": {"kind": "service", "scope_free_profiles": ["function-read"]}
+            }}},
+            "claim": {"subject": "claim", "client": "function-claim", "grants": {"breg": {
+                "profile": "function-claim", "scopes": ["records:claim"],
+                "breg_role": {"kind": "service", "scope_free_profiles": []}
+            }}}
+        }))
+        .unwrap();
+        let runner = ProductRunner::new(Arc::new(input), scratch.path(), &terminate).unwrap();
+        let (config, _) = breg_config(&runner, scratch.path(), "breg");
+        assert_eq!(
+            config["authentication"]["oidc"]["issuers"]["main"]["clientActorKinds"],
+            json!({"reader-client": "human", "browser-client": "human", "function-reader": "service"})
         );
     }
 

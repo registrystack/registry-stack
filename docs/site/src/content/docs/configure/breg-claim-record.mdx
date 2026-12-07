@@ -16,13 +16,14 @@ If you operate a registry that already holds a person's Record, let the person c
 ## Set up the claimant and steward
 
 1. Use the `business-registration` example with Base Registry Engine (BReg) and Registry Session. Bind the `business-claimant` sign-in kind to your chosen external identity provider. Use the `business-claimant` exchange client for the BReg audience. Its human access profile reads the business through an active membership. [Configure a separate sign-in provider](../session/#configure-a-separate-sign-in-provider).
-2. Give the claim function the dedicated `business-claim-service` profile. The profile grants the registration-number lookup and the `claim-business` Action. The lookup returns the matching Record ID with an empty domain projection. Keep the service signing key with Session. BReg receives the service token and trusts the function to pass the verified Session subject as the principal.
+2. Give the claim function the dedicated `business-claim-service` profile, which requires `registry:business:claim`. Generate the Session function binding from the service declaration so Session requests that scope. The profile grants the registration-number lookup and the `claim-business` Action. The lookup returns the matching Record ID with an empty domain projection. Keep the service signing key with Session. BReg receives the service token and trusts the function to pass the verified Session subject as the principal.
 3. Give the steward the `business-claim-steward` profile and `registry:business:claim:manage` scope. The steward uses the product API to issue codes and deactivate memberships.
 
 {/* Evidence: products/platform/examples/service-previews/business-registration/project/registry.yaml requesterClients;
     products/platform/examples/service-previews/business-registration/service.yaml asService;
     products/platform/examples/service-previews/business-registration/functions/claim-business/claim.ts claimBusiness;
-    crates/registry-session/src/config.rs issuer_id;
+    crates/registry-rstack/src/session_functions.rs required_scopes;
+    crates/registry-session/src/service_tokens.rs ServiceTokens;
     products/breg/scripts/test-business-registration-claim.py check_config. */}
 
 ## Issue the code and verify the claim

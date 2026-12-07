@@ -1754,6 +1754,8 @@ Start the preview with `rstack dev start PROJECT`.
 To call a function from the CLI, give it a service role under `callers.machine.roles`.
 From the preview project's directory, run `rstack function call FUNCTION --as ROLE` with that role.
 For product calls on this path, declare `asService` and use `ctx.asService` in the function.
+If the role's access profile requires scopes, the preview requests them from the run issuer
+and checks the returned token before it calls the product.
 To exercise a function under a person's authority through `ctx.asCaller`, use the preview page
 with an actor admitted by `callers.page`.
 
@@ -1761,6 +1763,8 @@ For the application's pages to call the functions, deploy the stack with Registr
 in front.
 
 {/* Evidence: crates/registry-rstack-dev/src/preview.rs, build_plan;
+    crates/registry-rstack-dev/src/bindings.rs, preview_service_credential;
+    crates/registry-rstack-dev/src/preview.rs, scoped_authorization_line;
     crates/registry-rstack-dev/src/function_host.rs, find_preview_under, invoke_preview;
     clients/typescript/generate-service.ts, makeClients. */}
 
