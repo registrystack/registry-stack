@@ -652,7 +652,7 @@ formats:
     reader:
       crate: registry-breg
       file: crates/registry-breg/src/package.rs
-      function: parse_package_envelope
+      function: read_verified_envelope
       type: PackageEnvelope
     check: bregctl check --package {package}
     example: crates/registry-breg/tests/fixtures/pre-record-timer-store-package/package/package.json
