@@ -27,6 +27,7 @@ use url::{form_urlencoded, Url};
 use zeroize::Zeroizing;
 
 use super::{
+    bindings::{issue_session_service_token, SessionServiceClient},
     clock,
     issuer::{Issuer, BROWSER_TOKEN_LIFETIME_SECONDS},
     plan::{self, Plan, Product},
@@ -166,6 +167,7 @@ struct BrowserState {
     origin: String,
     cookie_name: String,
     client: BrowserClient,
+    session_service_clients: Vec<SessionServiceClient>,
     audiences: BTreeMap<String, BrowserResource>,
     allowed_actors: Option<BTreeSet<String>>,
     jwks: Value,
@@ -239,7 +241,7 @@ impl BrowserServer {
         self.alive.load(Ordering::Acquire)
     }
 
-    /// Permit browser grants only after the application has become ready.
+    /// Permit grants only after the application has become ready.
     pub(super) fn activate(&self, expires_at: u64) {
         self.expires.store(expires_at, Ordering::Release);
     }
@@ -250,7 +252,7 @@ impl BrowserServer {
         issuer: Arc<Issuer>,
         client: BrowserClient,
     ) -> Result<Self> {
-        Self::start_with(listener, input, issuer, client, None, None)
+        Self::start_with(listener, input, issuer, client, None, None, Vec::new())
     }
 
     pub(super) fn start_preview(
@@ -260,6 +262,7 @@ impl BrowserServer {
         client: BrowserClient,
         allowed_actors: BTreeSet<String>,
         product_keys: BTreeSet<String>,
+        session_service_clients: Vec<SessionServiceClient>,
     ) -> Result<Self> {
         ensure!(
             !allowed_actors.is_empty(),
@@ -283,6 +286,7 @@ impl BrowserServer {
             client,
             Some(allowed_actors),
             Some(product_keys),
+            session_service_clients,
         )
     }
 
@@ -293,6 +297,7 @@ impl BrowserServer {
         client: BrowserClient,
         allowed_actors: Option<BTreeSet<String>>,
         preview_product_keys: Option<BTreeSet<String>>,
+        session_service_clients: Vec<SessionServiceClient>,
     ) -> Result<Self> {
         listener.set_nonblocking(true)?;
         ensure!(
@@ -347,6 +352,7 @@ impl BrowserServer {
             issuer: Arc::downgrade(&issuer),
             origin: origin.clone(),
             client,
+            session_service_clients,
             audiences,
             allowed_actors,
             jwks: issuer.public_jwks(),
@@ -741,8 +747,7 @@ fn issue_code(
     response
 }
 
-fn authenticated_form(
-    state: &BrowserState,
+fn read_token_form(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<BTreeMap<String, String>, (StatusCode, &'static str)> {
@@ -751,7 +756,13 @@ fn authenticated_form(
         return Err(invalid);
     }
     let text = std::str::from_utf8(body).map_err(|_| invalid)?;
-    let form = parse_form(text).map_err(|_| invalid)?;
+    parse_form(text).map_err(|_| invalid)
+}
+
+fn authenticate_browser_client(
+    state: &BrowserState,
+    form: &BTreeMap<String, String>,
+) -> Result<(), (StatusCode, &'static str)> {
     if form.get("client_id") != Some(&state.client.id)
         || !form.get("client_secret").is_some_and(|secret| {
             constant_time_equal(secret.as_bytes(), state.client.secret.as_bytes())
@@ -759,7 +770,7 @@ fn authenticated_form(
     {
         return Err((StatusCode::UNAUTHORIZED, "invalid_client"));
     }
-    Ok(form)
+    Ok(())
 }
 
 async fn token(
@@ -767,11 +778,35 @@ async fn token(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let form = match authenticated_form(&state, &headers, &body) {
+    let form = match read_token_form(&headers, &body) {
         Ok(form) => form,
         Err((status, code)) => return oauth_error(status, code),
     };
-    match form.get("grant_type").map(String::as_str) {
+    let grant_type = form.get("grant_type").map(String::as_str);
+    if grant_type == Some("client_credentials") && state.allowed_actors.is_some() {
+        if !body.is_ascii() {
+            return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+        }
+        return match tokio::time::timeout(
+            Duration::from_secs(5),
+            issue_session_service_token(
+                &state.input,
+                &state.issuer,
+                &state.session_service_clients,
+                &form,
+                &state.expires,
+            ),
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(_) => oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
+        };
+    }
+    if let Err((status, code)) = authenticate_browser_client(&state, &form) {
+        return oauth_error(status, code);
+    }
+    match grant_type {
         Some("authorization_code") => exchange_code(&state, &form).await,
         Some("refresh_token") => refresh(&state, &form).await,
         _ => oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type"),
@@ -1002,10 +1037,13 @@ async fn revoke(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let form = match authenticated_form(&state, &headers, &body) {
+    let form = match read_token_form(&headers, &body) {
         Ok(form) => form,
         Err((status, code)) => return oauth_error(status, code),
     };
+    if let Err((status, code)) = authenticate_browser_client(&state, &form) {
+        return oauth_error(status, code);
+    }
     let Some(token) = form.get("token").filter(|token| !token.is_empty()) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
@@ -1574,6 +1612,7 @@ mod tests {
             },
             BTreeSet::from(["allowed".to_owned(), "machine".to_owned()]),
             BTreeSet::from(["businesses".to_owned()]),
+            Vec::new(),
         )
         .unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1617,6 +1656,9 @@ mod tests {
 
     #[test]
     fn preview_browser_uses_exact_products_and_keeps_no_grant_sign_in() {
+        use crate::preview::{Build, BuildPlan, FunctionServiceProducts};
+        use registry_platform_yaml::LocalId;
+
         let scratch = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -1674,6 +1716,33 @@ mod tests {
                 .project_grants
                 .insert(registry_platform_yaml::LocalId::new(key).unwrap(), grant);
         }
+        let role = LocalId::new("service-role").unwrap();
+        input.plan.function_identities.insert(
+            role.to_string(),
+            serde_json::from_value(json!({
+                "subject": "service", "client": "function-service", "grants": {},
+                "project_grants": {
+                    "businesses": {"profile": "function-role", "scopes": [],
+                        "claims": {"registry_actor_kind": "service"}}
+                }
+            }))
+            .unwrap(),
+        );
+        let preview = BuildPlan::serving(&["claim"], &[]);
+        let authority = FunctionServiceProducts {
+            role,
+            products: vec![preview.product.id.clone()],
+        };
+        input.preview = Some(Build {
+            helper: Default::default(),
+            plan: preview,
+        });
+        let (registrations, _) = crate::bindings::prepare_session_service_clients(
+            scratch.path(),
+            &input,
+            [&authority].into_iter(),
+        )
+        .unwrap();
         let server = BrowserServer::start_preview(
             listener,
             Arc::new(input),
@@ -1690,6 +1759,7 @@ mod tests {
                 "machine".to_owned(),
             ]),
             BTreeSet::from(["businesses".to_owned(), "permit-flow".to_owned()]),
+            registrations,
         )
         .unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1824,6 +1894,20 @@ mod tests {
             assert_eq!(refreshed_access["client_id"], empty_access["client_id"]);
             assert_eq!(refreshed_access["scope"], "");
             assert_eq!(refreshed_access["rstack_dev_actor"], "breg-only");
+            let rotated = refreshed["refresh_token"].as_str().unwrap();
+            let initial = empty["refresh_token"].as_str().unwrap();
+            assert_ne!(rotated, initial);
+            let replayed = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!(
+                    "client_id=app&client_secret=a-secret-longer-than-thirty-two-bytes&grant_type=refresh_token&refresh_token={initial}&resource=coordinator-service"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(replayed.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(replayed.json::<Value>().await.unwrap()["error"], "invalid_grant");
 
             let picker = http
                 .get(authorize("fresh", "coordinator-service", "coordinator.run", true))
