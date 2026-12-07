@@ -482,12 +482,16 @@ async function claim(page, url) {
     await proof.fill(code)
   }
   async function refused() {
-    const response = page.waitForResponse(response => response.url().endsWith('/api/functions/claim-business'))
+    let refusal
+    // Capture the wire body before the page can discard it during navigation.
+    await page.route(claimPath, async route => {
+      const answer = await route.fetch({ timeout: 8_000 })
+      refusal = [answer.status(), await answer.text()]
+      await route.fulfill({ response: answer })
+    }, { times: 1 })
     await form.click()
-    const answer = await response
-    assert.equal(answer.status(), 422)
-    assert.ok(await answer.text() === JSON.stringify({ message: claimRefusal }), 'The live claim refusal changed.')
     await alert.getByText(claimRefusal, { exact: true }).waitFor()
+    assert.deepEqual(refusal, [422, JSON.stringify({ message: claimRefusal })], 'The live claim refusal changed.')
     assert.equal(await proof.inputValue() === '', true)
   }
 
