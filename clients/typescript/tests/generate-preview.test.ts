@@ -1852,6 +1852,65 @@ try {
 `, compiled, root)
 })
 
+test('preview Session checks and pass releases do not mark an active function outcome unknown', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { pathToFileURL } from 'node:url'
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const { createSessionGateway } = await import(new URL('preview/session-gateway.mjs', pathToFileURL(process.argv[3])))
+const calls = []
+const peer = createServer((incoming, response) => {
+  calls.push([incoming.method, incoming.url])
+  response.writeHead(incoming.url === '/pass/products/licence-registry/v1/records/licences' ? 403 : 204).end()
+})
+peer.listen(0, '127.0.0.1')
+await once(peer, 'listening')
+const origin = 'http://127.0.0.1:' + peer.address().port
+const session = createSessionGateway({ publicOrigin: origin, checkOrigin: origin, passCheckOrigin: origin })
+const entered = Promise.withResolvers()
+const finish = Promise.withResolvers()
+try {
+  const handler = defineFunction('renew', async () => {
+    entered.resolve()
+    await finish.promise
+    return new Response(null, { status: 422 })
+  })
+  const pending = handler.handle(new Request(origin + '/api/functions/renew', {
+    headers: platformHeaders(),
+  }), hostCall({ productsUrl: new URL(origin).host }))
+  await entered.promise
+
+  const refusal = await session.passCheck({
+    method: 'POST', target: '/products/licence-registry/v1/records/licences',
+    headers: new Headers({ authorization: 'Bearer ' + pass }),
+  })
+  assert.equal(refusal.response.status, 403)
+  assert.equal(await session.release(pass, 422), true)
+  assert.equal((await session.public({
+    method: 'POST', target: '/session/sign-out', headers: new Headers(),
+  })).status, 204)
+  assert.deepEqual(calls, [
+    ['POST', '/pass/products/licence-registry/v1/records/licences'],
+    ['DELETE', '/pass/registry-call-pass'],
+    ['POST', '/session/sign-out'],
+  ])
+
+  finish.resolve()
+  const answer = await pending
+  assert.equal(answer.status, 422)
+  assert.equal(answer.headers.get('registry-function-outcome'), null)
+} finally {
+  finish.resolve()
+  await new Promise(resolve => peer.close(resolve))
+}
+`, compile(), root)
+})
+
 test('outbound reads count while pending or when marked across HTTP transports', t => {
   const { generate, compile } = previewProject(t)
   assert.equal(generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew').status, 0)
