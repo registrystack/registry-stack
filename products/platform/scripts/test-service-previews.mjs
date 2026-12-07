@@ -1142,15 +1142,17 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
   try {
     await assert.rejects(fetch(upstream + '/exit', { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
     const retained = join(dirname(dirname(failed.logs)), 'failed', failed.run_id, 'logs')
+    const uiLog = join(retained, 'ui-dev-runtime.log')
+    const supervisorLog = join(retained, 'supervisor.log')
     for (let attempt = 0; attempt < 100; attempt++) {
-      if (await stat(retained).catch(error => {
+      if (await Promise.all([stat(uiLog), stat(supervisorLog)]).catch(error => {
         if (error.code !== 'ENOENT') throw error
       })) break
       await new Promise(resolve => setTimeout(resolve, 100))
     }
-    const log = await readFile(join(retained, 'ui-dev-runtime.log'), 'utf8')
+    const log = await readFile(uiLog, 'utf8')
     assert.match(log, /fixture dev server exited/u)
-    const supervisor = await readFile(join(retained, 'supervisor.log'), 'utf8')
+    const supervisor = await readFile(supervisorLog, 'utf8')
     assert.match(supervisor, /ui\.dev\.command exited/u)
     await assert.rejects(fetch(failed.application, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
     assert.equal((await command('docker', ['volume', 'ls', '-q', '--filter', `name=${failed.database.volume}`])).trim(),
