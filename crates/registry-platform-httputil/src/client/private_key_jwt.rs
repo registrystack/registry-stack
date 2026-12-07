@@ -49,7 +49,7 @@ use zeroize::Zeroizing;
 
 use super::{
     outbound::{self, base_url_without_userinfo, OutboundOptions},
-    token::{BearerToken, TokenError, TokenProvider},
+    token::{unverified_jwt_claims, BearerToken, TokenError, TokenProvider},
     token_endpoint::{self, Transport, WipedString},
     DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
 };
@@ -335,13 +335,7 @@ fn scope_claim_tokens(claim: &serde_json::Value) -> Option<Vec<&str>> {
     }
 }
 
-type ReadScopeClaim = dyn Fn(&BearerToken) -> Option<serde_json::Value> + Send + Sync;
 type ReportMissingScopes = dyn Fn(&[&str]) + Send + Sync;
-
-struct ClientCredentialsScopeCheck {
-    read: Box<ReadScopeClaim>,
-    report_missing: Box<ReportMissingScopes>,
-}
 
 /// The two readings the provider reasons about.
 ///
@@ -379,7 +373,7 @@ pub struct PrivateKeyJwtConfig {
     audience: Option<String>,
     resource: Option<String>,
     scopes: Option<Vec<String>>,
-    client_credentials_scope_check: Option<ClientCredentialsScopeCheck>,
+    client_credentials_scope_check: Option<Box<ReportMissingScopes>>,
     assertion_lifetime_seconds: i64,
     refresh_margin_seconds: i64,
     request_timeout: Duration,
@@ -505,20 +499,15 @@ impl PrivateKeyJwtConfig {
     /// Also require the issuer-returned client-credentials access token to
     /// contain every configured scope before it can be used or cached.
     ///
-    /// The reader extracts the standard scope claim from the token. No claim,
-    /// or an unusable claim, fails the check. The reporter receives only names
-    /// from the provider's configuration that could not be established by the
-    /// OAuth response or the claim. Resource servers still verify the token.
+    /// A missing or unusable standard JWT scope claim fails the check. The
+    /// reporter receives only configured names missing from the response or
+    /// claim. Resource servers still verify the token.
     #[must_use]
     pub fn with_client_credentials_scope_check(
         mut self,
-        read: impl Fn(&BearerToken) -> Option<serde_json::Value> + Send + Sync + 'static,
         report_missing: impl Fn(&[&str]) + Send + Sync + 'static,
     ) -> Self {
-        self.client_credentials_scope_check = Some(ClientCredentialsScopeCheck {
-            read: Box::new(read),
-            report_missing: Box::new(report_missing),
-        });
+        self.client_credentials_scope_check = Some(Box::new(report_missing));
         self
     }
 
@@ -627,7 +616,7 @@ pub struct PrivateKeyJwt {
     scope: Option<String>,
     /// The configured scopes as a set, for the response-scope check.
     requested_scopes: Vec<String>,
-    client_credentials_scope_check: Option<ClientCredentialsScopeCheck>,
+    client_credentials_scope_check: Option<Box<ReportMissingScopes>>,
     assertion_lifetime_seconds: i64,
     refresh_margin_seconds: i64,
     client_key: PrivateJwk,
@@ -1049,7 +1038,7 @@ impl PrivateKeyJwt {
         // and the consumers of this credential still enforce their own scopes.
         let scope_check = self
             .client_credentials_scope_check
-            .as_ref()
+            .as_deref()
             .filter(|_| matches!(grant, Grant::ClientCredentials));
         if let Some(granted) = &issued.scope {
             let granted_tokens =
@@ -1063,12 +1052,13 @@ impl PrivateKeyJwt {
         let token = BearerToken::new(issued.access_token.into_inner())
             .map_err(token_endpoint::unusable_token(status))?;
         if let Some(check) = scope_check {
-            let claim = (check.read)(&token);
-            let tokens = claim
+            let claims = unverified_jwt_claims(token.expose());
+            let tokens = claims
                 .as_ref()
+                .and_then(|claims| claims.get("scope"))
                 .and_then(scope_claim_tokens)
                 .unwrap_or_default();
-            self.require_scopes(&tokens, scope_check)?;
+            self.require_scopes(&tokens, Some(check))?;
         }
         Ok(AcquiredToken {
             token,
@@ -1089,7 +1079,7 @@ impl PrivateKeyJwt {
     fn require_scopes(
         &self,
         granted: &[&str],
-        check: Option<&ClientCredentialsScopeCheck>,
+        report_missing: Option<&ReportMissingScopes>,
     ) -> Result<(), TokenError> {
         let missing: Vec<_> = self
             .requested_scopes
@@ -1100,8 +1090,8 @@ impl PrivateKeyJwt {
         if missing.is_empty() {
             return Ok(());
         }
-        if let Some(check) = check {
-            (check.report_missing)(&missing);
+        if let Some(report_missing) = report_missing {
+            report_missing(&missing);
         }
         Err(TokenError::ScopeNarrowed)
     }
@@ -2329,21 +2319,24 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_credentials_scope_claim_is_checked_before_the_cache() {
-        let server = token_endpoint_serving(issued(Some(TOKEN_LIFETIME_SECONDS))).await;
+        let payload = URL_SAFE_NO_PAD.encode(br#"{"scope":"records:read"}"#);
+        let server = token_endpoint_serving(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": format!("header.{payload}.signature"),
+            "token_type": "Bearer",
+            "expires_in": TOKEN_LIFETIME_SECONDS,
+        })))
+        .await;
         let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
         let report = reports.clone();
         let provider = PrivateKeyJwt::with_clock(
             config(endpoint(&server.uri()), client_key(Some(KEY_ID)))
                 .with_scopes(["records:read", "records:write"])
-                .with_client_credentials_scope_check(
-                    |_| Some(json!("records:read")),
-                    move |missing| {
-                        report
-                            .lock()
-                            .unwrap()
-                            .extend(missing.iter().map(|name| (*name).to_owned()))
-                    },
-                ),
+                .with_client_credentials_scope_check(move |missing| {
+                    report
+                        .lock()
+                        .unwrap()
+                        .extend(missing.iter().map(|name| (*name).to_owned()))
+                }),
             Arc::new(TestClock::new(NOW)),
         )
         .expect("valid configuration");
@@ -2353,6 +2346,27 @@ mod tests {
         );
         assert!(provider.cached.read().await.is_none());
         assert_eq!(*reports.lock().unwrap(), ["records:write"]);
+    }
+
+    #[tokio::test]
+    async fn a_covering_client_credentials_scope_claim_is_used_and_cached() {
+        let payload = URL_SAFE_NO_PAD.encode(br#"{"scope":["records:read","records:write"]}"#);
+        let server = token_endpoint_serving(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": format!("header.{payload}.signature"),
+            "token_type": "Bearer",
+            "expires_in": TOKEN_LIFETIME_SECONDS,
+        })))
+        .await;
+        let provider = PrivateKeyJwt::with_clock(
+            config(endpoint(&server.uri()), client_key(Some(KEY_ID)))
+                .with_scopes(["records:read", "records:write"])
+                .with_client_credentials_scope_check(|_| panic!("scope claim covered the request")),
+            Arc::new(TestClock::new(NOW)),
+        )
+        .expect("valid configuration");
+        provider.bearer_token().await.expect("covering claim");
+        provider.bearer_token().await.expect("cached credential");
+        assert_eq!(token_requests(&server).await, 1);
     }
 
     /// A stated response scope that covers the request, or one that grants

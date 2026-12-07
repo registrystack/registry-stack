@@ -8,8 +8,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
 use jsonwebtoken::Algorithm;
 use registry_platform_config::SecretResolver;
 use registry_platform_crypto::PrivateJwk;
@@ -32,6 +30,8 @@ use crate::grants::{
 };
 use crate::revoker::EndedSessions;
 use crate::runtime::RuntimeError;
+
+pub(crate) use registry_platform_httputil::client::unverified_jwt_claims as jwt_claims;
 
 /// Clock skew tolerated on an ID token's time claims.
 const ID_TOKEN_LEEWAY: Duration = Duration::from_secs(60);
@@ -367,21 +367,6 @@ enum AccessTokenCheck {
     /// The token is not a JWT with a readable `aud`: only the issuer can say
     /// whom it is for.
     Unreadable,
-}
-
-/// Read the payload of a token from the configured endpoint for refusal
-/// checks. The resource server verifies the access token before using it.
-pub(crate) fn jwt_claims(text: &str) -> Option<Value> {
-    let mut parts = text.split('.');
-    let (Some(_), Some(payload), Some(_), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return None;
-    };
-    URL_SAFE_NO_PAD
-        .decode(payload)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
 }
 
 fn access_token_check(
@@ -772,6 +757,7 @@ impl Grants for HttpIssuer {
 
 #[cfg(test)]
 mod tests {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use serde_json::json;
 
     use super::*;

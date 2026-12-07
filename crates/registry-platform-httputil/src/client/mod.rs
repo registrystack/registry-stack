@@ -41,7 +41,9 @@ pub use retry::{
     classify_keyed_attempt, retry_keyed_mutation, KeyedMutationAttempt, RetryAfter,
     DEFAULT_MUTATION_RETRIES, MAXIMUM_MUTATION_RETRIES, MAXIMUM_MUTATION_RETRY_AFTER_SECONDS,
 };
-pub use token::{BearerToken, OAuthErrorCode, StaticToken, TokenError, TokenProvider};
+pub use token::{
+    unverified_jwt_claims, BearerToken, OAuthErrorCode, StaticToken, TokenError, TokenProvider,
+};
 pub use token_endpoint::{MAXIMUM_CACHED_TOKEN_LIFETIME_SECONDS, MAXIMUM_TOKEN_RESPONSE_BYTES};
 // The bearer bound is public to the crate's own tests, which tie the
 // open-member decode's credential bound to it.

@@ -7,6 +7,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use http::HeaderValue;
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -16,6 +17,20 @@ use super::TransportKind;
 /// Longest accepted credential. Access tokens are bounded well below this; the
 /// limit keeps a hostile provider from handing over an unbounded header.
 pub(crate) const MAXIMUM_TOKEN_BYTES: usize = 8 * 1024;
+
+/// Read a compact JWT payload for refusal checks on a token from a configured
+/// issuer. Verify the token before relying on its claims to grant access.
+#[must_use]
+pub fn unverified_jwt_claims(text: &str) -> Option<serde_json::Value> {
+    let mut parts = text.split('.');
+    let (Some(_), Some(payload), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let bytes = Zeroizing::new(URL_SAFE_NO_PAD.decode(payload).ok()?);
+    serde_json::from_slice(&bytes).ok()
+}
 
 /// One bearer credential for one outbound request.
 pub struct BearerToken(Zeroizing<String>);
@@ -134,10 +149,9 @@ pub enum TokenError {
     #[error("the authorization server declined to issue a token: {code}")]
     Refused { code: OAuthErrorCode },
 
-    /// The token response stated a scope that does not include every scope
-    /// this provider was configured to request. The credential is neither used
-    /// nor cached: presenting it would let the deployment's first protected
-    /// request fail in place of its token acquisition.
+    /// The response scope or required JWT scope claim omitted a scope the
+    /// provider requested. The provider refuses the credential before use or
+    /// caching.
     #[error("the token response does not include every requested scope")]
     ScopeNarrowed,
 
