@@ -89,12 +89,12 @@ await write(servicePath, service)
 // The preview client generates Proposal methods for the operator's start route.
 const devPath = join(project, '..', 'dev.yaml')
 const dev = await read(devPath)
-const { actor, breg: registrarRoutes, ...preview } = dev.preview
+const { actor, actors, breg: registrarRoutes, ...preview } = dev.preview
 dev.people.operator = {
   subject: '00000000-0000-4000-8000-000000000203', client: registrar.id, roles: ['operator'],
 }
 dev.preview = { ...preview, actors: {
-  [actor]: { breg: registrarRoutes },
+  ...(actors ?? { [actor]: { breg: registrarRoutes } }),
   operator: { breg: { post: ['/v1/actions/correct-status/proposals'] } },
 } }
 await write(devPath, dev)
