@@ -1367,9 +1367,9 @@ fn package_code(error: &PackageError) -> &'static str {
         | PackageError::ReviewedMigration(_) => "breg.package.integrity-refused",
         PackageError::GeneratedArtifactsMismatch => "breg.package.generated-artifacts-refused",
         PackageError::PreviousReleaseSources(_) => "breg.package.predecessor-sources-refused",
-        PackageError::PredecessorUnreadable | PackageError::PredecessorAlphaFormat => {
-            "breg.package.predecessor-unreadable"
-        }
+        PackageError::PredecessorUnreadable
+        | PackageError::PredecessorReleaseUnmarked
+        | PackageError::PredecessorAlphaFormat => "breg.package.predecessor-unreadable",
         PackageError::EntityIdMember => "breg.package.entity-id-refused",
         PackageError::EngineFeatureUpgradeRequired => "breg.package.engine-upgrade-required",
         PackageError::Bounds | PackageError::Read => "breg.package.refused",
@@ -1403,6 +1403,9 @@ fn package_action(error: &PackageError) -> &'static str {
         | PackageError::PreviousReleaseSources(_)
         | PackageError::EntityIdMember => PREVIOUS_RELEASE_ACTION,
         PackageError::GeneratedArtifactsMismatch => REBUILD_SUCCESSOR,
+        PackageError::PredecessorReleaseUnmarked => {
+            "Use BReg v0.55.x to activate a successor from the original sealed predecessor."
+        }
         PackageError::PredecessorUnreadable | PackageError::PredecessorAlphaFormat => {
             "Keep the original seal and inspect it with the Registry Stack release line that wrote it."
         }

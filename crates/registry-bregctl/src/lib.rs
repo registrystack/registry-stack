@@ -7965,6 +7965,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
         | ApplyLifecycleError::CurrentPackage(error @ PackageError::EntityIdMember)
         | ApplyLifecycleError::CurrentPackage(error @ PackageError::PreviousReleaseSources(_))
         | ApplyLifecycleError::CurrentPackage(error @ PackageError::PredecessorUnreadable)
+        | ApplyLifecycleError::CurrentPackage(error @ PackageError::PredecessorReleaseUnmarked)
         | ApplyLifecycleError::CurrentPackage(error @ PackageError::PredecessorAlphaFormat) => {
             return previous_release_package_failure(command, "package.root", &error);
         }
@@ -9006,6 +9007,7 @@ fn package_refusal_message(
         PackageError::EngineFeatureUpgradeRequired
         | PackageError::EntityIdMember
         | PackageError::PredecessorUnreadable
+        | PackageError::PredecessorReleaseUnmarked
         | PackageError::PredecessorAlphaFormat
         | PackageError::PreviousReleaseSources(_) => error.to_string().into(),
         _ => fallback.into(),
@@ -9068,7 +9070,9 @@ fn package_refusal(error: &PackageError) -> (&'static str, SuggestedAction) {
             "predecessor-sources-refused",
             SuggestedAction::CorrectPackageBuild,
         ),
-        PackageError::PredecessorUnreadable | PackageError::PredecessorAlphaFormat => (
+        PackageError::PredecessorUnreadable
+        | PackageError::PredecessorReleaseUnmarked
+        | PackageError::PredecessorAlphaFormat => (
             "predecessor-unreadable",
             SuggestedAction::VerifyPackageIntegrity,
         ),
