@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { test } from 'node:test'
 import { startApplicationUi } from '../application-ui.mjs'
@@ -55,7 +55,7 @@ test('application UI separates page credentials from the host and preserves appl
   const upgrade = (path, originHeader) => new Promise((resolve, reject) => {
     const pending = request(origin + path, { headers: {
       ...headers, Origin: originHeader, Connection: 'Upgrade', Upgrade: 'websocket',
-      'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13',
+      'Sec-WebSocket-Key': randomBytes(16).toString('base64'), 'Sec-WebSocket-Version': '13',
     } }, response => {
       response.resume()
       resolve(response.statusCode)

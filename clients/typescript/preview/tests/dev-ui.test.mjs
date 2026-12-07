@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert'
 import { createServer, request } from 'node:http'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -142,7 +142,7 @@ function upgrade(origin, path, headers = {}) {
   return new Promise((resolve, reject) => {
     const req = request(origin, { path, headers: {
       ...browserHeaders, connection: 'Upgrade, accept-language', upgrade: 'websocket',
-      'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13',
+      'sec-websocket-key': randomBytes(16).toString('base64'), 'sec-websocket-version': '13',
       'sec-websocket-protocol': 'vite-hmr', origin, ...headers,
     } })
     req.on('response', res => {
