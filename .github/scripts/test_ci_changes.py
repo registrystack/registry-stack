@@ -4551,6 +4551,7 @@ on:
             "crates/registry-casework/src/lib.rs",
             "crates/registry-breg/src/lib.rs",
             "products/platform/examples/service-previews/business-registration/dev.yaml",
+            "products/breg/scripts/test-business-registration-claim.py",
             "products/coordinator/examples/reviewed-notice/workflow.yaml",
             "products/coordinator/examples/reviewed-notice-service/service.yaml",
             "products/breg/acceptance/reviewed-evidence-journey/casework/casework.yaml",
@@ -4618,12 +4619,29 @@ on:
                 "python3", "-B", "-m", "unittest", "discover", "-s", "$recipe/tests",
                 "-p", "test_function_host_network.py",
             ],
+            ["claim_args=()"],
+            ["if", "[[", "$REFERENCE_PROFILE", "==", "breg", "]];", "then"],
+            ["claim_args=(--claim)"],
+            ["fi"],
             [
-                "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
+                "bash", "$recipe/tests/run-reference.sh", "${claim_args[@]}", "$REFERENCE_PROFILE",
                 "$RUNNER_TEMP/ci-binaries",
                 "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
                 "$RUNNER_TEMP/reference-host-receipt.json",
             ],
+        ])
+        claim = next(
+            step for step in job["steps"]
+            if step.get("name") == "Verify BReg claim configuration and PostgreSQL state"
+        )
+        self.assertEqual(claim["if"], "matrix.profile == 'breg'")
+        self.assertEqual([shlex.split(line) for line in claim["run"].splitlines()], [
+            ["set", "-euo", "pipefail"],
+            ["proof=$GITHUB_WORKSPACE/products/breg/scripts/test-business-registration-claim.py"],
+            ["binaries=$RUNNER_TEMP/ci-binaries"],
+            ["uv", "run", "--script", "$proof", "config", "--bregctl", "$binaries/bregctl"],
+            ["uv", "run", "--script", "$proof", "postgres", "--bregctl", "$binaries/bregctl",
+             "--breg", "$binaries/breg"],
         ])
         journey = next(
             step for step in job["steps"]
