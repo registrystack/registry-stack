@@ -686,6 +686,9 @@ Verified the package against the runtime it is bound to.
   registry revision    sha256:4877be0dd9ded0447278206d829445780bf93a6cee356bc1526773003acad158
 ```
 
+To move an active v0.53.0 or v0.54.0 package to v0.55.0, follow
+[Retain BReg state when upgrading to v0.55.0](../advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550).
+
 `doctor` opens every startup dependency without binding the listener, stops at the first one that
 refuses, and otherwise lists them all, then its advisories. PostgreSQL
 advisories leave the exit status unchanged. Production refuses
