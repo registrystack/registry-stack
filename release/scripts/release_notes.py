@@ -116,6 +116,7 @@ def build_draft(
         "## Compatibility and migration", "",
         "TODO (release author): describe compatibility changes and required upgrade steps",
         "after reviewing the linked changes, or explicitly state that none are required.", "",
+        f"[Release documentation](https://docs.registrystack.org/v/{version}/)", "",
         "## Change sources", "",
         f"Baseline: [{baseline_tag}]({url}/commit/{baseline}).",
         f"Source: [{source}]({url}/commit/{source}).",

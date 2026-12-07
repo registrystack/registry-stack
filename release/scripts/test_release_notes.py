@@ -112,6 +112,7 @@ class DraftNotesTests(unittest.TestCase):
         self.assertNotIn("products/evidence", body)
         self.assertNotIn("Outside range", body)
         self.assertIn("TODO (release author)", body)
+        self.assertIn("[Release documentation](https://docs.registrystack.org/v/0.29.0/)", body)
         self.assertEqual(body, self.draft("--source-ref", source).stdout)
 
     def test_merge_commit_represents_branch_work_once(self) -> None:
@@ -179,6 +180,7 @@ class DraftNotesTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(result.stdout.startswith("# Registry Stack v1.0.0\n"))
         self.assertIn("TODO (release author)", result.stdout)
+        self.assertIn("[Release documentation](https://docs.registrystack.org/v/1.0.0/)", result.stdout)
         self.assertNotIn("pre-1.0", result.stdout)
         self.assertNotIn("Beta", result.stdout)
 
