@@ -437,16 +437,19 @@ export function createSessionPassForwarder({ session, productId, breg, products,
       return
     }
     const [rawPath, ...query] = request.url.split('?')
-    const [, prefix, id, ...parts] = rawPath.split('/')
+    const [root, prefix, id, ...parts] = rawPath.split('/')
     const runtimeId = aliases.get(id) ?? id
-    const product = prefix === 'products' ? targets.get(runtimeId) : undefined
-    const path = product && parts.length ? '/' + parts.join('/') : undefined
+    const product = root === '' && prefix === 'products' ? targets.get(runtimeId) : undefined
+    const path = product && parts.length && parts.every(plainSegment) ? '/' + parts.join('/') : undefined
     const selected = session.accessActor(decision.headers, products === undefined ? undefined : runtimeId)
     if (path === undefined || selected === undefined) {
       sendSessionProblem(response, 403, ['refused', 'Forbidden'])
       return
     }
-    const url = new URL(path + (query.length ? '?' + query.join('?') : ''), product.origin)
+    // Keep the destination authority entirely in the checked product configuration.
+    const url = new URL(product.origin)
+    url.pathname = path
+    url.search = query.join('?')
     const requested = url.searchParams.getAll('accessProfile')
     if (requested.length > 1 || (selected.profile !== null && requested.some(profile => profile !== selected.profile))) {
       sendSessionProblem(response, 403, ['refused', 'Forbidden'])
