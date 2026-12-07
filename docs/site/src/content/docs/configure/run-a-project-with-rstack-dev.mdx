@@ -77,11 +77,13 @@ Open the application URL from `rstack dev start` and sign in.
 The gateway checks the Session route before it forwards a frontend request or a WebSocket connection.
 The frontend server receives page traffic without session cookies or product credentials.
 
-If the authored Session file has pages for more than one sign-in kind, give each
-kind its own non-root page prefix to use `ui.dev`. When one page owns `/`,
-remove `ui.dev` and start the built preview. On Linux with Bubblewrap, you can
-keep the declaration and run `rstack dev start PROJECT --strict` to serve the
-built files.
+To use `ui.dev` with more than one authored Session sign-in kind, give each kind
+its own non-root prefix. Keep that kind's page, asset, module and WebSocket URLs
+under its prefix. For example, set the Vite base for a reviewer frontend to
+`/review/` when that is the reviewer's page prefix. If a page owns `/` or the
+frontend needs shared root URLs, remove `ui.dev` and start the built preview.
+On Linux with Bubblewrap, you can keep the declaration and run
+`rstack dev start PROJECT --strict` to serve the built files.
 
 If the development server exits, the run stops. In the run state directory, check
 `failed/<run-id>/logs/ui-dev-runtime.log`, fix the command or URL, and start again.
