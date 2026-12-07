@@ -1,4 +1,5 @@
 import { request as sendHttp } from 'node:http'
+import { callTraceparent, newCallId } from './call-pass.mjs'
 
 const defaultMaximumResponseBytes = 4 * 1024 * 1024
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
@@ -91,7 +92,17 @@ function responseBodyAllowed(method, status) {
   return method !== 'HEAD' && status !== 204 && status !== 205 && status !== 304
 }
 
-function localRequest(endpoint, { method, target, headers, body }, timeoutMilliseconds, maximumResponseBytes) {
+function localRequest(endpoint, request, timeoutMilliseconds, maximumResponseBytes) {
+  const tracker = globalThis[Symbol.for('@registrystack/client/functions/dispatch')]
+  if (tracker === undefined) return sendLocalRequest(endpoint, request, timeoutMilliseconds, maximumResponseBytes)
+  // Checks, public Session routes and pass releases are gateway-owned traffic.
+  const traceparent = callTraceparent(newCallId())
+  const headers = { ...request.headers, traceparent }
+  return tracker.sendOwned(traceparent,
+    () => sendLocalRequest(endpoint, { ...request, headers }, timeoutMilliseconds, maximumResponseBytes))
+}
+
+function sendLocalRequest(endpoint, { method, target, headers, body }, timeoutMilliseconds, maximumResponseBytes) {
   return new Promise((resolve, reject) => {
     let settled = false
     const finish = (action, value) => {
