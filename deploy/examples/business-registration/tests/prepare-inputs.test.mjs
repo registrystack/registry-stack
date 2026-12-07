@@ -185,6 +185,14 @@ test('no profile sends the function host a staff or reviewer product token', { s
   assert.deepEqual(Object.fromEntries(findings), Object.fromEntries(findings.map(([profile]) => [profile, []])))
 })
 
+test('the Coordinator proof uses the installed issuer resources', () => {
+  const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
+  const install = runner.indexOf('install -m 0600 "$generated/resources/resources.yaml"')
+  const proof = runner.indexOf('node "$recipe/tests/stage-unlisted-coordinator.mjs"')
+  const bootstrap = runner.indexOf('"${run[@]}" thunderid-setup\n')
+  assert.ok(install >= 0 && proof > install && bootstrap > proof)
+})
+
 test('claim staging gives the comparison client only its own scoped Lookup', { skip: !yamlModule }, async t => {
   const read = await stage(t, 'breg', { claim: true })
   const { allowedClients, clientActorKinds, audience } = read('breg/identity-runtime.yaml').authentication.oidc.issuers.thunderid
