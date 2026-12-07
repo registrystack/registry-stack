@@ -839,7 +839,7 @@ pub enum PackageError {
     GeneratedArtifactsMismatch,
     #[error("this release cannot read the sealed predecessor. Use the Registry Stack release line that sealed it to inspect the original package, then follow that release's supported upgrade path")]
     PredecessorUnreadable,
-    #[error("this release cannot read the predecessor's v1alpha1 project or module format. Use BReg v0.52.x or the release line that sealed it to inspect the original package, then follow that release's supported upgrade path")]
+    #[error("this release cannot read the predecessor's v1alpha1 project or module format. Inspect the original package with the BReg release line that sealed it (v0.52.x for packages sealed on that line), then follow that release's supported upgrade path")]
     PredecessorAlphaFormat,
     #[error("this release cannot read a v1 predecessor without a recorded compiler release. Use BReg v0.55.x to activate a successor from the original seal, then upgrade from that successor")]
     PredecessorReleaseUnmarked,
@@ -858,8 +858,8 @@ pub enum PackageError {
     )]
     EntityIdMember,
     /// A package built before this release, whose stored sources this
-    /// release's reader refuses. The detail is the reader's own value-free
-    /// diagnostics.
+    /// release's reader refuses. The detail is a value-free diagnosis of
+    /// the source format or the reader's own diagnostics.
     #[error(
         "the package's stored sources do not compile with this bregctl: {0}. This package requires a fresh database: {path}",
         path = FRESH_DATABASE_PATH
@@ -4620,16 +4620,55 @@ fn classify_predecessor_seal(
             version.as_ref().and_then(Value::as_str),
             Some(ALPHA_PROJECT_API_VERSION | ALPHA_MODULE_API_VERSION)
         ) {
-            if seal.compiler.release.is_none()
-                && BTreeSet::<PackageEngineFeature>::deserialize(engine_features)
-                    .is_ok_and(|features| features == legacy_engine_features())
+            if let Some(Ok(features)) = seal
+                .compiler
+                .release
+                .is_none()
+                .then(|| BTreeSet::<PackageEngineFeature>::deserialize(engine_features))
             {
-                return Err(PackageError::PredecessorBeforeRecordTimers);
+                if features == legacy_engine_features() {
+                    return Err(PackageError::PredecessorBeforeRecordTimers);
+                }
+                if features.contains(&PackageEngineFeature::RecordTimerStore)
+                    && has_list_form_sources(&document)
+                {
+                    return Err(PackageError::PreviousReleaseSources(
+                        concat!(
+                            "the package uses the list-form source format from BReg v0.45.x or v0.46.x. ",
+                            "Use the BReg release line that sealed it to inspect the original package and retain its database for reconciliation. ",
+                            "BReg v0.47.0 introduced a fresh baseline"
+                        )
+                        .into(),
+                    ));
+                }
             }
             return Err(PackageError::PredecessorAlphaFormat);
         }
     }
     release
+}
+
+fn has_list_form_sources(document: &registry_platform_yaml::Node) -> bool {
+    // These top-level collections changed from lists to id-keyed maps in v0.47.0.
+    [
+        "/accessProfiles",
+        "/actions",
+        "/datasets",
+        "/evidenceProviders",
+        "/extendRecordTypes",
+        "/functions",
+        "/modules",
+        "/recordTypes",
+        "/reviewAuthorities",
+        "/statisticalDatasets",
+        "/vocabularies",
+    ]
+    .iter()
+    .any(|pointer| {
+        document.pointer(pointer).is_some_and(|node| {
+            matches!(node.value, registry_platform_yaml::NodeValue::Sequence(_))
+        })
+    })
 }
 
 fn validate_predecessor_compiler_release(
