@@ -458,7 +458,9 @@ test('the Coordinator proof runs once the reference host serves', () => {
 
 test('the BReg runner mounts a bounded journal and runs the live host-failure proof', () => {
   const runner = readFileSync(join(recipe, 'tests/run-reference.sh'), 'utf8')
-  assert.match(runner, /mount -t tmpfs .*size=128k/u)
+  assert.match(runner, /journal_size=128k/u)
+  assert.match(runner, /if "\$claim"; then journal_size=512k; fi/u)
+  assert.match(runner, /mount -t tmpfs .*size=\$journal_size/u)
   assert.match(runner, /umount "\$REFERENCE_CONFIG\/session\/audit"/u)
   const proof = readFileSync(join(recipe, 'tests/door-proof.mjs'), 'utf8')
   assert.match(proof, /await proveHostFailure\(/u)

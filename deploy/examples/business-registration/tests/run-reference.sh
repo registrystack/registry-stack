@@ -368,7 +368,10 @@ install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser
 install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
 install -d "$REFERENCE_CONFIG"/{thunderid/bootstrap-secrets,thunderid/secrets,gateway,gateway-checked,relay,products-relay,functions,doors/functions,machine-edge}
 if [[ "$profile" == breg ]]; then
-  sudo -n mount -t tmpfs -o "size=128k,mode=0700,uid=$REFERENCE_UID,gid=$REFERENCE_GID,nosuid,nodev,noexec" tmpfs "$REFERENCE_CONFIG/session/audit"
+  # The claimant and steward add audited work before the temporary fill.
+  journal_size=128k
+  if "$claim"; then journal_size=512k; fi
+  sudo -n mount -t tmpfs -o "size=$journal_size,mode=0700,uid=$REFERENCE_UID,gid=$REFERENCE_GID,nosuid,nodev,noexec" tmpfs "$REFERENCE_CONFIG/session/audit"
   mounted_journal=true
 fi
 ca="$scratch/reference-ca"
