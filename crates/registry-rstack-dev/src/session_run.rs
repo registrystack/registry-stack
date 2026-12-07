@@ -125,6 +125,11 @@ impl SessionRuntime<'_> {
         });
         if let Some(functions) = self.functions {
             document["functions"] = json!(functions);
+            // The loopback gateway checks the actor before asking Session to
+            // admit each page function. Leave room for normal page traffic.
+            document["rateLimits"] = json!({
+                "perPerson": {"requestsPerMinute": 6000, "burst": 120},
+            });
         }
         if let Some(pass) = self.pass {
             document["passCheckListener"] = json!(pass);
@@ -152,5 +157,43 @@ mod tests {
         for name in names {
             assert!(message.contains(name), "missing product {name}");
         }
+    }
+
+    #[test]
+    fn loopback_preview_allows_a_burst_of_function_actor_checks() {
+        let listener = "127.0.0.1:4200".parse().unwrap();
+        let functions = serde_json::from_value(json!({
+            "serviceId": "permits",
+            "declarationDigest": format!("sha256:{}", "a".repeat(64)),
+            "entries": {"print": {
+                "prefix": "/api/functions/print",
+                "callers": {"page": {"signIns": [SIGN_IN]}},
+                "timeoutSeconds": 1,
+            }},
+        }))
+        .unwrap();
+        let mut runtime = SessionRuntime {
+            run_id: "00000000000040008000000000000123",
+            application_origin: "http://127.0.0.1:4201",
+            issuer: "http://127.0.0.1:4202",
+            public: listener,
+            check: listener,
+            pass: None,
+            person_audience: "urn:example:person",
+            modules: &[],
+            scopes: &[],
+            functions: Some(&functions),
+        };
+        let document = runtime.document(Path::new("/run"));
+        assert_eq!(
+            document["rateLimits"]["perPerson"],
+            json!({"requestsPerMinute": 6000, "burst": 120})
+        );
+        assert!(document["rateLimits"].get("globalSignIn").is_none());
+        runtime.functions = None;
+        assert!(runtime
+            .document(Path::new("/run"))
+            .get("rateLimits")
+            .is_none());
     }
 }
