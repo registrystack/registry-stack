@@ -881,6 +881,47 @@ mod tests {
     }
 
     #[test]
+    fn a_scope_free_breg_requester_is_distinct_from_the_sign_in_only_client() {
+        let scratch = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(scratch.path()).unwrap();
+        let mut input = browser_input();
+        let former_preview_client = super::super::session_run::CLIENT;
+        let officer = input.plan.people.get_mut("person").unwrap();
+        officer.client = former_preview_client.to_owned();
+        officer
+            .grants
+            .get_mut(&Product::Breg)
+            .unwrap()
+            .scopes
+            .clear();
+        input.plan.people.insert(
+            "administrator".to_owned(),
+            TestPerson {
+                subject: "administrator-subject".to_owned(),
+                display_name: None,
+                client: "casework-administrator".to_owned(),
+                client_credentials: false,
+                grants: Default::default(),
+                project_grants: Default::default(),
+            },
+        );
+        let expires = clock().unwrap() + TOKEN_LIFETIME_SECONDS;
+        let granted = issuer
+            .preview_browser_access_token(&input, "person", "breg", &[], expires)
+            .unwrap();
+        let sign_in_only = issuer
+            .preview_browser_access_token(&input, "administrator", "breg", &[], expires)
+            .unwrap();
+        let granted = payload(&granted);
+        let sign_in_only = payload(&sign_in_only);
+        assert_eq!(granted["aud"], sign_in_only["aud"]);
+        assert_eq!(granted["scope"], "");
+        assert_eq!(sign_in_only["scope"], "");
+        assert_eq!(granted["client_id"], former_preview_client);
+        assert_ne!(sign_in_only["client_id"], granted["client_id"]);
+    }
+
+    #[test]
     fn startup_tokens_carry_the_development_posture_mark() {
         let root = tempfile::tempdir().unwrap();
         let issuer = Issuer::create(root.path()).unwrap();

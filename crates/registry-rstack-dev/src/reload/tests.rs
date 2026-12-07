@@ -2,6 +2,73 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn a_readable_malformed_declaration_keeps_its_digest_for_the_pinned_plan() {
+    let project = tempfile::tempdir().unwrap();
+    fs::write(
+        project.path().join("service.yaml"),
+        "apiVersion: [malformed\n",
+    )
+    .unwrap();
+    let (bytes, digest) = read_authored_bytes(project.path(), "service.yaml").unwrap();
+    assert!(digest.starts_with("sha256:"));
+    assert!(parse_authored("service.yaml", &bytes).is_err());
+    assert!(session_declaration_pending("live-digest", &digest));
+}
+
+#[test]
+fn restoring_a_declaration_only_clears_its_own_diagnostic() {
+    let declaration = BuildDiagnostic {
+        file: "service.yaml".into(),
+        line: 2,
+        message: "yaml.flow-sequence.unclosed".into(),
+    };
+    let build = BuildDiagnostic {
+        file: "functions/draft/index.ts".into(),
+        line: 7,
+        message: "TS1005".into(),
+    };
+    assert_eq!(
+        reload_diagnostic(None, Some(&declaration)),
+        Some(declaration.clone())
+    );
+    assert_eq!(
+        reload_diagnostic(Some(&build), Some(&declaration)),
+        Some(build.clone())
+    );
+    assert_eq!(reload_diagnostic(Some(&build), None), Some(build));
+    assert_eq!(reload_diagnostic(None, None), None);
+}
+
+#[test]
+fn status_reports_a_pending_restart_and_its_current_diagnostic_together() {
+    let root = tempfile::tempdir().unwrap();
+    let mut report = json!({"status":"ready"});
+    write_state(
+        root.path(),
+        &WatchState {
+            enabled: true,
+            attempted: 1,
+            restart_needed: Some(invalid_session_declaration_restart("synthetic-run")),
+            build_error: Some(BuildDiagnostic {
+                file: "service.yaml".into(),
+                line: 2,
+                message: "yaml.flow-sequence.unclosed".into(),
+            }),
+        },
+    )
+    .unwrap();
+    add_status(root.path(), &mut report).unwrap();
+    assert!(report["functionReload"]["restartNeeded"]
+        .as_str()
+        .unwrap()
+        .contains("service.yaml is invalid"));
+    assert_eq!(
+        report["functionReload"]["buildError"]["message"],
+        "yaml.flow-sequence.unclosed"
+    );
+}
+
+#[test]
 fn a_pending_session_declaration_keeps_the_live_plan_for_subsequent_edits() {
     let live = json!({"functions": {"draft": {
         "callers": {"page": ["officer"]}, "limits": {"timeout": "2s"},
@@ -11,39 +78,54 @@ fn a_pending_session_declaration_keeps_the_live_plan_for_subsequent_edits() {
         "callers": {"page": ["supervisor"]}, "limits": {"timeout": "3s"},
         "secrets": ["replacement-key"]
     }}});
-    let first = session_declaration_for_reload(
+    assert!(std::ptr::eq(
+        service_for_reload(&live, Some(&edited), true),
+        &live
+    ));
+    let notice = session_declaration_restart(
         &live,
         &edited,
         "live-digest",
         "sha256:edited-digest",
         "synthetic-run",
-    );
-    assert!(std::ptr::eq(first.build, &live));
-    let notice = first.restart.expect("the declaration stays pending");
+    )
+    .expect("the declaration stays pending");
 
     // A later code, page or secret-value save presents the same pending
     // service declaration. It must still build against the live plan and keep
     // the exact recovery notice instead of suspending reload.
-    let subsequent = session_declaration_for_reload(
+    let subsequent = session_declaration_restart(
         &live,
         &edited,
         "live-digest",
         "sha256:edited-digest",
         "synthetic-run",
     );
-    assert!(std::ptr::eq(subsequent.build, &live));
-    assert_eq!(subsequent.restart.as_deref(), Some(notice.as_str()));
+    assert!(std::ptr::eq(service_for_reload(&live, None, true), &live));
+    assert_eq!(subsequent.as_deref(), Some(notice.as_str()));
 
     let restored_edit = live.clone();
-    let restored = session_declaration_for_reload(
+    let restored = session_declaration_restart(
         &live,
         &restored_edit,
         "live-digest",
         "sha256:live-digest",
         "synthetic-run",
     );
-    assert!(std::ptr::eq(restored.build, &restored_edit));
-    assert!(restored.restart.is_none());
+    assert!(std::ptr::eq(
+        service_for_reload(&live, Some(&restored_edit), false),
+        &restored_edit
+    ));
+    assert!(restored.is_none());
+}
+
+#[test]
+fn malformed_session_declarations_have_a_safe_restart_notice() {
+    let message = invalid_session_declaration_restart("synthetic-run");
+    assert!(message.contains("service.yaml is invalid"));
+    assert!(message.contains("running preview still serves the previous declarations"));
+    assert!(message.contains("rstack dev stop synthetic-run"));
+    assert!(message.contains("rstack dev start"));
 }
 
 #[test]

@@ -316,6 +316,103 @@ test('page function origin, availability and actor rules refuse before Session a
   assert.equal(host.calls.length, 0)
 })
 
+test('a Session admission crossing a reload dispatches on the live function generation', async t => {
+  const admitted = Promise.withResolvers()
+  const admissionEntered = Promise.withResolvers()
+  let checkNumber = 0
+  const caller = Buffer.from(JSON.stringify({
+    kind: 'person', via: 'page', person: {
+      subject: 'applicant-subject', issuer: 'http://issuer.example', signInKind: 'preview',
+      claims: { rstack_dev_actor: 'applicant' },
+    },
+  })).toString('base64url')
+  const session = {
+    actor: async () => ({ kind: 'actor', actor: 'applicant', profile: 'permit-applicant' }),
+    check: async () => {
+      admissionEntered.resolve()
+      await admitted.promise
+      const digit = String(++checkNumber)
+      return { kind: 'allow', headers: new Headers({
+        'registry-call-pass': 'rsp1_foreign2_' + digit.repeat(43),
+        'registry-call-id': digit.repeat(32),
+        'registry-call-timeout': '9000',
+        'registry-call-caller': caller,
+        traceparent: '00-' + digit.repeat(32) + '-' + digit.repeat(16) + '-01',
+      }) }
+    },
+    release: async () => true,
+  }
+  const generation = id => ({
+    id, leases: 0, declarationDigest: 'd'.repeat(64),
+    policy: {
+      functions: new Set(['who']), functionActors: new Map([['who', new Set(['applicant'])]]),
+    },
+    functionLimits: { who: { bodyBytes: 1024 } }, functionTimeouts: { who: 9000 },
+    functionProducts: { who: ['permits'] }, functionServiceProducts: {},
+  })
+  const oldGeneration = generation(1)
+  const nextGeneration = generation(2)
+  let active = oldGeneration
+  const live = new Set([oldGeneration])
+  const held = []
+  const generations = {
+    current: () => active,
+    hold(generation) {
+      held.push(generation.id)
+      generation.leases++
+      return () => { generation.leases-- }
+    },
+    warn() {},
+  }
+  const host = await listen(t, (request, response) => {
+    const id = Number(request.headers['x-registry-preview-generation'])
+    const generation = [...live].find(candidate => candidate.id === id)
+    if (generation === undefined) {
+      response.writeHead(404).end()
+      return
+    }
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ generation: id }))
+  })
+  const root = await mkdtemp(join(tmpdir(), 'registry-session-generation-race-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', publicDirectory: root,
+    application: host.origin, session, generations,
+    preview: {
+      page: '/', functions: ['who'], actors: { applicant: { breg: {} } }, functionActors: { who: ['applicant'] },
+    },
+    functionProducts: { who: ['permits'] }, declarationDigest: 'd'.repeat(64),
+  })
+  t.after(() => gateway.close())
+  const headers = { cookie: sessionCookie, origin: gateway.origin, 'registry-client': 'page' }
+
+  const crossing = fetch(gateway.origin + '/api/functions/who', { headers, signal: AbortSignal.timeout(5000) })
+  let entryTimer
+  try {
+    await Promise.race([
+      admissionEntered.promise,
+      new Promise((_, reject) => {
+        entryTimer = setTimeout(() => reject(new Error('The call did not reach Session admission.')), 2000)
+      }),
+    ])
+  } finally {
+    clearTimeout(entryTimer)
+  }
+  active = nextGeneration
+  live.delete(oldGeneration)
+  live.add(nextGeneration)
+  admitted.resolve()
+
+  const accepted = await crossing
+  assert.equal(accepted.status, 200)
+  assert.deepEqual(await accepted.json(), { generation: 2 })
+  const subsequent = await fetch(gateway.origin + '/api/functions/who', { headers, signal: AbortSignal.timeout(5000) })
+  assert.equal(subsequent.status, 200)
+  assert.deepEqual(await subsequent.json(), { generation: 2 })
+  assert.deepEqual(held, [2, 2])
+})
+
 test('an upload refusal releases the Session pass before the next admission', async t => {
   const callId = '6'.repeat(32)
   const pass = 'rsp1_foreign2_' + 'C'.repeat(43)

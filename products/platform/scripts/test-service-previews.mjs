@@ -561,7 +561,7 @@ async function permitSession(browser, url, report, scopeFree, run) {
 }
 
 async function scopeFreeRegistryRefusal(browser, report, origin, officer) {
-  assert.deepEqual(report.bregClientDeclarations?.breg?.['permit-officer'], {
+  assert.deepEqual(report.bregClientDeclarations?.breg?.['rstack-preview'], {
     kind: 'human', profiles: ['permit-reader'],
   })
   const administrator = await browser.newPage()
@@ -573,6 +573,9 @@ async function scopeFreeRegistryRefusal(browser, report, origin, officer) {
     const identity = await read(administrator, '/session/me')
     assert.equal(identity.status, 200)
     assert.equal(identity.body?.claims?.rstack_dev_actor, 'administrator')
+    const authorizedDirect = await read(officer, recordPath)
+    assert.equal(authorizedDirect.status, 200)
+    assert.ok(authorizedDirect.body?.items?.length > 0)
     const authorized = await throughFunction(officer)
     assert.equal(authorized.status, 200)
     assert.ok(authorized.body?.count > 0, 'The scope-free profile must admit its declared officer.')
@@ -1597,6 +1600,14 @@ async function main() {
         ].join('\n'))
         await replaceIn(join(permitProject, 'project', 'registry.yaml'),
           '    requiredScopes: ["registry:permit:read"]', '    requiredScopes: unrestricted')
+        // The authorized scope-free requester deliberately uses the preview
+        // OAuth client ID. Only the person with the product grant may use it.
+        await replaceIn(join(permitProject, 'project', 'registry.yaml'),
+          '    requesterClients: [permit-officer]', '    requesterClients: [rstack-preview]')
+        await replaceIn(join(permitProject, 'project', 'registry.yaml'),
+          /(^  permit-reader:\n[\s\S]*?          rowBoundaries:)\n            - field: office\n              claim: registry_office\n              operator: equals$/mu,
+          '$1 unrestricted')
+        await replaceIn(join(permitProject, 'dev.yaml'), '    client: permit-officer\n', '    client: rstack-preview\n')
         await replaceIn(join(permitProject, 'dev.yaml'), '  actors:\n',
           '  actors:\n    administrator:\n      breg:\n        get: [/v1/records/permit-applications]\n')
         await replaceIn(join(permitProject, 'service.yaml'), '\nroles:\n',
