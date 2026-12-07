@@ -20,7 +20,7 @@
       "sha256:eb7b5a19da3099c4f80908ddbf7078de1af8539077af1101c19e1eb587795ca4"
     ],
     "application_layer_ids": [
-      "sha256:3f183840189745881690543483c6cde242c5dc85ebf8c389ff4bdaabcd2a374d",
+      "sha256:0e17a1db7745741902fde205f965f05e612f4c93422dd42afe1c33d17deaa8e9",
       "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
     ],
     "config": {
@@ -44,7 +44,7 @@
       ],
       "stop_signal": ""
     },
-    "definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359"
+    "definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7"
   },
   "policies": [
     {
@@ -67,8 +67,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-06, the Linux amd64 image at sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is the libstdc++ policy-based binary heap erase_if template. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-06",
+      "rationale": "On 2026-12-07, the Linux amd64 image at sha256:992c84fefa1f6acd0a96886c0e64dda597d3bad049ffc1d12f1d68b052c5908e was reviewed using v0.55.0 advisory evidence rehearsal 47838174603/1, job 146721971271, at source bc71ab56b89b67ae5d3591ee18befdf6688d2b2d. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.54.0 rehearsal 47677335182/1, the changed root filesystem entries are the shipped executable bytes at /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and loader lookup semantics match the preceding review. Previous review evidence. On 2026-12-06, the Linux amd64 image at sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is the libstdc++ policy-based binary heap erase_if template. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
+      "reviewed_at": "2026-12-07",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -85,14 +85,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359",
-      "component_layer_id": "sha256:3f183840189745881690543483c6cde242c5dc85ebf8c389ff4bdaabcd2a374d",
+      "runtime_definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7",
+      "component_layer_id": "sha256:0e17a1db7745741902fde205f965f05e612f4c93422dd42afe1c33d17deaa8e9",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd",
-        "reference_source_revision": "6a61480a388e14e0a2587bcff8fd2a8a2165f147",
+        "reference_image_digest": "sha256:992c84fefa1f6acd0a96886c0e64dda597d3bad049ffc1d12f1d68b052c5908e",
+        "reference_source_revision": "bc71ab56b89b67ae5d3591ee18befdf6688d2b2d",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359",
+        "runtime_definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -116,14 +116,14 @@
           },
           {
             "path": "/usr/local/bin/coordinator",
-            "sha256": "sha256:2a57d36f63bf236a3fb62c76f5a31da372c7e728b8faae4c59a6664b24f26b47"
+            "sha256": "sha256:094c051b62d88aa4bc3ba74b5c07496acd0f1b596ceff2d4550e579cb32c1081"
           },
           {
             "path": "/usr/local/bin/coordinatorctl",
-            "sha256": "sha256:d23a53e85bd2cb17a5f55869dc2568050bf456383e492d36f0eb47e52afe57d5"
+            "sha256": "sha256:759c2beb4c6b6a71fd790601ce093915649a81d97a78c58e372ea0e7611d2986"
           }
         ],
-        "definition_digest": "sha256:085ac1ee3c590e2d6f55a7204af1d1cd69fcf2eeb8ad99cbcf7912bd03cd269a"
+        "definition_digest": "sha256:cc5d30a849b486f3d2a4e28c80f02633c0b30fb044d84eed20308c6657de46ec"
       }
     },
     {
@@ -133,8 +133,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-06, the Linux amd64 image at sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is the libstdc++ policy-based binary heap erase_if template. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-06",
+      "rationale": "On 2026-12-07, the Linux amd64 image at sha256:992c84fefa1f6acd0a96886c0e64dda597d3bad049ffc1d12f1d68b052c5908e was reviewed using v0.55.0 advisory evidence rehearsal 47838174603/1, job 146721971271, at source bc71ab56b89b67ae5d3591ee18befdf6688d2b2d. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.54.0 rehearsal 47677335182/1, the changed root filesystem entries are the shipped executable bytes at /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and loader lookup semantics match the preceding review. Previous review evidence. On 2026-12-06, the Linux amd64 image at sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is the libstdc++ policy-based binary heap erase_if template. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
+      "reviewed_at": "2026-12-07",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -151,14 +151,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359",
-      "component_layer_id": "sha256:3f183840189745881690543483c6cde242c5dc85ebf8c389ff4bdaabcd2a374d",
+      "runtime_definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7",
+      "component_layer_id": "sha256:0e17a1db7745741902fde205f965f05e612f4c93422dd42afe1c33d17deaa8e9",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd",
-        "reference_source_revision": "6a61480a388e14e0a2587bcff8fd2a8a2165f147",
+        "reference_image_digest": "sha256:992c84fefa1f6acd0a96886c0e64dda597d3bad049ffc1d12f1d68b052c5908e",
+        "reference_source_revision": "bc71ab56b89b67ae5d3591ee18befdf6688d2b2d",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359",
+        "runtime_definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -182,14 +182,14 @@
           },
           {
             "path": "/usr/local/bin/coordinator",
-            "sha256": "sha256:2a57d36f63bf236a3fb62c76f5a31da372c7e728b8faae4c59a6664b24f26b47"
+            "sha256": "sha256:094c051b62d88aa4bc3ba74b5c07496acd0f1b596ceff2d4550e579cb32c1081"
           },
           {
             "path": "/usr/local/bin/coordinatorctl",
-            "sha256": "sha256:d23a53e85bd2cb17a5f55869dc2568050bf456383e492d36f0eb47e52afe57d5"
+            "sha256": "sha256:759c2beb4c6b6a71fd790601ce093915649a81d97a78c58e372ea0e7611d2986"
           }
         ],
-        "definition_digest": "sha256:085ac1ee3c590e2d6f55a7204af1d1cd69fcf2eeb8ad99cbcf7912bd03cd269a"
+        "definition_digest": "sha256:cc5d30a849b486f3d2a4e28c80f02633c0b30fb044d84eed20308c6657de46ec"
       }
     },
     {
@@ -199,8 +199,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-06, the Linux amd64 image at sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is glibc gettext LANGUAGE catalog selection. Glibc can reach gettext internally during ordinary error reporting. The reviewed executables retain their startup C message locale. Their imports and resolved lookups contain no locale setter or gettext entry point, and the shipped process has no locale overrides or message catalogs. The C message locale prevents selection of the affected LANGUAGE catalog path. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-06",
+      "rationale": "On 2026-12-07, the Linux amd64 image at sha256:992c84fefa1f6acd0a96886c0e64dda597d3bad049ffc1d12f1d68b052c5908e was reviewed using v0.55.0 advisory evidence rehearsal 47838174603/1, job 146721971271, at source bc71ab56b89b67ae5d3591ee18befdf6688d2b2d. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.54.0 rehearsal 47677335182/1, the changed root filesystem entries are the shipped executable bytes at /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and loader lookup semantics match the preceding review. Previous review evidence. On 2026-12-06, the Linux amd64 image at sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is glibc gettext LANGUAGE catalog selection. Glibc can reach gettext internally during ordinary error reporting. The reviewed executables retain their startup C message locale. Their imports and resolved lookups contain no locale setter or gettext entry point, and the shipped process has no locale overrides or message catalogs. The C message locale prevents selection of the affected LANGUAGE catalog path. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
+      "reviewed_at": "2026-12-07",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -217,14 +217,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359",
-      "component_layer_id": "sha256:3f183840189745881690543483c6cde242c5dc85ebf8c389ff4bdaabcd2a374d",
+      "runtime_definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7",
+      "component_layer_id": "sha256:0e17a1db7745741902fde205f965f05e612f4c93422dd42afe1c33d17deaa8e9",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd",
-        "reference_source_revision": "6a61480a388e14e0a2587bcff8fd2a8a2165f147",
+        "reference_image_digest": "sha256:992c84fefa1f6acd0a96886c0e64dda597d3bad049ffc1d12f1d68b052c5908e",
+        "reference_source_revision": "bc71ab56b89b67ae5d3591ee18befdf6688d2b2d",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359",
+        "runtime_definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -248,14 +248,14 @@
           },
           {
             "path": "/usr/local/bin/coordinator",
-            "sha256": "sha256:2a57d36f63bf236a3fb62c76f5a31da372c7e728b8faae4c59a6664b24f26b47"
+            "sha256": "sha256:094c051b62d88aa4bc3ba74b5c07496acd0f1b596ceff2d4550e579cb32c1081"
           },
           {
             "path": "/usr/local/bin/coordinatorctl",
-            "sha256": "sha256:d23a53e85bd2cb17a5f55869dc2568050bf456383e492d36f0eb47e52afe57d5"
+            "sha256": "sha256:759c2beb4c6b6a71fd790601ce093915649a81d97a78c58e372ea0e7611d2986"
           }
         ],
-        "definition_digest": "sha256:085ac1ee3c590e2d6f55a7204af1d1cd69fcf2eeb8ad99cbcf7912bd03cd269a"
+        "definition_digest": "sha256:cc5d30a849b486f3d2a4e28c80f02633c0b30fb044d84eed20308c6657de46ec"
       }
     },
     {
@@ -265,8 +265,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-06, the Linux amd64 image at sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is libstdc++ aligned operator new. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-06",
+      "rationale": "On 2026-12-07, the Linux amd64 image at sha256:992c84fefa1f6acd0a96886c0e64dda597d3bad049ffc1d12f1d68b052c5908e was reviewed using v0.55.0 advisory evidence rehearsal 47838174603/1, job 146721971271, at source bc71ab56b89b67ae5d3591ee18befdf6688d2b2d. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.54.0 rehearsal 47677335182/1, the changed root filesystem entries are the shipped executable bytes at /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and loader lookup semantics match the preceding review. Previous review evidence. On 2026-12-06, the Linux amd64 image at sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is libstdc++ aligned operator new. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
+      "reviewed_at": "2026-12-07",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -283,14 +283,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359",
-      "component_layer_id": "sha256:3f183840189745881690543483c6cde242c5dc85ebf8c389ff4bdaabcd2a374d",
+      "runtime_definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7",
+      "component_layer_id": "sha256:0e17a1db7745741902fde205f965f05e612f4c93422dd42afe1c33d17deaa8e9",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd",
-        "reference_source_revision": "6a61480a388e14e0a2587bcff8fd2a8a2165f147",
+        "reference_image_digest": "sha256:992c84fefa1f6acd0a96886c0e64dda597d3bad049ffc1d12f1d68b052c5908e",
+        "reference_source_revision": "bc71ab56b89b67ae5d3591ee18befdf6688d2b2d",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359",
+        "runtime_definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -314,14 +314,14 @@
           },
           {
             "path": "/usr/local/bin/coordinator",
-            "sha256": "sha256:2a57d36f63bf236a3fb62c76f5a31da372c7e728b8faae4c59a6664b24f26b47"
+            "sha256": "sha256:094c051b62d88aa4bc3ba74b5c07496acd0f1b596ceff2d4550e579cb32c1081"
           },
           {
             "path": "/usr/local/bin/coordinatorctl",
-            "sha256": "sha256:d23a53e85bd2cb17a5f55869dc2568050bf456383e492d36f0eb47e52afe57d5"
+            "sha256": "sha256:759c2beb4c6b6a71fd790601ce093915649a81d97a78c58e372ea0e7611d2986"
           }
         ],
-        "definition_digest": "sha256:085ac1ee3c590e2d6f55a7204af1d1cd69fcf2eeb8ad99cbcf7912bd03cd269a"
+        "definition_digest": "sha256:cc5d30a849b486f3d2a4e28c80f02633c0b30fb044d84eed20308c6657de46ec"
       }
     },
     {
@@ -331,8 +331,8 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "On 2026-12-06, the Linux amd64 image at sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is libstdc++ aligned operator new. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
-      "reviewed_at": "2026-12-06",
+      "rationale": "On 2026-12-07, the Linux amd64 image at sha256:992c84fefa1f6acd0a96886c0e64dda597d3bad049ffc1d12f1d68b052c5908e was reviewed using v0.55.0 advisory evidence rehearsal 47838174603/1, job 146721971271, at source bc71ab56b89b67ae5d3591ee18befdf6688d2b2d. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.54.0 rehearsal 47677335182/1, the changed root filesystem entries are the shipped executable bytes at /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and loader lookup semantics match the preceding review. Previous review evidence. On 2026-12-06, the Linux amd64 image at sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd was reviewed using v0.54.0 advisory evidence rehearsal 47677335182/1, job 146185993900, at source 6a61480a388e14e0a2587bcff8fd2a8a2165f147. Its OCI configuration, native Syft and Grype reports, and exported root filesystem support the recorded whole-image, component and file bindings. Compared with v0.53.0 rehearsal 47623043003/1, the root filesystem changes only the contents of /usr/local/bin/coordinator, /usr/local/bin/coordinatorctl. The ordered base layers, OCI process fields, 9 package identities and 28 finding identities, severities and fix states match that review. The scan reports zero Critical and zero fixable findings. The reported executable digests agree with the exported root filesystem. The ELF interpreter, needed libraries, undefined symbols, dynamic-loading imports and resolved lookup names match the preceding review for every shipped executable in the image. Previous review evidence. Reviewed on 2026-12-06 against the v0.53.0 review-only rehearsal 47623043003/1 for the stock Linux amd64 Coordinator service and the shipped coordinatorctl operator CLI. The service uses PostgreSQL, bounded HTTP and restricted Rhai transforms. The operator CLI checks and tests reviewed packages, calls the service API, and can launch the image's Coordinator binary. The reviewed scope covers the stock service and operator tool, including that delegated launch. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is libstdc++ aligned operator new. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
+      "reviewed_at": "2026-12-07",
       "expires_at": "2026-12-17",
       "invalidation_triggers": [
         "candidate_image_identity_mismatch",
@@ -349,14 +349,14 @@
         "runtime_base_changed",
         "runtime_config_changed"
       ],
-      "runtime_definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359",
-      "component_layer_id": "sha256:3f183840189745881690543483c6cde242c5dc85ebf8c389ff4bdaabcd2a374d",
+      "runtime_definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7",
+      "component_layer_id": "sha256:0e17a1db7745741902fde205f965f05e612f4c93422dd42afe1c33d17deaa8e9",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:3953f9d33177cf5815737a283aa997984f741640cd81fac2d93e1b07b438b0cd",
-        "reference_source_revision": "6a61480a388e14e0a2587bcff8fd2a8a2165f147",
+        "reference_image_digest": "sha256:992c84fefa1f6acd0a96886c0e64dda597d3bad049ffc1d12f1d68b052c5908e",
+        "reference_source_revision": "bc71ab56b89b67ae5d3591ee18befdf6688d2b2d",
         "reference_provenance": "local_reproduction",
-        "runtime_definition_digest": "sha256:2543fc5a7dbd11da36ac081a050650aace3a9d38866aac1aa58d0e6a30966359",
+        "runtime_definition_digest": "sha256:5eb1e0e756803525c2b947b1b86db21d744875b4323ecc224f9a5ee08a01c1a7",
         "files": [
           {
             "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
@@ -380,14 +380,14 @@
           },
           {
             "path": "/usr/local/bin/coordinator",
-            "sha256": "sha256:2a57d36f63bf236a3fb62c76f5a31da372c7e728b8faae4c59a6664b24f26b47"
+            "sha256": "sha256:094c051b62d88aa4bc3ba74b5c07496acd0f1b596ceff2d4550e579cb32c1081"
           },
           {
             "path": "/usr/local/bin/coordinatorctl",
-            "sha256": "sha256:d23a53e85bd2cb17a5f55869dc2568050bf456383e492d36f0eb47e52afe57d5"
+            "sha256": "sha256:759c2beb4c6b6a71fd790601ce093915649a81d97a78c58e372ea0e7611d2986"
           }
         ],
-        "definition_digest": "sha256:085ac1ee3c590e2d6f55a7204af1d1cd69fcf2eeb8ad99cbcf7912bd03cd269a"
+        "definition_digest": "sha256:cc5d30a849b486f3d2a4e28c80f02633c0b30fb044d84eed20308c6657de46ec"
       }
     }
   ]
