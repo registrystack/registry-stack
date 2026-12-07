@@ -98,6 +98,7 @@ pub(crate) use interlock::{
     DedicatedApplyConnection as VerifiedPackageApplyConnection, FieldEncryptionCoveredField,
     MaintenanceSnapshot, MaintenanceTransition, PackageDdlStatement, ReviewedExecutionOutcome,
     ReviewedFieldEncryptionContext, ReviewedMigrationProgress, ReviewedPackageExecutionRequest,
+    SuccessorCatalogCheck,
 };
 pub use interlock::{RegistryLockKey, RetainedLocalHookDeliveries};
 pub(crate) use migration_ledger::{

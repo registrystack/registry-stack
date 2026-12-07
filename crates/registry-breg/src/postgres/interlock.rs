@@ -89,6 +89,15 @@ pub(crate) struct MaintenanceTransition<'a> {
     pub runtime_role: &'a SqlIdentifier,
 }
 
+pub(crate) enum SuccessorCatalogCheck<'a> {
+    RetainedRelease {
+        catalog: &'a ExpectedManagedCatalog,
+        migration_role: &'a SqlIdentifier,
+        runtime_role: &'a SqlIdentifier,
+    },
+    V051ProposalStore(MaintenanceTransition<'a>),
+}
+
 /// The durable maintenance state of the singleton Registry state row, read
 /// under the exclusive apply lock.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2145,7 +2154,7 @@ impl DedicatedApplyConnection {
         target: &ExpectedRegistryIdentity,
         ledger: &MigrationLedgerEntry,
         event_destination_compatibility_inventory: Option<&EventDestinationCompatibilityInventory>,
-        proposal_store_upgrade: Option<MaintenanceTransition<'_>>,
+        catalog_check: Option<SuccessorCatalogCheck<'_>>,
     ) -> Result<()> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
         current.validate()?;
@@ -2168,7 +2177,7 @@ impl DedicatedApplyConnection {
             target,
             ledger,
             event_destination_compatibility_inventory,
-            proposal_store_upgrade,
+            catalog_check,
         )
         .await;
         if let Err(error) = began {
@@ -2187,7 +2196,7 @@ impl DedicatedApplyConnection {
         target: &ExpectedRegistryIdentity,
         ledger: &MigrationLedgerEntry,
         event_destination_compatibility_inventory: Option<&EventDestinationCompatibilityInventory>,
-        proposal_store_upgrade: Option<MaintenanceTransition<'_>>,
+        catalog_check: Option<SuccessorCatalogCheck<'_>>,
     ) -> Result<()> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
         current.validate()?;
@@ -2211,7 +2220,7 @@ impl DedicatedApplyConnection {
                 target,
                 ledger,
                 event_destination_compatibility_inventory,
-                proposal_store_upgrade,
+                catalog_check,
             )
             .await
         }
@@ -3258,7 +3267,7 @@ async fn begin_successor_in(
     target: &ExpectedRegistryIdentity,
     ledger: &MigrationLedgerEntry,
     event_destination_compatibility_inventory: Option<&EventDestinationCompatibilityInventory>,
-    proposal_store_upgrade: Option<MaintenanceTransition<'_>>,
+    catalog_check: Option<SuccessorCatalogCheck<'_>>,
 ) -> Result<()> {
     // Refuse before maintenance or ledger state can start: otherwise a
     // successor could add new flip rows while an erase lifecycle is using
@@ -3290,12 +3299,26 @@ async fn begin_successor_in(
         .await?
         .is_some();
     if fresh {
+        if let Some(SuccessorCatalogCheck::RetainedRelease {
+            catalog,
+            migration_role,
+            runtime_role,
+        }) = &catalog_check
+        {
+            verify_managed_catalog(transaction, current, catalog, migration_role, runtime_role)
+                .await?;
+        }
         verify_import_run_admission_state(transaction, current.activation_uuid()?).await?;
         // A role change re-applies the active package, whose fingerprint
         // covers the ledger constraint already in place; only a successor to
         // a different package may widen it. The v0.51 Proposal upgrade
         // already has the required ledger shape.
-        if target.package_digest != current.package_digest && proposal_store_upgrade.is_none() {
+        if target.package_digest != current.package_digest
+            && !matches!(
+                &catalog_check,
+                Some(SuccessorCatalogCheck::V051ProposalStore(_))
+            )
+        {
             ensure_migration_statement_capacity(transaction).await?;
         }
     }
@@ -3327,7 +3350,7 @@ async fn begin_successor_in(
         verify_successor_resumable_state(transaction, current, target).await?;
         verify_resumable(transaction, ledger).await?;
     }
-    if let Some(upgrade) = proposal_store_upgrade {
+    if let Some(SuccessorCatalogCheck::V051ProposalStore(upgrade)) = catalog_check {
         // v0.52 could pin this ledger before installing Proposal storage.
         // On resume the live fingerprint selects the predecessor check.
         // Both catalogs still require full verification, including runtime grants.

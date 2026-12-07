@@ -38,7 +38,8 @@ use crate::contract::{
     current_party_from_legacy_ownership, parse_module_yaml, parse_predecessor_module_yaml,
     parse_predecessor_project_yaml, parse_project_yaml, parse_sealed_module_yaml,
     parse_sealed_project_yaml, FieldTypeSource, MembershipBoundarySource, ModuleAssetSource,
-    PredecessorMemberships, RegistryModule, RegistryProject,
+    PredecessorMemberships, RegistryModule, RegistryProject, ALPHA_MODULE_API_VERSION,
+    ALPHA_PROJECT_API_VERSION,
 };
 use crate::derived_sql::MAX_DERIVED_SQL_BYTES;
 use crate::generated_ddl::{
@@ -167,6 +168,10 @@ pub struct CompilerIdentity {
     pub id: String,
     pub source_revision: String,
     pub profile: PackageCompileProfile,
+    /// The compiler's own release, distinct from the authored source revision.
+    /// v0.53 and v0.54 packages did not record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -710,6 +715,11 @@ impl VerifiedPredecessorPackage {
         &self.migration_baseline
     }
 
+    pub(crate) fn crosses_compiler_release(&self, successor: &VerifiedPackage) -> bool {
+        successor.manifest().compiler.release.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+            && self.manifest.compiler.release != successor.manifest().compiler.release
+    }
+
     /// The archived engine markers, governed model, and generated DDL must
     /// agree with the verified successor. This identifies a candidate for
     /// engine-only migration; the seal and live catalogs decide its layout.
@@ -795,8 +805,7 @@ impl VerifiedPackage {
     }
 }
 
-/// The one path forward for a package built before this release. Every entry
-/// point that refuses such a package says it.
+/// The recovery path when an older package format requires a fresh database.
 pub const FRESH_DATABASE_PATH: &str = "create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`";
 
 /// Value-free failures. Paths, source values, SQL, key material, signatures,
@@ -828,6 +837,10 @@ pub enum PackageError {
     Derivation,
     #[error("the sealed sources use historical Action Plan or Proposal grant spelling, or the generated artifacts differ from this release's compiler output")]
     GeneratedArtifactsMismatch,
+    #[error("this release cannot read the sealed predecessor. Use the Registry Stack release line that sealed it to inspect the original package, then follow that release's supported upgrade path")]
+    PredecessorUnreadable,
+    #[error("this release cannot read the predecessor's v1alpha1 project or module format. Use BReg v0.52.x or the release line that sealed it to inspect the original package, then follow that release's supported upgrade path")]
+    PredecessorAlphaFormat,
     /// A package whose generated files name a Record type `entityId`, as
     /// releases up to v0.41.0 wrote them.
     #[error(
@@ -839,7 +852,7 @@ pub enum PackageError {
     /// release's reader refuses. The detail is the reader's own value-free
     /// diagnostics.
     #[error(
-        "the package's stored sources do not compile with this bregctl: {0}. A package built before this release cannot be upgraded in place: {path}",
+        "the package's stored sources do not compile with this bregctl: {0}. This package requires a fresh database: {path}",
         path = FRESH_DATABASE_PATH
     )]
     PreviousReleaseSources(String),
@@ -3608,6 +3621,7 @@ fn prepare_package_with_project_reader(
             id: COMPILER_ID.to_owned(),
             source_revision: request.compiler_source_revision,
             profile: PackageCompileProfile::Production,
+            release: Some(env!("CARGO_PKG_VERSION").to_owned()),
         },
         engine_features: current_engine_features(),
         schema_fingerprint: request.schema_fingerprint,
@@ -4471,8 +4485,8 @@ pub fn load_predecessor_package_with_verified_envelope(
 }
 
 /// Verify a predecessor package exactly as [`load_predecessor_package`] does,
-/// then prepare its schema for successor rehearsal. Historical membership
-/// packages use the archived governed model and inventories. The rehearsal
+/// then prepare its schema for successor rehearsal. Earlier releases and
+/// historical membership packages use their archived governed model. The rehearsal
 /// compares the installed baseline fingerprint with the archived fingerprint
 /// and requires the final catalog to match the candidate fingerprint.
 #[cfg(feature = "tooling")]
@@ -4492,7 +4506,8 @@ pub fn load_predecessor_rehearsal_baseline_with_verified_envelope(
 ) -> Result<(VerifiedPredecessorPackage, CompiledRegistry)> {
     let (package, loaded) = load_predecessor_closure(root, context, shared)?;
     let registry =
-        project_rehearsal_baseline(&package.manifest, &loaded, package.migration_baseline())?;
+        project_rehearsal_baseline(&package.manifest, &loaded, package.migration_baseline())
+            .map_err(predecessor_model_refusal)?;
     Ok((package, registry))
 }
 
@@ -4502,12 +4517,19 @@ fn load_predecessor_closure(
     shared: &SharedVerifiedPackage,
 ) -> Result<(VerifiedPredecessorPackage, BTreeMap<String, Vec<u8>>)> {
     let production = context.posture == registry_platform_config::Posture::Production;
-    let (manifest, loaded) = load_verified_closure(root, shared, production)?;
-    validate_engine_features(&manifest)?;
-    validate_source_inventory(&manifest)?;
-    let sources = parse_package_sources(&manifest, &loaded, PackageSourceMode::Predecessor)?;
-    let governed = package_predecessor_governed_model(&manifest, &loaded)?;
-    validate_predecessor_registry_bindings(&manifest, &governed)?;
+    let (manifest, loaded) =
+        load_verified_closure(root, shared, production).map_err(predecessor_model_refusal)?;
+    validate_engine_features(&manifest).map_err(predecessor_model_refusal)?;
+    validate_source_inventory(&manifest).map_err(predecessor_model_refusal)?;
+    let sources = parse_package_sources(&manifest, &loaded, PackageSourceMode::Predecessor)
+        .map_err(predecessor_model_refusal)?;
+    validate_captured_bindings(&manifest, &sources.project, &sources.modules)
+        .map_err(predecessor_model_refusal)?;
+    validate_predecessor_source_versions(&manifest, &loaded)?;
+    let governed = package_predecessor_governed_model(&manifest, &loaded)
+        .map_err(predecessor_model_refusal)?;
+    validate_predecessor_registry_bindings(&manifest, &governed)
+        .map_err(predecessor_model_refusal)?;
     let package_digest = shared.digest().to_owned();
     // The closure read above held the packaged script to this digest. The
     // script itself is not compared with the current compiler's output here:
@@ -4522,11 +4544,14 @@ fn load_predecessor_closure(
         manifest.engine_features.clone(),
         generated_ddl_sha256,
     );
-    validate_migration_baseline(&migration_baseline)?;
+    validate_migration_baseline(&migration_baseline).map_err(predecessor_model_refusal)?;
     if sources.has_historical_membership() {
-        validate_predecessor_membership_inventory(&sources, &migration_baseline)?;
+        validate_predecessor_membership_inventory(&sources, &migration_baseline)
+            .map_err(predecessor_model_refusal)?;
     }
-    let history_schema_descriptor = governed.history_schema_descriptor(&package_digest)?;
+    let history_schema_descriptor = governed
+        .history_schema_descriptor(&package_digest)
+        .map_err(predecessor_model_refusal)?;
 
     Ok((
         VerifiedPredecessorPackage {
@@ -4538,6 +4563,42 @@ fn load_predecessor_closure(
         },
         loaded,
     ))
+}
+
+fn predecessor_model_refusal(error: PackageError) -> PackageError {
+    match error {
+        PackageError::Derivation
+        | PackageError::GeneratedArtifactsMismatch
+        | PackageError::CanonicalJson => PackageError::PredecessorUnreadable,
+        error => error,
+    }
+}
+
+fn validate_predecessor_source_versions(
+    manifest: &PackageManifest,
+    loaded: &BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
+    // The historical manifest does not carry the compiler's release. A v1
+    // authoring envelope is the floor: v0.53 was the first release sealing it.
+    let sources = std::iter::once(&manifest.sources.project)
+        .chain(manifest.sources.modules.iter().map(|module| &module.path));
+    for path in sources {
+        let version = registry_platform_yaml::Reader::new(path)
+            .scan(loaded.get(path).ok_or(PackageError::Closure)?)
+            .map_err(|_| PackageError::PredecessorUnreadable)?
+            .and_then(|document| {
+                document
+                    .pointer("/apiVersion")
+                    .map(|node| node.to_json_value())
+            });
+        if matches!(
+            version.as_ref().and_then(Value::as_str),
+            Some(ALPHA_PROJECT_API_VERSION | ALPHA_MODULE_API_VERSION)
+        ) {
+            return Err(PackageError::PredecessorAlphaFormat);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "tooling")]
@@ -5183,7 +5244,9 @@ fn project_rehearsal_baseline(
 ) -> Result<CompiledRegistry> {
     let (sources, assets) =
         capture_compiler_inputs(manifest, loaded, PackageSourceMode::Predecessor)?;
-    if !sources.has_historical_membership() {
+    if manifest.compiler.release.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+        && !sources.has_historical_membership()
+    {
         return crate::compiler::compile_verified_predecessor_for_rehearsal(
             &sources.project,
             &sources.modules,

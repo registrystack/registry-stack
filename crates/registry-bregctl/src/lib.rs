@@ -6921,37 +6921,25 @@ fn baseline_fingerprint_drift_finding(drift: &BaselineFingerprintDrift) -> Diagn
     }
 }
 
-/// Compile the verified predecessor so `test` can rehearse the successor
-/// migration over its schema. The predecessor was verified a moment earlier;
-/// this second read is bound to the same package digest.
+/// Project the verified predecessor for successor rehearsal. The predecessor
+/// was verified a moment earlier, so bind this read to the same digest.
 fn capture_rehearsal_baseline(
     posture: DeclaredPosture,
     command: &'static str,
     baseline_package: &std::path::Path,
     package_digest: &str,
 ) -> Result<RehearsalBaseline, FailureReport> {
-    let unavailable = || {
-        candidate_failure(
+    let (predecessor, registry) = inspect_baseline_rehearsal(posture, baseline_package)
+        .map_err(|error| baseline_package_failure(command, error))?;
+    if predecessor.package_digest() != package_digest {
+        return Err(candidate_failure(
             command,
             "migration.rehearsal.baseline-unavailable",
             "baselinePackage",
-            &format!(
-                "the current compiler cannot rebuild the verified predecessor registry from its packaged sources, so the successor migration cannot be rehearsed. A package built before this release cannot be upgraded in place: {}",
-                registry_breg::package::FRESH_DATABASE_PATH
-            ),
+            "the baseline package changed while preparing rehearsal. Point --baseline-package at the original sealed active package and retry",
             DiagnosticArtifact::VerifiedPackage,
             SuggestedAction::VerifyPackageIntegrity,
-        )
-    };
-    let (predecessor, registry) =
-        inspect_baseline_rehearsal(posture, baseline_package).map_err(|error| match error {
-            error @ PackageError::PreviousReleaseSources(_) => {
-                baseline_package_failure(command, error)
-            }
-            _ => unavailable(),
-        })?;
-    if predecessor.package_digest() != package_digest {
-        return Err(unavailable());
+        ));
     }
     Ok(RehearsalBaseline {
         registry,
@@ -7975,7 +7963,9 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
         }
         ApplyLifecycleError::CurrentPackage(error @ PackageError::EngineFeatureUpgradeRequired)
         | ApplyLifecycleError::CurrentPackage(error @ PackageError::EntityIdMember)
-        | ApplyLifecycleError::CurrentPackage(error @ PackageError::PreviousReleaseSources(_)) => {
+        | ApplyLifecycleError::CurrentPackage(error @ PackageError::PreviousReleaseSources(_))
+        | ApplyLifecycleError::CurrentPackage(error @ PackageError::PredecessorUnreadable)
+        | ApplyLifecycleError::CurrentPackage(error @ PackageError::PredecessorAlphaFormat) => {
             return previous_release_package_failure(command, "package.root", &error);
         }
         error => error,
@@ -8009,15 +7999,6 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
         ) => (
             "apply.package.build-mismatch",
             "package",
-            PACKAGE_BUILD_MISMATCH,
-            DiagnosticArtifact::VerifiedPackage,
-            SuggestedAction::CorrectPackageBuild,
-        ),
-        ApplyLifecycleError::CurrentPackage(
-            PackageError::Derivation | PackageError::GeneratedArtifactsMismatch,
-        ) => (
-            "apply.package.build-mismatch",
-            "package.root",
             PACKAGE_BUILD_MISMATCH,
             DiagnosticArtifact::VerifiedPackage,
             SuggestedAction::CorrectPackageBuild,
@@ -9024,14 +9005,14 @@ fn package_refusal_message(
         }
         PackageError::EngineFeatureUpgradeRequired
         | PackageError::EntityIdMember
+        | PackageError::PredecessorUnreadable
+        | PackageError::PredecessorAlphaFormat
         | PackageError::PreviousReleaseSources(_) => error.to_string().into(),
         _ => fallback.into(),
     }
 }
 
-/// A package built before this release, refused where `apply` or `plan` read
-/// it. The message is the package error's own: the reader's first diagnostics
-/// where it carries them, then the fresh-database path.
+/// Surface the retained package reader's recovery guidance in apply and plan.
 fn previous_release_package_failure(
     command: &'static str,
     path: &str,
@@ -9086,6 +9067,10 @@ fn package_refusal(error: &PackageError) -> (&'static str, SuggestedAction) {
         PackageError::PreviousReleaseSources(_) => (
             "predecessor-sources-refused",
             SuggestedAction::CorrectPackageBuild,
+        ),
+        PackageError::PredecessorUnreadable | PackageError::PredecessorAlphaFormat => (
+            "predecessor-unreadable",
+            SuggestedAction::VerifyPackageIntegrity,
         ),
         PackageError::EngineFeatureUpgradeRequired => (
             "engine-upgrade-required",
@@ -20406,39 +20391,43 @@ fn package_derivation_refuses_with_build_guidance_and_preserves_integrity_refusa
         );
     }
     for command in ["apply", "plan"] {
-        for (error, path) in [
-            (
-                ApplyLifecycleError::TargetPackage(PackageError::Derivation),
-                "package",
-            ),
-            (
-                ApplyLifecycleError::CurrentPackage(PackageError::Derivation),
-                "package.root",
-            ),
+        let report = lifecycle_failure(
+            command,
+            ApplyLifecycleError::TargetPackage(PackageError::Derivation),
+        );
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(diagnostic.code, "apply.package.build-mismatch");
+        assert_eq!(diagnostic.path, "package");
+        assert_eq!(
+            diagnostic.suggested_action,
+            SuggestedAction::CorrectPackageBuild
+        );
+        for fragment in [
+            "different compiler build",
+            "changed packaged content",
+            "reviewed sources",
+            "bregctl test",
+            "bregctl package",
+            "exact pinned package",
         ] {
-            let report = lifecycle_failure(command, error);
-            let diagnostic = &report.diagnostics[0];
-            assert_eq!(diagnostic.code, "apply.package.build-mismatch");
-            assert_eq!(diagnostic.path, path);
-            assert_eq!(
-                diagnostic.suggested_action,
-                SuggestedAction::CorrectPackageBuild
+            assert!(
+                diagnostic.message.contains(fragment),
+                "{fragment}: {}",
+                diagnostic.message
             );
-            for fragment in [
-                "different compiler build",
-                "changed packaged content",
-                "reviewed sources",
-                "bregctl test",
-                "bregctl package",
-                "exact pinned package",
-            ] {
-                assert!(
-                    diagnostic.message.contains(fragment),
-                    "{fragment}: {}",
-                    diagnostic.message
-                );
-            }
         }
+        let report = lifecycle_failure(
+            command,
+            ApplyLifecycleError::CurrentPackage(PackageError::PredecessorUnreadable),
+        );
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(diagnostic.code, "apply.package.predecessor-unreadable");
+        assert_eq!(diagnostic.path, "package.root");
+        assert_eq!(
+            diagnostic.suggested_action,
+            SuggestedAction::VerifyPackageIntegrity
+        );
+        assert!(diagnostic.message.contains("release line that sealed it"));
     }
 }
 

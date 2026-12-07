@@ -62,9 +62,8 @@ pub(crate) fn inspect_baseline_package(
     )
 }
 
-/// Verify the same predecessor package as [`inspect_baseline_package`] and
-/// compile its packaged sources with the current compiler, so a successor
-/// can be rehearsed over the predecessor schema.
+/// Verify the predecessor as [`inspect_baseline_package`] does and project
+/// its registry so the successor can be rehearsed over the archived schema.
 pub(crate) fn inspect_baseline_rehearsal(
     posture: registry_platform_config::DeclaredPosture,
     package: &Path,
@@ -80,9 +79,7 @@ pub(crate) fn inspect_baseline_rehearsal(
     )
 }
 
-/// Verify the package selected by one runtime configuration as the
-/// predecessor for successor planning, then compile its packaged sources with
-/// the current compiler.
+/// Verify and project the predecessor package named by a runtime configuration.
 pub(crate) fn inspect_runtime_predecessor_rehearsal_baseline(
     posture: registry_platform_config::DeclaredPosture,
     runtime_config: &Path,

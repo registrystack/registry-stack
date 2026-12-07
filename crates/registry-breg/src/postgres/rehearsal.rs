@@ -51,9 +51,8 @@ const COMPILER_STATEMENT_TIMEOUT_MS: u64 = 300_000;
 
 /// The verified predecessor and the prepared candidate one rehearsal binds.
 pub struct SuccessorMigrationRehearsal<'a> {
-    /// The predecessor registry compiled from its package's sources. The
-    /// rehearsal installs it with the schema of the baseline the candidate's
-    /// migration plan binds.
+    /// The predecessor registry projected from its verified package. The
+    /// rehearsal installs the schema the candidate's migration plan binds.
     pub predecessor: &'a CompiledRegistry,
     /// The schema fingerprint the predecessor package manifest binds.
     pub predecessor_schema_fingerprint: &'a str,
@@ -65,10 +64,9 @@ pub struct SuccessorMigrationRehearsal<'a> {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RehearsalOutcome {
     /// The predecessor schema this compiler installs does not measure to the
-    /// fingerprint its package manifest binds. The manifest does not record
-    /// which engine release built it, and the managed catalog includes
-    /// engine-owned tables, so a predecessor built by an earlier release
-    /// always drifts. The comparison is advisory: the rehearsal still
+    /// fingerprint its package manifest binds. Engine-owned catalog changes,
+    /// such as an index introduced by a later release, can cause this drift.
+    /// The comparison is advisory: the rehearsal still
     /// installs the predecessor, runs the successor migration, and holds the
     /// result to the candidate fingerprint, and apply checks the live database.
     pub baseline_fingerprint_drift: Option<BaselineFingerprintDrift>,
