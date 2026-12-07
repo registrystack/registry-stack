@@ -4749,6 +4749,7 @@ on:
             "crates/registry-rstack-service/src/lib.rs",
             "clients/typescript/registry-generate.js",
             "clients/typescript/preview/host.mjs",
+            "clients/typescript/preview/tests/multi-project.test.mjs",
             "products/platform/examples/service-previews/medical-renewal/dev.yaml",
             "products/platform/scripts/test-service-previews.mjs",
             "products/platform/scripts/service-preview-session-probes.mjs",
@@ -4771,6 +4772,9 @@ on:
         steps = self.workflow_jobs["typescript-clients"]["steps"]
         browser = next(step for step in steps if step.get("name") == "Run installed service previews in Chromium")
         self.assertIn("needs.changes.outputs.service_previews", browser["if"])
+        self.assertIn('RSTACK_TEST_MULTI_PROJECT_BIN="${GITHUB_WORKSPACE}/target/debug/rstack"', browser["run"])
+        self.assertIn('RSTACK_TEST_MULTI_PROJECT_CLIENT="${RUNNER_TEMP}/${name}"', browser["run"])
+        self.assertIn('node --test "${client_dir}/preview/tests/multi-project.test.mjs"', browser["run"])
         self.assertIn("test-service-previews.mjs", browser["run"])
         self.assertIn("service-preview-session-probes.mjs", browser["run"])
         build = next(step for step in steps if step.get("name") == "Build the preview launcher and product tools")

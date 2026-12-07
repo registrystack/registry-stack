@@ -4588,6 +4588,9 @@ jobs:
           client_dir="${GITHUB_WORKSPACE}/clients/typescript"
           node "${GITHUB_WORKSPACE}/products/platform/scripts/sync-preview-static-types.mjs" --check
           name="$(npm pack "${client_dir}" --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")"
+          RSTACK_TEST_MULTI_PROJECT_BIN="${GITHUB_WORKSPACE}/target/debug/rstack" \
+            RSTACK_TEST_MULTI_PROJECT_CLIENT="${RUNNER_TEMP}/${name}" \
+            node --test "${client_dir}/preview/tests/multi-project.test.mjs"
           node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
             "${GITHUB_WORKSPACE}/target/debug/rstack" \
             "${client_dir}/node_modules/playwright-core/index.mjs" \
