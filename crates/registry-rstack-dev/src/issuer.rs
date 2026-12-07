@@ -2,12 +2,14 @@
 //! Local signer for owner-requested CLI tokens and the run's browser issuer.
 
 use anyhow::{ensure, Context, Result};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use registry_platform_crypto::{
-    generate_private_jwk, jws::sign_compact_jws, GeneratedKeyAlgorithm, LocalJwkSigner, PrivateJwk,
-    PublicJwk,
+    generate_private_jwk, hmac_sha256_base64url_no_pad, jws::sign_compact_jws,
+    GeneratedKeyAlgorithm, LocalJwkSigner, PrivateJwk, PublicJwk, SigningAlgorithm,
 };
 use serde_json::{json, Value};
-use std::path::Path;
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, path::Path};
 use zeroize::Zeroizing;
 
 use super::{
@@ -48,6 +50,197 @@ pub(super) fn preview_identity_client(run_id: &str) -> String {
 
 fn is_identity_claim(name: &str, authority_principal: Option<&str>) -> bool {
     name == "registry_actor_kind" || authority_principal.is_some_and(|principal| principal == name)
+}
+
+/// The run-local signer for the minimal eSignet-compatible identity provider.
+/// It is separate from the product-token issuer because its ID tokens reproduce
+/// eSignet's RS256 shape and never authorize a product directly.
+pub(super) struct EsignetIssuer {
+    signer: LocalJwkSigner,
+    public_key: PublicJwk,
+    public_jwks: Value,
+    subject_key: Zeroizing<[u8; 32]>,
+    #[cfg(test)]
+    runtime: tokio::runtime::Runtime,
+}
+
+impl EsignetIssuer {
+    pub(super) fn create(subject_material: &[u8]) -> Result<Self> {
+        // The shared generator makes a 2048-bit RSA key as RS384. The RSA key
+        // material is algorithm-independent, so bind that fresh key to RS256,
+        // the algorithm eSignet's documented ID-token shape requires.
+        let mut key = generate_private_jwk(GeneratedKeyAlgorithm::Rs384)?;
+        key.alg = Some(SigningAlgorithm::Rs256.jwa_name().to_owned());
+        ensure!(subject_material.len() == 32, "invalid eSignet subject key");
+        let mut subject_key = Zeroizing::new([0_u8; 32]);
+        subject_key.copy_from_slice(subject_material);
+        let public_key = key.public();
+        let public_jwks = json!({"keys": [&public_key]});
+        Ok(Self {
+            signer: LocalJwkSigner::new(key)?,
+            public_key,
+            public_jwks,
+            subject_key,
+            #[cfg(test)]
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?,
+        })
+    }
+
+    pub(super) fn public_jwks(&self) -> Value {
+        self.public_jwks.clone()
+    }
+
+    pub(super) fn public_key(&self) -> PublicJwk {
+        self.public_key.clone()
+    }
+
+    /// Derive the provider subject from the retained subject key, the registered
+    /// client and the synthetic person. The private HMAC key makes subjects
+    /// stable after a kept-data restart without making them linkable across
+    /// client registrations.
+    pub(super) fn pairwise_subject(&self, client_id: &str, person_subject: &str) -> String {
+        let message = format!(
+            "rstack-dev-esignet-subject\0{}:{client_id}{}:{person_subject}",
+            client_id.len(),
+            person_subject.len(),
+        );
+        hmac_sha256_base64url_no_pad(&*self.subject_key, message.as_bytes())
+    }
+
+    #[cfg(test)]
+    pub(super) fn subject_bindings(
+        &self,
+        input: &RunInput,
+        client_id: &str,
+        aliases: &std::collections::BTreeSet<String>,
+    ) -> Result<BTreeMap<String, String>> {
+        ensure!(!aliases.is_empty(), "eSignet actors cannot be empty");
+        let mut subjects = BTreeMap::new();
+        for alias in aliases {
+            let person = input
+                .plan
+                .people
+                .get(alias)
+                .filter(|person| input.plan.browser_eligible(alias, person))
+                .with_context(|| format!("eSignet actor {alias} is not browser eligible"))?;
+            let subject = self.pairwise_subject(client_id, &person.subject);
+            ensure!(
+                subjects.insert(subject, alias.clone()).is_none(),
+                "eSignet pairwise subject collision"
+            );
+        }
+        Ok(subjects)
+    }
+
+    /// Bind pairwise subjects to aliases whose browser eligibility and person
+    /// subjects were already checked by the run plan caller.
+    pub(super) fn checked_subject_bindings(
+        &self,
+        client_id: &str,
+        people: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, String>> {
+        ensure!(!people.is_empty(), "eSignet actors cannot be empty");
+        let mut subjects = BTreeMap::new();
+        for (alias, person_subject) in people {
+            ensure!(
+                !alias.is_empty() && !person_subject.is_empty(),
+                "eSignet actors must have checked aliases and subjects"
+            );
+            let subject = self.pairwise_subject(client_id, person_subject);
+            ensure!(
+                subjects.insert(subject, alias.clone()).is_none(),
+                "eSignet pairwise subject collision"
+            );
+        }
+        Ok(subjects)
+    }
+
+    #[cfg(test)]
+    pub(super) fn id_token(
+        &self,
+        issuer: &str,
+        client_id: &str,
+        subject: &str,
+        nonce: &str,
+        access_token: &str,
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        self.runtime.block_on(self.sign_id_token(
+            issuer,
+            client_id,
+            subject,
+            nonce,
+            access_token,
+            run_expires,
+        ))
+    }
+
+    pub(super) async fn sign_id_token(
+        &self,
+        issuer: &str,
+        client_id: &str,
+        subject: &str,
+        nonce: &str,
+        access_token: &str,
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        let now = clock()?;
+        let expires = run_expires.min(now.saturating_add(BROWSER_TOKEN_LIFETIME_SECONDS));
+        ensure!(expires > now, "the development run has expired");
+        let access_digest = Sha256::digest(access_token.as_bytes());
+        let at_hash = URL_SAFE_NO_PAD.encode(&access_digest[..access_digest.len() / 2]);
+        let claims = json!({
+            "iss": issuer,
+            "sub": subject,
+            "aud": client_id,
+            "exp": expires,
+            "iat": now,
+            "auth_time": now,
+            "nonce": nonce,
+            "acr": "synthetic-acr",
+            "at_hash": at_hash,
+            "registry_posture": registry_platform_config::DEVELOPMENT,
+        });
+        let token = sign_compact_jws(
+            serde_json::Map::new(),
+            &serde_json::to_vec(&claims)?,
+            &self.signer,
+        )
+        .await?;
+        Ok(Zeroizing::new(token))
+    }
+
+    pub(super) async fn sign_access_token(
+        &self,
+        issuer: &str,
+        client_id: &str,
+        subject: &str,
+        scopes: &[String],
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        let now = clock()?;
+        let expires = run_expires.min(now.saturating_add(BROWSER_TOKEN_LIFETIME_SECONDS));
+        ensure!(expires > now, "the development run has expired");
+        let claims = json!({
+            "iss": issuer,
+            "sub": subject,
+            "aud": client_id,
+            "exp": expires,
+            "iat": now,
+            "client_id": client_id,
+            "scope": scopes.join(" "),
+            "registry_posture": registry_platform_config::DEVELOPMENT,
+        });
+        let token = sign_compact_jws(
+            serde_json::Map::from_iter([("typ".to_owned(), json!("at+jwt"))]),
+            &serde_json::to_vec(&claims)?,
+            &self.signer,
+        )
+        .await?;
+        Ok(Zeroizing::new(token))
+    }
 }
 
 pub(super) struct Issuer {
@@ -250,11 +443,75 @@ impl Issuer {
         requested_scopes: &[String],
         expires: u64,
     ) -> Result<Zeroizing<String>> {
+        let entry = input.plan.product(product);
+        self.sign_exchanged_for_entry(
+            input,
+            entry,
+            subject,
+            subject_claims,
+            client_id,
+            grant,
+            requested_scopes,
+            expires,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn sign_esignet_exchange(
+        &self,
+        input: &RunInput,
+        product_key: &str,
+        alias: &str,
+        subject: &str,
+        subject_claims: &serde_json::Map<String, Value>,
+        client_id: &str,
+        requested_scopes: &[String],
+        expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        let entry = input
+            .plan
+            .entry(product_key)
+            .context("the eSignet exchange product is not in the run plan")?;
+        let grant = input
+            .plan
+            .people
+            .get(alias)
+            .and_then(|person| person.grant_for(entry))
+            .context("the eSignet person has no grant for the product")?;
+        self.sign_exchanged_for_entry(
+            input,
+            entry,
+            subject,
+            subject_claims,
+            client_id,
+            grant,
+            requested_scopes,
+            expires,
+            Some(alias),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn sign_exchanged_for_entry(
+        &self,
+        input: &RunInput,
+        entry: &super::plan::ProductPlan,
+        subject: &str,
+        subject_claims: &serde_json::Map<String, Value>,
+        client_id: &str,
+        grant: &plan::Grant,
+        requested_scopes: &[String],
+        expires: u64,
+        esignet_alias: Option<&str>,
+    ) -> Result<Zeroizing<String>> {
         let now = clock()?;
         ensure!(expires > now, "the exchanged token lifetime has expired");
         let granted: std::collections::BTreeSet<_> = grant.scopes.iter().collect();
         ensure!(
-            !requested_scopes.is_empty()
+            (esignet_alias.is_some() || !requested_scopes.is_empty())
                 && requested_scopes.iter().all(|scope| granted.contains(scope)),
             "requested scope is not granted to the client"
         );
@@ -263,11 +520,11 @@ impl Issuer {
             .map(String::as_str)
             .collect::<std::collections::BTreeSet<_>>();
         let scope_value = scopes.into_iter().collect::<Vec<_>>().join(" ");
+        let product = entry.product;
         let authority_principal = match product {
             Product::Breg => Some(
                 input
-                    .breg_authority
-                    .as_ref()
+                    .breg_authority_for(entry)
                     .expect("BReg authority")
                     .principal
                     .as_str(),
@@ -277,6 +534,13 @@ impl Issuer {
                 .filter(|principal| *principal != "sub"),
             _ => None,
         };
+        if esignet_alias.is_some() {
+            ensure!(
+                authority_principal != Some("rstack_dev_actor")
+                    && !grant.claims.contains_key("rstack_dev_actor"),
+                "eSignet exchange reserves rstack_dev_actor for the checked synthetic alias"
+            );
+        }
         let mut claims = serde_json::Map::new();
         for (name, value) in &grant.claims {
             if is_identity_claim(name, authority_principal) {
@@ -300,12 +564,16 @@ impl Issuer {
                 .entry("registry_actor_kind".to_owned())
                 .or_insert_with(|| json!("service"));
         }
+        if let Some(alias) = esignet_alias {
+            claims.insert("rstack_dev_actor".to_owned(), json!(alias));
+            if let Some(kind) = grant.claims.get("registry_actor_kind") {
+                // The checked development grant supplies the product actor kind.
+                claims.insert("registry_actor_kind".to_owned(), kind.clone());
+            }
+        }
         claims.extend([
             ("iss".to_owned(), json!(input.plan.issuer)),
-            (
-                "aud".to_owned(),
-                json!(input.plan.product(product).audience),
-            ),
+            ("aud".to_owned(), json!(entry.audience)),
             ("sub".to_owned(), json!(subject)),
             ("client_id".to_owned(), json!(client_id)),
             ("scope".to_owned(), json!(scope_value)),
@@ -682,7 +950,6 @@ impl Issuer {
 mod tests {
     use super::*;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use base64::Engine as _;
 
     fn payload(token: &str) -> Value {
         let encoded = token.split('.').nth(1).expect("JWT payload");
@@ -1023,6 +1290,78 @@ mod tests {
         assert_eq!(claims["sub"], "subject-1");
         assert_eq!(claims["nonce"], nonce);
         assert_eq!(claims["registry_posture"], "development");
+    }
+
+    #[test]
+    fn esignet_identity_tokens_match_the_fixture_and_keep_pairwise_subjects() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../products/platform/conformance/tokens/fixtures/esignet-id-token.json"
+        ))
+        .unwrap();
+        let subject_key = [7_u8; 32];
+        let now = clock().unwrap();
+        let issuer = EsignetIssuer::create(&subject_key).unwrap();
+        let jwks = issuer.public_jwks();
+        assert_eq!(jwks["keys"][0]["alg"], "RS256");
+        assert!(jwks["keys"][0].get("d").is_none());
+        let first_subject = issuer.pairwise_subject("journey-app", "synthetic-person");
+        assert_eq!(
+            first_subject,
+            issuer.pairwise_subject("journey-app", "synthetic-person")
+        );
+        assert_ne!(
+            first_subject,
+            issuer.pairwise_subject("another-app", "synthetic-person")
+        );
+
+        let token = issuer
+            .id_token(
+                "http://127.0.0.1:45679",
+                "journey-app",
+                &first_subject,
+                "synthetic-nonce",
+                "synthetic-access-token",
+                now + 1800,
+            )
+            .unwrap();
+        let encoded_header = token.split('.').next().unwrap();
+        let header: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded_header).unwrap()).unwrap();
+        assert_eq!(header["alg"], fixture["header"]["alg"]);
+        assert!(header["kid"].as_str().is_some_and(|kid| !kid.is_empty()));
+        assert!(header.get("typ").is_none());
+
+        let claims = payload(&token);
+        assert_eq!(claims["iss"], "http://127.0.0.1:45679");
+        assert_eq!(claims["sub"], first_subject);
+        assert_eq!(claims["aud"], "journey-app");
+        assert_eq!(claims["nonce"], "synthetic-nonce");
+        assert_eq!(claims["acr"], "synthetic-acr");
+        assert!(claims["at_hash"]
+            .as_str()
+            .is_some_and(|hash| hash.len() == 22));
+        assert_eq!(claims["auth_time"], claims["iat"]);
+        assert_eq!(claims["registry_posture"], "development");
+        for claim in fixture["claims"].as_object().unwrap().keys() {
+            assert!(claims.get(claim).is_some(), "missing fixture claim {claim}");
+        }
+        let mut omitted = fixture["omits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|claim| claim.as_str().unwrap())
+            .collect::<Vec<_>>();
+        omitted.extend(["name", "rstack_dev_actor"]);
+        for omitted in omitted {
+            assert!(claims.get(omitted).is_none(), "unexpected {omitted} claim");
+        }
+
+        let loaded = EsignetIssuer::create(&subject_key).unwrap();
+        assert_ne!(issuer.public_key(), loaded.public_key());
+        assert_eq!(
+            loaded.pairwise_subject("journey-app", "synthetic-person"),
+            claims["sub"]
+        );
     }
 
     #[test]

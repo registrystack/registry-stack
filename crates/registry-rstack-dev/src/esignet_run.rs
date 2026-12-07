@@ -1,0 +1,1196 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Projection of an authored Registry Session file into one private run copy.
+//!
+//! The caller supplies the existing development-loopback runtime skeleton and
+//! every generated secret reference. This module retains the authored route,
+//! sign-in and person-facing settings, and changes no authored file.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    net::{Ipv4Addr, TcpListener},
+    os::unix::fs::{DirBuilderExt, MetadataExt},
+    path::Path,
+    sync::Arc,
+};
+
+use anyhow::{ensure, Context, Result};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use registry_platform_config::session_functions::{SessionFunctionsBlock, SESSION_RUNTIME_FORMAT};
+use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PublicJwk};
+use registry_platform_yaml::{Expect, Reader};
+use serde_json::{json, Map, Value};
+use url::Url;
+use zeroize::Zeroizing;
+
+use super::{
+    bindings::encode_private_jwk,
+    browser::{EsignetClient, EsignetExchangeClient},
+    issuer::EsignetIssuer,
+    plan, read_private, write_private,
+};
+
+const API_VERSION: &str = "id.registrystack.org/formats/platform/session-runtime/v1alpha1";
+const KIND: &str = "PlatformSessionRuntimeConfig";
+const RETAINED_SETTINGS: &[&str] = &[
+    "logLevel",
+    "personAudience",
+    "modules",
+    "pages",
+    "functions",
+    "signIns",
+    "session",
+    "me",
+    "rateLimits",
+];
+
+/// The run-local stand-in for one authored external provider.
+#[derive(Clone)]
+pub(super) struct ProviderBinding {
+    pub(super) issuer: String,
+}
+
+/// Public, non-secret facts printed when one authored kind uses the stand-in.
+pub(super) struct ExternalKindFact {
+    pub(super) kind: String,
+    pub(super) replaced_provider_id: String,
+}
+
+/// One loopback provider ready for ProductRunner to start.
+pub(super) struct PreparedProvider {
+    pub(super) kind: String,
+    pub(super) listener: TcpListener,
+    pub(super) issuer: Arc<EsignetIssuer>,
+    pub(super) client: EsignetClient,
+}
+
+/// One authored native sign-in kind registered at the run issuer.
+pub(super) struct PreparedNativeClient {
+    pub(super) kind: String,
+    pub(super) client: super::browser::BrowserClient,
+}
+
+/// Generated run bindings for all sign-in kinds in one checked Session file.
+pub(super) struct PreparedExternalSignIns {
+    pub(super) secret_references: BTreeMap<String, String>,
+    pub(super) provider_bindings: BTreeMap<String, ProviderBinding>,
+    pub(super) providers: Vec<PreparedProvider>,
+    pub(super) exchanges: Vec<EsignetExchangeClient>,
+    pub(super) native_clients: Vec<PreparedNativeClient>,
+    pub(super) facts: Vec<ExternalKindFact>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum MaterialKind {
+    Secret,
+    PrivateJwk,
+}
+
+/// Generate the private run bindings for an already checked authored Session
+/// file without resolving or opening any authored secret reference.
+///
+/// `browser_people` maps each declared browser-eligible alias to its checked
+/// person subject. `products_by_kind` maps each external sign-in kind to the
+/// exact compiled product keys and audiences Session exchanges for that kind.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_external_sign_ins(
+    authored: &Path,
+    expected_digest: &str,
+    run_root: &Path,
+    retained_key_root: Option<&Path>,
+    callback_origin: &str,
+    browser_people: &BTreeMap<String, String>,
+    products_by_kind: &BTreeMap<String, BTreeMap<String, String>>,
+) -> Result<PreparedExternalSignIns> {
+    let callback_origin = stand_in_origin(callback_origin)
+        .context("the application callback origin is not exact loopback")?;
+    ensure!(
+        !browser_people.is_empty()
+            && browser_people
+                .iter()
+                .all(|(alias, subject)| !alias.is_empty() && !subject.is_empty()),
+        "external sign-in requires checked browser-eligible people"
+    );
+    private_directory(run_root)?;
+    if let Some(root) = retained_key_root {
+        private_directory(root)?;
+    }
+
+    let authored_document = read_authored(authored, Some(expected_digest))?;
+    let authored_object = authored_document
+        .as_object()
+        .context("the Session file must be a mapping")?;
+    let sign_ins = authored_object
+        .get("signIns")
+        .and_then(Value::as_object)
+        .context("the authored Session file must declare signIns as a mapping")?;
+
+    let mut material_kinds = BTreeMap::new();
+    for setting in RETAINED_SETTINGS {
+        if let Some(value) = authored_object.get(*setting) {
+            collect_secret_references(value, &mut material_kinds)?;
+        }
+    }
+    let mut secret_references = BTreeMap::new();
+    let mut public_keys = BTreeMap::new();
+    let mut material_values = BTreeMap::new();
+    for (index, (authored_reference, material_kind)) in material_kinds.iter().enumerate() {
+        let name = format!("session-secret-{index}");
+        let bytes = fresh_material(*material_kind)?;
+        if *material_kind == MaterialKind::PrivateJwk {
+            public_keys.insert(
+                authored_reference.clone(),
+                public_key(&bytes).with_context(|| {
+                    format!("cannot prepare generated signing key for {authored_reference}")
+                })?,
+            );
+        }
+        write_private(&run_root.join(&name), &bytes)?;
+        secret_references.insert(authored_reference.clone(), format!("secret:file/{name}"));
+        material_values.insert(authored_reference.clone(), bytes);
+    }
+
+    let external_names = sign_ins
+        .iter()
+        .filter_map(|(kind, sign_in)| {
+            sign_in
+                .get("identityProvider")
+                .is_some()
+                .then_some(kind.clone())
+        })
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        products_by_kind.keys().cloned().collect::<BTreeSet<_>>() == external_names,
+        "the compiled product bindings do not exactly match the authored external sign-in kinds"
+    );
+
+    let mut provider_bindings = BTreeMap::new();
+    let mut providers = Vec::new();
+    let mut exchanges = Vec::new();
+    let mut native_clients = Vec::new();
+    let mut facts = Vec::new();
+    for (kind, sign_in) in sign_ins {
+        ensure!(
+            kind.len() <= 128
+                && !kind.is_empty()
+                && kind
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'),
+            "sign-in kind is not a checked local identifier"
+        );
+        let sign_in = sign_in
+            .as_object()
+            .with_context(|| format!("sign-in kind {kind} must be a mapping"))?;
+        let provider = sign_in.get("identityProvider");
+        let product = sign_in.get("productTokens");
+        ensure!(
+            provider.is_some() == product.is_some(),
+            "external sign-in kind {kind} must declare both identityProvider and productTokens"
+        );
+        if provider.is_none() {
+            ensure!(
+                sign_in.get("clientSigningKeyRef").is_none(),
+                "native sign-in kind {kind} uses unsupported signing-key authentication"
+            );
+            let reference = sign_in
+                .get("clientSecretRef")
+                .and_then(Value::as_str)
+                .with_context(|| format!("native sign-in kind {kind} has no clientSecretRef"))?;
+            let secret = material_values
+                .get(reference)
+                .with_context(|| format!("native sign-in kind {kind} has no generated secret"))?;
+            let secret = std::str::from_utf8(secret)
+                .with_context(|| format!("native sign-in kind {kind} has an invalid secret"))?;
+            native_clients.push(PreparedNativeClient {
+                kind: kind.clone(),
+                client: super::browser::BrowserClient::for_callback(
+                    required_text(sign_in, "clientId", kind)?,
+                    Zeroizing::new(secret.to_owned()),
+                    &callback_origin,
+                    "/session/callback",
+                ),
+            });
+            continue;
+        }
+        let provider = provider
+            .and_then(Value::as_object)
+            .with_context(|| format!("identityProvider for kind {kind} must be a mapping"))?;
+        let replaced_provider_id = provider
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .with_context(|| format!("identityProvider for kind {kind} has no id"))?
+            .to_owned();
+        for endpoint in ["authorization", "token", "jwks"] {
+            required_text(provider, endpoint, kind)?;
+        }
+        let provider_client_id = required_text(sign_in, "clientId", kind)?;
+        let product = product
+            .and_then(Value::as_object)
+            .with_context(|| format!("productTokens for kind {kind} must be a mapping"))?;
+        let product_client_id = required_text(product, "clientId", kind)?;
+        ensure!(
+            provider_client_id != product_client_id,
+            "external sign-in kind {kind} must use distinct provider and product clients"
+        );
+        let product_scopes = product
+            .get("scopes")
+            .and_then(Value::as_array)
+            .with_context(|| format!("productTokens for kind {kind} has no scopes list"))?
+            .iter()
+            .map(|scope| {
+                scope
+                    .as_str()
+                    .filter(|scope| !scope.is_empty())
+                    .map(str::to_owned)
+                    .with_context(|| format!("productTokens for kind {kind} has an invalid scope"))
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        let product_key_reference = product
+            .get("signingKeyRef")
+            .and_then(Value::as_str)
+            .with_context(|| format!("productTokens for kind {kind} has no signingKeyRef"))?;
+        let product_public_key = public_keys
+            .get(product_key_reference)
+            .with_context(|| format!("productTokens for kind {kind} has no generated key"))?
+            .clone();
+
+        let provider_public_key =
+            if let Some(reference) = sign_in.get("clientSigningKeyRef").and_then(Value::as_str) {
+                public_keys
+                    .get(reference)
+                    .with_context(|| format!("sign-in kind {kind} has no generated client key"))?
+                    .clone()
+            } else {
+                ensure!(
+                    sign_in
+                        .get("clientSecretRef")
+                        .and_then(Value::as_str)
+                        .is_some(),
+                    "sign-in kind {kind} requires exactly one client credential"
+                );
+                // The runtime keeps clientSecretRef so the private_key_jwt-only
+                // stand-in refuses it. This unrelated public key gives the
+                // provider an exact registration without manufacturing a secret
+                // authentication path.
+                let bytes = fresh_material(MaterialKind::PrivateJwk)?;
+                public_key(&bytes)?
+            };
+
+        let subject_key = retained_material(
+            retained_key_root,
+            &format!("esignet-subject-{kind}"),
+            || {
+                let mut bytes = Zeroizing::new(vec![0; 32]);
+                getrandom::fill(&mut bytes).context("cannot create eSignet subject key")?;
+                Ok(bytes)
+            },
+        )?;
+        let provider_issuer = Arc::new(
+            EsignetIssuer::create(&subject_key)
+                .with_context(|| format!("cannot prepare eSignet stand-in for kind {kind}"))?,
+        );
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let stand_in_issuer = format!("http://{}", listener.local_addr()?);
+        let subjects =
+            provider_issuer.checked_subject_bindings(&provider_client_id, browser_people)?;
+        let products = &products_by_kind[kind];
+        ensure!(
+            !products.is_empty()
+                && products
+                    .iter()
+                    .all(|(product_key, audience)| !product_key.is_empty() && !audience.is_empty()),
+            "external sign-in kind {kind} has no exact compiled product binding"
+        );
+        let product_keys = products.keys().cloned().collect();
+        providers.push(PreparedProvider {
+            kind: kind.clone(),
+            listener,
+            issuer: Arc::clone(&provider_issuer),
+            client: EsignetClient {
+                id: provider_client_id.clone(),
+                public_key: provider_public_key,
+                redirect_uri: format!("{callback_origin}/session/callback"),
+            },
+        });
+        exchanges.push(EsignetExchangeClient {
+            kind: kind.clone(),
+            provider_issuer: stand_in_issuer.clone(),
+            provider_client_id,
+            provider_key: provider_issuer.public_key(),
+            client_id: product_client_id,
+            public_key: product_public_key,
+            scopes: product_scopes,
+            product_keys,
+            subjects,
+        });
+        provider_bindings.insert(
+            kind.clone(),
+            ProviderBinding {
+                issuer: stand_in_issuer,
+            },
+        );
+        facts.push(ExternalKindFact {
+            kind: kind.clone(),
+            replaced_provider_id,
+        });
+    }
+    providers.sort_by(|left, right| left.kind.cmp(&right.kind));
+    exchanges.sort_by(|left, right| left.kind.cmp(&right.kind));
+    native_clients.sort_by(|left, right| left.kind.cmp(&right.kind));
+    facts.sort_by(|left, right| left.kind.cmp(&right.kind));
+    Ok(PreparedExternalSignIns {
+        secret_references,
+        provider_bindings,
+        providers,
+        exchanges,
+        native_clients,
+        facts,
+    })
+}
+
+pub(super) fn read_authored(path: &Path, expected_digest: Option<&str>) -> Result<Value> {
+    let bytes = plan::read(path, registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64)
+        .with_context(|| format!("cannot read Session file {}", path.display()))?;
+    if let Some(expected_digest) = expected_digest {
+        ensure!(
+            registry_platform_config::sha256_uri(&bytes) == expected_digest,
+            "the checked authored Session file changed after application preparation"
+        );
+    }
+    Ok(Reader::new(path.display().to_string())
+        .decode::<Value>(&bytes, &Expect::one(&SESSION_RUNTIME_FORMAT))?
+        .value)
+}
+
+fn required_text(object: &Map<String, Value>, name: &str, kind: &str) -> Result<String> {
+    object
+        .get(name)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .with_context(|| format!("sign-in kind {kind} has no {name}"))
+}
+
+fn collect_secret_references(
+    value: &Value,
+    references: &mut BTreeMap<String, MaterialKind>,
+) -> Result<()> {
+    match value {
+        Value::Object(object) => {
+            for (name, value) in object {
+                if name.ends_with("Ref") {
+                    let reference = value
+                        .as_str()
+                        .with_context(|| format!("{name} must be a secret reference"))?;
+                    let kind = if matches!(name.as_str(), "signingKeyRef" | "clientSigningKeyRef") {
+                        MaterialKind::PrivateJwk
+                    } else {
+                        MaterialKind::Secret
+                    };
+                    if let Some(previous) = references.insert(reference.to_owned(), kind) {
+                        ensure!(
+                            previous == kind,
+                            "one authored secret reference cannot be both a key and a value"
+                        );
+                    }
+                } else {
+                    collect_secret_references(value, references)?;
+                }
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_secret_references(value, references)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn fresh_material(kind: MaterialKind) -> Result<Zeroizing<Vec<u8>>> {
+    match kind {
+        MaterialKind::PrivateJwk => {
+            encode_private_jwk(&generate_private_jwk(GeneratedKeyAlgorithm::Es256)?)
+        }
+        MaterialKind::Secret => {
+            let mut random = Zeroizing::new([0_u8; 32]);
+            getrandom::fill(random.as_mut()).context("cannot generate a Session run secret")?;
+            Ok(Zeroizing::new(
+                URL_SAFE_NO_PAD.encode(random.as_slice()).into_bytes(),
+            ))
+        }
+    }
+}
+
+fn public_key(bytes: &[u8]) -> Result<PublicJwk> {
+    let text = std::str::from_utf8(bytes).context("invalid generated signing key encoding")?;
+    let key = registry_platform_crypto::PrivateJwk::parse(text)
+        .map_err(|_| anyhow::anyhow!("invalid generated signing key"))?;
+    Ok(key.public())
+}
+
+fn retained_material(
+    retained_root: Option<&Path>,
+    name: &str,
+    fresh: impl FnOnce() -> Result<Zeroizing<Vec<u8>>>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let Some(root) = retained_root else {
+        return fresh();
+    };
+    let path = root.join(name);
+    let marker = root.join(format!("kept-key-{name}"));
+    let recorded = read_private(&marker)?.is_some();
+    let bytes = match read_private(&path)? {
+        Some(bytes) => Zeroizing::new(bytes),
+        None => {
+            ensure!(
+                !recorded,
+                "Retained Session key {} is missing. Start with --clean",
+                path.display()
+            );
+            let bytes = fresh()?;
+            write_private(&path, &bytes)?;
+            bytes
+        }
+    };
+    if !recorded {
+        write_private(&marker, b"")?;
+    }
+    Ok(bytes)
+}
+
+fn private_directory(path: &Path) -> Result<()> {
+    if path.exists() {
+        let metadata = fs::symlink_metadata(path)?;
+        ensure!(
+            metadata.is_dir()
+                && metadata.uid() == rustix::process::geteuid().as_raw()
+                && metadata.mode() & 0o077 == 0,
+            "{} is not an owner-only directory",
+            path.display()
+        );
+        return Ok(());
+    }
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true).mode(0o700);
+    builder
+        .create(path)
+        .with_context(|| format!("cannot create private run directory {}", path.display()))
+}
+
+/// Project one checked authored Session file onto an already generated
+/// development-loopback runtime skeleton.
+///
+/// `secret_references` maps each authored `*Ref` value in the retained blocks
+/// to an owner-generated run reference. Requiring the complete map prevents a
+/// production key path from leaking into the private run copy.
+pub(super) fn project(
+    authored: &Path,
+    expected_digest: Option<&str>,
+    mut development: Value,
+    providers: &BTreeMap<String, ProviderBinding>,
+    secret_references: &BTreeMap<String, String>,
+) -> Result<Value> {
+    let authored = read_authored(authored, expected_digest)?;
+    let authored = authored
+        .as_object()
+        .context("the Session file must be a mapping")?;
+    let development = development
+        .as_object_mut()
+        .context("the development Session runtime must be a mapping")?;
+    ensure!(
+        development.get("apiVersion").and_then(Value::as_str) == Some(API_VERSION)
+            && development.get("kind").and_then(Value::as_str) == Some(KIND),
+        "the development Session runtime has the wrong apiVersion or kind"
+    );
+    ensure!(
+        development
+            .get("issuer")
+            .and_then(Value::as_object)
+            .is_some()
+            && development
+                .get("secretProviders")
+                .and_then(Value::as_object)
+                .is_some(),
+        "the development Session runtime lacks its run issuer or secret provider"
+    );
+
+    let generated_functions = development
+        .get("functions")
+        .filter(|functions| {
+            functions["serviceIdentities"]
+                .as_array()
+                .is_some_and(|identities| !identities.is_empty())
+        })
+        .cloned();
+    let mut used_references = BTreeSet::new();
+    for setting in RETAINED_SETTINGS {
+        match authored.get(*setting) {
+            Some(value) => {
+                let mut value = value.clone();
+                replace_secret_references(&mut value, secret_references, &mut used_references)?;
+                if matches!(*setting, "modules" | "pages") && !development.contains_key("gateway") {
+                    for route in value.as_array_mut().into_iter().flatten() {
+                        if let Some(route) = route.as_object_mut() {
+                            // The preview gateway binds these route prefixes to its local services.
+                            route.remove("upstream");
+                        }
+                    }
+                }
+                development.insert((*setting).to_owned(), value);
+            }
+            None => {
+                development.remove(*setting);
+            }
+        }
+    }
+    ensure!(
+        used_references.len() == secret_references.len()
+            && secret_references
+                .keys()
+                .all(|reference| used_references.contains(reference)),
+        "a generated Session secret reference does not replace an authored reference"
+    );
+    if let Some(generated) = generated_functions {
+        let functions = development
+            .get_mut("functions")
+            .context("the authored Session file must declare its checked page service functions")?;
+        bind_preview_service_keys(functions, generated)?;
+    }
+
+    let sign_ins = development
+        .get_mut("signIns")
+        .and_then(Value::as_object_mut)
+        .context("the authored Session file must declare signIns as a mapping")?;
+    let external_names = sign_ins
+        .iter()
+        .filter_map(|(kind, sign_in)| {
+            sign_in
+                .get("identityProvider")
+                .is_some()
+                .then_some(kind.clone())
+        })
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        providers.keys().cloned().collect::<BTreeSet<_>>() == external_names,
+        "the eSignet provider bindings do not exactly match the authored external sign-in kinds"
+    );
+
+    for (kind, sign_in) in sign_ins {
+        let sign_in = sign_in
+            .as_object_mut()
+            .with_context(|| format!("sign-in kind {kind} must be a mapping"))?;
+        let provider_declared = sign_in.get("identityProvider").is_some();
+        let product_declared = sign_in.get("productTokens").is_some();
+        ensure!(
+            provider_declared == product_declared,
+            "external sign-in kind {kind} must declare both identityProvider and productTokens"
+        );
+        let credential_count = usize::from(sign_in.get("clientSecretRef").is_some())
+            + usize::from(sign_in.get("clientSigningKeyRef").is_some());
+        ensure!(
+            credential_count == 1,
+            "sign-in kind {kind} must retain exactly one client credential"
+        );
+        let client_id = sign_in
+            .get("clientId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .with_context(|| format!("sign-in kind {kind} has no clientId"))?;
+        ensure!(
+            sign_in.get("scopes").and_then(Value::as_array).is_some(),
+            "sign-in kind {kind} has no scopes list"
+        );
+        if !provider_declared {
+            continue;
+        }
+        let binding = &providers[kind];
+        let origin = stand_in_origin(&binding.issuer)
+            .with_context(|| format!("invalid eSignet stand-in for kind {kind}"))?;
+        sign_in.insert(
+            "identityProvider".to_owned(),
+            json!({
+                "id": origin,
+                "authorization": format!("{origin}/authorize"),
+                "token": format!("{origin}/token"),
+                "jwks": format!("{origin}/jwks"),
+            }),
+        );
+        let product = sign_in
+            .get("productTokens")
+            .and_then(Value::as_object)
+            .with_context(|| {
+                format!("external sign-in kind {kind} must declare productTokens as a mapping")
+            })?;
+        let product_client_id = product
+            .get("clientId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .with_context(|| format!("external sign-in kind {kind} has no product clientId"))?;
+        ensure!(
+            product_client_id != client_id,
+            "external sign-in kind {kind} must use distinct provider and product clients"
+        );
+        let product_scopes = product
+            .get("scopes")
+            .and_then(Value::as_array)
+            .with_context(|| format!("external sign-in kind {kind} has no product scopes list"))?
+            .iter()
+            .map(|scope| {
+                scope
+                    .as_str()
+                    .filter(|scope| !scope.is_empty())
+                    .map(str::to_owned)
+                    .with_context(|| format!("external sign-in kind {kind} has an invalid scope"))
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        ensure!(
+            product_scopes.len() == product["scopes"].as_array().expect("checked list").len(),
+            "external sign-in kind {kind} repeats a product scope"
+        );
+    }
+    Ok(Value::Object(std::mem::take(development)))
+}
+
+fn bind_preview_service_keys(functions: &mut Value, generated: Value) -> Result<()> {
+    let mut authored: SessionFunctionsBlock = serde_json::from_value(functions.clone())
+        .context("cannot load the authored Session functions for preview")?;
+    let generated: SessionFunctionsBlock = serde_json::from_value(generated)
+        .context("cannot load the generated preview service function bindings")?;
+    let expected = generated
+        .entries
+        .iter()
+        .filter(|function| function.as_service.is_some());
+    let actual = authored
+        .entries
+        .iter()
+        .filter(|function| function.as_service.is_some());
+    ensure!(
+        actual.clone().count() == expected.count(),
+        "the authored Session service functions must match service.yaml"
+    );
+    for function in actual {
+        let authority = function
+            .as_service
+            .as_ref()
+            .expect("filtered service authority");
+        let compiled = generated
+            .entries
+            .iter()
+            .find(|entry| entry.id == function.id)
+            .and_then(|entry| entry.as_service.as_ref());
+        ensure!(
+            compiled.is_some_and(|compiled| {
+                compiled.role == authority.role
+                    && compiled
+                        .products
+                        .iter()
+                        .map(|item| &item.product)
+                        .collect::<BTreeSet<_>>()
+                        == authority
+                            .products
+                            .iter()
+                            .map(|item| &item.product)
+                            .collect::<BTreeSet<_>>()
+            }),
+            "authored Session service authority for {} must match service.yaml",
+            function.id
+        );
+    }
+    ensure!(
+        authored.service_identities.len() == generated.service_identities.len(),
+        "the authored Session service identities must match the checked preview roles"
+    );
+    for identity in &mut authored.service_identities {
+        let local = generated.service_identities.iter()
+            .find(|local| local.role == identity.role && local.client_id == identity.client_id)
+            .with_context(|| format!("authored Session service client for role {} must match the checked preview client", identity.role))?;
+        identity.signing_key_ref = local.signing_key_ref.clone();
+        identity.product_signing_keys = local.product_signing_keys.clone();
+    }
+    *functions = serde_json::to_value(authored)?;
+    Ok(())
+}
+
+fn stand_in_origin(raw: &str) -> Result<String> {
+    let url = Url::parse(raw)?;
+    ensure!(
+        url.scheme() == "http"
+            && url.host_str() == Some("127.0.0.1")
+            && url.port().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "the stand-in issuer must be an exact IPv4 loopback origin"
+    );
+    Ok(raw.trim_end_matches('/').to_owned())
+}
+
+fn replace_secret_references(
+    value: &mut Value,
+    replacements: &BTreeMap<String, String>,
+    used: &mut BTreeSet<String>,
+) -> Result<()> {
+    match value {
+        Value::Object(object) => {
+            for (name, value) in object {
+                if name.ends_with("Ref") {
+                    let authored = value
+                        .as_str()
+                        .with_context(|| format!("{name} must be a secret reference"))?;
+                    let generated = replacements
+                        .get(authored)
+                        .with_context(|| format!("no run secret replaces {name}"))?;
+                    ensure!(
+                        generated.starts_with("secret:file/")
+                            && !generated.contains('\n')
+                            && !generated.contains('\r'),
+                        "the run replacement for {name} must be a file secret reference"
+                    );
+                    used.insert(authored.to_owned());
+                    *value = json!(generated);
+                } else {
+                    replace_secret_references(value, replacements, used)?;
+                }
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                replace_secret_references(value, replacements, used)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    const AUTHORED: &str = r#"
+apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+listener: {bind: 127.0.0.1:9000, tlsTermination: at-gateway}
+checkListener: 127.0.0.1:9001
+publicOrigin: https://service.example.test
+secretProviders: {file: {root: /run/secrets}}
+issuer:
+  id: https://issuer.example.test
+  authorization: https://issuer.example.test/authorize
+  token: https://issuer.example.test/token
+  endSession: https://issuer.example.test/logout
+  revocation: https://issuer.example.test/revoke
+  jwks: https://issuer.example.test/jwks
+personAudience: urn:registry:people
+modules:
+  - {id: records, product: breg, prefix: /records/, audience: urn:registry:records, upstream: {cluster: breg, prefixRewrite: /v1/}}
+pages:
+  - {prefix: /, signIn: resident}
+functions:
+  entries:
+    lookup:
+      callers: {page: {}}
+      serviceIdentity: service-reader
+  serviceIdentities:
+    service-reader: {role: reader, clientId: lookup-service, signingKeyRef: secret:file/authored-function-key}
+signIns:
+  resident:
+    clientId: resident-login
+    clientSigningKeyRef: secret:file/authored-provider-key
+    scopes: [resident-id]
+    identityProvider:
+      id: https://identity.example.test
+      authorization: https://identity.example.test/authorize
+      token: https://identity.example.test/token
+      jwks: https://identity.example.test/jwks
+    productTokens:
+      clientId: resident-product
+      signingKeyRef: secret:file/authored-product-key
+      scopes: [registry.read]
+  staff:
+    clientId: staff-login
+    clientSecretRef: secret:file/authored-native-secret
+    scopes: [staff]
+session: {absoluteLifetimeSeconds: 7200}
+me: {claims: [sub, resident_id]}
+rateLimits: {}
+audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
+"#;
+
+    fn development() -> Value {
+        json!({
+            "apiVersion": API_VERSION,
+            "kind": KIND,
+            "listener": {"bind": "127.0.0.1:41000", "tlsTermination": "development-loopback"},
+            "checkListener": "127.0.0.1:41001",
+            "publicOrigin": "http://127.0.0.1:42000",
+            "cookieNamespace": "0123456789abcdef0123456789abcdef",
+            "secretProviders": {"file": {"root": "/private/run"}},
+            "issuer": {
+                "id": "http://127.0.0.1:43000",
+                "authorization": "http://127.0.0.1:43000/authorize",
+                "token": "http://127.0.0.1:43000/token",
+                "endSession": "http://127.0.0.1:43000/logout",
+                "revocation": "http://127.0.0.1:43000/revoke",
+                "jwks": "http://127.0.0.1:43000/jwks"
+            },
+            "personAudience": "generated",
+            "modules": [], "pages": [], "signIns": {},
+            "me": {"claims": ["sub", "rstack_dev_actor"]},
+            "audit": {"hashKeyRef": "secret:file/session-audit-key", "path": "/private/run/audit"}
+        })
+    }
+
+    fn authored(root: &Path, text: &str) -> PathBuf {
+        let path = root.join("session.yaml");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn prepared(authored: &Path, run: &Path, retained: &Path) -> PreparedExternalSignIns {
+        let bytes = std::fs::read(authored).unwrap();
+        prepare_external_sign_ins(
+            authored,
+            &registry_platform_config::sha256_uri(&bytes),
+            run,
+            Some(retained),
+            "http://127.0.0.1:45100",
+            &BTreeMap::from([
+                ("alice".to_owned(), "person-alice".to_owned()),
+                ("bob".to_owned(), "person-bob".to_owned()),
+            ]),
+            &BTreeMap::from([(
+                "resident".to_owned(),
+                BTreeMap::from([("records".to_owned(), "urn:registry:records".to_owned())]),
+            )]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn checked_authored_external_kinds_generate_exact_retained_private_bindings() {
+        use std::os::unix::fs::MetadataExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let authored = authored(root.path(), AUTHORED);
+        let retained = root.path().join("retained");
+        let first_run = root.path().join("run-one");
+        let first = prepared(&authored, &first_run, &retained);
+        assert_eq!(first.providers.len(), 1);
+        assert_eq!(first.exchanges.len(), 1);
+        assert_eq!(first.facts.len(), 1);
+        assert_eq!(first.native_clients.len(), 1);
+        assert_eq!(first.native_clients[0].kind, "staff");
+        assert_eq!(first.native_clients[0].client.id, "staff-login");
+        assert_eq!(first.providers[0].kind, "resident");
+        assert!(first.providers[0]
+            .listener
+            .local_addr()
+            .unwrap()
+            .ip()
+            .is_loopback());
+        assert_eq!(
+            first.providers[0].issuer.public_key(),
+            first.exchanges[0].provider_key
+        );
+        assert_eq!(first.providers[0].client.id, "resident-login");
+        assert_eq!(
+            first.providers[0].client.redirect_uri,
+            "http://127.0.0.1:45100/session/callback"
+        );
+        let fact = &first.facts[0];
+        assert_eq!(fact.kind, "resident");
+        assert_eq!(fact.replaced_provider_id, "https://identity.example.test");
+        assert_eq!(first.exchanges[0].provider_client_id, "resident-login");
+        assert_eq!(first.exchanges[0].client_id, "resident-product");
+        assert_eq!(
+            first.exchanges[0].product_keys,
+            BTreeSet::from(["records".to_owned()])
+        );
+        assert_eq!(first.secret_references.len(), 4);
+        for reference in first.secret_references.values() {
+            assert!(registry_platform_config::SecretReference::parse(reference).is_ok());
+            let name = reference.strip_prefix("secret:file/").unwrap();
+            let metadata = std::fs::metadata(first_run.join(name)).unwrap();
+            assert_eq!(metadata.mode() & 0o077, 0);
+        }
+        let subjects = first.exchanges[0].subjects.clone();
+        let provider_key = first.exchanges[0].provider_key.clone();
+        drop(first);
+
+        let second_run = root.path().join("run-two");
+        let second = prepared(&authored, &second_run, &retained);
+        assert_eq!(second.exchanges[0].subjects, subjects);
+        assert_ne!(second.exchanges[0].provider_key, provider_key);
+        let retained_metadata =
+            std::fs::metadata(retained.join("esignet-subject-resident")).unwrap();
+        assert_eq!(retained_metadata.mode() & 0o077, 0);
+        assert_eq!(retained_metadata.len(), 32);
+        assert_eq!(second.secret_references.len(), 4);
+        let projection = project(
+            &authored,
+            None,
+            development(),
+            &second.provider_bindings,
+            &second.secret_references,
+        )
+        .unwrap();
+        assert_eq!(
+            projection["signIns"]["resident"]["identityProvider"]["id"],
+            second.provider_bindings["resident"].issuer
+        );
+    }
+
+    #[test]
+    fn preparation_refuses_a_changed_checked_session_before_generating_secrets() {
+        let root = tempfile::tempdir().unwrap();
+        let authored = authored(root.path(), AUTHORED);
+        let error = prepare_external_sign_ins(
+            &authored,
+            &format!("sha256:{}", "0".repeat(64)),
+            &root.path().join("run"),
+            None,
+            "http://127.0.0.1:45100",
+            &BTreeMap::from([("alice".to_owned(), "person-alice".to_owned())]),
+            &BTreeMap::from([(
+                "resident".to_owned(),
+                BTreeMap::from([("records".to_owned(), "urn:registry:records".to_owned())]),
+            )]),
+        )
+        .err()
+        .expect("changed authored Session file is refused");
+        assert!(error
+            .to_string()
+            .contains("changed after application preparation"));
+        assert!(std::fs::read_dir(root.path().join("run"))
+            .unwrap()
+            .next()
+            .is_none());
+    }
+
+    #[test]
+    fn authored_external_client_secret_is_preserved_for_private_key_jwt_refusal() {
+        let root = tempfile::tempdir().unwrap();
+        let text = AUTHORED.replace(
+            "clientSigningKeyRef: secret:file/authored-provider-key",
+            "clientSecretRef: secret:file/authored-provider-key",
+        );
+        let authored = authored(root.path(), &text);
+        let prepared = prepared(
+            &authored,
+            &root.path().join("run"),
+            &root.path().join("retained"),
+        );
+        let projection = project(
+            &authored,
+            None,
+            development(),
+            &prepared.provider_bindings,
+            &prepared.secret_references,
+        )
+        .unwrap();
+        assert!(projection["signIns"]["resident"]
+            .get("clientSecretRef")
+            .is_some());
+        assert!(projection["signIns"]["resident"]
+            .get("clientSigningKeyRef")
+            .is_none());
+    }
+
+    #[test]
+    fn authored_routes_claims_and_clients_survive_only_run_binding_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let authored = root.path().join("session.yaml");
+        std::fs::write(&authored, AUTHORED).unwrap();
+        let before = std::fs::read(&authored).unwrap();
+        let projection = project(
+            &authored,
+            None,
+            development(),
+            &BTreeMap::from([(
+                "resident".to_owned(),
+                ProviderBinding {
+                    issuer: "http://127.0.0.1:44000".to_owned(),
+                },
+            )]),
+            &BTreeMap::from([
+                (
+                    "secret:file/authored-provider-key".to_owned(),
+                    "secret:file/resident-provider-key".to_owned(),
+                ),
+                (
+                    "secret:file/authored-product-key".to_owned(),
+                    "secret:file/resident-product-key".to_owned(),
+                ),
+                (
+                    "secret:file/authored-native-secret".to_owned(),
+                    "secret:file/staff-secret".to_owned(),
+                ),
+                (
+                    "secret:file/authored-function-key".to_owned(),
+                    "secret:file/function-key".to_owned(),
+                ),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&authored).unwrap(), before);
+        let document = projection;
+        assert_eq!(document["listener"]["bind"], "127.0.0.1:41000");
+        assert_eq!(document["issuer"]["id"], "http://127.0.0.1:43000");
+        assert_eq!(document["modules"][0]["id"], "records");
+        assert!(document["modules"][0].get("upstream").is_none());
+        assert_eq!(document["pages"][0]["signIn"], "resident");
+        assert_eq!(document["me"]["claims"], json!(["sub", "resident_id"]));
+        assert_eq!(document["session"]["absoluteLifetimeSeconds"], 7200);
+        assert_eq!(
+            document["signIns"]["resident"]["clientId"],
+            "resident-login"
+        );
+        assert_eq!(
+            document["signIns"]["resident"]["identityProvider"]["id"],
+            "http://127.0.0.1:44000"
+        );
+        assert_eq!(
+            document["signIns"]["resident"]["clientSigningKeyRef"],
+            "secret:file/resident-provider-key"
+        );
+        assert_eq!(
+            document["signIns"]["resident"]["productTokens"]["clientId"],
+            "resident-product"
+        );
+        assert_eq!(
+            document["functions"]["serviceIdentities"]["service-reader"]["signingKeyRef"],
+            "secret:file/function-key"
+        );
+        assert_eq!(
+            document["signIns"]["resident"]["productTokens"]["scopes"],
+            json!(["registry.read"])
+        );
+    }
+
+    #[test]
+    fn authored_service_functions_use_the_keys_registered_for_this_preview() {
+        let root = tempfile::tempdir().unwrap();
+        let mut generated = development();
+        generated["functions"] = json!({
+            "serviceId": "preview",
+            "declarationDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "entries": {"lookup": {
+                "prefix": "/api/functions/lookup",
+                "callers": {"page": {"signIns": ["preview"]}},
+                "asService": {"role": "reader", "products": [{"product": "records", "module": "records"}]},
+            }},
+            "serviceIdentities": [{
+                "role": "reader",
+                "clientId": "lookup-service",
+                "signingKeyRef": "secret:file/registered-key",
+                "productSigningKeys": {"records": {"signingKeyRef": "secret:file/registered-key"}},
+                "requiredScopes": {"records": ["registry.read"]},
+            }],
+        });
+        let mut authored = generated.clone();
+        authored["signIns"] = json!({"staff": {
+            "clientId": "staff-login", "clientSecretRef": "secret:file/staff-client", "scopes": [],
+        }});
+        authored["functions"]["entries"]["lookup"]["callers"]["page"]["signIns"] = json!(["staff"]);
+        authored["functions"]["serviceIdentities"][0]["signingKeyRef"] =
+            json!("secret:file/authored-key");
+        authored["functions"]["serviceIdentities"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("productSigningKeys");
+        let secrets = BTreeMap::from([
+            (
+                "secret:file/authored-key".to_owned(),
+                "secret:file/otherwise-unregistered-key".to_owned(),
+            ),
+            (
+                "secret:file/staff-client".to_owned(),
+                "secret:file/local-staff-client".to_owned(),
+            ),
+        ]);
+        let file = root.path().join("authored.yaml");
+        std::fs::write(&file, serde_json::to_vec(&authored).unwrap()).unwrap();
+        let projected =
+            project(&file, None, generated.clone(), &BTreeMap::new(), &secrets).unwrap();
+        assert_eq!(
+            projected["functions"]["serviceIdentities"],
+            generated["functions"]["serviceIdentities"]
+        );
+        assert_eq!(
+            projected["functions"]["entries"]["lookup"]["callers"]["page"]["signIns"],
+            json!(["staff"]),
+        );
+
+        authored["functions"]["serviceIdentities"][0]["clientId"] = json!("other-client");
+        std::fs::write(&file, serde_json::to_vec(&authored).unwrap()).unwrap();
+        let error = project(&file, None, generated, &BTreeMap::new(), &secrets).unwrap_err();
+        assert!(error.to_string().contains("client"), "{error:#}");
+    }
+
+    #[test]
+    fn every_authored_secret_and_external_kind_needs_an_exact_run_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let authored = root.path().join("session.yaml");
+        std::fs::write(&authored, AUTHORED).unwrap();
+        let missing = project(
+            &authored,
+            None,
+            development(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        )
+        .expect_err("unbound authored keys are refused");
+        assert!(missing.to_string().contains("run secret"));
+    }
+
+    #[test]
+    fn a_native_only_file_starts_no_stand_in_and_keeps_authored_me_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        let authored = root.path().join("session.yaml");
+        std::fs::write(
+            &authored,
+            AUTHORED
+                .replace(
+                    "    identityProvider:\n      id: https://identity.example.test\n      authorization: https://identity.example.test/authorize\n      token: https://identity.example.test/token\n      jwks: https://identity.example.test/jwks\n    productTokens:\n      clientId: resident-product\n      signingKeyRef: secret:file/authored-product-key\n      scopes: [registry.read]\n",
+                    "",
+                )
+                .replace("me: {claims: [sub, resident_id]}\n", ""),
+        )
+        .unwrap();
+        let projection = project(
+            &authored,
+            None,
+            development(),
+            &BTreeMap::new(),
+            &BTreeMap::from([
+                (
+                    "secret:file/authored-provider-key".to_owned(),
+                    "secret:file/resident-provider-key".to_owned(),
+                ),
+                (
+                    "secret:file/authored-native-secret".to_owned(),
+                    "secret:file/staff-secret".to_owned(),
+                ),
+                (
+                    "secret:file/authored-function-key".to_owned(),
+                    "secret:file/function-key".to_owned(),
+                ),
+            ]),
+        )
+        .unwrap();
+        assert!(projection["signIns"]["resident"]
+            .get("identityProvider")
+            .is_none());
+        assert!(projection.get("me").is_none());
+    }
+}

@@ -548,6 +548,7 @@ const LUA_NAMESPACED_COOKIES: &str = r#"setmetatable(own_cookies, {
   __index = function(_, name)
     local namespace = string.match(name, "^registry%-session%-(%x+)$")
       or string.match(name, "^registry%-signin%-(%x+)$")
+      or string.match(name, "^rstack_dev_session_(%x+)$")
     return namespace ~= nil and #namespace == 32
   end,
 })
@@ -4519,6 +4520,15 @@ end
     }
 
     #[test]
+    fn only_a_development_gateway_filters_the_run_issuer_cookie_name() {
+        let issuer_cookie = "^rstack_dev_session_(%x+)$";
+        for functions in [false, true] {
+            assert!(lua_source(functions, true).contains(issuer_cookie));
+            assert!(!lua_source(functions, false).contains(issuer_cookie));
+        }
+    }
+
+    #[test]
     #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn a_namespaced_development_gateway_strips_cookies_from_each_run() {
         let text = format!(
@@ -4544,13 +4554,19 @@ end
             "run('request', {{'cookie', 'registry-session-00000000000040008000000000000123=opaque; \
              registry-signin-00000000000040008000000000000456=opaque; registry-session-preference=kept'}})\n\
              run('response', {{'set-cookie', 'registry-signin-00000000000040008000000000000456=opaque'}, \
-             {'set-cookie', 'registry-session-preference=kept'}})\n",
+             {'set-cookie', 'registry-session-preference=kept'}})\n\
+             run('request', {{'cookie', 'RSTACK_DEV_SESSION_00000000000040008000000000000123=opaque; \
+             rstack_dev_session_theme=kept'}})\n\
+             run('response', {{'set-cookie', 'rstack_dev_session_00000000000040008000000000000456=opaque'}, \
+             {'set-cookie', 'rstack_dev_session_theme=kept'}})\n",
         );
         assert_eq!(
             run_lua(&lua(), &script),
             [
                 "request cookie=registry-session-preference=kept",
                 "response set-cookie=registry-session-preference=kept",
+                "request cookie=rstack_dev_session_theme=kept",
+                "response set-cookie=rstack_dev_session_theme=kept",
             ],
         );
     }

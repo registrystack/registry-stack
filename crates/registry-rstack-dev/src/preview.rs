@@ -10,7 +10,7 @@ use registry_platform_config::{SecretProvider, SecretReference};
 use registry_platform_httputil::client::{
     unverified_jwt_claims, PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider,
 };
-use registry_platform_yaml::{Diagnostic, LocalId, Report, Severity, UniqueList};
+use registry_platform_yaml::{Diagnostic, LocalId, Reader, Report, Severity, UniqueList};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -67,7 +67,23 @@ impl Preview {
             .iter()
             .chain(self.actors.iter().flat_map(BTreeMap::keys))
             .map(LocalId::as_str)
-            .filter(|name| plan.browser_eligible(name, &plan.people[*name]))
+            .filter(|name| {
+                plan.people
+                    .get(*name)
+                    .is_some_and(|person| plan.browser_eligible(name, person))
+            })
+    }
+
+    pub(super) fn allows_casework(&self, actor: &str, method: &str, path: &str) -> bool {
+        self.actors
+            .as_ref()
+            .and_then(|actors| {
+                actors
+                    .iter()
+                    .find(|(name, _)| name.as_str() == actor)
+                    .map(|(_, routes)| routes)
+            })
+            .is_some_and(|routes| routes.casework.allows(method, path))
     }
 }
 
@@ -105,6 +121,31 @@ impl Routes {
             ("delete", &self.delete),
         ]
     }
+
+    fn allows(&self, method: &str, path: &str) -> bool {
+        self.by_method()
+            .into_iter()
+            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(method))
+            .is_some_and(|(_, routes)| routes.iter().any(|route| route_matches(route, path)))
+    }
+}
+
+pub(super) fn route_matches(pattern: &str, path: &str) -> bool {
+    let pattern = pattern.split('/');
+    let path = path.split('/');
+    pattern.clone().count() == path.clone().count()
+        && pattern.zip(path).all(|(expected, actual)| match expected {
+            "{recordId}" | "{record_id}" | "{taskId}" | "{runId}" | "{requestId}" => {
+                actual.len() == 36 && uuid::Uuid::try_parse(actual).is_ok()
+            }
+            "{revision}" => {
+                let bytes = actual.as_bytes();
+                matches!(bytes.first(), Some(b'1'..=b'9'))
+                    && bytes.iter().all(u8::is_ascii_digit)
+                    && actual.parse::<i64>().is_ok()
+            }
+            literal => literal == actual,
+        })
 }
 
 /// The product paths one preview actor may reach, grouped by product and
@@ -187,6 +228,8 @@ pub(super) struct BuildPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registers: Vec<PreviewRegister>,
     pub declaration_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) authored_session: Option<AuthoredSession>,
     /// Deployment pin for portable exports from this checked declaration.
     #[serde(skip)]
     pub deployment_declaration_digest: String,
@@ -247,6 +290,12 @@ pub(super) struct PreviewProduct {
     pub project: PathBuf,
     audience: String,
     pub profile: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct AuthoredSession {
+    pub(super) file: PathBuf,
+    pub(super) digest: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -929,7 +978,13 @@ impl Preview {
         {
             return refusal().map_err(Into::into);
         }
-        if service.session.is_some() {
+        let authored_session = service
+            .session
+            .as_ref()
+            .map(|file| capture_external_session(file))
+            .transpose()?
+            .flatten();
+        if service.session.is_some() && authored_session.is_none() {
             return plan::refuse(
                 "/preview",
                 "Checked Session routes are unsupported in local browser previews.",
@@ -1238,6 +1293,7 @@ impl Preview {
                 profile,
             },
             declaration_digest,
+            authored_session,
             deployment_declaration_digest,
             warnings: service.warnings,
             proposal_author_profiles,
@@ -1249,6 +1305,23 @@ impl Preview {
             manifest_functions: served.manifest,
         })
     }
+}
+
+fn capture_external_session(file: &Path) -> Result<Option<AuthoredSession>> {
+    let bytes = plan::read(file, registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64)?;
+    let Some(document) = Reader::new(file.display().to_string()).scan(&bytes)? else {
+        return Ok(None);
+    };
+    let document = document.to_json_value();
+    let external = document["signIns"].as_object().is_some_and(|sign_ins| {
+        sign_ins
+            .values()
+            .any(|kind| kind.get("identityProvider").is_some())
+    });
+    Ok(external.then(|| AuthoredSession {
+        file: file.to_owned(),
+        digest: registry_platform_config::sha256_uri(&bytes),
+    }))
 }
 
 /// Bounded literal /v1/ paths with at most one product ID placeholder.
@@ -2006,6 +2079,39 @@ functions:
             "{error}"
         );
         assert!(!error.contains("2870"), "{error}");
+    }
+
+    #[test]
+    fn a_preview_captures_the_authored_session_for_an_external_sign_in() {
+        let session = concat!(
+            "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\n",
+            "kind: PlatformSessionRuntimeConfig\n",
+            "signIns:\n",
+            "  citizen:\n",
+            "    clientId: example-client\n",
+            "    clientSigningKeyRef: secret:file/provider-client\n",
+            "    scopes: []\n",
+            "    identityProvider: {id: 'https://identity.example.test'}\n",
+            "    productTokens:\n",
+            "      clientId: example-exchange\n",
+            "      signingKeyRef: secret:file/product-client\n",
+            "      scopes: []\n",
+        );
+        let built = build_with(actors(), |root| {
+            fs::write(root.join("session.yaml"), session).unwrap();
+            fs::write(
+                root.join("service.yaml"),
+                format!("{SERVICE}session: session.yaml\n"),
+            )
+            .unwrap();
+        })
+        .unwrap();
+        let captured = built.authored_session.expect("the external Session file");
+        assert!(captured.file.ends_with("session.yaml"));
+        assert_eq!(
+            captured.digest,
+            registry_platform_config::sha256_uri(session.as_bytes())
+        );
     }
 
     #[test]

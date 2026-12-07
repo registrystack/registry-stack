@@ -13,6 +13,7 @@ const passRequestHeaders = new Set([
   'authorization', 'registry-function-authority', 'registry-declaration-digest', 'registry-bundle-digest',
   'registry-function-status', 'cookie', 'registry-source-profile',
 ])
+const reviewRequestHeaders = new Set(['authorization'])
 const publicRequestHeaders = new Set([
   'accept', 'content-type', 'cookie', 'origin', 'sec-fetch-site', 'registry-client',
 ])
@@ -20,6 +21,7 @@ const checkAllowHeaders = new Set([
   'authorization', 'registry-call-pass', 'registry-call-id', 'registry-call-timeout', 'registry-call-caller', 'traceparent',
 ])
 const passAllowHeaders = new Set(['authorization', 'traceparent'])
+const reviewAllowHeaders = new Set(['authorization'])
 const deniedResponseHeaders = new Set([
   'cache-control', 'content-type', 'location', 'retry-after', 'registry-session-answer', 'registry-call-id',
 ])
@@ -263,16 +265,19 @@ function checkedBearerClaims(headers) {
 export function createSessionGateway({
   checkOrigin,
   passCheckOrigin,
+  reviewCheckOrigin,
   publicOrigin,
   actorProfiles = {},
   products = {},
   serviceProducts = {},
+  callerActors = [],
   sessionCookieNames = [],
   timeoutMilliseconds = 3000,
   maximumResponseBytes = defaultMaximumResponseBytes,
 }) {
   const checkEndpoint = loopbackOrigin(checkOrigin, 'checkOrigin')
   const passEndpoint = passCheckOrigin === undefined ? undefined : loopbackOrigin(passCheckOrigin, 'passCheckOrigin')
+  const reviewEndpoint = reviewCheckOrigin === undefined ? undefined : loopbackOrigin(reviewCheckOrigin, 'reviewCheckOrigin')
   const publicEndpoint = loopbackOrigin(publicOrigin, 'publicOrigin')
   boundedInteger(timeoutMilliseconds, 1, 15_000, 'timeoutMilliseconds')
   boundedInteger(maximumResponseBytes, 1, defaultMaximumResponseBytes, 'maximumResponseBytes')
@@ -286,6 +291,7 @@ export function createSessionGateway({
     throw new TypeError('actorProfiles must map local actor aliases to BReg access profiles or no grant.')
   }
   const profileByActor = new Map(profiles)
+  const actorByCaller = new Map(callerActors.map(([kind, issuer, subject, actor]) => [JSON.stringify([kind, issuer, subject]), actor]))
   const productsObject = typeof products === 'object' && products !== null && !Array.isArray(products)
   const productEntries = productsObject ? Object.entries(products) : []
   if (!productsObject || productEntries.some(([id, product]) => !localId.test(id) || typeof product !== 'object' || product === null
@@ -319,7 +325,7 @@ export function createSessionGateway({
       || !/^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u.test(traceparent ?? '')) return
     forgetPass(pass)
     const now = performance.now()
-    const entry = { deadline: Math.min(now + remaining, deadline), callId, traceparent }
+    const entry = { deadline: Math.min(now + remaining, deadline), callId }
     entry.timer = setTimeout(() => forgetPass(pass, entry), Math.max(0, Math.ceil(entry.deadline - now)))
     entry.timer.unref()
     passDeadlines.set(pass, entry)
@@ -438,13 +444,21 @@ export function createSessionGateway({
     }
     result.headers.set(callTimeoutHeader, String(remaining))
     result.headers.set('registry-call-id', entry.callId)
-    result.headers.set('traceparent', entry.traceparent)
     return result
   }
 
   return Object.freeze({
     check,
     passCheck,
+    reviewCheck(request) {
+      let headers
+      try {
+        headers = selectedHeaders(inputHeaders(request), reviewRequestHeaders)
+      } catch {
+        return Promise.resolve(unavailable())
+      }
+      return door({ ...request, headers: new Headers(headers) }, reviewEndpoint, '/review', reviewRequestHeaders, reviewAllowHeaders)
+    },
     async release(pass, status) {
       if (typeof pass !== 'string' || !callPass.test(pass)
         || !Number.isSafeInteger(status) || status < 100 || status > 599) return false
@@ -461,7 +475,9 @@ export function createSessionGateway({
       return released
     },
     public: publicRequest,
-    async actor(request, declaredActors, { deadline } = {}) {
+    async actor(request, declaredActors, routesOrOptions, options = {}) {
+      const moduleRoutes = Array.isArray(routesOrOptions) ? routesOrOptions : undefined
+      const { deadline } = moduleRoutes === undefined ? (routesOrOptions ?? options) : options
       if (!(declaredActors instanceof Set) || [...declaredActors].some(actor => typeof actor !== 'string')) return refused()
       let headers
       try {
@@ -477,7 +493,21 @@ export function createSessionGateway({
       if (response.status !== 200) return { kind: 'answer', response }
       try {
         const value = await response.json()
-        const actor = value?.claims?.rstack_dev_actor
+        let actor = value?.claims?.rstack_dev_actor
+        if (moduleRoutes !== undefined) {
+          // An authored who-am-I projection can omit the subject and the
+          // development actor. Ask the private check door for the bearer of
+          // a module that already admits this sign-in. Do not call the product.
+          const kind = value?.signIn
+          const module = typeof kind === 'string' && moduleRoutes
+            .find(route => route.signIns == null || route.signIns.includes(kind))
+          if (!module) return refused()
+          meHeaders.set('registry-client', 'page')
+          const checked = await door({ method: 'GET', target: module.prefix, headers: meHeaders },
+            checkEndpoint, '/check', checkRequestHeaders, checkAllowHeaders)
+          if (checked.kind === 'answer') return checked
+          actor = accessActor(checked.headers, module.product)?.actor
+        }
         if (typeof actor === 'string' && /^[a-z][a-z0-9_-]{0,63}$/u.test(actor) && declaredActors.has(actor)) {
           const profile = profileByActor.get(actor)
           return { kind: 'actor', actor, ...(profile === undefined ? {} : { profile }) }
@@ -491,5 +521,17 @@ export function createSessionGateway({
     stripResponseSessionCookies,
     accessActor,
     accessService,
+    callActor(headers) {
+      const value = headers.get('registry-call-caller')
+      if (value === null || !/^[A-Za-z0-9_-]{1,16384}$/u.test(value)) return undefined
+      try {
+        const caller = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
+        if (caller.kind !== 'person' || caller.via !== 'page') return undefined
+        const { signInKind, issuer, subject } = caller.person
+        return actorByCaller.get(JSON.stringify([signInKind, issuer, subject]))
+      } catch {
+        return undefined
+      }
+    },
   })
 }
