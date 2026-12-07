@@ -98,6 +98,7 @@ test('the chart checks the enriched declaration before rendering the Session gat
   assert.ok(read('chart-preview/project/registry.yaml').actions['correct-status'])
   const dev = read('chart-preview/dev.yaml')
   assert.deepEqual(dev.people.operator.roles, ['operator'])
+  assert.equal(dev.preview.actors['business-claimant'], undefined)
   assert.deepEqual(dev.preview.actors.operator.breg.post, ['/v1/actions/correct-status/proposals'])
   assert.deepEqual(dev.preview.actors.registrar.breg, (() => {
     const { preview: dev } = parse(readFileSync(join(preview, 'dev.yaml'), 'utf8'))
