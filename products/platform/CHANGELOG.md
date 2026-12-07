@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.55.1
+
+- Development previews with live Casework context use one application address. Registry Session checks the signed-in reviewer and supplies BReg authority for the configured source profile.
+- Authored eSignet sign-in works locally with synthetic people. Subjects remain stable across restarts with kept data.
+- BReg GIS journeys keep the authored query. Generated TypeScript Record and page helpers request JSON on mixed-media routes.
+
 ## 0.55.0
 
 - Supported local service previews use one sign-in address through Registry Session.
