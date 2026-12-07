@@ -902,7 +902,7 @@ async function deadlineGateway(t, session, timeoutMs) {
   const call = () => fetch(gateway.origin + '/api/functions/who', {
     headers: { cookie: sessionCookie, origin: gateway.origin, 'registry-client': 'page' },
   })
-  return { host, call }
+  return { host, call, origin: gateway.origin }
 }
 
 function admittedPageCall(callId, pass) {
@@ -988,6 +988,46 @@ test('an admitted Session pass is released when admission leaves no time to disp
   assert.equal(problem.outcomeUnknown, false)
   assert.equal(host.calls.length, 0)
   assert.deepEqual(releases, [[pass, 504]])
+})
+
+test('a slow upload times out without waiting for Session pass release', { timeout: 3000 }, async t => {
+  const callId = 'a'.repeat(32)
+  const pass = 'rsp1_foreign2_' + 'K'.repeat(43)
+  const releaseStarted = Promise.withResolvers()
+  const finishRelease = Promise.withResolvers()
+  const session = {
+    actor: async () => ({ kind: 'actor', actor: 'applicant', profile: 'permit-applicant' }),
+    check: async () => admittedPageCall(callId, pass),
+    release: async (released, status) => {
+      releaseStarted.resolve([released, status])
+      await finishRelease.promise
+      return true
+    },
+  }
+  const { host, origin } = await deadlineGateway(t, session, 150)
+  const response = new Promise((resolve, reject) => {
+    const upload = httpRequest(origin + '/api/functions/who', {
+      method: 'POST', headers: { cookie: sessionCookie, origin, 'registry-client': 'page' },
+    }, resolve)
+    upload.once('error', reject)
+    t.after(() => { upload.destroy() })
+    upload.write('partial')
+  })
+
+  const release = await releaseStarted.promise
+  const answer = await Promise.race([response, pause(500).then(() => null)])
+  finishRelease.resolve()
+
+  assert.ok(answer, 'The upload timeout cannot wait for Session to release the pass.')
+  assert.equal(answer.statusCode, 504)
+  assert.equal(answer.headers['registry-call-id'], callId)
+  const chunks = []
+  for await (const chunk of answer) chunks.push(chunk)
+  const problem = JSON.parse(Buffer.concat(chunks).toString())
+  assert.equal(problem.code, 'function.timeout')
+  assert.equal(problem.outcomeUnknown, false)
+  assert.equal(host.calls.length, 0)
+  assert.deepEqual(release, [pass, 504])
 })
 
 test('Session admission that outlasts the page deadline answers the function timeout before its request cap', { timeout: 2500 }, async t => {
