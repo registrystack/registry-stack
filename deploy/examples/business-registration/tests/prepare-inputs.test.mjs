@@ -103,6 +103,7 @@ test('the chart checks the enriched declaration before rendering the Session gat
   assert.deepEqual(Object.keys(registry.accessProfiles).sort(),
     ['business-registrar', 'operator', 'review-status', 'reviewer'])
   assert.equal(registry.recordTypes['business-claim-membership'], undefined)
+  assert.equal(registry.recordTypes.business.mutationMode, 'create-only')
   assert.deepEqual(registry.recordTypes.business.fields.map(field => field.id),
     ['legal-name', 'registration-number', 'registering-office', 'status'])
   const dev = read('chart-preview/dev.yaml')
