@@ -278,6 +278,7 @@ def exercise(base, identities, reject_membership_insert, check_live_claim):
             problem["code"] == "precondition.failed" and "guardReason" not in problem,
             "claim guard disclosed its cause",
         )
+    issue(first, PROOFS[3], "open-claim-reissue", 412)
     _, observation, _ = request(
         base,
         service,

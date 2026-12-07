@@ -109,7 +109,7 @@ function setupClaim() {
   const code = element<HTMLInputElement>('claim-proof')
   const claimSubmit = element<HTMLButtonElement>('claim-submit')
   const retry = element<HTMLButtonElement>('claim-retry')
-  const newCode = element<HTMLButtonElement>('claim-new-code')
+  const correctCode = element<HTMLButtonElement>('claim-correct-code')
   const error = element('claim-error')
   const progress = element('claim-status')
   type Claim = { registrationNumber: string; proof: string }
@@ -121,7 +121,7 @@ function setupClaim() {
   function updateClaimControls() {
     const needsRetry = unresolved !== undefined
     claimSubmit.hidden = needsRetry
-    retry.hidden = newCode.hidden = !needsRetry
+    retry.hidden = correctCode.hidden = !needsRetry
     registration.readOnly = code.readOnly = needsRetry
   }
 
@@ -150,7 +150,7 @@ function setupClaim() {
 
   async function claim(body: Claim, abandonUnresolved = false) {
     replaceUnresolved = false
-    claimSubmit.disabled = retry.disabled = newCode.disabled = true
+    claimSubmit.disabled = retry.disabled = correctCode.disabled = true
     registration.readOnly = code.readOnly = true
     code.value = ''
     error.textContent = ''
@@ -175,7 +175,7 @@ function setupClaim() {
     } finally {
       if (!claimForm.hidden) progress.textContent = ''
       updateClaimControls()
-      claimSubmit.disabled = retry.disabled = newCode.disabled = false
+      claimSubmit.disabled = retry.disabled = correctCode.disabled = false
     }
   }
 
@@ -193,12 +193,12 @@ function setupClaim() {
   retry.addEventListener('click', () => {
     if (!retry.disabled && unresolved) void claim(unresolved)
   })
-  newCode.addEventListener('click', () => {
-    if (newCode.disabled || !unresolved) return
+  correctCode.addEventListener('click', () => {
+    if (correctCode.disabled || !unresolved) return
     unresolved = undefined
     replaceUnresolved = true
     error.textContent = ''
-    progress.textContent = 'Check with the registry steward that the earlier claim did not complete before submitting a new code.'
+    progress.textContent = 'Check with the registry steward that the earlier claim is still open and confirm the correct code.'
     updateClaimControls()
     code.focus()
   })
