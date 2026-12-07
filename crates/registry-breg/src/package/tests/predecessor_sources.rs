@@ -314,6 +314,56 @@ fn unmarked_predecessors_are_supported_only_during_the_v055_release_line() {
 }
 
 #[test]
+fn marked_predecessors_follow_the_forward_release_policy() {
+    let mut compiler = CompilerIdentity {
+        id: COMPILER_ID.to_owned(),
+        source_revision: "fixture-project-revision".to_owned(),
+        profile: PackageCompileProfile::Production,
+        release: None,
+    };
+    for (producer, reader) in [
+        ("0.55.0", "0.55.0"),
+        ("0.55.1", "0.56.0"),
+        ("0.56.1", "0.56.2"),
+    ] {
+        compiler.release = Some(producer.to_owned());
+        assert_eq!(
+            validate_predecessor_compiler_release(&compiler, reader),
+            Ok(())
+        );
+    }
+    for (producer, reader) in [
+        ("0.55.0", "0.57.0"),
+        ("0.55.3", "0.56.1"),
+        ("0.56.0", "0.56.2"),
+        ("0.55.1", "0.55.0"),
+        ("0.56.0", "0.55.0"),
+        ("0.99.0", "1.0.0"),
+    ] {
+        compiler.release = Some(producer.to_owned());
+        let refusal = validate_predecessor_compiler_release(&compiler, reader)
+            .expect_err("the producer is outside the supported upgrade path")
+            .to_string();
+        assert!(refusal.contains(&format!("v{producer}")), "{refusal}");
+    }
+    for malformed in [
+        "",
+        "0.55",
+        "0.55.0.0",
+        "0.055.0",
+        "0.55.+0",
+        "v0.55.0",
+        "0.55.0-dev",
+    ] {
+        compiler.release = Some(malformed.to_owned());
+        assert_eq!(
+            validate_predecessor_compiler_release(&compiler, "0.55.0"),
+            Err(PackageError::Binding)
+        );
+    }
+}
+
+#[test]
 fn predecessor_refuses_the_v052_authoring_envelope_with_release_guidance() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v0.52.0-notification-predecessor/package");
@@ -1131,10 +1181,8 @@ fn list_form_package() -> PathBuf {
         .join("tests/fixtures/pre-record-timer-store-package/package")
 }
 
-/// A copy of the list-form package that declares this release's engine
-/// features, as a package built by the release before this one does: only its
-/// stored sources predate the id-keyed maps.
-fn list_form_package_with_current_features(parent: &Path) -> PathBuf {
+/// Reseal a copy of the historical package with the given manifest changes.
+fn list_form_package_with_manifest(parent: &Path, edit: impl FnOnce(&mut Value)) -> PathBuf {
     fn copy(from: &Path, to: &Path) {
         fs::create_dir_all(to).expect("copy directory creates");
         for entry in fs::read_dir(from).expect("fixture directory reads") {
@@ -1153,11 +1201,7 @@ fn list_form_package_with_current_features(parent: &Path) -> PathBuf {
     let mut envelope: Value =
         serde_json::from_slice(&fs::read(&manifest_path).expect("manifest reads"))
             .expect("manifest parses");
-    envelope["manifest"]["engineFeatures"] = serde_json::json!([
-        "statistical_release_store",
-        "caller_scoped_idempotency",
-        "record_timer_store"
-    ]);
+    edit(&mut envelope["manifest"]);
     fs::write(
         &manifest_path,
         canonicalize_json(&envelope).expect("manifest canonicalizes"),
@@ -1172,7 +1216,9 @@ fn list_form_package_with_current_features(parent: &Path) -> PathBuf {
 #[test]
 fn predecessor_with_list_form_sources_is_refused_even_as_a_plain_predecessor() {
     let parent = tempfile::tempdir().expect("temporary directory creates");
-    let root = list_form_package_with_current_features(parent.path());
+    let root = list_form_package_with_manifest(parent.path(), |manifest| {
+        manifest["engineFeatures"] = serde_json::to_value(current_engine_features()).unwrap();
+    });
 
     let Err(refusal) = load_predecessor_package(
         &root,
@@ -1183,16 +1229,40 @@ fn predecessor_with_list_form_sources_is_refused_even_as_a_plain_predecessor() {
         panic!("stored list-form sources are not read from a predecessor");
     };
 
-    let PackageError::PreviousReleaseSources(detail) = &refusal else {
-        panic!("expected the previous-release refusal, got {refusal:?}");
-    };
-    assert!(
-        detail.contains("Write accessProfiles as a mapping"),
-        "{detail}"
+    assert_eq!(refusal, PackageError::PredecessorAlphaFormat);
+}
+
+#[test]
+fn predecessor_checks_its_closed_seal_before_loading_a_later_releases_features() {
+    let parent = tempfile::tempdir().unwrap();
+    let producer = format!(
+        "{}.{}.0",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap() + 1
     );
-    assert!(
-        refusal.to_string().contains(FRESH_DATABASE_PATH),
-        "{refusal}"
+    let root = list_form_package_with_manifest(parent.path(), |manifest| {
+        manifest["compiler"]["release"] = serde_json::json!(producer);
+        manifest["engineFeatures"] = serde_json::json!(["future_engine_feature"]);
+    });
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
+    };
+    let refusal = load_predecessor_package(&root, &context)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(refusal.contains(&format!("v{producer}")), "{refusal}");
+
+    fs::write(root.join("source/registry.yaml"), b"changed").unwrap();
+    assert_eq!(
+        load_predecessor_package(&root, &context).err(),
+        Some(PackageError::Envelope)
+    );
+    fs::remove_file(root.join(SUM_FILE)).unwrap();
+    write_sum_file(&root, None, &shared_package_limits(), "test package").unwrap();
+    assert_eq!(
+        load_predecessor_package(&root, &context).err(),
+        Some(PackageError::Integrity)
     );
 }
 
@@ -1205,14 +1275,15 @@ fn predecessor_with_legacy_engine_features_is_refused() {
         posture: registry_platform_config::Posture::Development,
     };
     let root = list_form_package();
-    assert_eq!(
-        load_predecessor_package(&root, &context).err(),
-        Some(PackageError::EngineFeatureUpgradeRequired)
-    );
+    let refusal = load_predecessor_package(&root, &context).err().unwrap();
     assert_eq!(
         load_predecessor_rehearsal_baseline(&root, &context).err(),
-        Some(PackageError::EngineFeatureUpgradeRequired)
+        Some(refusal.clone())
     );
+    let message = refusal.to_string();
+    assert!(message.contains("v0.44.x"), "{message}");
+    assert!(message.contains("v0.45.0"), "{message}");
+    assert!(message.contains(FRESH_DATABASE_PATH), "{message}");
 }
 
 /// An engine feature this release has never heard of is not read as a
@@ -1224,7 +1295,7 @@ fn unknown_engine_features_are_not_read() {
         .expect("manifest is UTF-8")
         .replace("caller_scoped_idempotency", "future_engine_feature");
     assert_eq!(
-        parse_package_envelope(unknown.as_bytes()).err(),
+        parse_package_manifest(parse_canonical(unknown.as_bytes()).unwrap()).err(),
         Some(PackageError::CanonicalJson)
     );
 }

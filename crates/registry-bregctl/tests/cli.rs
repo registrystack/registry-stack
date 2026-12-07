@@ -11223,15 +11223,17 @@ fn apply_names_both_digests_when_the_active_package_misses_its_pin() {
     }
 }
 
-/// `apply` against a database whose active package a previous release built
-/// names the one path forward, a fresh database, under the active package's
-/// own code and path, before any database is reached. `plan` reads the
+/// `apply` against an unsupported active package reports its recovery path
+/// under the active package's own code and path before reaching the database.
+/// `plan` reads the
 /// database's recorded state before it loads the active package, so its
 /// refusals are covered where a database is reachable and by the
 /// `lifecycle_failure` unit tests for each route.
-fn assert_apply_over_previous_release_active_package_names_fresh_database_path(
+fn assert_apply_over_previous_release_active_package_refuses(
     active: &Path,
     code: &str,
+    action: &str,
+    recovery: &[&str],
 ) {
     let fixture = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
     let runtime = fixture.variant(
@@ -11262,12 +11264,11 @@ fn assert_apply_over_previous_release_active_package_names_fresh_database_path(
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(diagnostic["code"], code, "{report}");
     assert_eq!(diagnostic["path"], "package.root");
-    assert_eq!(diagnostic["suggestedAction"], "correct-package-build");
+    assert_eq!(diagnostic["suggestedAction"], action);
     let message = diagnostic["message"].as_str().expect("message is text");
-    assert!(
-        message.contains(registry_breg::package::FRESH_DATABASE_PATH),
-        "{message}"
-    );
+    for guidance in recovery {
+        assert!(message.contains(guidance), "{message}");
+    }
     assert!(!message.contains("--baseline-package"), "{message}");
 }
 
@@ -11374,31 +11375,41 @@ fn current_package_naming_entity_id(package: &Path, parent: &Path) -> PathBuf {
 }
 
 #[test]
-fn apply_over_a_pre_timer_store_active_package_names_the_fresh_database_path() {
-    assert_apply_over_previous_release_active_package_names_fresh_database_path(
+fn apply_over_a_pre_timer_store_active_package_names_the_release_and_fresh_database_path() {
+    assert_apply_over_previous_release_active_package_refuses(
         &historical_package("pre-record-timer-store-package"),
         "apply.package.engine-upgrade-required",
+        "correct-package-build",
+        &[
+            "v0.44.x",
+            "v0.45.0",
+            registry_breg::package::FRESH_DATABASE_PATH,
+        ],
     );
 }
 
 #[test]
 fn apply_over_a_pre_release_entity_id_active_package_names_the_engine_upgrade() {
-    assert_apply_over_previous_release_active_package_names_fresh_database_path(
+    assert_apply_over_previous_release_active_package_refuses(
         &historical_package("entity-id-package"),
         "apply.package.engine-upgrade-required",
+        "correct-package-build",
+        &["v0.44.x", registry_breg::package::FRESH_DATABASE_PATH],
     );
 }
 
 #[test]
-fn apply_over_an_active_package_with_list_form_sources_names_the_fresh_database_path() {
+fn apply_over_an_active_package_with_old_sources_names_the_authoring_release_line() {
     let parent = tempfile::tempdir().expect("temporary directory creates");
     let active = historical_package_with_current_engine_features(
         "pre-record-timer-store-package",
         parent.path(),
     );
-    assert_apply_over_previous_release_active_package_names_fresh_database_path(
+    assert_apply_over_previous_release_active_package_refuses(
         &active,
-        "apply.package.predecessor-sources-refused",
+        "apply.package.predecessor-unreadable",
+        "verify-package-integrity",
+        &["v1alpha1", "v0.52.x"],
     );
 }
 
@@ -11407,9 +11418,11 @@ fn apply_over_an_active_package_naming_entity_id_names_the_fresh_database_path()
     let parent = tempfile::tempdir().expect("temporary directory creates");
     let current = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
     let active = current_package_naming_entity_id(&current.package, parent.path());
-    assert_apply_over_previous_release_active_package_names_fresh_database_path(
+    assert_apply_over_previous_release_active_package_refuses(
         &active,
         "apply.package.entity-id-refused",
+        "correct-package-build",
+        &["v0.41.0", registry_breg::package::FRESH_DATABASE_PATH],
     );
 }
 

@@ -370,6 +370,10 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     )
     diff = ctl(candidate[0], "diff", project, "--runtime-config", restored)
     assert diff["changes"] == [], diff["changes"]
+    direct_diff = ctl(candidate[0], "diff", project, "--package", baseline)
+    assert direct_diff["changes"] == diff["changes"]
+    assert direct_diff["baselinePackageRevision"] == diff["baselinePackageRevision"]
+    assert direct_diff["baselineAssurance"] == "integrity-only"
     build = root / "candidate"
     build.mkdir()
     rehearsal = runtime(root, f"r{release}_rehearsal", postgres_port, baseline)
