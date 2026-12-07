@@ -18,12 +18,14 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use registry_platform_config::SecretReference;
 use registry_platform_crypto::{
     generate_private_jwk,
     jws::{parse_compact_jws, JwsLimits},
     parse_json_strict, GeneratedKeyAlgorithm, PrivateJwk, PublicJwk, SigningAlgorithm,
 };
 use registry_platform_httputil::{validate_requested_scopes, PrivateKeyJwtConfig, TokenError};
+use registry_platform_yaml::LocalId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -43,6 +45,7 @@ use super::{
     clock,
     issuer::Issuer,
     plan::{self, Plan, Product, TestPerson},
+    preview::FunctionServiceProducts,
     write_private, RunInput,
 };
 
@@ -1344,6 +1347,63 @@ fn prepare_binding(
     Ok(())
 }
 
+pub(super) type SessionServiceKeyRefs = BTreeMap<LocalId, BTreeMap<LocalId, SecretReference>>;
+
+pub(super) struct SessionServiceClient {
+    role: LocalId,
+    project: String,
+    client_id: String,
+    public_key: PublicJwk,
+}
+
+pub(super) fn prepare_session_service_clients<'a>(
+    root: &Path,
+    input: &RunInput,
+    authorities: impl Iterator<Item = &'a FunctionServiceProducts>,
+) -> Result<(Vec<SessionServiceClient>, SessionServiceKeyRefs)> {
+    let mut clients = Vec::new();
+    let mut keys = SessionServiceKeyRefs::new();
+    for service in authorities {
+        let preview = input.preview.as_ref().context("missing Session preview")?;
+        let identity = input
+            .plan
+            .function_identities
+            .get(service.role.as_str())
+            .context("missing Session service identity")?;
+        let product_keys = keys.entry(service.role.clone()).or_default();
+        for product in &service.products {
+            let Entry::Vacant(slot) = product_keys.entry(product.clone()) else {
+                continue;
+            };
+            let entry = preview
+                .plan
+                .product_for_reference(product, &input.plan)
+                .context("missing Session service product")?;
+            let grant = identity
+                .grant_for(entry)
+                .context("missing Session service grant")?;
+            if !grant.scopes.is_empty() {
+                validate_requested_scopes(&grant.scopes)
+                    .context("Session service grant scopes cannot be requested")?;
+            }
+            // The verification key binds the role to the exact project, even
+            // when its client ID, audience and scopes also name another grant.
+            let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256)?;
+            let name = format!("session-function-key-{}", uuid::Uuid::new_v4().simple());
+            let reference = SecretReference::parse(format!("secret:file/{name}"))?;
+            write_private(&root.join(name), &encode_private_jwk(&key)?)?;
+            clients.push(SessionServiceClient {
+                role: service.role.clone(),
+                project: entry.key().to_owned(),
+                client_id: identity.client.clone(),
+                public_key: key.public(),
+            });
+            slot.insert(reference);
+        }
+    }
+    Ok((clients, keys))
+}
+
 type PreviewServiceKeys = BTreeMap<String, BTreeMap<String, PreviewServiceKey>>;
 
 struct PreviewServiceKey {
@@ -1736,6 +1796,96 @@ fn has_exact_form_keys(form: &BTreeMap<String, String>, allowed: &[&str]) -> boo
     form.len() == allowed.len() && form.keys().all(|key| allowed.contains(&key.as_str()))
 }
 
+fn client_credentials_form(form: &BTreeMap<String, String>) -> bool {
+    CLIENT_CREDENTIALS_FORM_KEYS
+        .iter()
+        .all(|key| *key == "scope" || form.contains_key(*key))
+        && form
+            .keys()
+            .all(|key| CLIENT_CREDENTIALS_FORM_KEYS.contains(&key.as_str()))
+}
+
+pub(super) async fn issue_session_service_token(
+    input: &RunInput,
+    issuer: &Weak<Issuer>,
+    clients: &[SessionServiceClient],
+    form: &BTreeMap<String, String>,
+    run_expires: &AtomicU64,
+) -> Response {
+    if !client_credentials_form(form) {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    if form["client_assertion_type"] != ASSERTION_TYPE {
+        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
+    }
+    let Ok(now) = clock() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let Some(client) =
+        verify_client_assertion(&form["client_assertion"], &input.plan.issuer, now, |kid| {
+            clients
+                .iter()
+                .find(|candidate| {
+                    candidate.client_id == form["client_id"]
+                        && candidate.public_key.kid.as_deref() == Some(kid)
+                })
+                .map(|candidate| {
+                    (
+                        candidate,
+                        candidate.client_id.as_str(),
+                        &candidate.public_key,
+                    )
+                })
+        })
+    else {
+        return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
+    };
+    let expires = super::issuer::token_expiry(run_expires.load(Ordering::Acquire), now);
+    if expires <= now {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
+    }
+    let Some(entry) = input
+        .plan
+        .entry(&client.project)
+        .filter(|entry| entry.audience == form["resource"])
+    else {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_target");
+    };
+    let Some((person, grant)) = input
+        .plan
+        .function_identities
+        .get(client.role.as_str())
+        .and_then(|person| person.grant_for(entry).map(|grant| (person, grant)))
+    else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let mut expected: Vec<_> = grant.scopes.iter().map(String::as_str).collect();
+    expected.sort_unstable();
+    let mut requested: Vec<_> = form
+        .get("scope")
+        .into_iter()
+        .flat_map(|scope| scope.split(' '))
+        .collect();
+    requested.sort_unstable();
+    if requested != expected {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_scope");
+    }
+    let Some(issuer) = issuer.upgrade() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let signed = issuer
+        .sign_client_access(
+            input,
+            person,
+            entry,
+            &grant.scopes,
+            expires,
+            super::issuer::TOKEN_LIFETIME_SECONDS,
+        )
+        .await;
+    client_access_response(signed, expires, now)
+}
+
 async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) -> Response {
     if !valid_form_request(&headers, &body) {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
@@ -1743,12 +1893,7 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
     let Some(form) = parse_form(&body) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    if !CLIENT_CREDENTIALS_FORM_KEYS
-        .iter()
-        .all(|key| *key == "scope" || form.contains_key(*key))
-        || !form
-            .keys()
-            .all(|key| CLIENT_CREDENTIALS_FORM_KEYS.contains(&key.as_str()))
+    if !client_credentials_form(&form)
         || (!form.contains_key("scope")
             && !state.clients.iter().any(|client| {
                 client.client_id == form["client_id"]
@@ -1897,6 +2042,10 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
             )
         }
     };
+    client_access_response(signed, expires, now)
+}
+
+fn client_access_response(signed: Result<Zeroizing<String>>, expires: u64, now: u64) -> Response {
     let Ok(access_token) = signed else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
@@ -2439,12 +2588,11 @@ mod tests {
     use super::*;
     use crate::{
         plan::{Grant, ProductPlan},
-        preview::{Build, BuildPlan, FunctionServiceProducts, RouteProduct},
+        preview::{Build, BuildPlan, RouteProduct},
         BregAuthority,
     };
     use registry_platform_crypto::{jws::sign_compact_jws, LocalJwkSigner, PrivateJwk};
     use registry_platform_httputil::{OAuthErrorCode, PrivateKeyJwt, TokenProvider};
-    use registry_platform_yaml::LocalId;
     use serde_json::{Map, Value};
     use std::{collections::BTreeMap, path::PathBuf};
 
@@ -2688,9 +2836,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn scoped_preview_keys_keep_same_audience_registries_separate() {
-        let root = tempfile::tempdir().unwrap();
+    fn claim_preview_with_branch() -> RunInput {
         let mut run = claim_preview(&["registry:business:claim"]);
         let primary = LocalId::new("primary").unwrap();
         let branch = LocalId::new("branch").unwrap();
@@ -2735,6 +2881,13 @@ mod tests {
             .unwrap()
             .products
             .push(member);
+        run
+    }
+
+    #[test]
+    fn scoped_preview_keys_keep_same_audience_registries_separate() {
+        let root = tempfile::tempdir().unwrap();
+        let run = claim_preview_with_branch();
 
         let issuer = Arc::new(Issuer::create(root.path()).unwrap());
         let bindings =
@@ -2763,6 +2916,184 @@ mod tests {
                 code: OAuthErrorCode::InvalidScope,
             }
         );
+    }
+
+    #[test]
+    fn session_service_keys_select_exact_projects_and_only_issue_during_the_run() {
+        use crate::browser::{BrowserClient, BrowserServer};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let root = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut run = claim_preview_with_branch();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        run.plan.issuer.clone_from(&origin);
+        let audience = run.plan.products[0].audience.clone();
+        let role = LocalId::new("claim-service").unwrap();
+        let identity = run.plan.function_identities.get_mut(role.as_str()).unwrap();
+        let client_id = identity.client.clone();
+        let scopes = ["registry:business:claim", "registry:business:read"];
+        for (project, grant) in &mut identity.project_grants {
+            grant.scopes = scopes.map(str::to_owned).into();
+            grant.claims.insert("project".to_owned(), json!(project));
+        }
+        let mut scope_free = grant("scope-free", "unused");
+        scope_free.scopes.clear();
+        scope_free
+            .claims
+            .insert("project".to_owned(), json!("empty"));
+        scope_free
+            .claims
+            .insert("registry_actor_kind".to_owned(), json!("service"));
+        let empty = LocalId::new("empty").unwrap();
+        run.breg_projects.insert(
+            empty.clone(),
+            BregAuthority {
+                principal: "sub".to_owned(),
+                purpose: false,
+                requires_postgis: false,
+                encrypts_fields: false,
+                named_clients: BTreeSet::new(),
+            },
+        );
+        identity.project_grants.insert(empty.clone(), scope_free);
+        run.plan.products.push(ProductPlan {
+            id: Some(empty.clone()),
+            product: Product::Breg,
+            project: PathBuf::from("empty"),
+            audience: audience.clone(),
+        });
+        let preview = &mut run.preview.as_mut().unwrap().plan;
+        preview.route_products.push(RouteProduct {
+            id: empty.clone(),
+            kind: "breg".to_owned(),
+            function_reference: None,
+            audience: audience.clone(),
+        });
+        let authority = preview
+            .function_service_products
+            .values_mut()
+            .next()
+            .unwrap();
+        authority.products.push(empty);
+        let authority = preview.function_service_products.values().next().unwrap();
+        let (registrations, keys) =
+            prepare_session_service_clients(root.path(), &run, [authority, authority].into_iter())
+                .unwrap();
+        assert_eq!(registrations.len(), 3);
+        let key_for = |reference: &str| {
+            let reference = LocalId::new(reference).unwrap();
+            let key_ref = &keys[&role][&reference];
+            assert_eq!(
+                key_ref.provider(),
+                registry_platform_config::SecretProvider::File
+            );
+            let name = key_ref.name();
+            assert!(name.starts_with("session-function-key-"));
+            assert!(name.len() <= 64);
+            let path = root.path().join(name);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let bytes = Zeroizing::new(fs::read(path).unwrap());
+            serde_json::from_slice::<PrivateJwk>(&bytes).unwrap()
+        };
+        let primary_key = key_for("registry");
+        let branch_key = key_for("satellite");
+        let empty_key = key_for("empty");
+        assert_ne!(primary_key.kid, branch_key.kid);
+        assert_ne!(primary_key.kid, empty_key.kid);
+        assert_ne!(branch_key.kid, empty_key.kid);
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let server = BrowserServer::start_preview(
+            listener,
+            Arc::new(run),
+            issuer.clone(),
+            BrowserClient {
+                id: "app".to_owned(),
+                secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
+                redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+                post_logout_redirect_uris: vec!["http://127.0.0.1:4000".to_owned()],
+            },
+            BTreeSet::from(["producer".to_owned()]),
+            BTreeSet::from(["primary".to_owned()]),
+            registrations,
+        )
+        .unwrap();
+        let endpoint = format!("{origin}/token");
+        let config = |key: &PrivateJwk| {
+            PrivateKeyJwtConfig::new(endpoint.parse().unwrap(), &client_id, key.clone())
+                .with_audience(&origin)
+                .with_resource(&audience)
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let refuse = |config, code| {
+            let provider = PrivateKeyJwt::new(config).unwrap();
+            assert_eq!(
+                runtime.block_on(provider.bearer_token()).unwrap_err(),
+                TokenError::Refused { code }
+            );
+        };
+        refuse(config(&empty_key), OAuthErrorCode::InvalidGrant);
+        let expires = clock().unwrap() + 120;
+        server.activate(expires);
+        for (key, project, requested) in [
+            (&primary_key, "primary", scopes.as_slice()),
+            (&branch_key, "branch", scopes.as_slice()),
+            (&empty_key, "empty", [].as_slice()),
+        ] {
+            let mut config = config(key);
+            if !requested.is_empty() {
+                config = config.with_scopes(requested.iter().copied());
+            }
+            let provider = PrivateKeyJwt::new(config).unwrap();
+            let issued = runtime.block_on(provider.bearer_token()).unwrap();
+            let header = issued.authorization_header_value();
+            let compact = header.to_str().unwrap().strip_prefix("Bearer ").unwrap();
+            let token = parse_compact_jws(
+                compact,
+                &JwsLimits {
+                    max_compact_bytes: 4096,
+                    max_header_bytes: 1024,
+                    max_payload_bytes: 2048,
+                },
+            )
+            .unwrap();
+            let claims = parse_json_strict(
+                token
+                    .verify(issuer.public_key(), &[SigningAlgorithm::Es256])
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(claims["project"], project);
+            assert_eq!(claims["aud"], audience);
+            assert_eq!(claims["client_id"], client_id);
+            assert_eq!(claims["scope"], requested.join(" "));
+            assert_eq!(claims["exp"], expires);
+        }
+        refuse(config(&primary_key), OAuthErrorCode::InvalidScope);
+        refuse(
+            config(&primary_key).with_scopes([scopes[0]]),
+            OAuthErrorCode::InvalidScope,
+        );
+        refuse(
+            config(&empty_key).with_scopes(scopes),
+            OAuthErrorCode::InvalidScope,
+        );
+        refuse(
+            config(&empty_key).with_resource("urn:dev:casework"),
+            OAuthErrorCode::InvalidTarget,
+        );
+        refuse(
+            config(&empty_key).with_audience(&endpoint),
+            OAuthErrorCode::InvalidClient,
+        );
+        server.activate(clock().unwrap().saturating_sub(1));
+        refuse(config(&empty_key), OAuthErrorCode::InvalidGrant);
     }
 
     #[test]
