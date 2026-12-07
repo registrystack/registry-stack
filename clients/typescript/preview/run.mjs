@@ -12,6 +12,12 @@ import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
 import { functionDiagnosticScrubber, singleLogLine } from './log.mjs'
 import { liveReviewSource, reviewAuthorization, startReviewDoor } from './review-door.mjs'
 
+const sandboxRequirement = {
+  'requires-linux': 'Use a Linux host with Bubblewrap.',
+  'bubblewrap-missing': 'Install Bubblewrap on this host.',
+  'bubblewrap-unavailable': 'Check that Bubblewrap can start with the required Linux namespaces and Node runtime.',
+}
+
 // One line of a function's log, as rstack dev shows it. A line never shows a
 // call's credential.
 function functionLogLine({ level, function: name, callId, message }, scrub) {
@@ -123,7 +129,7 @@ async function run() {
         await writeFile(join(dirname(configFile), 'function-sandbox.json'),
           JSON.stringify({ availability }) + '\n', { flag: 'wx', mode: 0o600 })
         if (process.env.RSTACK_PREVIEW_REQUIRE_SANDBOX === '1' && availability !== 'bubblewrap') {
-          throw new Error('Strict preview functions require Linux with working Bubblewrap (' + availability + ').')
+          throw new Error('Strict preview functions require Linux with working Bubblewrap. ' + sandboxRequirement[availability])
         }
       },
       async onResult(receipt) {
