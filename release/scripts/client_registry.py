@@ -71,6 +71,7 @@ WEB_NPM_NAME = "@registrystack/client"
 CLIENT_NPM_SPLIT_RELEASE = (0, 49, 0)
 SERVICE_PREVIEW_FIRST_RELEASE = (0, 50, 0)
 SERVICE_PREVIEW_DOORS_FIRST_RELEASE = (0, 53, 0)
+SERVICE_PREVIEW_SESSION_FIRST_RELEASE = (0, 55, 0)
 NPM_PLATFORM_NAMES = ("darwin-arm64", "linux-arm64-gnu", "linux-x64-gnu")
 WHEEL_PLATFORMS = (
     "manylinux_2_17_x86_64.manylinux2014_x86_64",
@@ -511,6 +512,16 @@ def validate_web_npm(directory: Path, version: str) -> Path:
         helpers = ("build", "cli", "config", "configure", "gateway", "host", "run")
         if release >= SERVICE_PREVIEW_DOORS_FIRST_RELEASE:
             helpers += ("call-pass", "function-identity", "log", "review-door")
+        if release >= SERVICE_PREVIEW_SESSION_FIRST_RELEASE:
+            helpers += (
+                "application-ui",
+                "dev-ui",
+                "function-child",
+                "function-generation",
+                "session-gateway",
+                "static-files",
+            )
+            required.add("package/preview/static-types.json")
         required.update(f"package/preview/{name}.mjs" for name in helpers)
     if not required.issubset(names) or any(
         not name.startswith("package/dist/") or not name.endswith((".js", ".d.ts"))
