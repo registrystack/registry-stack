@@ -4,7 +4,10 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { functionRouteDifferences } from './routes.mjs'
 
-import { applyClaimSession, claimantExchangeClient, claimServiceClient, issuerService, registrarOnly, stewardClient } from './claim-config.mjs'
+import {
+  applyClaimSession, claimantExchangeClient, claimServiceClient, issuerService, proofReaderClient,
+  proofReaderRole, registrarOnly, stewardClient,
+} from './claim-config.mjs'
 
 const [profile, root, yamlPath, previewProject, bundle, claimFlag] = process.argv.slice(2)
 const claim = claimFlag === '--claim'
@@ -92,10 +95,10 @@ async function runtimeFiles(product, area, database, runtime, localFiles = true)
 const breg = await read(new URL('breg-runtime.yaml', recipe))
 if (claim) {
   const provider = breg.authentication.oidc.issuers.thunderid
-  provider.allowedClients.push(claimantExchangeClient, claimServiceClient, stewardClient)
+  provider.allowedClients.push(claimantExchangeClient, claimServiceClient, stewardClient, proofReaderClient)
   provider.clientActorKinds = {
     'business-registrar': 'human', [claimantExchangeClient]: 'human',
-    [claimServiceClient]: 'service', [stewardClient]: 'human',
+    [claimServiceClient]: 'service', [stewardClient]: 'human', [proofReaderClient]: 'service',
   }
 }
 await runtimeFiles('breg', 'admin', 'business', breg)
@@ -143,6 +146,17 @@ const service = { apiVersion, kind, roles }
 const session = await read(new URL('session.yaml', recipe))
 if (claim) {
   applyClaimSession(session)
+  await mkdir(join(root, 'claim-authorization'), { mode: 0o700 })
+  identity.clients = [{
+    id: proofReaderClient, publicJwksFile: 'claim-authorization/proof-reader.jwks.json', roles: [proofReaderRole],
+    claims: { registry_office: 'central' },
+  }]
+  const key = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  const metadata = { kid: proofReaderClient, alg: 'ES256', use: 'sig' }
+  await write('claim-authorization/proof-reader.jwks.json', JSON.stringify({
+    keys: [{ ...key.publicKey.export({ format: 'jwk' }), ...metadata }],
+  }))
+  await write('claim-authorization/proof-reader.jwk', JSON.stringify({ ...key.privateKey.export({ format: 'jwk' }), ...metadata }))
   // The disposable steward issues the proof through the normal BReg Action.
   identity.sessionApps.push({
     id: stewardClient, clientSecretRef: 'secret:env/STEWARD_CLIENT_SECRET', origin: app,

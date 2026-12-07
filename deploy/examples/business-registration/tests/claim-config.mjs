@@ -7,6 +7,11 @@ export const claimantIssuer = 'https://claimant.reference.test:9543'
 export const claimantPageClient = 'business-claimant-pages'
 export const claimantExchangeClient = 'business-claimant'
 export const claimServiceClient = 'register-business-functions-claim-service'
+export const claimServiceProfile = 'business-claim-service'
+export const claimServiceScope = 'registry:business:claim'
+export const proofReaderClient = 'business-claim-proof-reader'
+export const proofReaderRole = 'claim-proof-reader'
+export const proofReaderScope = 'registry:business:claim-proof-read'
 export const stewardClient = 'business-claim-steward'
 
 export function applyClaimSession(session) {
@@ -89,6 +94,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     service.setIn(['roles', 'claim-steward-fixture'], {
       actorKind: 'human', accessProfiles: { breg: ['business-claim-steward'] },
     })
+    service.setIn(['roles', proofReaderRole], {
+      actorKind: 'service', claims: ['registry_office'], accessProfiles: { breg: [proofReaderClient] },
+    })
+    const registryFile = join(preview, 'project', 'registry.yaml')
+    const registry = parseDocument(await readFile(registryFile, 'utf8'))
+    if (registry.errors.length) throw new Error('The preview registry declaration is not valid YAML.')
+    registry.setIn(['accessProfiles', proofReaderClient], {
+      actorKind: 'service', requesterClients: [proofReaderClient], principalClaim: 'sub',
+      requiredScopes: [proofReaderScope],
+      permissions: { records: [{
+        recordType: 'business', operations: ['lookup'],
+        rowBoundaries: [{ field: 'registering-office', claim: 'registry_office', operator: 'equals' }],
+        lookups: [{ selector: 'registration-number', valueOrigin: 'request' }],
+      }] },
+    })
+    await writeFile(registryFile, String(registry))
     await writeFile(serviceFile, String(service))
   } else if (service.hasIn(['functions', 'claim-business'])) {
     await writeFile(serviceFile, registrarDocument(service).toString({ flowCollectionPadding: false }))

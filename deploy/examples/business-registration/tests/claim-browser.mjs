@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID, X509Certificate } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { claimantIssuer } from './claim-config.mjs'
+import { claimantIssuer, claimServiceProfile } from './claim-config.mjs'
 import { registerBusiness } from './browser-registration.mjs'
 
-const [playwright, config] = process.argv.slice(2)
+const [playwright, config, proofTarget] = process.argv.slice(2)
 const origin = 'https://127.0.0.1:8443'
 const issuer = 'https://identity.reference.test:9443'
 const product = '/registry/businesses/v1'
@@ -139,6 +139,13 @@ try {
   denied(await request(one, product + '/actions/claim-business', {
     input: { businessId: business.recordId, proof: code, principal: 'forged' },
   }, profile.claimant))
+  phase = 'person selecting the claim service profile'
+  const selectedClaimProfile = await request(one,
+    product + '/records/businesses:lookup?accessProfile=' + claimServiceProfile, {
+      selector: 'registration-number', values: { registrationNumber: business.registrationNumber },
+    })
+  assert.equal(selectedClaimProfile.status, 403)
+  assert.ok(JSON.parse(selectedClaimProfile.text).code === 'profile.not-authorized')
   phase = 'uniform claim refusal and linked read'
   refusal(await claim(two, 'UNKNOWN', code))
   refusal(await claim(two, business.registrationNumber, proof()))
@@ -174,6 +181,7 @@ try {
   await issue(steward, business.recordId, freshCode)
   assert.equal((await claim(one, business.registrationNumber, freshCode)).status, 200)
   assert.equal((await read(one, business.recordId)).status, 200)
+  await writeFile(proofTarget, JSON.stringify(business), { mode: 0o600, flag: 'wx' })
   console.log('External claimant browser proof passed with the disposable OIDC provider and ThunderID exchange.')
 } catch (error) {
   // Playwright's diagnostics can include callback query strings.

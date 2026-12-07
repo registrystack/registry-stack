@@ -423,6 +423,10 @@ rehearse() (
     --volume "$preview/project:/run/project:ro" breg-admin "$@"
 )
 install -d "$scratch/rehearsal"
+if "$claim"; then
+  phase 'check the staged claim access profiles'
+  rehearse check /run/project --posture production --runtime-config /run/breg/runtime.yaml
+fi
 rehearse provision --posture production --runtime-config /run/breg/runtime.yaml --admin-url-file /run/breg/secrets/admin-database-url
 rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml --credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json
 rehearse package /run/project --posture production --test-receipt /run/rehearsal/receipt.json --output /run/rehearsal/build --format json >"$scratch/package.json"
@@ -726,7 +730,18 @@ fi
 node "$recipe/tests/receipt.mjs" "$profile" "$scratch/browser-receipt.json" "$REFERENCE_CONFIG/browser-authorization.jsonl"
 if "$claim"; then
   phase 'run the external claimant browser proof'
-  timeout --kill-after=10s 120s node "$recipe/tests/claim-browser.mjs" "$playwright" "$REFERENCE_CONFIG"
+  claim_proof="$REFERENCE_CONFIG/claim-authorization"
+  timeout --kill-after=10s 120s node "$recipe/tests/claim-browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$claim_proof/target.json"
+  phase 'prove claim service authorization at BReg'
+  claim_key=$(jq -er '.clients["register-business-functions-claim-service"].signingKeyRef |
+    capture("^secret:file/(?<key>[a-zA-Z0-9._-]+[.]jwk)$").key' "$generated/identity-receipt.json")
+  timeout --kill-after=5s 60s "${run[@]}" --no-deps \
+    --volume "$recipe/tests/claim-authorization.mjs:/run/claim-authorization.mjs:ro" \
+    --volume "$recipe/tests/claim-config.mjs:/run/claim-config.mjs:ro" \
+    --volume "$claim_proof/target.json:/run/claim-authorization/target.json:ro" \
+    --volume "$claim_proof/proof-reader.jwk:/run/claim-authorization/proof-reader.jwk:ro" \
+    --volume "$generated/secrets/session/$claim_key:/run/claim-authorization/claim-service.jwk:ro" \
+    issuer-ready node /run/claim-authorization.mjs
 fi
 stop_browser_edge || refuse 'The browser edge did not finish cleanly.'
 phase 'browser receipt validated'
