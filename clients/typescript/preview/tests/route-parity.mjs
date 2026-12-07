@@ -9,11 +9,14 @@ import { isAbsolute, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
+import {
+  applyClaimSession, claimServiceClient, claimServiceScope,
+} from '../../../../deploy/examples/business-registration/tests/claim-config.mjs'
 import { actorGatewayOptions, compileRoutes, startPreviewGateway } from '../gateway.mjs'
 import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
 import { createCallPasses, startCallListener, functionCallHeaders, functionDoorHeaders } from '../call-pass.mjs'
 import {
-  deployments, sessionFunctionNotFound, sessionFunctionOutcome, sessionFunctionPaths, sessionFunctionReadOrigins,
+  deployments, registrarReference, sessionFunctionNotFound, sessionFunctionOutcome, sessionFunctionPaths, sessionFunctionReadOrigins,
   sessionFunctionRefused, sessionFunctionWriteOrigins,
 } from './route-parity-fixtures.mjs'
 
@@ -114,18 +117,32 @@ async function deployedRoutes(scratch, deployment) {
   const binary = process.env.REGISTRY_SESSION_BIN ?? join(root, 'target/debug/registry-session')
   assert(isAbsolute(binary), 'Use an absolute REGISTRY_SESSION_BIN path.')
 
-  let runtimePath = join(reference, 'session.yaml')
-  const runtime = parse(await readFile(runtimePath, 'utf8'))
-  if (!deployment.reference) {
+  const runtime = parse(await readFile(join(reference, 'session.yaml'), 'utf8'))
+  if (deployment.claim) {
+    applyClaimSession(runtime)
+    const declaration = await readFile(join(examples, 'business-registration/service.yaml'))
+    runtime.functions.declarationDigest = 'sha256:' + createHash('sha256').update(declaration).digest('hex')
+    // Mirror the deployed session-functions output with a fixture key reference.
+    // The checked assembly does not need any signing key material.
+    const role = 'claim-service'
+    Object.assign(runtime.functions.entries['claim-business'], {
+      timeoutSeconds: 10,
+      asService: { role, products: [{ product: 'businesses', module: 'businesses' }] },
+    })
+    runtime.functions.serviceIdentities = [{
+      role, clientId: claimServiceClient, signingKeyRef: 'secret:file/claim-service.jwk',
+      requiredScopes: { businesses: [claimServiceScope] },
+    }]
+  } else if (!deployment.reference) {
     runtime.modules = deployment.modules.map(({ id, product, prefix, rewrite }) => ({
       id, product, prefix, signIns: ['registrar'],
       audience: product === 'breg' ? 'person' : 'urn:example:' + id,
       upstream: { cluster: id, prefixRewrite: rewrite },
     }))
     if (deployment.functions) {
-      runtime.functions.entries = Object.fromEntries(Object.entries(deployment.functions).map(([id, { module }]) =>
+      runtime.functions.entries = Object.fromEntries(Object.entries(deployment.functions).map(([id, { callerModules }]) =>
         [id, { prefix: '/api/functions/' + id, callers: { page: { signIns: ['registrar'] } },
-          asCaller: [{ module, product: module }] }]))
+          asCaller: callerModules.map(module => ({ module, product: module })) }]))
     } else {
       delete runtime.functions
       delete runtime.passCheckListener
@@ -133,9 +150,9 @@ async function deployedRoutes(scratch, deployment) {
       delete runtime.gateway.functionHost
       delete runtime.gateway.internalDoors
     }
-    runtimePath = join(scratch, 'session.json')
-    await writeFile(runtimePath, JSON.stringify(runtime))
   }
+  const runtimePath = join(scratch, 'session.json')
+  await writeFile(runtimePath, JSON.stringify(runtime), { mode: 0o600 })
 
   const assembly = join(scratch, 'envoy.json')
   const inventory = join(scratch, 'inventory.json')
@@ -146,6 +163,8 @@ async function deployedRoutes(scratch, deployment) {
   const edge = deployment.reference ? parse(await readFile(join(reference, 'edge.yaml'), 'utf8')) : null
   const upstreams = clusters.flatMap((name, index) => {
     if (!edge) return ['--upstream', name + '=127.0.0.1:' + (8100 + 100 * index)]
+    // The claim overlay adds this first hop beside the listeners in edge.yaml.
+    if (deployment.claim && name === 'claim-pages') return ['--upstream', 'claim-pages=127.0.0.1:8201']
     const hop = edge.static_resources.listeners.find(listener => listener.name === 'to_' + name)
     assert(hop, 'Missing reference first hop for ' + name)
     const { address, port_value: port } = hop.address.socket_address
@@ -183,8 +202,8 @@ async function deployedRoutes(scratch, deployment) {
   const functions = checked.functions ?? []
   assert.deepEqual(functions.map(entry => entry.id).sort(), Object.keys(deployment.functions ?? {}).sort())
   for (const entry of functions) {
-    const { method, module } = deployment.functions[entry.id]
-    assert.ok(entry.modules.includes(module))
+    const { method, callerModules } = deployment.functions[entry.id]
+    assert.deepEqual(entry.modules, callerModules, 'Checked caller modules for ' + entry.id)
     routes.push(route(method, entry.prefix))
   }
   return { routes }
@@ -347,6 +366,12 @@ test('shipped development routes agree with their declared browser API contracts
       }
     })
   }
+})
+
+test('the registrar-only reference still passes the checked Session inventory', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'registry-route-parity-'))
+  t.after(() => rm(scratch, { recursive: true }))
+  await deployedRoutes(scratch, registrarReference)
 })
 
 test('all 25 Casework review calls use ordinary module routing and one credential', async t => {

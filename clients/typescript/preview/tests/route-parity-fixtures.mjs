@@ -1,21 +1,30 @@
+export const registrarReference = {
+  selected: 'businesses',
+  reference: true,
+  functions: { 'register-business': { method: 'POST', callerModules: ['businesses'] } },
+  upstreams: {
+    businesses: { GET: ['/v1/records/businesses', '/v1/records/businesses/{recordId}'] },
+  },
+}
+
 // The upstreams declare the reviewed browser methods, paths and parameter names.
 // Session exports module IDs, prefixes and rewrites. Envoy forwards by prefix.
-// The business modules come from deploy/examples/business-registration/session.yaml.
+// Business registration uses the reference Session config with the claim overlay.
 // The medical-renewal and permit-review modules are test layouts that mirror the
 // development /registry/<projectId>/ and /api/functions/ mount convention.
 // The function table and the product module inventory have separate routes.
 export const deployments = {
   'business-registration': {
-    selected: 'businesses',
-    reference: true,
-    functions: { 'register-business': { method: 'POST', module: 'businesses' } },
-    upstreams: {
-      businesses: { GET: ['/v1/records/businesses', '/v1/records/businesses/{recordId}'] },
+    ...registrarReference,
+    claim: true,
+    functions: {
+      ...registrarReference.functions,
+      'claim-business': { method: 'POST', callerModules: [] },
     },
   },
   'medical-renewal': {
     selected: 'licences',
-    functions: { renew: { method: 'POST', module: 'licences' } },
+    functions: { renew: { method: 'POST', callerModules: ['licences'] } },
     modules: [
       { id: 'licences', product: 'breg', prefix: '/registry/licences/', rewrite: '/' },
     ],
