@@ -189,6 +189,12 @@ pub enum Fault {
     RejectClientAssertion,
     ServiceEndpointUnavailable,
     ServiceTokenWithoutExpiry,
+    ServiceScopeResponseNarrowed,
+    ServiceScopeClaimNarrowed,
+    ServiceScopeClaimMissing,
+    ServiceScopeClaimMalformed,
+    ServiceScopeClaimMalformedString,
+    ServiceScopeClaimArray,
 }
 
 /// A point the fake can hold a request at until a test opens it.
@@ -220,6 +226,7 @@ struct Shared {
     refresh_calls: AtomicU64,
     service_calls: AtomicU64,
     service_lifetime: AtomicU64,
+    service_scopes: Mutex<Vec<Option<String>>>,
     service_reissues: Mutex<Option<HashMap<String, String>>>,
     revoke_calls: AtomicU64,
     /// The lifetime in seconds of the next access tokens.
@@ -279,6 +286,7 @@ impl FakeIssuer {
             refresh_calls: AtomicU64::new(0),
             service_calls: AtomicU64::new(0),
             service_lifetime: AtomicU64::new(600),
+            service_scopes: Mutex::default(),
             service_reissues: Mutex::new(None),
             revoke_calls: AtomicU64::new(0),
             access_lifetime: AtomicU64::new(600),
@@ -382,6 +390,10 @@ impl FakeIssuer {
 
     pub fn service_calls(&self) -> u64 {
         self.shared.service_calls.load(Ordering::Acquire)
+    }
+
+    pub fn service_scopes(&self) -> Vec<Option<String>> {
+        self.shared.service_scopes.lock().expect("lock").clone()
     }
 
     pub fn set_service_lifetime(&self, lifetime: u64) {
@@ -588,6 +600,16 @@ async fn authorize(State(shared): State<Arc<Shared>>, RawQuery(query): RawQuery)
 }
 
 fn access_token(shared: &Shared, client: &str, subject: &str, resource: &str) -> String {
+    access_token_with_scope(shared, client, subject, resource, None)
+}
+
+fn access_token_with_scope(
+    shared: &Shared,
+    client: &str,
+    subject: &str,
+    resource: &str,
+    scope: Option<Value>,
+) -> String {
     let fault = *shared.fault.lock().expect("lock");
     if fault == Some(Fault::OpaqueAccessToken) {
         return random(24);
@@ -616,6 +638,9 @@ fn access_token(shared: &Shared, client: &str, subject: &str, resource: &str) ->
     }
     if fault == Some(Fault::ServiceTokenWithoutExpiry) {
         claims.as_object_mut().expect("claims").remove("exp");
+    }
+    if let Some(scope) = scope {
+        claims["scope"] = scope;
     }
     registry_platform_testing::sign_ed25519_compact_jwt_with_key(
         &shared.key,
@@ -1006,6 +1031,29 @@ fn service_token(shared: &Shared, form: &HashMap<String, String>) -> Response {
     {
         return oauth_error("invalid_client");
     }
+    let requested = form.get("scope");
+    shared
+        .service_scopes
+        .lock()
+        .expect("lock")
+        .push(requested.cloned());
+    let fault = *shared.fault.lock().expect("lock");
+    let narrowed = "records:lookup issuer-extra-canary";
+    let claim = match fault {
+        Some(Fault::ServiceScopeClaimMissing) => None,
+        Some(Fault::ServiceScopeClaimNarrowed) => Some(json!(narrowed)),
+        Some(Fault::ServiceScopeClaimMalformed) => {
+            Some(json!(["records:lookup", "records:claim", 3]))
+        }
+        Some(Fault::ServiceScopeClaimMalformedString) => {
+            Some(json!("records:lookup  records:claim"))
+        }
+        Some(Fault::ServiceScopeClaimArray) => {
+            requested.map(|scopes| json!(scopes.split(' ').collect::<Vec<_>>()))
+        }
+        _ => requested.map(|scope| json!(scope)),
+    };
+    let issue = || access_token_with_scope(shared, client, client, audience, claim);
     let credential = match shared
         .service_reissues
         .lock()
@@ -1014,18 +1062,21 @@ fn service_token(shared: &Shared, form: &HashMap<String, String>) -> Response {
     {
         Some(reissues) => reissues
             .entry(audience.to_owned())
-            .or_insert_with(|| access_token(shared, client, client, audience))
+            .or_insert_with(issue)
             .clone(),
-        None => access_token(shared, client, client, audience),
+        None => issue(),
     };
-    json_response(
-        StatusCode::OK,
-        &json!({
-            "access_token": credential,
-            "token_type": "Bearer",
-            "expires_in": shared.service_lifetime.load(Ordering::Acquire)
-        }),
-    )
+    let mut response = json!({
+        "access_token": credential,
+        "token_type": "Bearer",
+        "expires_in": shared.service_lifetime.load(Ordering::Acquire)
+    });
+    match fault {
+        Some(Fault::ServiceScopeResponseNarrowed) => response["scope"] = json!(narrowed),
+        Some(Fault::ServiceScopeClaimMalformed) => response["scope"] = json!(requested),
+        _ => {}
+    }
+    json_response(StatusCode::OK, &response)
 }
 
 async fn revoke(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {

@@ -17,10 +17,11 @@
 use registry_platform_config::{
     session_functions::{
         PassCaps, ProductModule, SessionFunction, SessionFunctionsBlock, FUNCTIONS_PREFIX,
-        MACHINE_FUNCTIONS_PREFIX,
+        MACHINE_FUNCTIONS_PREFIX, MAXIMUM_SERVICE_SCOPE_PRODUCTS,
     },
     ListenerBind, ListenerNetworkExposure, PrivateListenerConfig,
 };
+use registry_platform_httputil::client::validate_requested_scopes;
 use registry_platform_yaml::LocalId;
 use serde::Deserialize;
 
@@ -185,7 +186,7 @@ pub(super) fn function_findings(
 ) {
     let any = !config.functions().is_empty();
     if let Some(block) = &config.functions {
-        service_identities_findings(config, block, findings);
+        service_identities_findings(config, block, defers, findings);
         machine_findings(config, defers, findings);
     } else if config.machine_check_listener.is_some()
         || config
@@ -589,6 +590,7 @@ fn one_function(
 fn service_identities_findings(
     config: &RuntimeConfig,
     block: &SessionFunctionsBlock,
+    defers: &dyn Fn(&str) -> bool,
     findings: &mut Vec<Finding>,
 ) {
     let mut roles = std::collections::HashSet::new();
@@ -609,6 +611,47 @@ fn service_identities_findings(
             identity.signing_key_ref.as_str(),
         ) {
             findings.push(block_finding(&error));
+        }
+        let base = format!("/functions/serviceIdentities/{index}/requiredScopes");
+        if identity.required_scopes.len() > MAXIMUM_SERVICE_SCOPE_PRODUCTS {
+            findings.push(Finding::new(
+                "config.out-of-range",
+                &base,
+                &format!("a service identity may configure scopes for at most {MAXIMUM_SERVICE_SCOPE_PRODUCTS} products"),
+                "Keep one scope list per service product that requires scopes.",
+            ));
+            continue;
+        }
+        for (product, scopes) in &identity.required_scopes {
+            let at = format!("{base}/{}", product.as_str());
+            let admitted = block.entries.iter().any(|entry| {
+                entry.as_service.as_ref().is_some_and(|authority| {
+                    authority.role == identity.role
+                        && authority
+                            .products
+                            .iter()
+                            .any(|pair| &pair.product == product)
+                })
+            });
+            if !admitted {
+                findings.push(Finding::new(
+                    "config.invalid-value",
+                    &at,
+                    "the service identity's role has no service authority for this product",
+                    "Use a product name that the role reaches under asService.products.",
+                ));
+            }
+            if defers(&at) {
+                continue;
+            }
+            if let Err(error) = validate_requested_scopes(scopes) {
+                findings.push(Finding::new(
+                    "config.invalid-value",
+                    &at,
+                    &error.to_string(),
+                    "Write the product's required scope names once each, or omit the product if it needs no scopes.",
+                ));
+            }
         }
     }
 }
@@ -934,6 +977,97 @@ pub(crate) mod tests {
         runtime["machineCheckListener"] = serde_json::json!("127.0.0.1:8125");
         runtime["gateway"]["service"]["machineCheckPort"] = serde_json::json!(8125);
         runtime
+    }
+
+    pub(crate) fn with_service_scope_map(map: &str) -> String {
+        with_function()
+            .replace(
+                "  entries:\n",
+                &format!(
+                    "  serviceId: permits\n  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n      requiredScopes: {map}\n  entries:\n"
+                ),
+            )
+            .replace(
+                "      callers:\n",
+                "      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\n      callers:\n",
+            )
+    }
+
+    #[test]
+    fn required_service_scopes_use_only_admitted_authored_product_names() {
+        use serde_json::json;
+
+        let text = with_service_scope_map("{permits: [records:lookup, records:claim]}");
+        let loaded = load(&text).expect("a scoped service identity loads");
+        let block = serde_json::to_value(loaded.functions.unwrap()).unwrap();
+        assert_eq!(
+            block["serviceIdentities"][0]["requiredScopes"],
+            json!({"permits": ["records:lookup", "records:claim"]})
+        );
+        let unscoped = text.replace(
+            "      requiredScopes: {permits: [records:lookup, records:claim]}\n",
+            "",
+        );
+        let loaded = load(&unscoped).expect("omission still loads");
+        let block = serde_json::to_value(loaded.functions.unwrap()).unwrap();
+        assert!(block["serviceIdentities"][0]
+            .get("requiredScopes")
+            .is_none());
+
+        for product in ["breg", "documents", "unlisted"] {
+            refused(
+                &with_service_scope_map(&format!("{{{product}: [records:lookup]}}")),
+                "config.invalid-value",
+                &format!("/functions/serviceIdentities/0/requiredScopes/{product}"),
+            );
+        }
+        let repeated =
+            with_service_scope_map("{permits: [records:lookup], permits: [records:claim]}");
+        refused(
+            &repeated,
+            "yaml.duplicate-key",
+            "/functions/serviceIdentities/0/requiredScopes/permits",
+        );
+    }
+
+    #[test]
+    fn required_service_scope_lists_obey_the_token_request_bounds() {
+        for list in [
+            "[]".to_owned(),
+            "[records:lookup, records:lookup]".to_owned(),
+            "['records:lookup records:claim']".to_owned(),
+            "['records:réad']".to_owned(),
+            format!("[{}]", "s".repeat(257)),
+            format!(
+                "[{}]",
+                (0..33)
+                    .map(|i| format!("scope:{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            format!(
+                "[{}]",
+                (0..16)
+                    .map(|i| format!("{i:02}{}", "s".repeat(254)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ] {
+            refused(
+                &with_service_scope_map(&format!("{{permits: {list}}}")),
+                "config.invalid-value",
+                "/functions/serviceIdentities/0/requiredScopes/permits",
+            );
+        }
+        let entries = (0..65)
+            .map(|index| format!("product-{index}: [scope]"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        refused(
+            &with_service_scope_map(&format!("{{{entries}}}")),
+            "config.out-of-range",
+            "/functions/serviceIdentities/0/requiredScopes",
+        );
     }
 
     #[test]

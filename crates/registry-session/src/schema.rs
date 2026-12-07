@@ -683,6 +683,32 @@ mod tests {
         assert!(!validator.is_valid(&as_json(&lone)));
     }
 
+    #[test]
+    fn service_scope_shape_is_judged_alike_by_schema_and_reader() {
+        use crate::config::functions_tests::with_service_scope_map;
+
+        let validator = validator();
+        for (map, accepted) in [
+            ("{permits: [records:lookup, records:claim]}", true),
+            ("{}", true),
+            ("{permits: []}", false),
+            ("{permits: [records:lookup, records:lookup]}", false),
+            ("{permits: ['records: lookup']}", false),
+            ("{permits: ['records:lookup\\n']}", false),
+            ("{Permits: [records:lookup]}", false),
+            ("[records:lookup]", false),
+            ("null", false),
+        ] {
+            let text = with_service_scope_map(map);
+            assert_eq!(
+                validator.is_valid(&as_json(&text)),
+                accepted,
+                "schema: {map}"
+            );
+            assert_eq!(reader_accepts(&text), accepted, "reader: {map}");
+        }
+    }
+
     /// The reserved paths, the function rewrite, and the gateway members a
     /// function needs.
     #[test]

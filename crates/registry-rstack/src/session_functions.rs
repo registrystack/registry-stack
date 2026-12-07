@@ -676,6 +676,7 @@ impl Generation<'_> {
                 role: role.clone(),
                 client_id: id,
                 signing_key_ref: signing_key_ref.clone(),
+                required_scopes: BTreeMap::new(),
             },
         );
         Ok(())

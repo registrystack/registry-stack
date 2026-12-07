@@ -1035,6 +1035,26 @@
         "clientId": {
           "$ref": "#/$defs/ExternalId"
         },
+        "requiredScopes": {
+          "additionalProperties": {
+            "items": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[!#-\\[\\]-~]+(?![\\s\\S])",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "description": "Scopes requested for a product, keyed by its exact authored name in\nthe role's service authority. Omit a product to request no scopes.",
+          "maxProperties": 64,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "role": {
           "$ref": "#/$defs/LocalId"
         },

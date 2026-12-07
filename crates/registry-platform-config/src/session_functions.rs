@@ -26,6 +26,9 @@ pub const SESSION_RUNTIME_FORMAT: FormatSpec<'static> = FormatSpec {
 pub const FUNCTIONS_PREFIX: &str = "/api/functions/";
 pub const MACHINE_FUNCTIONS_PREFIX: &str = "/api/machine/functions/";
 
+/// Maximum number of product scope lists on one service identity.
+pub const MAXIMUM_SERVICE_SCOPE_PRODUCTS: usize = 64;
+
 const MAXIMUM_FUNCTION_SECONDS: u32 = 900;
 const DEFAULT_FUNCTION_SECONDS: u32 = 10;
 const MAXIMUM_PASSES_PER_SESSION: u32 = 64;
@@ -232,6 +235,32 @@ pub struct ServiceIdentity {
     pub role: LocalId,
     pub client_id: ExternalId,
     pub signing_key_ref: SecretReference,
+    /// Scopes requested for a product, keyed by its exact authored name in
+    /// the role's service authority. Omit a product to request no scopes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "required_scopes_schema"))]
+    pub required_scopes: BTreeMap<LocalId, Vec<String>>,
+}
+
+#[cfg(feature = "schema")]
+fn required_scopes_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "maxProperties": MAXIMUM_SERVICE_SCOPE_PRODUCTS,
+        "propertyNames": generator.subschema_for::<LocalId>(),
+        "additionalProperties": {
+            "type": "array",
+            "uniqueItems": true,
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[!#-\\[\\]-~]+(?![\\s\\S])"
+            }
+        }
+    })
 }
 
 /// The role and products a function may reach under service authority.

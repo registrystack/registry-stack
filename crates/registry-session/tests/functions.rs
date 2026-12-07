@@ -16,6 +16,14 @@ async fn service_started(sink: &AuditSink) -> Harness {
 }
 
 async fn service_started_with_rate(sink: &AuditSink, bounded: bool) -> Harness {
+    service_started_with(sink, bounded, |text| text).await
+}
+
+async fn service_started_with(
+    sink: &AuditSink,
+    bounded: bool,
+    edit: impl Fn(String) -> String + Send + Sync + 'static,
+) -> Harness {
     Harness::start_with(Options {
         audit_sink: Some(sink.clone()),
         functions: true,
@@ -30,6 +38,7 @@ async fn service_started_with_rate(sink: &AuditSink, bounded: bool) -> Harness {
                 "      asService:\n        role: lookup\n        products: [{product: permits, module: breg}, {product: casework, module: casework}]\n      callers:\n",
                 1,
             );
+            let text = edit(text);
             if bounded {
                 text.replace("  serviceId: permits\n", "  serviceId: permits\n  serviceCallsPerPerson: {requestsPerMinute: 1, burst: 1}\n")
             } else {
@@ -373,6 +382,7 @@ async fn service_swaps_cache_a_token_per_audience_and_audit_the_declared_role() 
     assert_eq!(undeclared.status, StatusCode::FORBIDDEN);
     assert_eq!(undeclared.header("authorization"), None);
     assert_eq!(harness.issuer.service_calls(), 2);
+    assert_eq!(harness.issuer.service_scopes(), [None, None]);
 
     tokio::time::timeout(Duration::from_secs(3), async {
         while journal
@@ -392,6 +402,117 @@ async fn service_swaps_cache_a_token_per_audience_and_audit_the_declared_role() 
     assert!(entries.contains("\"serviceRole\":\"lookup\""));
     assert!(!entries.contains(support::SERVICE_CLIENT));
     assert_eq!(entries.matches("\"action\":\"service-token\"").count(), 4);
+}
+
+async fn scoped_service_started(sink: &AuditSink) -> Harness {
+    service_started_with(sink, false, |text| {
+        text.replace(
+            "signingKeyRef: secret:file/lookup-key}",
+            "signingKeyRef: secret:file/lookup-key, requiredScopes: {permits: [records:lookup, records:claim], documents: [documents:read]}}",
+        )
+        .replace(
+            "{product: casework, module: casework}",
+            "{product: documents, module: documents}",
+        )
+    })
+    .await
+}
+
+#[tokio::test]
+async fn service_scopes_and_cache_follow_the_authored_product_at_a_shared_audience() {
+    let harness = scoped_service_started(&AuditSink::default()).await;
+    let citizen = harness.sign_in("/apply/", "citizen").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    let pass = call.header("registry-call-pass").expect("pass");
+
+    let permits = harness.service_swap(pass, "permits/records").await;
+    let documents = harness.service_swap(pass, "documents/objects").await;
+    assert_eq!(permits.status, StatusCode::OK);
+    assert_eq!(documents.status, StatusCode::OK);
+    assert_eq!(audience_of(bearer(&permits)), PERSON_AUDIENCE);
+    assert_eq!(audience_of(bearer(&documents)), PERSON_AUDIENCE);
+    assert!(bearer(&permits) != bearer(&documents));
+    assert!(bearer(&harness.service_swap(pass, "permits/records").await) == bearer(&permits));
+    assert!(bearer(&harness.service_swap(pass, "documents/objects").await) == bearer(&documents));
+    assert_eq!(
+        harness.issuer.service_scopes(),
+        [
+            Some("records:lookup records:claim".to_owned()),
+            Some("documents:read".to_owned())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rejected_service_scopes_are_never_released_audited_as_acquired_or_cached() {
+    use support::Fault;
+
+    let logs = AuditSink::default();
+    let sink = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || sink.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let journal = AuditSink::default();
+    let harness = scoped_service_started(&journal).await;
+    let citizen = harness.sign_in("/apply/", "citizen").await;
+    let call = harness.function_call(&citizen.cookie).await;
+    let pass = call.header("registry-call-pass").expect("pass");
+    let path = "permits/records";
+    for (fault, missing) in [
+        (Fault::ServiceScopeResponseNarrowed, r#"["records:claim"]"#),
+        (Fault::ServiceScopeClaimNarrowed, r#"["records:claim"]"#),
+        (
+            Fault::ServiceScopeClaimMissing,
+            r#"["records:lookup", "records:claim"]"#,
+        ),
+        (
+            Fault::ServiceScopeClaimMalformed,
+            r#"["records:lookup", "records:claim"]"#,
+        ),
+        (
+            Fault::ServiceScopeClaimMalformedString,
+            r#"["records:lookup", "records:claim"]"#,
+        ),
+    ] {
+        harness.issuer.set_fault(Some(fault));
+        let before = logs.text().len();
+        let unavailable = harness.service_swap(pass, path).await;
+        assert_eq!(
+            unavailable.header("registry-session-status"),
+            Some("503"),
+            "{fault:?}"
+        );
+        assert_eq!(unavailable.header("authorization"), None);
+        assert!(unavailable.body.contains("session.unavailable"));
+        let lines = logs.text();
+        let line = lines[before..]
+            .lines()
+            .find(|line| line.contains("missing_scopes="))
+            .expect("a value-free scope diagnostic");
+        assert!(line.contains("service_role=lookup"), "{line}");
+        assert!(
+            line.contains(&format!("audience={PERSON_AUDIENCE}")),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("missing_scopes={missing}")),
+            "{line}"
+        );
+        assert!(!line.contains("issuer-extra-canary"), "{line}");
+        assert!(!line.contains(support::SERVICE_CLIENT), "{line}");
+        assert!(!journal.text().contains("\"action\":\"service-token\""));
+    }
+    assert_eq!(harness.issuer.service_calls(), 5);
+    harness
+        .issuer
+        .set_fault(Some(Fault::ServiceScopeClaimArray));
+    let recovered = harness.service_swap(pass, path).await;
+    assert_eq!(recovered.status, StatusCode::OK);
+    assert!(bearer(&harness.service_swap(pass, path).await) == bearer(&recovered));
+    assert_eq!(harness.issuer.service_calls(), 6);
 }
 
 #[tokio::test]
