@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { request } from 'playwright-core'
 
 import { previewClientArchive, stagePreviewClient } from '../../../../products/platform/scripts/prepare-service-preview-locks.mjs'
 
@@ -25,11 +26,16 @@ async function fixture(t, reference = 'outpost') {
   await cp(example, project, { recursive: true, filter: path => path !== join(example, 'node_modules') })
   await cp(join(project, 'project'), join(project, 'outpost'), { recursive: true })
   const service = join(project, 'service.yaml')
+  // Keep the registrar fixture independent of the claim form and actor.
   const declaration = (await readFile(service, 'utf8'))
+    .replace(/^  claim-business:\n(?:^ {4}.*\n)+/mu, '')
+    .replace(/^  (?:claimant|claim-service):\n(?:^ {4}.*\n)+/gmu, '')
     .replace('path: project\n', 'path: project\n      outpost: {path: outpost}\n')
     .replace('asCaller: [businesses]', 'asCaller: [businesses, ' + reference + ']')
     .replace('      breg: [business-registrar]', '      businesses: [business-registrar]\n      outpost: [business-registrar]')
   await writeFile(service, declaration)
+  await rm(join(project, 'functions', 'claim-business'), { recursive: true })
+  await writeFile(join(project, 'web', 'src', 'page.ts'), 'document.title = "Multi-project preview"\n')
   await writeFile(join(project, 'dev.yaml'), [
     'apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1',
     'kind: RStackDev',
@@ -55,6 +61,33 @@ async function fixture(t, reference = 'outpost') {
   delete env.RSTACK_DEV_DATABASE_CA
   const run = (...args) => exec(rstack, ['dev', ...args, '--format', 'json'], { env, timeout: 240_000 })
   return { project, run, env }
+}
+
+async function signInRegistrar(t, report) {
+  const application = new URL(report.application)
+  assert.ok(report.signInAs.includes('registrar'))
+  const context = await request.newContext({ timeout: 10_000 })
+  t.after(() => context.dispose())
+  const chooser = await context.get(application.href)
+  assert.equal(chooser.status(), 200)
+  const authorize = new URL(chooser.url())
+  assert.equal(authorize.hostname, '127.0.0.1')
+  assert.equal(authorize.pathname, '/authorize')
+  const transaction = /name="transaction" value="([a-zA-Z0-9_-]+)"/u.exec(await chooser.text())?.[1]
+  assert.ok(transaction, 'The development sign-in form needs a transaction.')
+  const signedIn = await context.post(authorize.href, {
+    form: { transaction, identity: 'registrar' },
+    headers: { origin: authorize.origin },
+  })
+  assert.equal(signedIn.status(), 200)
+  assert.equal(new URL(signedIn.url()).origin, application.origin)
+  const me = await context.get(new URL('/session/me', application).href)
+  assert.equal(me.status(), 200)
+  assert.equal((await me.json()).claims.rstack_dev_actor, 'registrar')
+  return ({ method = 'GET', timeout = 10_000 } = {}) => context.fetch(
+    new URL('/api/functions/register-business', application).href,
+    { method, timeout, headers: { origin: application.origin, 'registry-client': 'page' } },
+  )
 }
 
 test('a function can write and read separate BReg projects through their authored references', { skip }, async t => {
@@ -89,11 +122,9 @@ test('a function can write and read separate BReg projects through their authore
   try {
     assert.notEqual(started.products.businesses, started.products.outpost)
     assert.ok(started.products.businesses && started.products.outpost)
-    const origin = new URL(started.previewActors.registrar).origin
-    const answer = await fetch(origin + '/api/functions/register-business', {
-      method: 'POST', headers: { origin, 'registry-client': 'page' }, signal: AbortSignal.timeout(20_000),
-    })
-    assert.equal(answer.status, 200, await answer.clone().text())
+    const invoke = await signInRegistrar(t, started)
+    const answer = await invoke({ method: 'POST', timeout: 20_000 })
+    assert.equal(answer.status(), 200)
     assert.deepEqual(await answer.json(), ['First Registry Cooperative', 'Second Registry Cooperative'])
   } finally {
     const stopped = JSON.parse((await run('stop', started.run_id, '--clean')).stdout)
@@ -117,12 +148,10 @@ test('rstack publishes successful function saves and keeps the last good bundle 
   await writeFile(source, implementation('first'))
   const started = JSON.parse((await run('start', project, '--ttl', '5m')).stdout)
   try {
-    const origin = new URL(started.previewActors.registrar).origin
+    const invoke = await signInRegistrar(t, started)
     const call = async () => {
-      const answer = await fetch(origin + '/api/functions/register-business', {
-        headers: { 'registry-client': 'page' }, signal: AbortSignal.timeout(10_000),
-      })
-      assert.equal(answer.status, 200)
+      const answer = await invoke()
+      assert.equal(answer.status(), 200)
       return answer.text()
     }
     const waitForStatus = async accept => {
@@ -150,7 +179,8 @@ test('rstack publishes successful function saves and keeps the last good bundle 
     assert.equal(await call(), 'second')
     await writeFile(declaration, initialDeclaration.replace('      page:\n        roles: [registrar]', '      page: {}'))
     const refused = await waitForStatus(reload => reload?.restartNeeded)
-    assert.equal(refused.functionReload.restartNeeded, 'restart needed: register-business callers changed')
+    assert.match(refused.functionReload.restartNeeded, /service\.yaml changed \(function register-business changed\)/u)
+    assert.ok(refused.functionReload.restartNeeded.includes('rstack dev stop ' + started.run_id))
     assert.equal(refused.functionReload.generation, activated.functionReload.generation)
     assert.equal(await call(), 'second')
   } finally {
@@ -162,13 +192,11 @@ test('rstack publishes successful function saves and keeps the last good bundle 
   const scripted = JSON.parse((await run('start', project, '--ttl', '5m', '--no-watch')).stdout)
   try {
     assert.equal(scripted.functionReload.watching, false)
-    const origin = new URL(scripted.previewActors.registrar).origin
+    const invoke = await signInRegistrar(t, scripted)
     await writeFile(source, implementation('unpublished'))
     await delay(1200)
-    const response = await fetch(origin + '/api/functions/register-business', {
-      headers: { 'registry-client': 'page' }, signal: AbortSignal.timeout(10_000),
-    })
-    assert.deepEqual([response.status, await response.text()], [200, 'scripted'])
+    const response = await invoke()
+    assert.deepEqual([response.status(), await response.text()], [200, 'scripted'])
     const status = JSON.parse((await run('status', scripted.run_id)).stdout)
     assert.deepEqual(status.functionReload, { watching: false, generation: 1, lastReload: null })
   } finally {
@@ -218,7 +246,6 @@ test('rstack calls a preview with no caller file and service clients reach both 
   }
   await stagePreviewClient(project, await previewClientArchive(tarball), { pin: true })
   await exec('npm', ['ci', '--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund'])
-  await writeFile(join(project, 'web/src/page.ts'), 'document.title = "Machine-only preview"\n')
   await mkdir(join(project, 'functions/diagnostic'))
   await writeFile(join(project, 'functions/diagnostic/index.ts'), [
     "import { defineFunction } from '../../generated/server.js'",
