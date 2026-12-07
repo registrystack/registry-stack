@@ -345,21 +345,17 @@ fn execute_step(
     let person = step.person.as_ref().map(|alias| &input.plan.people[alias]);
     // Casework's review door matches the exact bearer issued to a preview actor.
     let review_authorization = preview_review_authorization(input, step, preview);
-    if plan::uses_query_access_profile(step.product, url.path()) {
+    if plan::uses_query_access_profile(step.product, &url) {
         if let Some(person) = person {
             let grant = &person.grants[&step.product];
-            let profile = url
-                .query_pairs()
-                .find(|(key, _)| key == "accessProfile")
-                .map(|(_, profile)| profile.into_owned());
-            let profile = match profile {
+            let profile = match plan::query_access_profile(&url) {
                 Some(profile) if grant.holds(&profile) => profile,
                 Some(_) => {
                     anyhow::bail!("The journey names an access profile outside the person's roles.")
                 }
                 None if grant.additional_profiles.is_empty() => grant.profile.clone(),
                 None => {
-                    anyhow::bail!("The journey must select one of the person's access profiles.")
+                    anyhow::bail!("Set accessProfile in the journey path to one of the person's role profiles.")
                 }
             };
             select_access_profile(&mut url, &profile)?;
@@ -532,11 +528,7 @@ fn poll_timed_out(status: u16, last_reason: Option<String>, problem: Option<Valu
 /// step that already names that profile keeps its single parameter; a step that
 /// names another profile is refused.
 fn select_access_profile(url: &mut url::Url, profile: &str) -> Result<()> {
-    let named = url
-        .query_pairs()
-        .find(|(name, _)| name == "accessProfile")
-        .map(|(_, value)| value.into_owned());
-    match named {
+    match plan::query_access_profile(url) {
         Some(named) => ensure!(
             named == profile,
             "the step names access profile `{named}` but the plan's grant selects `{profile}`"
@@ -1307,12 +1299,12 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let captured = thread::spawn(move || {
             let mut requests = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..4 {
                 let (mut stream, _) = listener.accept().unwrap();
                 requests.push(read_request(&mut stream));
                 assert!(write_to_client(
                     &mut stream,
-                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"route\":\"gis\"}",
                 ));
             }
             requests
@@ -1321,19 +1313,24 @@ mod tests {
         let issuer = Issuer::create(root.path()).unwrap();
         let input = polling_input(1000, 50);
         let steps: Vec<_> = [
-            ("landing", "/v1/gis?f=json"),
+            ("landing", "/v1/./gis?f=json"),
             (
                 "areas",
-                "/v1/gis/collections/area.reader/items?bbox=79,-11,80,-10&limit=20",
+                "/v1/%2e/gis/collections/area.reader/items?bbox=79,-11,80,-10&limit=20",
             ),
+            ("captured", "/v1/{{route}}/collections/area.reader/items"),
             ("records", "/v1/records/areas"),
         ]
         .into_iter()
         .map(|(id, path)| {
-            json!({
+            let mut step = json!({
                 "id": id, "product": "breg", "as": "reader", "method": "GET",
                 "path": path, "expect": {"status": 200}
-            })
+            });
+            if id == "landing" {
+                step["capture"] = json!({"route": {"type": "pointer", "pointer": "/route"}});
+            }
+            step
         })
         .collect();
         let journey = serde_json::from_value(json!({"id": "map", "steps": steps})).unwrap();
@@ -1359,6 +1356,7 @@ mod tests {
                         .into(),
                     true,
                 ),
+                ("GET /v1/gis/collections/area.reader/items HTTP/1.1".into(), true),
                 ("GET /v1/records/areas?accessProfile=reader HTTP/1.1".into(), true),
             ]
         );
@@ -1387,6 +1385,52 @@ mod tests {
             reason.contains("no checked external sign-in subject for kind review and person reader")
         }));
         assert_eq!(server.finish(), 0);
+    }
+
+    #[test]
+    fn breg_journey_requires_a_profile_before_sending_a_captured_record_route() {
+        let server = synthetic_server(vec![(Duration::ZERO, 200, r#"{"route":"records"}"#)]);
+        let root = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(root.path()).unwrap();
+        let mut input = polling_input(1000, 50);
+        input
+            .plan
+            .people
+            .get_mut("reader")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Breg)
+            .unwrap()
+            .additional_profiles
+            .push("operator".to_owned());
+        let journey = serde_json::from_value(json!({"id": "map", "steps": [{
+            "id": "source", "product": "breg", "as": "reader", "method": "GET",
+            "path": "/v1/gis", "expect": {"status": 200},
+            "capture": {"route": {"type": "pointer", "pointer": "/route"}}
+        }, {
+            "id": "read", "product": "breg", "as": "reader", "method": "GET",
+            "path": "/v1/{{route}}/areas", "expect": {"status": 200}
+        }]}))
+        .unwrap();
+        let urls = BTreeMap::from([(Product::Breg, server.url.clone())]);
+
+        let report = run(
+            &input,
+            &issuer,
+            &urls,
+            &journey,
+            PreviewContext::default(),
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(report.result, "failed");
+        assert_eq!(report.steps[0].status, 200);
+        assert_eq!(report.steps[1].status, 0);
+        assert!(report.steps[1]
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Set accessProfile in the journey path")));
+        assert_eq!(server.finish(), 1);
     }
 
     #[test]
