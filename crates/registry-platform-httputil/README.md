@@ -45,6 +45,9 @@ Outbound HTTP utilities for registry services.
   checks. Both code clients also expose `redeem_identity_code` for relying
   parties that need only the unverified ID token. That request uses PKCE and
   the configured client authentication, with no resource indicator.
+  `with_client_credentials_scope_check` lets a caller require all configured
+  scopes in the access token's scope claim before use or caching. A scope
+  refusal reports only configured names missing from the response or claim.
   Token refusals preserve the six RFC 6749 section 5.2 codes and RFC 8707
   section 2's `invalid_target` code. Unrecognized spellings, `error_description`,
   and `error_uri` are discarded at the exchange boundary.

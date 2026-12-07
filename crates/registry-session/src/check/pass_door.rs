@@ -355,7 +355,7 @@ impl<G: Grants> Checker<G> {
         };
         if service {
             return self
-                .swap_service(grant, pass, module, facts, deadline)
+                .swap_service(grant, pass, (product, module), facts, deadline)
                 .await;
         }
         let PassHolder::Person { session, kind, .. } = &grant.holder else {
@@ -412,7 +412,7 @@ impl<G: Grants> Checker<G> {
         &self,
         grant: &PassGrant,
         pass: &str,
-        module: &ModuleConfig,
+        (product, module): (&str, &ModuleConfig),
         facts: CallFacts,
         deadline: Instant,
     ) -> (Answer, Counted) {
@@ -456,7 +456,7 @@ impl<G: Grants> Checker<G> {
         let remaining = grant.deadline.saturating_duration_since(inner.passes.now());
         let deadline = deadline.min(Instant::now() + remaining);
         let Some(token) = tokens
-            .token(&service.role, audience, journal, deadline)
+            .token(&service.role, product, audience, journal, deadline)
             .await
         else {
             return self.refuse_swap(grant, facts, unavailable).await;

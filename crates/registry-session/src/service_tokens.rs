@@ -29,6 +29,7 @@ pub(crate) struct ServiceTokens {
 }
 
 struct Credential {
+    audience: String,
     open: Box<dyn Fn() -> Result<PrivateKeyJwt, TokenError> + Send + Sync>,
     // Acquisition and acceptance share a lock so no waiter can reuse a
     // provider with a rejected credential in its cache.
@@ -85,6 +86,9 @@ impl ServiceTokens {
                 .filter(|authority| authority.role == identity.role)
                 .flat_map(|authority| &authority.products)
             {
+                if credentials.contains_key(pair.product.as_str()) {
+                    continue;
+                }
                 let audience = config
                     .modules
                     .iter()
@@ -95,33 +99,45 @@ impl ServiceTokens {
                             "a service authority has no module audience".to_owned(),
                         )
                     })?;
-                if credentials.contains_key(audience) {
-                    continue;
-                }
                 let open = {
                     let endpoint = endpoint.clone();
                     let client = client.to_owned();
                     let key = key.clone();
+                    let role = identity.role.as_str().to_owned();
+                    let scopes = identity.required_scopes.get(&pair.product).cloned();
                     let issuer = issuer.to_owned();
                     let audience = audience.to_owned();
                     let timeout = Duration::from_millis(config.issuer.timeout_milliseconds.get());
                     let policy = policy.clone();
                     move || {
-                        PrivateKeyJwt::new(
+                        let mut config =
                             PrivateKeyJwtConfig::new(endpoint.clone(), &client, key.clone())
                                 .with_audience(&issuer)
                                 .with_resource(&audience)
                                 .with_attempt_timeout(timeout)
-                                .with_fetch_url_policy(policy.clone()),
-                        )
+                                .with_fetch_url_policy(policy.clone());
+                        if let Some(scopes) = &scopes {
+                            let role = role.clone();
+                            let audience = audience.clone();
+                            config = config.with_scopes(scopes.iter().cloned())
+                                .with_client_credentials_scope_check(
+                                    token_scope_claim,
+                                    move |missing| tracing::warn!(
+                                        service_role = %role, %audience, missing_scopes = ?missing,
+                                        "the service identity received a token without its required scopes"
+                                    ),
+                                );
+                        }
+                        PrivateKeyJwt::new(config)
                     }
                 };
                 let provider = open().map_err(|_| {
                     RuntimeError::Secret(format!("{field} cannot configure private_key_jwt"))
                 })?;
                 credentials.insert(
-                    audience.to_owned(),
+                    pair.product.as_str().to_owned(),
                     Credential {
+                        audience: audience.to_owned(),
                         open: Box::new(open),
                         state: Mutex::new(CredentialState {
                             provider: Some(provider),
@@ -138,11 +154,17 @@ impl ServiceTokens {
     pub(crate) async fn token(
         &self,
         role: &str,
+        product: &str,
         audience: &str,
         journal: &Arc<Journal>,
         deadline: Instant,
     ) -> Option<BearerToken> {
-        let Some(credential) = self.roles.get(role).and_then(|tokens| tokens.get(audience)) else {
+        let Some(credential) = self
+            .roles
+            .get(role)
+            .and_then(|tokens| tokens.get(product))
+            .filter(|credential| credential.audience == audience)
+        else {
             tracing::warn!(service_role = %role, %audience, "no service credential is configured");
             return None;
         };
@@ -180,6 +202,7 @@ impl ServiceTokens {
         };
         let (token, first, expires_at) = match timeout_at(deadline, acquire).await {
             Ok(Ok(accepted)) => accepted?,
+            Ok(Err(TokenError::ScopeNarrowed)) => return None,
             Ok(Err(error)) => {
                 // TokenError displays only bounded, provider-defined diagnostics.
                 tracing::warn!(service_role = %role, %audience, %error, "the service identity could not acquire its token");
@@ -205,4 +228,10 @@ impl ServiceTokens {
         }
         Some(token)
     }
+}
+
+fn token_scope_claim(token: &BearerToken) -> Option<serde_json::Value> {
+    let authorization = token.authorization_header_value();
+    let bearer = authorization.to_str().ok()?.strip_prefix("Bearer ")?;
+    jwt_claims(bearer)?.as_object_mut()?.remove("scope")
 }

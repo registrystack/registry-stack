@@ -243,8 +243,21 @@ or Coordinator caller.
 An entry can declare an `asService` role and the products it reaches with that
 role. Each role names a `functions.serviceIdentities` entry whose
 `signingKeyRef` Session resolves at startup. Session uses private-key JWT
-client authentication and caches a token for each identity and module
-audience. The pass door audits each service swap before releasing its token.
+client authentication and caches a token for each role and authored product.
+The optional `requiredScopes` map beside `clientId` and `signingKeyRef`
+lists the scopes to request for each product. Use the exact product name from
+`asService.products`, for example `requiredScopes: {permits: [permits:lookup]}`.
+A role may list up to 64 products, with 1 to 32 distinct OAuth scope names per
+product, up to 256 bytes per name and 4096 bytes joined with spaces. Omit a
+product to request its audience without a `scope` parameter.
+
+When scopes are configured, Session requires every requested scope in the
+issuer-returned access token's `scope` claim and in the OAuth response's
+`scope` member if present. A missing, malformed or insufficient claim makes
+the swap unavailable before the token can enter the cache. The acquisition
+log names the role, audience and missing configured scopes. The product
+verifies the token's signature and applies its own access policy.
+The pass door audits each service swap before releasing its token.
 The separate `service-token` event records the role, audience and expiry
 when Session begins using a new credential. A byte-identical reissue adds
 no entry.
