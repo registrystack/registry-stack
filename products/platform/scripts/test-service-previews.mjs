@@ -475,7 +475,7 @@ async function claim(page, url) {
   const proof = page.getByLabel('Claim code')
   const alert = page.getByRole('alert')
   const retry = page.getByRole('button', { name: 'Retry claim' })
-  const newCode = page.getByRole('button', { name: 'Use a new claim code' })
+  const correctCode = page.getByRole('button', { name: 'Enter the correct claim code' })
   const uncertain = 'The earlier claim may have gone through. Retry the same attempt.'
   async function enter(code) {
     await number.fill(claimNumber)
@@ -523,9 +523,9 @@ async function claim(page, url) {
   assert.match(rejectedKeys[0] ?? '', uuid)
   assert.deepEqual(rejectedKeys, [rejectedKeys[0], rejectedKeys[0]])
   assert.equal(await proof.inputValue() === '', true)
-  assert.equal(await newCode.isVisible(), true, 'An uncertain refusal must allow an explicit new claim.')
-  await newCode.click()
-  await page.getByText('Check with the registry steward that the earlier claim did not complete before submitting a new code.').waitFor()
+  assert.equal(await correctCode.isVisible(), true, 'An uncertain refusal must allow an explicit new attempt.')
+  await correctCode.click()
+  await page.getByText('Check with the registry steward that the earlier claim is still open and confirm the correct code.').waitFor()
   await page.unroute(claimPath)
 
   const keys = await loseFirstClaimResponse(200)
@@ -559,7 +559,7 @@ async function claim(page, url) {
   await page.getByRole('heading', { name: 'Claim a business' }).waitFor()
   await enter(claimProof)
   await refused()
-  return { wrongProofStatus: 422, spentProofStatus: 422, retriedSameAttempt: true, recoveredWithNewCode: true, linkedRead: true }
+  return { wrongProofStatus: 422, spentProofStatus: 422, retriedSameAttempt: true, recoveredWithCorrectCode: true, linkedRead: true }
 }
 
 async function functionFreeBusiness(browser, url, _journey, report) {
