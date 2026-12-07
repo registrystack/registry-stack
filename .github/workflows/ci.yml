@@ -4762,6 +4762,22 @@ jobs:
           node --test "$recipe/tests/function-node.test.mjs"
           bash "$recipe/tests/test-egress.sh"
 
+      - name: Install uv for the BReg claim proof
+        if: matrix.profile == 'breg'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.11.16"
+
+      - name: Verify BReg claim configuration and PostgreSQL state
+        if: matrix.profile == 'breg'
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          proof="$GITHUB_WORKSPACE/products/breg/scripts/test-business-registration-claim.py"
+          binaries="$RUNNER_TEMP/ci-binaries"
+          uv run --script "$proof" config --bregctl "$binaries/bregctl"
+          uv run --script "$proof" postgres --bregctl "$binaries/bregctl" --breg "$binaries/breg"
+
       - name: Run the reference host and verify its browser receipt
         if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'
         timeout-minutes: 15
@@ -4782,7 +4798,11 @@ jobs:
           # The function host's namespace in every composition, rendered by Compose.
           REFERENCE_COMPOSE_REQUIRED=1 \
             python3 -B -m unittest discover -s "$recipe/tests" -p test_function_host_network.py
-          bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
+          claim_args=()
+          if [[ "$REFERENCE_PROFILE" == breg ]]; then
+            claim_args=(--claim)
+          fi
+          bash "$recipe/tests/run-reference.sh" "${claim_args[@]}" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
             "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
             "$RUNNER_TEMP/reference-host-receipt.json"
 
