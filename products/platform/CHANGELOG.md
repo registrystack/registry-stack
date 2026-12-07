@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.55.0
+
+- Supported local service previews use one sign-in address through Registry Session.
+- Page functions can use scoped service grants for the product bound to their declared function role.
+- Opted-in service identities can request scoped development tokens. Framework previews can use a shared application origin and reload built pages.
+- Managed Evidence accepts bounded BReg integer facts at the authored limits.
+
 ## 0.54.0
 
 - Registry Session supports external OIDC sign-in and resource-bound product token exchange.
