@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { createServer, request as httpRequest } from 'node:http'
 import { test } from 'node:test'
 
-import { functionCallHeaders } from '../call-pass.mjs'
+import { functionCallHeaders, functionDoorHeaders } from '../call-pass.mjs'
 import { createSessionPassForwarder, sessionProductAliases } from '../gateway.mjs'
 import { createSessionGateway } from '../session-gateway.mjs'
 
@@ -38,7 +38,7 @@ test('a checked Session product upload keeps its known length instead of becomin
         if (value !== null) checked.set(name, value)
       }
       return {
-        kind: 'pass',
+        kind: 'allow',
         headers: checked,
       }
     },
@@ -53,15 +53,17 @@ test('a checked Session product upload keeps its known length instead of becomin
   const door = await listen(t, forward, { capture: false })
   const answer = await fetch(door.origin + '/products/render/v1/render', {
     method: 'POST',
-    headers: { 'content-length': '2', 'content-type': 'application/json' },
+    headers: { 'content-length': '2', 'content-type': 'application/json', [functionDoorHeaders.authority]: 'caller' },
     body: '{}',
   })
   const empty = await fetch(door.origin + '/products/render/v1/render', {
     method: 'POST',
-    headers: { 'content-length': '0', 'content-type': 'application/json' },
+    headers: { 'content-length': '0', 'content-type': 'application/json', [functionDoorHeaders.authority]: 'caller' },
   })
   const rawRequest = (method, body) => new Promise((resolve, reject) => {
-    const request = httpRequest(door.origin + '/products/render/v1/render', { method }, response => {
+    const request = httpRequest(door.origin + '/products/render/v1/render', {
+      method, headers: { [functionDoorHeaders.authority]: 'caller' },
+    }, response => {
       response.resume()
       response.once('end', () => resolve(response.statusCode))
     })
@@ -88,7 +90,15 @@ test('a checked Session product upload keeps its known length instead of becomin
   ])
 })
 
-test('a checked Session product call uses its remaining function deadline', { timeout: 1000 }, async t => {
+test('a checked Session caller product call uses its remaining function deadline', { timeout: 1000 }, async t => {
+  await checkProductDeadline(t, 'caller')
+})
+
+test('a checked Session service product call uses its remaining function deadline', { timeout: 1000 }, async t => {
+  await checkProductDeadline(t, 'service')
+})
+
+async function checkProductDeadline(t, authority) {
   const product = await listen(t, (_request, response) => {
     response.writeHead(200, { 'content-type': 'application/json' })
     response.write('{')
@@ -98,8 +108,9 @@ test('a checked Session product call uses its remaining function deadline', { ti
   const session = {
     async passCheck({ headers }) {
       assert.equal(headers.get(functionCallHeaders.timeout), '900')
+      assert.equal(headers.get(functionDoorHeaders.authority), authority)
       return {
-        kind: 'pass',
+        kind: 'allow',
         headers: new Headers({
           authorization: 'Bearer checked-product-token',
           [functionCallHeaders.id]: '1'.repeat(32),
@@ -108,26 +119,33 @@ test('a checked Session product call uses its remaining function deadline', { ti
       }
     },
     accessActor() {
+      assert.equal(authority, 'caller')
       return { actor: 'renderer', profile: null }
+    },
+    accessService(_headers, reference) {
+      assert.equal(authority, 'service')
+      assert.equal(reference, 'render')
+      return { profile: null }
     },
   }
   const forward = createSessionPassForwarder({
     session,
     products: { render: { origin: product.origin, kind: 'render' } },
+    serviceProducts: { render: { origin: product.origin, kind: 'render' } },
   })
   const door = await listen(t, async (request, response) => {
     await forward(request, response)
   }, { capture: false })
 
   const answer = await fetch(door.origin + '/products/render/v1/render', {
-    headers: { [functionCallHeaders.timeout]: '900' },
+    headers: { [functionCallHeaders.timeout]: '900', [functionDoorHeaders.authority]: authority },
   })
 
   assert.equal(answer.status, 504)
   assert.equal(answer.headers.get(functionCallHeaders.id), '1'.repeat(32))
   assert.equal(answer.headers.get('registry-function-outcome'), 'unknown')
   assert.equal((await answer.json()).code, 'function.timeout')
-})
+}
 
 test('the Session client carries only a checked pass remaining deadline', { timeout: 2000 }, async t => {
   const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)

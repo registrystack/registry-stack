@@ -85,6 +85,8 @@ async function run() {
   productKinds.set(artifact.product.id, 'breg')
   const sessionProducts = sessionConfig === undefined ? undefined : Object.fromEntries(Object.entries(sessionConfig.products)
     .map(([id, product]) => [id, { origin: product.origin, kind: productKinds.get(id) }]))
+  const serviceTargets = Object.fromEntries(Object.entries(sessionConfig?.serviceProducts ?? {})
+    .map(([reference, product]) => [reference, { origin: product.origin, kind: productKinds.get(product.runtimeId) }]))
   const sessionAliases = sessionProductAliases(artifact.routeProducts, sessionProducts)
   const reviewDoor = config.preview.reviewDoor
   const casework = artifact.routeProducts?.find(product => product.kind === 'casework')
@@ -130,7 +132,9 @@ async function run() {
     const host = config.preview.functionHost
     const passes = host && createCallPasses()
     // Functions reach their declared products through the run's private listener.
-    const foreign = session && createSessionPassForwarder({ session, products: sessionProducts, aliases: sessionAliases })
+    const foreign = session && createSessionPassForwarder({
+      session, products: sessionProducts, aliases: sessionAliases, serviceProducts: serviceTargets,
+    })
     const internal = host && await startCallListener({ passes, foreign })
     if (internal) listeners.push(internal)
     const pointer = join(dirname(configFile), 'functions-generation.json')

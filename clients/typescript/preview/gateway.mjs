@@ -5,7 +5,7 @@ import { lstat, open, readdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import {
-  callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
+  callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionDoorHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
   plainSegment,
 } from './call-pass.mjs'
 import {
@@ -345,7 +345,7 @@ const plainObject = value => typeof value === 'object' && value !== null && !Arr
 const exactObject = (value, keys) => plainObject(value) && Object.keys(value).length === keys.length
   && keys.every(key => Object.hasOwn(value, key))
 const personCallerKey = person => createHash('sha256').update(JSON.stringify([person.issuer, person.subject])).digest('hex')
-function checkedPersonCallerKey(value) {
+function checkedPersonCaller(value) {
   if (!checkedCaller.test(value ?? '')) return undefined
   try {
     const caller = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'))
@@ -354,7 +354,7 @@ function checkedPersonCallerKey(value) {
     if (!exactObject(person, ['subject', 'issuer', 'signInKind', 'claims'])
       || !callerFact(person.subject) || !callerFact(person.issuer) || !callerFact(person.signInKind)
       || !plainObject(person.claims)) return undefined
-    return personCallerKey(person)
+    return caller
   } catch {
     return undefined
   }
@@ -365,7 +365,7 @@ function validSessionCall(headers) {
   return checkedPass.test(headers.get(functionCallHeaders.pass) ?? '')
     && /^[0-9a-f]{32}$/u.test(headers.get(functionCallHeaders.id) ?? '')
     && Number.isSafeInteger(timeout) && timeout >= 1 && timeout <= maxPageFunctionTimeoutSeconds * 1000
-    && checkedPersonCallerKey(headers.get(functionCallHeaders.caller)) !== undefined
+    && checkedPersonCaller(headers.get(functionCallHeaders.caller)) !== undefined
     && answerTraceContext.test(headers.get('traceparent') ?? '')
 }
 const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === functionOutcomeHeader
@@ -452,10 +452,12 @@ function gatewayProducts({ productId, profile, breg, authorization, preview, pro
 }
 
 // Session decides the pass and supplies the product access token. The gateway
-// confines the destination and pins the authored actor's configured profile
-// from the claim in that checked token.
-export function createSessionPassForwarder({ session, productId, breg, products, aliases = new Map() }) {
-  if (typeof session?.passCheck !== 'function' || typeof session?.accessActor !== 'function') {
+// confines the destination and pins the configured profile from the checked
+// bearer for the requested authority.
+export function createSessionPassForwarder({ session, productId, breg, products, aliases = new Map(), serviceProducts = {} }) {
+  const serviceEntries = Object.entries(serviceProducts)
+  if (typeof session?.passCheck !== 'function' || typeof session?.accessActor !== 'function'
+    || (serviceEntries.length > 0 && typeof session?.accessService !== 'function')) {
     throw new Error('Expected a checked Session pass client.')
   }
   const configured = products ?? { [productId]: { origin: breg, kind: 'breg' } }
@@ -464,6 +466,8 @@ export function createSessionPassForwarder({ session, productId, breg, products,
     throw new Error('Expected checked Session products by runtime ID.')
   }
   const targets = new Map(productEntries.map(([id, product]) => [id, { ...product, origin: loopbackOrigin(product.origin) }]))
+  const serviceTargets = new Map(serviceEntries.map(([reference, product]) =>
+    [reference, { kind: product.kind, origin: loopbackOrigin(product.origin) }]))
   if (!(aliases instanceof Map) || [...aliases].some(([reference, id]) => !localId.test(reference) || !targets.has(id))) {
     throw new Error('Expected checked Session function product references by runtime ID.')
   }
@@ -483,9 +487,15 @@ export function createSessionPassForwarder({ session, productId, breg, products,
     const [rawPath, ...query] = request.url.split('?')
     const [root, prefix, id, ...parts] = rawPath.split('/')
     const runtimeId = aliases.get(id) ?? id
-    const product = root === '' && prefix === 'products' ? targets.get(runtimeId) : undefined
+    const authority = request.headersDistinct[functionDoorHeaders.authority]
+    const service = authority?.length === 1 && authority[0] === 'service'
+    const caller = authority?.length === 1 && authority[0] === 'caller'
+    const product = root === '' && prefix === 'products'
+      ? service ? serviceTargets.get(id) : caller ? targets.get(runtimeId) : undefined
+      : undefined
     const path = product && parts.length && parts.every(plainSegment) ? '/' + parts.join('/') : undefined
-    const selected = session.accessActor(decision.headers, products === undefined ? undefined : runtimeId)
+    const selected = service ? session.accessService?.(decision.headers, id)
+      : session.accessActor(decision.headers, products === undefined ? undefined : runtimeId)
     if (path === undefined || selected === undefined) {
       sendSessionProblem(response, 403, ['refused', 'Forbidden'])
       return
@@ -495,7 +505,8 @@ export function createSessionPassForwarder({ session, productId, breg, products,
     url.pathname = path
     url.search = query.join('?')
     const requested = url.searchParams.getAll('accessProfile')
-    if (requested.length > 1 || (selected.profile !== null && requested.some(profile => profile !== selected.profile))) {
+    if (requested.length > 1
+      || ((service || selected.profile !== null) && requested.some(profile => profile !== selected.profile))) {
       sendSessionProblem(response, 403, ['refused', 'Forbidden'])
       return
     }
@@ -685,8 +696,9 @@ export async function startPreviewGateway({
     }
     const timeout = Math.min(generation?.functionTimeouts[name] ?? initialTimeoutFor(name), run?.timeout ?? Infinity, checkedTimeout)
     const deadline = performance.now() + timeout
+    const verifiedCaller = sessionCall === undefined ? undefined : checkedPersonCaller(sessionCall.get(functionCallHeaders.caller))
     const pageCallerKey = machineCall ? undefined : sessionCall === undefined
-      ? callerKey : checkedPersonCallerKey(sessionCall.get(functionCallHeaders.caller))
+      ? callerKey : verifiedCaller && personCallerKey(verifiedCaller.person)
     if (!machineCall && pageCallerKey === undefined) {
       if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 503)
       sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
@@ -1129,6 +1141,20 @@ export async function startPreviewGateway({
         if (session !== undefined) await session.release(checkedHeaders.get(functionCallHeaders.pass), 403)
         sendSessionProblem(response, 403)
         return
+      }
+      const serviceMapping = dispatchGeneration?.functionServiceProducts ?? functionServiceProducts
+      if (session !== undefined && Object.hasOwn(serviceMapping, name)) {
+        const caller = checkedPersonCaller(checkedHeaders.get(functionCallHeaders.caller))
+        // Local claimants historically used the actor alias as their sign-in kind.
+        if (caller.person.signInKind === 'preview') {
+          if (caller.person.claims.rstack_dev_actor !== selectedActor) {
+            await session.release(checkedHeaders.get(functionCallHeaders.pass), 403)
+            sendSessionProblem(response, 403)
+            return
+          }
+          caller.person.signInKind = selectedActor
+          checkedHeaders.set(functionCallHeaders.caller, callerHeader(caller))
+        }
       }
       await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, dispatchGeneration,
         undefined, undefined, checkedHeaders)

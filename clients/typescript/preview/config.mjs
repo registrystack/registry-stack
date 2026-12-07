@@ -135,13 +135,25 @@ export function functionServiceProducts(plan) {
   const served = new Set(servedFunctions(plan.preview))
   const entries = Object.entries(plan.functionServiceProducts ?? {})
   for (const [name, entry] of entries) {
-    if (!served.has(name) || !plainObject(entry) || !localId.test(entry.role)
+    if (!served.has(name) || !plainObject(entry) || typeof entry.role !== 'string' || !localId.test(entry.role)
       || !Array.isArray(entry.products) || !entry.products.length || new Set(entry.products).size !== entry.products.length
       || entry.products.some(id => !kinds.has(id))) {
       throw new Error('A preview function needs a service role and declared service products.')
     }
   }
   return Object.fromEntries(entries)
+}
+
+function serviceProductBindings(artifact, functions) {
+  const bindings = new Map()
+  for (const [name, { role, products }] of Object.entries(functionServiceProducts(artifact))) {
+    if (!functions.has(name)) continue
+    for (const reference of products) {
+      if (!bindings.has(reference)) bindings.set(reference, new Set())
+      bindings.get(reference).add(role)
+    }
+  }
+  return bindings
 }
 
 export function loopbackOrigin(value) {
@@ -215,7 +227,7 @@ function checkSession(artifact, run) {
   const { session, authorizationFile, actors, reviewDoor, people, functionHost } = run.preview
   const entries = plainObject(session) ? Object.entries(session) : []
   const keys = entries.map(([name]) => name)
-  const allowedKeys = ['publicOrigin', 'checkOrigin', 'passCheckOrigin', 'actorProfiles', 'products']
+  const allowedKeys = ['publicOrigin', 'checkOrigin', 'passCheckOrigin', 'actorProfiles', 'products', 'serviceProducts']
   const aliases = artifact.preview.actors === undefined
     ? [artifact.preview.actor].filter(alias => typeof alias === 'string')
     : Object.keys(artifact.preview.actors)
@@ -256,6 +268,34 @@ function checkSession(artifact, run) {
     throw new Error(needsPass && session?.passCheckOrigin === undefined
       ? 'The Session preview needs its pass check listener for page functions.'
       : 'The Session preview needs distinct checked listeners and one product mapping for each authored actor.')
+  }
+  const bindings = serviceProductBindings(artifact, new Set(artifact.preview.functions))
+  const routed = new Map((artifact.routeProducts ?? []).map(product => [product.functionReference ?? product.id, product.id]))
+  routed.set(artifact.product.id, artifact.product.id)
+  const destinations = new Map(products.map(([id, product]) => [id, product.origin]))
+  const serviceProducts = session.serviceProducts === undefined ? {} : session.serviceProducts
+  const invalidBinding = () => new Error('The Session preview needs checked service product bindings for each page function role and product.')
+  if (!plainObject(serviceProducts) || Object.keys(serviceProducts).length !== bindings.size
+    || (bindings.size > 0 && !localId.test(artifact.serviceId ?? ''))) throw invalidBinding()
+  for (const [reference, product] of Object.entries(serviceProducts)) {
+    const roles = bindings.get(reference)
+    const id = routed.get(reference)
+    const origin = sessionOrigin(product?.origin)
+    if (roles === undefined || !plainObject(product) || Object.keys(product).length !== 3
+      || product.runtimeId !== id || !localId.test(id ?? '') || origin === undefined
+      || (reserved.has(origin) && origin !== run.breg.baseUrl) || origins.includes(origin)
+      || (destinations.has(id) && destinations.get(id) !== origin)
+      || !plainObject(product.clientProfiles) || Object.keys(product.clientProfiles).length !== roles.size) {
+      throw invalidBinding()
+    }
+    const selectsProfile = ['breg', 'casework', 'scheduling'].includes(inventory.get(id))
+    for (const role of roles) {
+      const client = artifact.serviceId + '-functions-' + role
+      const profile = product.clientProfiles[client]
+      if (!Object.hasOwn(product.clientProfiles, client) || !localId.test(client)
+        || (selectsProfile ? typeof profile !== 'string' || !localId.test(profile) : profile !== null)) throw invalidBinding()
+    }
+    destinations.set(id, origin)
   }
 }
 
@@ -494,12 +534,12 @@ export async function configure({ artifact, deployment, runFile }) {
       for (const product of Object.values(actor.products)) await checkCredentialPath(product.authorizationFile, runFile)
     }
   }
-  const declarations = functionServiceProducts(artifact)
-  const expected = Object.entries(declarations).flatMap(([, entry]) => entry.products.map(id => [entry.role, id]))
+  const localFunctions = config.preview.session === undefined ? servedFunctions(artifact.preview) : machineFunctions(artifact)
+  const expected = serviceProductBindings(artifact, new Set(localFunctions))
   const credentials = config.preview.functionServiceCredentials ?? {}
   const actual = Object.entries(credentials).flatMap(([role, products]) => Object.keys(products).map(id => [role, id]))
-  if (new Set(expected.map(pair => JSON.stringify(pair))).size !== actual.length || actual.some(([role, id]) =>
-    !expected.some(([expectedRole, expectedId]) => role === expectedRole && id === expectedId))) {
+  if ([...expected.values()].reduce((count, roles) => count + roles.size, 0) !== actual.length
+    || actual.some(([role, id]) => !expected.get(id)?.has(role))) {
     throw new Error('The preview needs a credential for each declared service role and product.')
   }
   for (const [role, id] of actual) {
