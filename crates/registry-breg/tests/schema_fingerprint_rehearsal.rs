@@ -147,7 +147,10 @@ async fn successor_rehearses_over_an_archived_writable_reference() {
         fs::create_dir_all(destination.parent().unwrap()).unwrap();
         if relative == "source/registry.yaml" {
             fs::write(destination, &ungranted_source).unwrap();
-            file["sha256"] = json!(format!("sha256:{:x}", Sha256::digest(&ungranted_source)));
+            file["sha256"] = json!(format!(
+                "sha256:{}",
+                hex::encode(Sha256::digest(&ungranted_source))
+            ));
             file["size"] = json!(ungranted_source.len());
         } else {
             fs::copy(root.join(relative), destination).unwrap();
