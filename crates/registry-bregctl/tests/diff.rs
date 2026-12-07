@@ -466,6 +466,7 @@ fn a_runtime_bound_baseline_built_before_this_release_is_refused() {
     let diagnostic = &json_stdout(&diffed)["diagnostics"][0];
     assert_eq!(diagnostic["code"], "diff.baseline.engine-upgrade-required");
     let message = diagnostic["message"].as_str().expect("message is text");
+    assert!(message.contains("v0.44.x"), "{message}");
     assert!(
         message.contains(registry_breg::package::FRESH_DATABASE_PATH),
         "{message}"

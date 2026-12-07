@@ -843,6 +843,13 @@ pub enum PackageError {
     PredecessorAlphaFormat,
     #[error("this release cannot read a v1 predecessor without a recorded compiler release. Use BReg v0.55.x to activate a successor from the original seal, then upgrade from that successor")]
     PredecessorReleaseUnmarked,
+    #[error("the predecessor was sealed by v{major}.{minor}.{patch}, outside this release's supported upgrade path. Use that Registry Stack release line to inspect the original seal and follow the supported release order")]
+    PredecessorReleaseUnsupported { major: u64, minor: u64, patch: u64 },
+    #[error(
+        "the predecessor predates the Record timer store. Use the BReg release line that sealed it (v0.44.x or earlier) to inspect the original package and retain its database for reconciliation. BReg v0.45.0 introduced a fresh baseline. To deploy this release, {path}",
+        path = FRESH_DATABASE_PATH
+    )]
+    PredecessorBeforeRecordTimers,
     /// A package whose generated files name a Record type `entityId`, as
     /// releases up to v0.41.0 wrote them.
     #[error(
@@ -3648,7 +3655,7 @@ fn prepare_package_with_project_reader(
         migration_plan,
     };
     validate_migration_plan(&manifest, &compiled)?;
-    validate_source_inventory(&manifest)?;
+    validate_source_inventory(&manifest.sources, &manifest.files)?;
     finish_prepared_package(manifest, compiled, files)
 }
 
@@ -4380,28 +4387,39 @@ fn bind_shared_envelope_files(
     Ok(())
 }
 
-/// Parse a package manifest. A package carrying the retired apiVersion is
-/// refused with the current apiVersion named; any other apiVersion, or a
-/// `kind` other than `BRegPackage`, is an integrity failure, since a package
-/// is generated and never edited.
-fn parse_package_envelope(bytes: &[u8]) -> Result<PackageManifest> {
-    let value: Value = parse_canonical(bytes)?;
-    let manifest = match value.get("apiVersion").and_then(Value::as_str) {
-        Some(PACKAGE_API_VERSION) => {
-            let envelope: PackageEnvelope =
-                serde_json::from_value(value).map_err(|_| PackageError::CanonicalJson)?;
-            if envelope.kind != PACKAGE_KIND {
-                return Err(PackageError::Integrity);
-            }
-            envelope.manifest
-        }
-        Some(RETIRED_PACKAGE_API_VERSION) => return Err(PackageError::RetiredApiVersion),
-        _ => return Err(PackageError::Integrity),
-    };
-    if manifest.files.is_empty() || manifest.files.len() > MAX_PACKAGE_FILES {
-        return Err(PackageError::Integrity);
+/// Read the hash-bound envelope without interpreting the compiler's model.
+/// A retired apiVersion names its replacement. An unknown apiVersion or
+/// another kind is an integrity failure because packages are generated.
+fn read_verified_envelope(
+    root: &Path,
+    shared: &SharedVerifiedPackage,
+    production: bool,
+) -> Result<(Value, usize)> {
+    validate_root(root)?;
+    if production {
+        ensure_safe_permissions(root)?;
     }
-    Ok(manifest)
+    bind_shared_envelope_files(root, shared, production)?;
+
+    let bytes = read_bounded_regular(&root.join(MANIFEST_PATH), MAX_MANIFEST_BYTES, production)?;
+    bind_shared_file(shared, MANIFEST_PATH, &bytes)?;
+    let value: Value = parse_canonical(&bytes)?;
+    match value.get("apiVersion").and_then(Value::as_str) {
+        Some(PACKAGE_API_VERSION) => match value.get("kind").and_then(Value::as_str) {
+            Some(PACKAGE_KIND) => Ok((value, bytes.len())),
+            Some(_) => Err(PackageError::Integrity),
+            None => Err(PackageError::CanonicalJson),
+        },
+        Some(RETIRED_PACKAGE_API_VERSION) => Err(PackageError::RetiredApiVersion),
+        _ => Err(PackageError::Integrity),
+    }
+}
+
+fn parse_package_manifest(value: Value) -> Result<PackageManifest> {
+    let envelope: PackageEnvelope =
+        serde_json::from_value(value).map_err(|_| PackageError::CanonicalJson)?;
+    validate_intrinsic_bindings(&envelope.manifest)?;
+    Ok(envelope.manifest)
 }
 
 /// Read the manifest and every listed file of a package whose shared envelope
@@ -4411,24 +4429,9 @@ fn load_verified_closure(
     shared: &SharedVerifiedPackage,
     production: bool,
 ) -> Result<(PackageManifest, BTreeMap<String, Vec<u8>>)> {
-    validate_root(root)?;
-    if production {
-        ensure_safe_permissions(root)?;
-    }
-    bind_shared_envelope_files(root, shared, production)?;
-
-    let manifest_path = root.join(MANIFEST_PATH);
-    let manifest_bytes = read_bounded_regular(&manifest_path, MAX_MANIFEST_BYTES, production)?;
-    bind_shared_file(shared, MANIFEST_PATH, &manifest_bytes)?;
-    let manifest = parse_package_envelope(&manifest_bytes)?;
-    validate_intrinsic_bindings(&manifest)?;
-    let loaded = load_closure(
-        root,
-        &manifest.files,
-        manifest_bytes.len(),
-        production,
-        shared,
-    )?;
+    let (envelope, size) = read_verified_envelope(root, shared, production)?;
+    let manifest = parse_package_manifest(envelope)?;
+    let loaded = load_closure(root, &manifest.files, size, production, shared)?;
     Ok((manifest, loaded))
 }
 
@@ -4519,16 +4522,19 @@ fn load_predecessor_closure(
     shared: &SharedVerifiedPackage,
 ) -> Result<(VerifiedPredecessorPackage, BTreeMap<String, Vec<u8>>)> {
     let production = context.posture == registry_platform_config::Posture::Production;
-    let (manifest, loaded) =
-        load_verified_closure(root, shared, production).map_err(predecessor_model_refusal)?;
+    let (envelope, size) = read_verified_envelope(root, shared, production)?;
+    let seal = PredecessorSeal::deserialize(&envelope["manifest"])
+        .map_err(|_| PackageError::CanonicalJson)?;
+    let loaded = load_closure(root, &seal.files, size, production, shared)?;
+    validate_source_inventory(&seal.sources, &seal.files).map_err(predecessor_model_refusal)?;
+    classify_predecessor_seal(&seal, &envelope["manifest"]["engineFeatures"], &loaded)?;
+
+    let manifest = parse_package_manifest(envelope).map_err(predecessor_model_refusal)?;
     validate_engine_features(&manifest).map_err(predecessor_model_refusal)?;
-    validate_source_inventory(&manifest).map_err(predecessor_model_refusal)?;
     let sources = parse_package_sources(&manifest, &loaded, PackageSourceMode::Predecessor)
         .map_err(predecessor_model_refusal)?;
     validate_captured_bindings(&manifest, &sources.project, &sources.modules)
         .map_err(predecessor_model_refusal)?;
-    validate_predecessor_source_versions(&manifest, &loaded)?;
-    validate_predecessor_compiler_release(&manifest.compiler, env!("CARGO_PKG_VERSION"))?;
     let governed = package_predecessor_governed_model(&manifest, &loaded)
         .map_err(predecessor_model_refusal)?;
     validate_predecessor_registry_bindings(&manifest, &governed)
@@ -4577,43 +4583,105 @@ fn predecessor_model_refusal(error: PackageError) -> PackageError {
     }
 }
 
-fn validate_predecessor_source_versions(
-    manifest: &PackageManifest,
+/// The part of the manifest needed to check the closure and identify the
+/// writing release before decoding its engine features or authored model.
+#[derive(Deserialize)]
+struct PredecessorSeal {
+    compiler: CompilerIdentity,
+    files: Vec<PackageFile>,
+    sources: CapturedSources,
+}
+
+fn classify_predecessor_seal(
+    seal: &PredecessorSeal,
+    engine_features: &Value,
     loaded: &BTreeMap<String, Vec<u8>>,
 ) -> Result<()> {
-    // The historical manifest does not carry the compiler's release. A v1
-    // authoring envelope is the floor: v0.53 was the first release sealing it.
-    let sources = std::iter::once(&manifest.sources.project)
-        .chain(manifest.sources.modules.iter().map(|module| &module.path));
+    let release = validate_predecessor_compiler_release(&seal.compiler, env!("CARGO_PKG_VERSION"));
+    // Older unmarked packages need the historical format diagnosis even
+    // after the v0.55 bridge for unmarked v1 packages has closed.
+    match release {
+        Ok(()) | Err(PackageError::PredecessorReleaseUnmarked) => {}
+        Err(error) => return Err(error),
+    }
+    let sources = std::iter::once(&seal.sources.project)
+        .chain(seal.sources.modules.iter().map(|module| &module.path));
     for path in sources {
-        let version = registry_platform_yaml::Reader::new(path)
-            .scan(loaded.get(path).ok_or(PackageError::Closure)?)
-            .map_err(|_| PackageError::PredecessorUnreadable)?
-            .and_then(|document| {
-                document
-                    .pointer("/apiVersion")
-                    .map(|node| node.to_json_value())
-            });
+        let bytes = loaded.get(path).ok_or(PackageError::Closure)?;
+        // The source parser keeps its structural and integrity diagnostics
+        // when there is no readable header to classify here.
+        let Ok(Some(document)) = registry_platform_yaml::Reader::new(path).scan(bytes) else {
+            continue;
+        };
+        let version = document
+            .pointer("/apiVersion")
+            .map(|node| node.to_json_value());
         if matches!(
             version.as_ref().and_then(Value::as_str),
             Some(ALPHA_PROJECT_API_VERSION | ALPHA_MODULE_API_VERSION)
         ) {
+            if seal.compiler.release.is_none()
+                && BTreeSet::<PackageEngineFeature>::deserialize(engine_features)
+                    .is_ok_and(|features| features == legacy_engine_features())
+            {
+                return Err(PackageError::PredecessorBeforeRecordTimers);
+            }
             return Err(PackageError::PredecessorAlphaFormat);
         }
     }
-    Ok(())
+    release
 }
 
 fn validate_predecessor_compiler_release(
     compiler: &CompilerIdentity,
     reader_release: &str,
 ) -> Result<()> {
-    // v0.53 and v0.54 sealed v1 sources without recording the compiler
-    // release. v0.55 is the bridge from either seal to a marked successor.
-    if compiler.release.is_none() && !reader_release.starts_with("0.55.") {
-        return Err(PackageError::PredecessorReleaseUnmarked);
+    let reader = parse_compiler_release(reader_release).ok_or(PackageError::Binding)?;
+    let Some(producer_release) = compiler.release.as_deref() else {
+        // v0.53 and v0.54 sealed v1 sources without a compiler release.
+        // v0.55 is the bridge from either seal to a marked successor.
+        return if matches!(reader, [0, 55, _]) {
+            Ok(())
+        } else {
+            Err(PackageError::PredecessorReleaseUnmarked)
+        };
+    };
+    let producer = parse_compiler_release(producer_release).ok_or(PackageError::Binding)?;
+    let [major, minor, patch] = producer;
+    let [reader_major, reader_minor, reader_patch] = reader;
+    // The previous minor line is eligible for a .0 release. A patch
+    // release reads the immediately preceding patch of its own line.
+    let immediate_predecessor = major == reader_major
+        && if reader_patch == 0 {
+            minor.checked_add(1) == Some(reader_minor)
+        } else {
+            minor == reader_minor && patch.checked_add(1) == Some(reader_patch)
+        };
+    if producer == reader || immediate_predecessor {
+        Ok(())
+    } else {
+        Err(PackageError::PredecessorReleaseUnsupported {
+            major,
+            minor,
+            patch,
+        })
     }
-    Ok(())
+}
+
+fn parse_compiler_release(release: &str) -> Option<[u64; 3]> {
+    let mut parts = release.split('.');
+    let mut version = [0; 3];
+    for number in &mut version {
+        let part = parts.next()?;
+        if part.is_empty()
+            || (part.len() > 1 && part.starts_with('0'))
+            || !part.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(version)
 }
 
 #[cfg(feature = "tooling")]
@@ -4734,6 +4802,11 @@ fn validate_intrinsic_bindings(manifest: &PackageManifest) -> Result<()> {
         || manifest.compiler.id != COMPILER_ID
         || manifest.compiler.source_revision.is_empty()
         || manifest.compiler.profile != PackageCompileProfile::Production
+        || manifest
+            .compiler
+            .release
+            .as_deref()
+            .is_some_and(|release| parse_compiler_release(release).is_none())
         || !valid_digest(&manifest.schema_fingerprint)
         || manifest
             .migration_plan
@@ -5065,6 +5138,9 @@ fn load_closure(
     production: bool,
     shared: &SharedVerifiedPackage,
 ) -> Result<BTreeMap<String, Vec<u8>>> {
+    if entries.is_empty() || entries.len() > MAX_PACKAGE_FILES {
+        return Err(PackageError::Integrity);
+    }
     let mut listed = BTreeSet::new();
     let mut loaded = BTreeMap::new();
     let mut total = u64::try_from(manifest_size).map_err(|_| PackageError::Bounds)?;
@@ -5635,7 +5711,7 @@ fn capture_compiler_inputs(
     loaded: &BTreeMap<String, Vec<u8>>,
     mode: PackageSourceMode,
 ) -> Result<(ParsedPackageSources, Vec<ModuleAssetSource>)> {
-    validate_source_inventory(manifest)?;
+    validate_source_inventory(&manifest.sources, &manifest.files)?;
     let fixture_journeys = loaded
         .get(&manifest.sources.fixture_journeys)
         .ok_or(PackageError::Derivation)?;
@@ -5878,19 +5954,18 @@ fn rederive_reviewed_migration_plan(
     }
 }
 
-fn validate_source_inventory(manifest: &PackageManifest) -> Result<()> {
-    validate_relative(&manifest.sources.project)?;
-    let project_entries = manifest
-        .files
+fn validate_source_inventory(sources: &CapturedSources, files: &[PackageFile]) -> Result<()> {
+    validate_relative(&sources.project)?;
+    let project_entries = files
         .iter()
         .filter(|entry| entry.role == PackageFileRole::SourceProject)
         .collect::<Vec<_>>();
-    if project_entries.len() != 1 || project_entries[0].path != manifest.sources.project {
+    if project_entries.len() != 1 || project_entries[0].path != sources.project {
         return Err(PackageError::Derivation);
     }
     let mut project_asset_paths = BTreeSet::new();
     let mut prior_project_asset = None;
-    for asset in &manifest.sources.project_assets {
+    for asset in &sources.project_assets {
         project_asset_source_path(asset)?;
         if prior_project_asset.is_some_and(|prior: &str| prior >= asset.as_str())
             || !project_asset_paths.insert(asset.clone())
@@ -5899,8 +5974,7 @@ fn validate_source_inventory(manifest: &PackageManifest) -> Result<()> {
         }
         prior_project_asset = Some(asset.as_str());
     }
-    let file_project_asset_paths = manifest
-        .files
+    let file_project_asset_paths = files
         .iter()
         .filter(|entry| {
             matches!(
@@ -5914,23 +5988,22 @@ fn validate_source_inventory(manifest: &PackageManifest) -> Result<()> {
     if project_asset_paths != file_project_asset_paths {
         return Err(PackageError::Derivation);
     }
-    if manifest.sources.fixture_journeys != FIXTURE_JOURNEYS_PATH {
+    if sources.fixture_journeys != FIXTURE_JOURNEYS_PATH {
         return Err(PackageError::Derivation);
     }
-    let fixture_journey_entries = manifest
-        .files
+    let fixture_journey_entries = files
         .iter()
         .filter(|entry| entry.role == PackageFileRole::FixtureJourneys)
         .collect::<Vec<_>>();
     if fixture_journey_entries.len() != 1
-        || fixture_journey_entries[0].path != manifest.sources.fixture_journeys
+        || fixture_journey_entries[0].path != sources.fixture_journeys
     {
         return Err(PackageError::Derivation);
     }
     let mut prior_id = None;
     let mut module_paths = BTreeSet::new();
     let mut asset_paths = BTreeSet::new();
-    for module in &manifest.sources.modules {
+    for module in &sources.modules {
         validate_relative(&module.path)?;
         if module.id.is_empty()
             || prior_id.is_some_and(|id: &str| id >= module.id.as_str())
@@ -5950,14 +6023,12 @@ fn validate_source_inventory(manifest: &PackageManifest) -> Result<()> {
         }
         prior_id = Some(module.id.as_str());
     }
-    let declared_paths = manifest
-        .sources
+    let declared_paths = sources
         .modules
         .iter()
         .map(|module| module.path.as_str())
         .collect::<BTreeSet<_>>();
-    let file_paths = manifest
-        .files
+    let file_paths = files
         .iter()
         .filter(|entry| entry.role == PackageFileRole::SourceModule)
         .map(|entry| entry.path.as_str())
@@ -5965,8 +6036,7 @@ fn validate_source_inventory(manifest: &PackageManifest) -> Result<()> {
     if declared_paths != file_paths {
         return Err(PackageError::Derivation);
     }
-    let file_asset_paths = manifest
-        .files
+    let file_asset_paths = files
         .iter()
         .filter(|entry| {
             matches!(
@@ -5979,12 +6049,11 @@ fn validate_source_inventory(manifest: &PackageManifest) -> Result<()> {
     if asset_paths != file_asset_paths {
         return Err(PackageError::Derivation);
     }
-    for module in &manifest.sources.modules {
+    for module in &sources.modules {
         for asset in &module.assets {
             let package_path = package_module_asset_path(&module.id, asset)?;
             let expected_role = package_module_asset_role(asset)?;
-            if manifest
-                .files
+            if files
                 .iter()
                 .filter(|entry| entry.path == package_path && entry.role == expected_role)
                 .count()
@@ -5994,7 +6063,7 @@ fn validate_source_inventory(manifest: &PackageManifest) -> Result<()> {
             }
         }
     }
-    for entry in &manifest.files {
+    for entry in files {
         if matches!(
             entry.role,
             PackageFileRole::SourceProject

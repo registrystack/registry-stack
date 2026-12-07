@@ -20,10 +20,11 @@ use registry_breg::compiler::module_digest_with_assets;
 use registry_breg::contract::{FieldTypeSource, ModuleAssetSource, ModuleLockSource};
 use registry_breg::migration_plan::{ReviewedMigrationError, ReviewedMigrationRecovery};
 use registry_breg::package::{
-    inspect_package_integrity, CompiledRegistryChangeClass, MigrationInspectionPlanKind,
-    MigrationInspectionSummary, PackageBuildRequest, PackageError, PackageMigrationPlanInput,
-    PackageModuleSource, PackageSourceFile, PreparedPackage, FIXTURE_JOURNEYS_PATH,
-    MAX_PACKAGE_SOURCE_FILE_BYTES, MAX_RHAI_PLANNER_PATH_BYTES, MAX_RHAI_PLANNER_SOURCE_BYTES,
+    load_predecessor_rehearsal_baseline, CompiledRegistryChangeClass, MigrationInspectionPlanKind,
+    MigrationInspectionSummary, PackageBuildRequest, PackageError, PackageLoadContext,
+    PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile, PreparedPackage,
+    FIXTURE_JOURNEYS_PATH, MAX_PACKAGE_SOURCE_FILE_BYTES, MAX_RHAI_PLANNER_PATH_BYTES,
+    MAX_RHAI_PLANNER_SOURCE_BYTES,
 };
 use registry_breg::postgres::{BaselineFingerprintDrift, MigrationRehearsalError};
 use registry_breg::runtime_config::RuntimeConfigError;
@@ -6694,11 +6695,15 @@ fn diff(posture: DeclaredPosture, args: &DiffArgs) -> Result<DiffSuccessReport, 
                 )
             }
             (None, Some(package_root)) => {
-                let inspected =
-                    inspect_package_integrity(package_root).map_err(package_diff_failure)?;
+                let context = PackageLoadContext {
+                    posture: Posture::Production,
+                };
+                let (predecessor, registry) =
+                    load_predecessor_rehearsal_baseline(package_root, &context)
+                        .map_err(package_diff_failure)?;
                 (
-                    inspected.registry().clone(),
-                    inspected.package_digest().to_owned(),
+                    registry.with_migration_baseline_schema(predecessor.migration_baseline()),
+                    predecessor.package_digest().to_owned(),
                     BaselineAssurance::IntegrityOnly,
                     Vec::new(),
                 )
@@ -7966,6 +7971,12 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
         | ApplyLifecycleError::CurrentPackage(error @ PackageError::PreviousReleaseSources(_))
         | ApplyLifecycleError::CurrentPackage(error @ PackageError::PredecessorUnreadable)
         | ApplyLifecycleError::CurrentPackage(error @ PackageError::PredecessorReleaseUnmarked)
+        | ApplyLifecycleError::CurrentPackage(
+            error @ PackageError::PredecessorReleaseUnsupported { .. },
+        )
+        | ApplyLifecycleError::CurrentPackage(
+            error @ PackageError::PredecessorBeforeRecordTimers,
+        )
         | ApplyLifecycleError::CurrentPackage(error @ PackageError::PredecessorAlphaFormat) => {
             return previous_release_package_failure(command, "package.root", &error);
         }
@@ -8791,6 +8802,11 @@ fn reconcile_lifecycle_failure(error: ReconcileLifecycleError) -> FailureReport 
         }
         error => error,
     };
+    const REFUSED: &str = "the reconciled activation package was refused";
+    let package_message = match &error {
+        ReconcileLifecycleError::ActivePackage(error) => package_refusal_message(error, REFUSED),
+        _ => REFUSED.into(),
+    };
     let (code, path, message, artifact, action) = match error {
         ReconcileLifecycleError::RuntimeConfigPath => (
             "migration.reconcile.runtime-config.path-invalid",
@@ -8826,7 +8842,7 @@ fn reconcile_lifecycle_failure(error: ReconcileLifecycleError) -> FailureReport 
             (
                 "migration.reconcile.package.refused",
                 "package",
-                "the reconciled activation package was refused",
+                package_message.as_ref(),
                 DiagnosticArtifact::VerifiedPackage,
                 action,
             )
@@ -9008,6 +9024,8 @@ fn package_refusal_message(
         | PackageError::EntityIdMember
         | PackageError::PredecessorUnreadable
         | PackageError::PredecessorReleaseUnmarked
+        | PackageError::PredecessorReleaseUnsupported { .. }
+        | PackageError::PredecessorBeforeRecordTimers
         | PackageError::PredecessorAlphaFormat
         | PackageError::PreviousReleaseSources(_) => error.to_string().into(),
         _ => fallback.into(),
@@ -9072,11 +9090,13 @@ fn package_refusal(error: &PackageError) -> (&'static str, SuggestedAction) {
         ),
         PackageError::PredecessorUnreadable
         | PackageError::PredecessorReleaseUnmarked
+        | PackageError::PredecessorReleaseUnsupported { .. }
         | PackageError::PredecessorAlphaFormat => (
             "predecessor-unreadable",
             SuggestedAction::VerifyPackageIntegrity,
         ),
-        PackageError::EngineFeatureUpgradeRequired => (
+        PackageError::EngineFeatureUpgradeRequired
+        | PackageError::PredecessorBeforeRecordTimers => (
             "engine-upgrade-required",
             SuggestedAction::CorrectPackageBuild,
         ),
@@ -20433,6 +20453,22 @@ fn package_derivation_refuses_with_build_guidance_and_preserves_integrity_refusa
         );
         assert!(diagnostic.message.contains("release line that sealed it"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reconcile_keeps_the_active_predecessor_recovery_guidance() {
+    let report = reconcile_lifecycle_failure(ReconcileLifecycleError::ActivePackage(
+        PackageError::PredecessorReleaseUnmarked,
+    ));
+    let diagnostic = &report.diagnostics[0];
+    assert_eq!(diagnostic.code, "migration.reconcile.package.refused");
+    assert_eq!(diagnostic.path, "package");
+    assert!(
+        diagnostic.message.contains("v0.55.x"),
+        "{}",
+        diagnostic.message
+    );
 }
 
 #[cfg(test)]

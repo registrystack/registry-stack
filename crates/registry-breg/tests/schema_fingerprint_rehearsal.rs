@@ -141,6 +141,7 @@ async fn successor_rehearses_over_an_archived_writable_reference() {
     let fixture = tempfile::tempdir().unwrap();
     let mut envelope: Value =
         serde_json::from_slice(&fs::read(root.join("package.json")).unwrap()).unwrap();
+    envelope["manifest"]["compiler"]["release"] = json!(env!("CARGO_PKG_VERSION"));
     for file in envelope["manifest"]["files"].as_array_mut().unwrap() {
         let relative = file["path"].as_str().unwrap();
         let destination = fixture.path().join(relative);

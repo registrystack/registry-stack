@@ -292,10 +292,15 @@ fn release_only_successor_can_reach_database_checks() {
     let archived = active.directory.path().join("release-package");
     copy_package(&active.package, &archived);
     rewrite_package_manifest(&archived, |manifest| {
-        manifest["compiler"]
-            .as_object_mut()
-            .unwrap()
-            .remove("release");
+        let major = env!("CARGO_PKG_VERSION_MAJOR");
+        let minor: u64 = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap();
+        let patch: u64 = env!("CARGO_PKG_VERSION_PATCH").parse().unwrap();
+        let predecessor_release = if patch == 0 {
+            format!("{major}.{}.0", minor - 1)
+        } else {
+            format!("{major}.{minor}.{}", patch - 1)
+        };
+        manifest["compiler"]["release"] = json!(predecessor_release);
     });
     let config = active.variant(
         "historical-compiler",

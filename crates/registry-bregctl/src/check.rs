@@ -20,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use registry_breg::contract::{read_module_yaml, read_project_yaml};
-use registry_breg::package::PackageError;
+use registry_breg::package::{inspect_package_integrity, PackageError};
 use registry_breg::runtime_config::check_runtime_config;
 use registry_breg::{CompiledRegistry, DiagnosticSeverity};
 use registry_platform_yaml::{
@@ -32,10 +32,10 @@ use serde_json::Value;
 
 use super::{
     canonicalize_project_path, capture_resolved_project_source, compile_captured_registry,
-    ensure_source_entry_identity, file_check, has_parent_component, inspect_package_integrity,
-    path_diagnostic, read_module_directory_names, remap_derived_diagnostic_path,
-    write_ctl_report_with_settings, OutputFormat, ProfileArg, SafeDir, SafeEntry, SafePathError,
-    DOMAIN_REFUSAL_EXIT, OPERATIONAL_FAILURE_EXIT,
+    ensure_source_entry_identity, file_check, has_parent_component, path_diagnostic,
+    read_module_directory_names, remap_derived_diagnostic_path, write_ctl_report_with_settings,
+    OutputFormat, ProfileArg, SafeDir, SafeEntry, SafePathError, DOMAIN_REFUSAL_EXIT,
+    OPERATIONAL_FAILURE_EXIT,
 };
 
 /// The registered kind of `registry.yaml`, named as the `artifact` of a
@@ -1369,9 +1369,11 @@ fn package_code(error: &PackageError) -> &'static str {
         PackageError::PreviousReleaseSources(_) => "breg.package.predecessor-sources-refused",
         PackageError::PredecessorUnreadable
         | PackageError::PredecessorReleaseUnmarked
+        | PackageError::PredecessorReleaseUnsupported { .. }
         | PackageError::PredecessorAlphaFormat => "breg.package.predecessor-unreadable",
         PackageError::EntityIdMember => "breg.package.entity-id-refused",
-        PackageError::EngineFeatureUpgradeRequired => "breg.package.engine-upgrade-required",
+        PackageError::EngineFeatureUpgradeRequired
+        | PackageError::PredecessorBeforeRecordTimers => "breg.package.engine-upgrade-required",
         PackageError::Bounds | PackageError::Read => "breg.package.refused",
         PackageError::DeploymentIdentity => "breg.package.deployment-identity-refused",
         PackageError::RetiredApiVersion => "config.retired-api-version",
@@ -1400,13 +1402,16 @@ fn package_action(error: &PackageError) -> &'static str {
             "Rebuild the package with this bregctl: bregctl package PROJECT --test-receipt RECEIPT --output BUILD, then apply the rebuilt package to a new database: bregctl apply --initial --package BUILD."
         }
         PackageError::EngineFeatureUpgradeRequired
+        | PackageError::PredecessorBeforeRecordTimers
         | PackageError::PreviousReleaseSources(_)
         | PackageError::EntityIdMember => PREVIOUS_RELEASE_ACTION,
         PackageError::GeneratedArtifactsMismatch => REBUILD_SUCCESSOR,
         PackageError::PredecessorReleaseUnmarked => {
             "Use BReg v0.55.x to activate a successor from the original sealed predecessor."
         }
-        PackageError::PredecessorUnreadable | PackageError::PredecessorAlphaFormat => {
+        PackageError::PredecessorUnreadable
+        | PackageError::PredecessorReleaseUnsupported { .. }
+        | PackageError::PredecessorAlphaFormat => {
             "Keep the original seal and inspect it with the Registry Stack release line that wrote it."
         }
         _ => REBUILD_PACKAGE,
