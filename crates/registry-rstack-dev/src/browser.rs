@@ -790,14 +790,7 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
     };
     let access = if let Some(key) = resource.preview_key() {
         issuer
-            .sign_preview_browser_access(
-                &state.input,
-                &issued.person,
-                key,
-                &state.client.id,
-                &scopes,
-                expires,
-            )
+            .sign_preview_browser_access(&state.input, &issued.person, key, &scopes, expires)
             .await
     } else {
         issuer
@@ -918,14 +911,7 @@ async fn refresh(state: &BrowserState, form: &BTreeMap<String, String>) -> Respo
     };
     let access = if let Some(key) = grant.resource.preview_key() {
         issuer
-            .sign_preview_browser_access(
-                &state.input,
-                &grant.person,
-                key,
-                &state.client.id,
-                &scopes,
-                expires,
-            )
+            .sign_preview_browser_access(&state.input, &grant.person, key, &scopes, expires)
             .await
     } else {
         issuer
@@ -1732,7 +1718,10 @@ mod tests {
             assert_eq!(empty["scope"], "openid");
             let empty_access = claims(empty["access_token"].as_str().unwrap());
             assert_eq!(empty_access["aud"], "coordinator-service");
-            assert_eq!(empty_access["client_id"], "app");
+            assert_eq!(
+                empty_access["client_id"],
+                "rstack-preview-identity:0123456789abcdef0123456789abcdef"
+            );
             assert_eq!(empty_access["sub"], "subject-1");
             assert_eq!(empty_access["rstack_dev_actor"], "breg-only");
             assert_eq!(empty_access["scope"], "");
@@ -1754,7 +1743,7 @@ mod tests {
                 .unwrap();
             assert_eq!(refreshed["scope"], "openid");
             let refreshed_access = claims(refreshed["access_token"].as_str().unwrap());
-            assert_eq!(refreshed_access["client_id"], "app");
+            assert_eq!(refreshed_access["client_id"], empty_access["client_id"]);
             assert_eq!(refreshed_access["scope"], "");
             assert_eq!(refreshed_access["rstack_dev_actor"], "breg-only");
 

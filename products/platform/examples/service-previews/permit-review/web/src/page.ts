@@ -1,6 +1,6 @@
-// One built page serves every actor. Each actor's gateway origin answers
-// /_rstack/actor and relays only that actor's paths with that actor's own
-// credential, so the page never holds a credential or chooses a profile.
+// One built page serves every actor. The preview reads the signed-in actor
+// from /session/me. The gateway and products check the actor's allowed paths
+// and profiles while Session keeps product tokens on the server.
 
 type Json = Record<string, unknown>
 

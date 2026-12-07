@@ -124,7 +124,8 @@ Each actor names a declared person and lists the product paths that person may r
 For previews with live Casework context or a page function that uses service authority,
 the start report gives the existing actor addresses and explains the reason.
 Casework and the Coordinator are reachable only through `actors`, by their service product ID
-under `/registry/`, and the Coordinator path takes no query. Direct page routes reach one
+under `/registry/`. On a Session-backed preview, the Coordinator receives query parameters on
+the declared route and applies its own query rules. Direct page routes reach one
 Casework project and one Coordinator project at most. Functions can reach several named Coordinator
 projects through their declared references.
 An actor may call a function with a page caller when the actor's person holds one of its page
@@ -258,14 +259,17 @@ Only a successful replay settles an uncertain first send.
 When an answer says the sign-in expired, the invoker checks
 `GET /session/me`. It sets `signedOut: true` only if that check also returns 401.
 
-A preview with page functions names `preview.actor` or `preview.actors`. The gateway sends the
-handler the verified development person's subject, issuer and actor name. `ctx.caller.person.claims`
-is empty in a preview. The handler cannot read the page's session cookie or the person's product
-credentials. Its `ctx.asCaller` clients reach the products declared for that function using the
+A preview with page functions names `preview.actor` or `preview.actors`. The handler receives the
+verified development person's subject, issuer and sign-in kind. For Session-backed previews,
+`ctx.caller.person.claims` contains the allowed identity claims, including `rstack_dev_actor`.
+In the actor-address compatibility path, the claims object is empty. The handler cannot read
+the page's session cookie or the person's product credentials.
+Its `ctx.asCaller` clients reach the products declared for that function using the
 person's pinned profiles. Casework uses the review door for current source reads under the caller's identity.
 
 The deadline starts when the gateway receives the call. It uses `limits.timeoutSeconds`, which
-defaults to 10 seconds. The gateway can hold up to 16 ongoing page function calls per actor.
+defaults to 10 seconds. Session can hold up to 16 ongoing page function calls per session.
+The actor-address compatibility path holds up to 16 per actor.
 Further calls receive 503 `session.busy` with `Retry-After: 1` until a slot is free.
 The answer's `Registry-Call-Id` identifies the call and its trace.
 
@@ -665,7 +669,10 @@ If the sandbox is unavailable, strict mode reports what is missing and refuses t
 Page-only runs need no Bubblewrap. These rules also apply with `--no-watch`.
 
 An active function host rebuilds changes to function code and declared secret values.
-For a Session-backed preview with page functions, the running preview keeps its previous function declarations until you run `rstack dev stop RUN_ID` and `rstack dev start PROJECT` after editing them in `service.yaml`.
+For a Session-backed preview with page functions, edits to the function declarations in
+`service.yaml` take effect after `rstack dev stop RUN_ID` and `rstack dev start PROJECT`.
+Function code, built pages and declared secret values continue to reload against the active
+declarations until you restart.
 Actor-address previews can rebuild changes to limits and add or remove functions within
 the run's existing wiring. Restart a page-only preview when you add its first function,
 so the runner can start a function host. Restart when you change callers, roles, products
@@ -1483,7 +1490,7 @@ bindings:
 
 Choose a `trustedProducers` entry that admits the authored policy and source namespace.
 Use that producer's exact issuer or set `issuer: run` with `runIssuerBinding` on `bregReviewAuthority`.
-Casework keeps the issuer on active reviews and staffing. With `issuer: run`, a restart that keeps its managed data reuses the saved issuer address and generates a new signing key. Use the new run's actor URL or request a new token.
+Casework keeps the issuer on active reviews and staffing. With `issuer: run`, a restart that keeps its managed data reuses the saved issuer address and generates a new signing key. Sign in again at the new run's preview address, or request a new CLI token. If the start report gives actor addresses, open the one for your actor.
 If the saved port is in use, free it and start again. `rstack dev start PROJECT --clean` deletes kept data and chooses a new issuer address.
 For retained Casework staffing from a version that did not save the run issuer port, use `--clean` once after saving any data you need.
 Omit `externalJwksUri` with abbreviated review bindings so both products trust the key that signs the run's machine tokens.

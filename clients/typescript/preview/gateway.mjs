@@ -624,6 +624,7 @@ export async function startPreviewGateway({
     const checkedTimeout = sessionCall === undefined ? Infinity : Number(sessionCall.get(functionCallHeaders.timeout))
     if (sessionCall !== undefined
       && (!Number.isSafeInteger(checkedTimeout) || checkedTimeout < 1 || checkedTimeout > maxPageFunctionTimeoutSeconds * 1000)) {
+      await session.release(sessionCall.get(functionCallHeaders.pass), 503)
       sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
       return
     }
@@ -649,6 +650,10 @@ export async function startPreviewGateway({
       }
       checkDeadline()
     } catch (error) {
+      if (sessionCall !== undefined) {
+        const status = error?.name === 'TimeoutError' ? 504 : error instanceof RequestError ? error.status : 502
+        await session.release(sessionCall.get(functionCallHeaders.pass), status)
+      }
       if (error?.name === 'TimeoutError') {
         replyRetryable(504, functionTimeout, false)
         return
@@ -675,6 +680,10 @@ export async function startPreviewGateway({
       if (machineCall) sendSessionProblem(response, 429, ['rate-limited', 'Too many requests'], { 'retry-after': '1' })
       else sendSessionProblem(response, 503, ['busy', 'Busy'], { 'retry-after': '1' })
       return
+    }
+    const releaseNotStarted = async status => {
+      if (localPass) passes.end(pass)
+      else await session.release(pass, status)
     }
     const headers = functionRequestHeaders(request, machineCall)
     if (functionKey) headers.set('x-registry-preview-function', functionKey)
@@ -722,7 +731,7 @@ export async function startPreviewGateway({
       const late = error?.name === 'TimeoutError' || performance.now() >= deadline
       const refused = upstream === undefined && error?.cause?.code === 'ECONNREFUSED'
       const mayHaveStarted = dispatched && !refused
-      if (localPass && !mayHaveStarted) passes.end(pass)
+      if (!mayHaveStarted) await releaseNotStarted(late ? 504 : refused ? 503 : 502)
       // An answer the function gave in time that the page cannot be given is
       // the function's failure: 500, with a function problem.
       let unanswerable
@@ -745,7 +754,7 @@ export async function startPreviewGateway({
       replyRetryable(502, functionUpstreamFailed, mayHaveStarted)
       return
     }
-    if (localPass && upstream.headers.get(previewNotStartedHeader) === '1') passes.end(pass)
+    if (upstream.headers.get(previewNotStartedHeader) === '1') await releaseNotStarted(upstream.status)
     response.writeHead(upstream.status, functionAnswerHeaders(upstream.headers, callId)).end(answer)
   }
 
@@ -845,11 +854,51 @@ export async function startPreviewGateway({
       throw new RequestError(404, 'Unknown preview route')
     }
     // Envoy's CSRF filter runs before Session looks up the page function.
+    const functionPrefix = [pageFunctionPrefix, machineFunctionPrefix]
+      .find(prefix => rawPath === prefix || rawPath.startsWith(prefix + '/'))
+    const machineRoute = functionPrefix === machineFunctionPrefix
+    const generation = functionPrefix ? generations?.current() : undefined
+    const functionPolicy = generation?.policy ?? policy
+    const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
+    const foreignOrigin = headers.origin !== undefined && headers.origin !== origin
     const pageFunctionWrite = csrfMethods.has(method)
       && (rawPath === pageFunctionPrefix || rawPath.startsWith(pageFunctionPrefix + '/'))
     if (pageFunctionWrite && csrfSourceAuthority(headers) !== headers.host) {
       response.writeHead(403, { ...responseSecurity, 'content-type': 'text/plain' }).end('Invalid origin')
       return
+    }
+    let selectedFunctionActor
+    if (session !== undefined && functionPrefix === pageFunctionPrefix) {
+      if (!cleanFunctionPath(rawPath)) {
+        sendSessionProblem(response, 403, ['refused', 'Forbidden'])
+        return
+      }
+      if (!applicationOrigin || !functionPolicy.functions.has(name)) {
+        sendSessionProblem(response, 404, ['not-found', 'Not found'])
+        return
+      }
+      if (!readablePageRequest
+        || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== origin)) {
+        response.setHeader(functionCallHeaders.id, newCallId())
+        sendSessionProblem(response, 403)
+        return
+      }
+      if (sourceHeaders.some(name => Object.hasOwn(headers, name))) {
+        throw new RequestError(403, 'A page cannot send a source credential')
+      }
+      const selected = await session.actor(sessionRequest(), new Set(policy.actors.keys()))
+      if (selected.kind === 'answer') {
+        if (!selected.response.headers.has(functionCallHeaders.id)) response.setHeader(functionCallHeaders.id, newCallId())
+        await sendFetchResponse(response, selected.response)
+        return
+      }
+      selectedFunctionActor = selected.actor
+      const admitted = functionPolicy.functionActors.get(name)
+      if (admitted !== undefined && !admitted.has(selectedFunctionActor)) {
+        response.setHeader(functionCallHeaders.id, newCallId())
+        sendSessionProblem(response, 403)
+        return
+      }
     }
     const publicAsset = !devUi && method === 'GET' && rawPath !== '/' && !isApiPath(rawPath)
       && files?.get(rawPath)?.type !== 'text/html; charset=utf-8' && files?.has(rawPath)
@@ -857,6 +906,12 @@ export async function startPreviewGateway({
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')
       ? undefined : await session.check(sessionRequest())
     if (sessionChecked?.kind === 'answer') {
+      if (functionPrefix === pageFunctionPrefix) {
+        if (sessionChecked.pass !== undefined) await session.release(sessionChecked.pass, sessionChecked.response.status)
+        if (!sessionChecked.response.headers.has(functionCallHeaders.id)) {
+          response.setHeader(functionCallHeaders.id, newCallId())
+        }
+      }
       await sendFetchResponse(response, sessionChecked.response)
       return
     }
@@ -879,22 +934,15 @@ export async function startPreviewGateway({
       await devUi.page(request, response, origin)
       return
     }
-    const functionPrefix = [pageFunctionPrefix, machineFunctionPrefix]
-      .find(prefix => rawPath === prefix || rawPath.startsWith(prefix + '/'))
     if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||
       (!functionPrefix && rawPath !== '/' && !rawPath.slice(1).split('/').every(part => segment.test(part)))) {
       throw new RequestError(404, 'Unknown preview route')
     }
-    const machineRoute = functionPrefix === machineFunctionPrefix
     if (functionPrefix && !cleanFunctionPath(rawPath)) {
       sendSessionProblem(response, machineRoute ? 401 : 403, ['refused', 'Forbidden'],
         machineRoute ? { 'www-authenticate': 'Bearer' } : {})
       return
     }
-    const foreignOrigin = headers.origin !== undefined && headers.origin !== origin
-    const generation = functionPrefix ? generations?.current() : undefined
-    const functionPolicy = generation?.policy ?? policy
-    const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
     const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
     if (machineRoute) {
       const refuse = () => sendSessionProblem(response, 401, ['refused', 'Forbidden'], { 'www-authenticate': 'Bearer' })
@@ -982,11 +1030,13 @@ export async function startPreviewGateway({
       // as the session service names each function call it decides on, so a
       // page can report the call.
       if (session !== undefined && !validSessionCall(checkedHeaders)) {
+        await session.release(checkedHeaders?.get(functionCallHeaders.pass), 503)
         sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
         return
       }
       const callId = session === undefined ? newCallId() : checkedHeaders.get(functionCallHeaders.id)
       if (typeof callId !== 'string' || !/^[0-9a-f]{32}$/u.test(callId)) {
+        if (session !== undefined) await session.release(checkedHeaders?.get(functionCallHeaders.pass), 503)
         sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
         return
       }
@@ -994,17 +1044,10 @@ export async function startPreviewGateway({
       // A function the plan names actors for admits only those, as the session
       // service admits only the page caller roles a function declares, and
       // refuses the others before it mints a pass.
-      let selectedActor = signedIn
-      if (session !== undefined) {
-        const selected = await session.actor(sessionRequest(), new Set(policy.actors.keys()))
-        if (selected.kind === 'answer') {
-          await sendFetchResponse(response, selected.response)
-          return
-        }
-        selectedActor = selected.actor
-      }
+      const selectedActor = session === undefined ? signedIn : selectedFunctionActor
       const admitted = functionPolicy.functionActors.get(name)
       if (admitted !== undefined && !admitted.has(selectedActor)) {
+        if (session !== undefined) await session.release(checkedHeaders.get(functionCallHeaders.pass), 403)
         sendSessionProblem(response, 403)
         return
       }

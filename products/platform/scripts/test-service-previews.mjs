@@ -519,8 +519,8 @@ async function permitRetry(page, applicantUrl) {
 // the run record the assessment and the decision in BReg. A second run whose
 // start the browser tampers with reviews and decides only the record the
 // Coordinator read.
-async function permitSession(browser, url, report, run) {
-  assert.deepEqual(report.signInAs, ['applicant', 'neighbour', 'officer'])
+async function permitSession(browser, url, report, scopeFree, run) {
+  assert.deepEqual(report.signInAs, [...(scopeFree ? ['administrator'] : []), 'applicant', 'neighbour', 'officer'])
   assert.equal(report.previewActors, undefined)
   assert.equal(url.href, report.application)
   assert.equal(
@@ -550,11 +550,41 @@ async function permitSession(browser, url, report, run) {
     assert.equal(refused.status, 403, 'Coordinator must refuse the signed-in officer without Coordinator authority.')
     assert.equal(refused.headers.get('registry-session-answer'), null, 'The refusal must come from Coordinator.')
     assert.equal((await refused.json()).code, 'operation.not-authorized')
-    return await run({ applicant, neighbour, officer })
+    const scopeFreeRegistry = scopeFree ? await scopeFreeRegistryRefusal(browser, report, url, officer) : undefined
+    const outcome = await run({ applicant, neighbour, officer })
+    return scopeFree ? { ...outcome, scopeFreeRegistry } : outcome
   } finally {
     await applicant.close()
     await neighbour.close()
     await officer.close()
+  }
+}
+
+async function scopeFreeRegistryRefusal(browser, report, origin, officer) {
+  assert.deepEqual(report.bregClientDeclarations?.breg?.['permit-officer'], {
+    kind: 'human', profiles: ['permit-reader'],
+  })
+  const administrator = await browser.newPage()
+  const recordPath = '/registry/permits/v1/records/permit-applications?accessProfile=permit-reader'
+  const read = (page, path) => actorCall(origin, path, {}, browserFetch(page))
+  const throughFunction = page => actorCall(origin, '/api/functions/check-permits', { method: 'POST' }, browserFetch(page))
+  try {
+    await signInPreview(administrator, report, 'administrator')
+    const identity = await read(administrator, '/session/me')
+    assert.equal(identity.status, 200)
+    assert.equal(identity.body?.claims?.rstack_dev_actor, 'administrator')
+    const authorized = await throughFunction(officer)
+    assert.equal(authorized.status, 200)
+    assert.ok(authorized.body?.count > 0, 'The scope-free profile must admit its declared officer.')
+    const direct = await read(administrator, recordPath)
+    assert.ok([401, 403].includes(direct.status), 'BReg must refuse the person without the grant.')
+    assert.match(direct.body?.type, /^https:\/\/id\.registrystack\.org\/problems\/registry-breg\//u)
+    const viaFunction = await throughFunction(administrator)
+    assert.equal(viaFunction.status, 200, 'The function must run so BReg owns the refusal.')
+    assert.deepEqual(viaFunction.body, { upstreamStatus: direct.status, upstreamType: direct.body.type })
+    return { allowed: authorized.status, directStatus: direct.status, functionUpstreamStatus: viaFunction.body.upstreamStatus }
+  } finally {
+    await administrator.close()
   }
 }
 
@@ -1565,6 +1595,27 @@ async function main() {
           "export default defineFunction('whoami', async (_request, ctx) => Response.json({ caller: ctx.caller }))",
           '',
         ].join('\n'))
+        await replaceIn(join(permitProject, 'project', 'registry.yaml'),
+          '    requiredScopes: ["registry:permit:read"]', '    requiredScopes: unrestricted')
+        await replaceIn(join(permitProject, 'dev.yaml'), '  actors:\n',
+          '  actors:\n    administrator:\n      breg:\n        get: [/v1/records/permit-applications]\n')
+        await replaceIn(join(permitProject, 'service.yaml'), '\nroles:\n',
+          '\n  check-permits:\n    asCaller: [permits]\n    callers:\n      page:\n        roles: [officer, administrator]\nroles:\n')
+        await mkdir(join(permitProject, 'functions', 'check-permits'))
+        await writeFile(join(permitProject, 'functions', 'check-permits', 'index.ts'), [
+          "import { defineFunction } from '../../generated/server.js'",
+          '',
+          "export default defineFunction('check-permits', async (_request, ctx) => {",
+          '  try {',
+          "    const { items } = await ctx.asCaller.permits.list('permit-application', { accessProfile: 'permit-reader' })",
+          '    return Response.json({ count: items.length })',
+          '  } catch (error) {',
+          '    const refused = error as { status?: number, problem?: { type?: string } }',
+          '    return Response.json({ upstreamStatus: refused.status, upstreamType: refused.problem?.type })',
+          '  }',
+          '})',
+          '',
+        ].join('\n'))
       }
       let coordinatorKey
       permit = await runProject(permitProject, 'assess-permit', null, !managed ? async report => {
@@ -1580,7 +1631,7 @@ async function main() {
         assert.ok(key.isFile())
         assert.equal(key.mode & 0o777, 0o600)
       } : undefined,
-        (browser, url, _journey, report) => permitSession(browser, url, report, peers =>
+        (browser, url, _journey, report) => permitSession(browser, url, report, !managed, peers =>
           permitReview(browser, url, report, !managed, peers)))
       if (coordinatorKey) await assert.rejects(lstat(coordinatorKey), { code: 'ENOENT' })
       assert.equal(new Set([medical.volume, registered.volume, permit.volume]).size, 3)

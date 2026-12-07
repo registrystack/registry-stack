@@ -983,6 +983,10 @@ impl<'a> ProductRunner<'a> {
         )?);
         let mut breg_package = None;
         let input = self.input.clone();
+        let identity_client = input
+            .session_binary
+            .as_ref()
+            .map(|_| super::issuer::preview_identity_client(&input.run_id));
         for (entry, reservation) in input.plan.products.iter().zip(ports) {
             self.ensure_active()?;
             let product = entry.product;
@@ -1020,6 +1024,16 @@ impl<'a> ProductRunner<'a> {
                 _ => self.activate_additional(entry, database.as_deref_mut(), &project, bind)?,
             };
             let binaries = &self.input.binaries[&product];
+            if let Some(client) = &identity_client {
+                let declared_by_breg = input
+                    .breg_authority_for(entry)
+                    .is_some_and(|authority| authority.named_clients.contains(client));
+                ensure!(
+                    !declared_by_breg && !names_client(&authored_document(&config)?, client),
+                    "{} declares the reserved preview identity client. Choose a different requester client.",
+                    entry.key()
+                );
+            }
             let mut command =
                 guard::Command::new(self.root, &format!("runtime-{name}"), &binaries.runtime)
                     .map_err(operational)?;
@@ -1337,7 +1351,7 @@ impl<'a> ProductRunner<'a> {
                     "The built preview needs ui.build or the built-in src/page.ts and public/ in ui.project");
             }
         }
-        self.build_preview_into(&preview.plan, root, None, export)
+        self.build_preview_into(&preview.plan, root, None, export, false)
     }
 
     pub(super) fn build_declared_ui(
@@ -1397,8 +1411,15 @@ impl<'a> ProductRunner<'a> {
         directory: &Path,
         generation: u64,
         run_deadline: Instant,
+        declaration_pending: bool,
     ) -> Result<()> {
-        self.build_preview_into(plan, directory, Some((generation, run_deadline)), false)
+        self.build_preview_into(
+            plan,
+            directory,
+            Some((generation, run_deadline)),
+            false,
+            declaration_pending,
+        )
     }
 
     pub(super) fn generation_log(&self, generation: u64) -> PathBuf {
@@ -1414,6 +1435,7 @@ impl<'a> ProductRunner<'a> {
         directory: &Path,
         generation: Option<(u64, Instant)>,
         export: bool,
+        declaration_pending: bool,
     ) -> Result<()> {
         let preview = self
             .input
@@ -1437,6 +1459,9 @@ impl<'a> ProductRunner<'a> {
             .context("missing captured BReg source")?);
         if !self.preview_projects.is_empty() {
             build["sourceProjects"] = json!(self.preview_projects);
+        }
+        if declaration_pending {
+            build["useLiveDeclaration"] = json!(true);
         }
         if export {
             let bytes = plan::read(
@@ -4081,6 +4106,22 @@ fn casework_config(
 
 fn authored_document(path: &Path) -> Result<Value> {
     Ok(authored_tree(path)?.to_json_value())
+}
+
+// Product configs list clients as values and name client-specific rules by
+// object key. Check both so sign-in-only credentials never match either form.
+fn names_client(config: &Value, reserved: &str) -> bool {
+    match config {
+        Value::String(value) => value == reserved,
+        Value::Array(values) => values.iter().any(|value| names_client(value, reserved)),
+        Value::Object(properties) => {
+            properties.contains_key(reserved)
+                || properties
+                    .values()
+                    .any(|value| names_client(value, reserved))
+        }
+        _ => false,
+    }
 }
 
 fn authored_tree(path: &Path) -> Result<Node> {
@@ -9547,6 +9588,27 @@ exit 1
             format!("{error:#}").contains(BREG_CLIENT_KIND_CONFLICT),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn preview_identity_is_detected_in_both_forms_of_client_declaration() {
+        let identity = super::super::issuer::preview_identity_client("test-run");
+        assert!(names_client(
+            &json!({"allowedClients": [identity]}),
+            &identity
+        ));
+        assert!(names_client(
+            &json!({"clientActorKinds": {(&identity): "human"}}),
+            &identity
+        ));
+        assert!(names_client(
+            &json!({"accessProfiles": {"viewer": {"requesterClients": [identity]}}}),
+            &identity
+        ));
+        assert!(!names_client(
+            &json!({"allowedClients": ["rstack-preview", "viewer"]}),
+            &identity
+        ));
     }
 
     #[test]

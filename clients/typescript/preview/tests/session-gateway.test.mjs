@@ -104,6 +104,7 @@ test('the check returns redirects and marked 401 answers without following or re
     }, ''],
     '/check/registry': [401, {
       'content-type': 'application/problem+json',
+      'registry-call-id': '9'.repeat(32),
       'registry-session-answer': '1',
     }, JSON.stringify({
       type: sessionProblemType + 'expired', title: 'Sign-in expired', status: 401, code: 'session.expired',
@@ -124,6 +125,7 @@ test('the check returns redirects and marked 401 answers without following or re
   const expired = await session.check(request('/registry'))
   assert.equal(expired.kind, 'answer')
   assert.equal(expired.response.status, 401)
+  assert.equal(expired.response.headers.get('registry-call-id'), '9'.repeat(32))
   assert.equal(expired.response.headers.get('registry-session-answer'), '1')
   assert.deepEqual(await expired.response.json(), {
     type: sessionProblemType + 'expired', title: 'Sign-in expired', status: 401, code: 'session.expired',
@@ -131,22 +133,62 @@ test('the check returns redirects and marked 401 answers without following or re
   assert.deepEqual(peer.calls.map(call => call.url), ['/check/page', '/check/registry'])
 })
 
-test('the check restores a carried Session 503 and fails closed when Session cannot answer', async t => {
-  const carriedBody = JSON.stringify({
-    type: sessionProblemType + 'unavailable', title: 'Session service unavailable', status: 503, code: 'session.unavailable',
+test('a malformed check success recovers only a formatted pass from the pinned Session answer', async t => {
+  const passes = [
+    'rsp1_abcdefgh_' + 'A'.repeat(43),
+    'rsp1_abcdefgh_' + 'B'.repeat(43),
+    undefined,
+  ]
+  const removals = [undefined, ',', undefined]
+  const { session, peer } = await gateway(t, (_request, response) => {
+    const pass = passes.shift()
+    const removal = removals.shift()
+    response.writeHead(200, {
+      ...(pass === undefined ? {} : { 'registry-call-pass': pass }),
+      ...(removal === undefined ? {} : { 'x-envoy-auth-headers-to-remove': removal }),
+    }).end()
   })
+
+  for (const expected of [
+    'rsp1_abcdefgh_' + 'A'.repeat(43),
+    'rsp1_abcdefgh_' + 'B'.repeat(43),
+    undefined,
+  ]) {
+    const decision = await session.check(request('/api/functions/who', {
+      headers: { 'registry-call-pass': 'rsp1_abcdefgh_' + 'C'.repeat(43) },
+    }))
+    assert.equal(decision.kind, 'answer')
+    assert.equal(decision.response.status, 503)
+    assert.equal(decision.pass, expected)
+  }
+  assert.ok(peer.calls.every(call => call.headers['registry-call-pass'] === undefined))
+})
+
+test('the check restores carried Session 503 and 504 answers and fails closed when Session cannot answer', async t => {
+  const carried = [
+    [503, 'unavailable', 'Session service unavailable'],
+    [504, 'timeout', 'Function timed out'],
+  ]
   const { session } = await gateway(t, (_request, response) => {
+    const [status, kind, title] = carried.shift()
     response.writeHead(424, {
       'content-type': 'application/problem+json',
       'registry-session-answer': '1',
-      'registry-session-status': '503',
-    }).end(carriedBody)
+      'registry-session-status': String(status),
+    }).end(JSON.stringify({ type: sessionProblemType + kind, title, status, code: 'session.' + kind }))
   })
-  const carried = await session.check(request('/registry'))
-  assert.equal(carried.kind, 'answer')
-  assert.equal(carried.response.status, 503)
-  assert.equal(carried.response.headers.get('registry-session-status'), null)
-  assert.equal(await carried.response.text(), carriedBody)
+  for (const [status, kind, title] of [
+    [503, 'unavailable', 'Session service unavailable'],
+    [504, 'timeout', 'Function timed out'],
+  ]) {
+    const answer = await session.check(request('/registry/' + status))
+    assert.equal(answer.kind, 'answer')
+    assert.equal(answer.response.status, status)
+    assert.equal(answer.response.headers.get('registry-session-status'), null)
+    assert.deepEqual(await answer.response.json(), {
+      type: sessionProblemType + kind, title, status, code: 'session.' + kind,
+    })
+  }
 
   const closed = createServer()
   closed.listen(0, '127.0.0.1')
@@ -168,6 +210,22 @@ test('the check restores a carried Session 503 and fails closed when Session can
   assert.deepEqual(await failed.response.json(), {
     type: sessionProblemType + 'unavailable', title: 'Session service unavailable', status: 503, code: 'session.unavailable',
   })
+})
+
+test('a checked pass can be released only through the pinned private pass door', async t => {
+  const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
+  const { session, peer } = await gateway(t, (_request, response) => response.writeHead(204).end())
+
+  assert.equal(await session.release(pass, 413), true)
+  assert.equal(await session.release('not-a-pass', 503), false)
+  assert.deepEqual(peer.calls.map(call => ({ method: call.method, url: call.url, headers: {
+    authorization: call.headers.authorization,
+    status: call.headers['registry-function-status'],
+  } })), [{
+    method: 'DELETE', url: '/pass/registry-call-pass', headers: {
+      authorization: 'Bearer ' + pass, status: '413',
+    },
+  }])
 })
 
 test('the pass check forwards the exact product target and only the pass-door headers', async t => {

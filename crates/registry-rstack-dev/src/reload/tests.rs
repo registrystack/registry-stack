@@ -2,6 +2,97 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn a_pending_session_declaration_keeps_the_live_plan_for_subsequent_edits() {
+    let live = json!({"functions": {"draft": {
+        "callers": {"page": ["officer"]}, "limits": {"timeout": "2s"},
+        "secrets": ["registry-key"]
+    }}});
+    let edited = json!({"functions": {"draft": {
+        "callers": {"page": ["supervisor"]}, "limits": {"timeout": "3s"},
+        "secrets": ["replacement-key"]
+    }}});
+    let first = session_declaration_for_reload(
+        &live,
+        &edited,
+        "live-digest",
+        "sha256:edited-digest",
+        "synthetic-run",
+    );
+    assert!(std::ptr::eq(first.build, &live));
+    let notice = first.restart.expect("the declaration stays pending");
+
+    // A later code, page or secret-value save presents the same pending
+    // service declaration. It must still build against the live plan and keep
+    // the exact recovery notice instead of suspending reload.
+    let subsequent = session_declaration_for_reload(
+        &live,
+        &edited,
+        "live-digest",
+        "sha256:edited-digest",
+        "synthetic-run",
+    );
+    assert!(std::ptr::eq(subsequent.build, &live));
+    assert_eq!(subsequent.restart.as_deref(), Some(notice.as_str()));
+
+    let restored_edit = live.clone();
+    let restored = session_declaration_for_reload(
+        &live,
+        &restored_edit,
+        "live-digest",
+        "sha256:live-digest",
+        "synthetic-run",
+    );
+    assert!(std::ptr::eq(restored.build, &restored_edit));
+    assert!(restored.restart.is_none());
+}
+
+#[test]
+fn declaration_saves_are_not_reload_inputs_but_code_pages_and_secret_values_are() {
+    fn snapshot() -> Snapshot {
+        let stamp = |length| {
+            Some(ChangeStamp {
+                inode: 1,
+                length,
+                updated: (1, 0, 1, 0),
+            })
+        };
+        Snapshot::from([
+            (PathBuf::from("dev.yaml"), stamp(1)),
+            (PathBuf::from("service.yaml"), stamp(1)),
+            (PathBuf::from("functions/draft/index.ts"), stamp(1)),
+            (PathBuf::from("web/dist/index.html"), stamp(1)),
+            (PathBuf::from("fixture/registry-key"), stamp(1)),
+        ])
+    }
+    let before = snapshot();
+
+    for declaration in ["dev.yaml", "service.yaml"] {
+        let mut after = snapshot();
+        after
+            .get_mut(Path::new(declaration))
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .length = 2;
+        assert!(!reload_input_changed(&before, &after));
+    }
+    for input in [
+        "functions/draft/index.ts",
+        "web/dist/index.html",
+        "fixture/registry-key",
+    ] {
+        let mut after = snapshot();
+        after
+            .get_mut(Path::new(input))
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .length = 2;
+        assert!(reload_input_changed(&before, &after), "missed {input}");
+    }
+}
+
+#[test]
 fn a_session_declaration_edit_explains_the_restart_and_retained_generation() {
     let before = json!({"functions": {
         "draft": {"limits": {"timeout": "2s"}},

@@ -89,13 +89,15 @@ people:
   officer:
     subject: ${people.officer}
     client: business-officer
-    roles: [registrar]
+    roles: [reader]
     claims:
       breg:
         registry_office: central
 journeyFile: dev-journeys.yaml
 preview:
   page: /
+  secrets:
+    reload-value: secret:file/reload-value
   actors:
     registrar:
       breg:
@@ -134,6 +136,7 @@ functions:
         roles: [registrar]
   session-probe:
     asCaller: [businesses]
+    secrets: [reload-value]
 ${pageAsService ? `    asService:
       role: automation
       products: [businesses]
@@ -149,6 +152,11 @@ ${pageAsService ? `    asService:
         roles: [automation]
 roles:
   registrar:
+    actorKind: human
+    claims: [registry_office]
+    accessProfiles:
+      breg: [business-registrar]
+  reader:
     actorKind: human
     claims: [registry_office]
     accessProfiles:
@@ -187,11 +195,14 @@ vocabularies:
   await writeFile(registryFile, withAutomation)
   const functionDirectory = join(project, 'functions', 'session-probe')
   await mkdir(functionDirectory)
+  const fixtureDirectory = join(project, 'fixture')
+  await mkdir(fixtureDirectory, { recursive: true, mode: 0o700 })
+  await writeFile(join(fixtureDirectory, 'reload-value'), 'revision-one', { mode: 0o600 })
   await writeFile(join(functionDirectory, 'index.ts'), `import { defineFunction } from '../../generated/server.js'
 
 export default defineFunction('session-probe', async (_request, ctx) => {
   const { items } = await ctx.asCaller.businesses.list('business', { accessProfile: 'business-registrar' })
-  return Response.json({ caller: ctx.caller, records: items.length })
+  return Response.json({ caller: ctx.caller, records: items.length, codeChanged: false, secretChanged: ctx.secrets['reload-value'] === 'revision-two' })
 })
 `)
   const machineFunctionDirectory = join(project, 'functions', 'machine-session-probe')
@@ -236,9 +247,13 @@ async function signIn(context, origin, alias) {
   return page
 }
 
-async function browserSessionProbe(browser, first, second) {
+async function browserSessionProbe(browser, first, second, auditFile) {
   const primary = await browser.newContext()
   const privateWindow = await browser.newContext()
+  const successfulAdmissions = async () => (await readFile(auditFile, 'utf8')).trim().split('\n').filter(Boolean)
+    .map(line => JSON.parse(line))
+    .filter(entry => entry.phase === 'response' && entry.record?.action === 'function-admit'
+      && entry.record?.outcome === 'ok').length
   const step = async (name, action) => {
     try {
       return await action()
@@ -254,6 +269,7 @@ async function browserSessionProbe(browser, first, second) {
     assert.equal((await requestJson(primary, first, '/session/me')).body?.claims?.rstack_dev_actor, 'registrar')
     assert.equal((await requestJson(primary, second, '/session/me')).body?.claims?.rstack_dev_actor, 'clerk')
     assert.equal((await requestJson(privateWindow, first, '/session/me')).body?.claims?.rstack_dev_actor, 'officer')
+    assert.equal(await firstPage.locator('[data-reloaded-page]').count(), 1)
 
     await step('signed-in page product read', async () => {
       const productRequest = firstPage.waitForRequest(request =>
@@ -270,6 +286,19 @@ async function browserSessionProbe(browser, first, second) {
       assert.equal((await browserRequest.allHeaders()).authorization, undefined)
     })
 
+    const admissionsBefore = await successfulAdmissions()
+    await step('role refusal does not admit a Session function call', async () => {
+      const refused = await privatePage.evaluate(async key => {
+        const answer = await fetch('/api/functions/session-probe', {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Idempotency-Key': key, 'Registry-Client': 'page' },
+        })
+        return { status: answer.status, code: (await answer.json()).code }
+      }, randomUUID())
+      assert.deepEqual(refused, { status: 403, code: 'session.refused' })
+      assert.equal(await successfulAdmissions(), admissionsBefore, 'Session must not admit a role-refused call.')
+    })
+
     await step('signed-in page function call', async () => {
       const functionResult = await firstPage.evaluate(async key => {
         const answer = await fetch('/api/functions/session-probe', {
@@ -283,6 +312,9 @@ async function browserSessionProbe(browser, first, second) {
       assert.equal(functionResult.body?.caller?.person?.subject, people.registrar)
       assert.equal(functionResult.body?.caller?.person?.claims?.rstack_dev_actor, 'registrar')
       assert.ok(functionResult.body?.records >= 1, 'The function did not complete its asCaller BReg read.')
+      assert.equal(functionResult.body?.codeChanged, true)
+      assert.equal(functionResult.body?.secretChanged, true)
+      assert.equal(await successfulAdmissions(), admissionsBefore + 1, 'Session must record the admitted function call.')
     })
 
     await step('retired actor route', async () => {
@@ -469,32 +501,45 @@ exec ${shellQuote(bregctl)} "$@"
       assert.match(checked.stdout + checked.stderr, /platform\.posture\./u)
     })
 
-    await probe('function declaration edits keep the previous Session generation', async () => {
+    await probe('a pending Session declaration keeps active code, page and secret reloads', async () => {
       const file = join(firstProject, 'service.yaml')
       const before = await readFile(file, 'utf8')
       const changed = before.replace('\n  session-probe:\n', '\n  session-probe:\n    limits: { timeoutSeconds: 3 }\n')
       assert.notEqual(changed, before, 'The fixture no longer contains the page function.')
       await writeFile(file, changed)
-      const deadline = Date.now() + 8_000
-      do {
-        const status = await dev('status', firstReport.run_id)
-        const reload = status.functionReload
-        if (reload?.restartNeeded) {
-          assert.match(reload.restartNeeded, /service\.yaml changed \(session-probe limits changed\)/u)
-          assert.match(reload.restartNeeded, /running preview still serves the previous declarations/u)
-          assert.ok(reload.restartNeeded.includes('rstack dev stop ' + firstReport.run_id))
-          assert.equal(reload.generation, 1)
-          return
-        }
-        await wait(150)
-      } while (Date.now() <= deadline)
-      assert.fail('The Session preview did not report that its declarations need a restart.')
+      async function generation(expected, edit) {
+        const deadline = Date.now() + 12_000
+        do {
+          const { functionReload: reload } = await dev('status', firstReport.run_id)
+          if (reload?.restartNeeded && reload.generation === expected) {
+            assert.match(reload.restartNeeded, /service\.yaml changed \(session-probe limits changed\)/u)
+            assert.match(reload.restartNeeded, /running preview still serves the previous declarations/u)
+            assert.ok(reload.restartNeeded.includes('rstack dev stop ' + firstReport.run_id))
+            return
+          }
+          await wait(150)
+        } while (Date.now() <= deadline)
+        assert.fail(`The preview did not publish generation ${expected} after ${edit}.`)
+      }
+      await generation(1, 'the declaration edit')
+      const entry = join(firstProject, 'functions', 'session-probe', 'index.ts')
+      const source = await readFile(entry, 'utf8')
+      assert.ok(source.includes('codeChanged: false'))
+      await writeFile(entry, source.replace('codeChanged: false', 'codeChanged: true'))
+      await generation(2, 'the function code edit')
+      const page = join(firstProject, 'web', 'public', 'index.html')
+      const html = await readFile(page, 'utf8')
+      assert.ok(html.includes('</body>'))
+      await writeFile(page, html.replace('</body>', '<p data-reloaded-page>Reloaded preview</p></body>'))
+      await generation(3, 'the page edit')
+      await writeFile(join(firstProject, 'fixture', 'reload-value'), 'revision-two')
+      await generation(4, 'the secret value edit')
     })
 
     const { chromium } = await import(pathToFileURL(browserModule).href)
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM })
     await probe('browser sign-in, functions, sign-out and run isolation', () =>
-      browserSessionProbe(browser, first, second))
+      browserSessionProbe(browser, first, second, join(dirname(firstReport.logs), 'session-audit.jsonl')))
   } finally {
     if (browser) await browser.close().catch(() => {})
     for (const run of runs.reverse()) {

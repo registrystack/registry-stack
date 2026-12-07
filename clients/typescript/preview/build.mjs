@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
-import { copyFile, cp, lstat, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { cp, lstat, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { build } from 'esbuild'
 import ts from 'typescript'
 import {
-  artifactDirectory, digest, functionProducts, functionServiceProducts, manifestFunctionLimits, localId, machineFunctions, productKinds, versionLine,
+  artifactDirectory, functionProducts, functionServiceProducts, manifestFunctionLimits, localId, machineFunctions, productKinds, versionLine,
 } from './config.mjs'
 import { collectStaticFiles, isApiPath, previewPolicy } from './gateway.mjs'
 import { staticContentType, staticPathSegment } from './static-files.mjs'
@@ -159,7 +160,7 @@ async function bundle(options) {
   }
 }
 
-async function stagePreview(plan, directory, buildPage) {
+async function stagePreview(plan, directory, buildPage, generation) {
   const workspace = await realpath(plan.workspaceRoot)
   const serviceFile = await checkedSource(workspace, plan.file)
   const project = dirname(serviceFile)
@@ -184,7 +185,19 @@ async function stagePreview(plan, directory, buildPage) {
     }
     await checkedSource(project, path)
   }
-  if (await digest(serviceFile) !== plan.declarationDigest) {
+  // A pending Session declaration uses the run's original staged bytes.
+  // The source tree still supplies the function and page inputs above.
+  let declarationFile = serviceFile
+  if (plan.useLiveDeclaration === true) {
+    if (!generation) throw new Error('Only a preview reload can use the live declaration.')
+    const run = await realpath(dirname(directory))
+    declarationFile = await checkedSource(run, join(run, 'application-preview', 'service.yaml'))
+    if (!(await lstat(declarationFile)).isFile()) {
+      throw new Error('The run needs its original service declaration.')
+    }
+  }
+  const declaration = await readFile(declarationFile)
+  if (createHash('sha256').update(declaration).digest('hex') !== plan.declarationDigest) {
     throw new Error('The service declaration changed after it was checked. Start again.')
   }
   if (plan.adapterProject !== undefined) await checkedSource(workspace, plan.adapterProject)
@@ -200,7 +213,7 @@ async function stagePreview(plan, directory, buildPage) {
   machineFunctions(plan)
 
   await mkdir(directory, { mode: 0o700 })
-  await copyFile(serviceFile, join(directory, 'service.yaml'))
+  await writeFile(join(directory, 'service.yaml'), declaration, { flag: 'wx', mode: 0o600 })
   const staged = join(directory, 'project')
   const staticOutput = join(staged, relative(project, output))
   const stagedUi = join(staged, relative(project, ui))
@@ -272,7 +285,7 @@ export async function buildPreview(plan, directory, { generation = false, devUi 
     await checkedSource(run, plan.sourceProject)
   }
   const buildPage = !devUi && plan.ui.build === undefined
-  const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory, buildPage)
+  const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory, buildPage, generation)
   await runGenerator(plan, staged)
   // Include type-only inputs as well as modules emitted by the bundler.
   const sourceInputs = typecheck(pageEntry, entries, staged)

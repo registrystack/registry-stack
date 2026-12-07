@@ -41,6 +41,11 @@ pub(super) fn token_expiry(run_expires: u64, now: u64) -> u64 {
     run_expires.min(now.saturating_add(TOKEN_LIFETIME_SECONDS))
 }
 
+/// The identity-only preview client is never a product requester.
+pub(super) fn preview_identity_client(run_id: &str) -> String {
+    format!("rstack-preview-identity:{run_id}")
+}
+
 fn is_identity_claim(name: &str, authority_principal: Option<&str>) -> bool {
     name == "registry_actor_kind" || authority_principal.is_some_and(|principal| principal == name)
 }
@@ -380,7 +385,6 @@ impl Issuer {
         input: &RunInput,
         alias: &str,
         product_key: &str,
-        browser_client_id: &str,
         scopes: &[String],
         run_expires: u64,
     ) -> Result<Zeroizing<String>> {
@@ -388,7 +392,6 @@ impl Issuer {
             input,
             alias,
             product_key,
-            browser_client_id,
             scopes,
             run_expires,
         ))
@@ -399,7 +402,6 @@ impl Issuer {
         input: &RunInput,
         alias: &str,
         product_key: &str,
-        browser_client_id: &str,
         scopes: &[String],
         run_expires: u64,
     ) -> Result<Zeroizing<String>> {
@@ -425,26 +427,16 @@ impl Issuer {
             )
             .await
         } else {
-            self.sign_preview_identity_access(
-                input,
-                person,
-                entry,
-                browser_client_id,
-                alias,
-                scopes,
-                run_expires,
-            )
-            .await
+            self.sign_preview_identity_access(input, person, entry, alias, scopes, run_expires)
+                .await
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn sign_preview_identity_access(
         &self,
         input: &RunInput,
         person: &TestPerson,
         entry: &super::plan::ProductPlan,
-        browser_client_id: &str,
         alias: &str,
         requested_scopes: &[String],
         run_expires: u64,
@@ -460,7 +452,7 @@ impl Issuer {
             "iss": input.plan.issuer,
             "aud": entry.audience,
             "sub": person.subject,
-            "client_id": browser_client_id,
+            "client_id": preview_identity_client(&input.run_id),
             "scope": "",
             "registry_principal": person.subject,
             "registry_scopes": "",
@@ -844,7 +836,6 @@ mod tests {
                 &input,
                 "person",
                 "businesses",
-                "browser-client",
                 &["registry.read".to_owned()],
                 expires,
             )
@@ -857,18 +848,14 @@ mod tests {
         assert_eq!(claims["role"], "viewer");
 
         let empty = issuer
-            .preview_browser_access_token(
-                &input,
-                "person",
-                "permit-flow",
-                "browser-client",
-                &[],
-                expires,
-            )
+            .preview_browser_access_token(&input, "person", "permit-flow", &[], expires)
             .unwrap();
         let claims = payload(&empty);
         assert_eq!(claims["aud"], "coordinator-service");
-        assert_eq!(claims["client_id"], "browser-client");
+        assert_eq!(
+            claims["client_id"],
+            format!("rstack-preview-identity:{}", input.run_id)
+        );
         assert_eq!(claims["sub"], "subject-1");
         assert_eq!(claims["registry_principal"], "subject-1");
         assert_eq!(claims["rstack_dev_actor"], "person");
