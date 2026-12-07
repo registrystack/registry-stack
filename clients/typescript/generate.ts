@@ -869,8 +869,10 @@ export function generate(source: string, settings: Settings = {}): string {
         const name = identifier(id) + 'Page'
         if (pageNames.has(name)) fail(child(pointer, 'operationId'), 'colliding page method')
         pageNames.add(name)
-        const rest = requiredOptions ? 'options: Operations[' + quote(id) + ']["input"], cursor?: string'
-          : 'options: Operations[' + quote(id) + ']["input"] = {}, cursor?: string'
+        const mixedPage = responseMedia.size > 1 && resultTypes.size > 1
+        const operationInput = 'Operations[' + quote(id) + ']["input"]'
+        const pageInput = mixedPage ? 'Omit<' + operationInput + ', "accept">' : operationInput
+        const rest = 'options: ' + pageInput + (requiredOptions ? '' : ' = {}') + ', cursor?: string'
         // Record and external-view cursors carry the query. Ingestion cursors carry only
         // the run ID, so ingestion continuations also send the selection and page size.
         const cursorOnly = cursorName === '$skiptoken'
@@ -881,8 +883,17 @@ export function generate(source: string, settings: Settings = {}): string {
             quote(cursorName) + ': cursor }'
         const extraPageType = page.notFoundType ? ' & { notFound?: ' + page.notFoundType + ' }' : ''
         const extraPageValue = page.notFoundType ? ', ...(data.notFound === undefined ? {} : { notFound: data.notFound })' : ''
+        const pageAccept = mixedPage ? 'accept: "application/json", ' : ''
+        // A route can also return GeoJSON or another representation. Paging is
+        // defined by the JSON page schema, while call() keeps every representation.
+        const checkPage = mixedPage
+          ? '    if (!data || typeof data !== "object" || !(' + quote(page.items) + ' in data) || !(' +
+            quote(page.cursor.split('.')[0]!) + ' in data)) {\n' +
+            '      throw new TypeError("Expected an application/json page")\n    }\n'
+          : ''
         pageMethods.push('  async ' + name + '(' + rest + '): Promise<Page<' + page.itemType + '>' + extraPageType + '> {\n' +
-          '    const { data } = await this.call(' + quote(id) + ', { ...options, query: cursor === undefined ? options.query : ' + query + ' })\n' +
+          '    const { data } = await this.call(' + quote(id) + ', { ...options, ' + pageAccept +
+          'query: cursor === undefined ? options.query : ' + query + ' })\n' + checkPage +
           '    return { items: data.' + page.items + ', nextCursor: data.' + page.cursor + ' ?? null' + extraPageValue + ' }\n  }')
       }
       const recordType = operation['x-registry-recordType']
