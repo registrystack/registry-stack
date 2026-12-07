@@ -30,6 +30,8 @@ FAKE_TOOL = textwrap.dedent("""\
             print("private-fixture-value", file=sys.stderr)
             sys.exit(1)
         print("apiVersion: v1\\nkind: List\\nitems: []")
+    elif tool == "yq" and pathlib.Path(args[-1]).name == "Chart.yaml":
+        print(json.dumps({"apiVersion": "v2", "name": "registry-stack", "version": "0.1.0"}))
     elif tool == "yq":
         print(json.dumps({
             "modules": [{"id": "businesses", "product": "breg", "upstream": {"cluster": "registry"}}],

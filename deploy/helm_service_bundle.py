@@ -187,6 +187,13 @@ def stage_session(args, stage, values, has_functions):
 
 def render_chart(args, stage, values):
     shutil.copytree(CHART, stage / "chart", ignore=shutil.ignore_patterns("tests"))
+    metadata = stage / "chart/Chart.yaml"
+    chart_metadata = read_json(checked_command(
+        [args.yq_bin, "eval", "-o=json", ".", str(metadata)], "Helm chart metadata conversion",
+    ), "Helm chart metadata")
+    # JSON is valid YAML. Keep the reviewed metadata readable with Python's
+    # standard library so the operator can stamp the chart without a YAML tool.
+    write_json(metadata, chart_metadata)
     write_json(stage / "values.json", values)
     helm = [args.helm_bin, "template", args.release, str(stage / "chart"), "--namespace", args.namespace, "-f", "-"]
     for file, workload_values in bundle_release_renders(values).items():

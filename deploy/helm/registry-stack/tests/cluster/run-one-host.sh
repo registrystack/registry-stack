@@ -739,6 +739,31 @@ fi
 phase 'prove the function proxy and its network policy from both Pods'
 bash "$here/prove-egress.sh" "$namespace" "$release" "$node_container" "$busybox_repository@$busybox_digest"
 
+phase 'refuse a stale bundle after a chart-only Helm upgrade'
+changed_chart="$scratch/chart-only-upgrade"
+cp -R "$helm_bundle/chart" "$changed_chart"
+cat >"$changed_chart/templates/revision-proof.yaml" <<'YAML'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chart-only-upgrade-proof
+data:
+  revision: chart-only
+YAML
+cluster_helm=("$helm" --kube-context "k3d-$cluster" --namespace "$namespace")
+"${cluster_helm[@]}" upgrade "$release" "$changed_chart" -f "$helm_bundle/values.json" --wait --timeout=90s
+changed_revision=$("${cluster_helm[@]}" status "$release" -o json | jq -er '.version')
+for action in install stop; do
+  if "${operator[@]}" "$action" >"$scratch/stale-bundle-$action.log" 2>&1; then
+    refuse "The $action command accepted a stale bundle after a chart-only upgrade."
+  fi
+  if ! grep -q 'not a reviewed stage of this bundle' "$scratch/stale-bundle-$action.log"; then
+    refuse "The $action command did not report the expected Helm revision refusal."
+  fi
+done
+remaining_revision=$("${cluster_helm[@]}" status "$release" -o json | jq -er '.version')
+[[ "$remaining_revision" == "$changed_revision" ]] || refuse 'The refusal changed the Helm release revision.'
+
 phase 'write the receipt'
 gateway_sha256=$(sha256sum "$scratch/generated-envoy.json" | cut -d' ' -f1)
 jq --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --arg package "$package_digest" --arg gateway "$gateway_sha256" \
@@ -747,6 +772,7 @@ jq --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --arg package "$package_dige
     helmBundleManifestSha256: $helm,
     sessionRuntimeFromCompose: true,
     databaseIdentityGuardProven: true,
+    reviewedRevisionGuardProven: true,
     gatewaySha256: $gateway,
     previewBundleSha256: $bundle,
     packageDigest: $package,
