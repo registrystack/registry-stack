@@ -6,13 +6,15 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::path::Path;
 
+use registry_platform_config::identity_facts::{valid_resource_uri, valid_scope};
 use registry_platform_config::service_compiler::{
-    self, CompiledFunction, PageCallers, ProductRef, ServicePlan,
+    self, CompiledFunction, CompiledServiceIdentity, PageCallers, ProductRef, ServicePlan,
 };
+use registry_platform_config::service_roles::{roles_from_document, ServiceRoles};
 use registry_platform_config::session_functions::{
     CoordinatorCaller, FunctionCallers, MachineCaller, PageCaller, PassCaps, ProductModule,
     ResourceUri, ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity, SessionFunction,
-    SessionFunctionsBlock, SessionView, FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX,
+    SessionFunctionsBlock, SessionModule, SessionView, FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX,
     SESSION_RUNTIME_FORMAT,
 };
 use registry_platform_config::{AuthoredExpressions, SecretProvider};
@@ -21,7 +23,7 @@ use registry_platform_yaml::{
     FormatSpec, LocalId, Reader, RemovedKey, Report, Severity, UniqueList,
 };
 use registry_thunderid_tooling::identity_generate::session_receipt::{
-    self, ClientKind, SessionApp, SessionIdentityReceipt,
+    self, ClientKind, FunctionBindings, SessionApp, SessionIdentityReceipt,
 };
 use serde_json::Value;
 
@@ -258,11 +260,23 @@ pub(crate) fn session_functions_block(
         check_machine_audience(session, session_doc, audience)?;
     }
     let sign_ins = validated_sign_ins(session, session_doc, identity, machine_audience.as_deref())?;
+    let service_roles = if compiled
+        .compiled_functions
+        .iter()
+        .any(|function| function.as_service.is_some())
+    {
+        roles_from_document(service)?
+    } else {
+        ServiceRoles::new()
+    };
     let mut generation = Generation {
         compiled,
         session,
         session_doc,
         identity,
+        identity_doc,
+        bindings,
+        service_roles,
         sign_ins,
         warnings: Vec::new(),
         identities: BTreeMap::new(),
@@ -272,6 +286,17 @@ pub(crate) fn session_functions_block(
         .iter()
         .map(|function| generation.entry(function, service_id, caps))
         .collect::<Result<_, _>>()?;
+    generation.check_service_binding_coverage()?;
+    let service_identities = generation
+        .identities
+        .into_values()
+        .map(|mut identity| {
+            identity
+                .required_scopes
+                .retain(|_, scopes| !scopes.is_empty());
+            identity
+        })
+        .collect();
     Ok((
         SessionFunctionsBlock {
             service_id: Some(service_id.clone()),
@@ -284,7 +309,7 @@ pub(crate) fn session_functions_block(
                 .map(|audience| ResourceUri::new(audience).expect("generated resource URI")),
             passes: caps,
             service_calls_per_person: ServiceCallsPerPerson::default(),
-            service_identities: generation.identities.into_values().collect(),
+            service_identities,
             entries,
         },
         Report::new(generation.warnings),
@@ -392,6 +417,9 @@ struct Generation<'a> {
     session: &'a SessionView,
     session_doc: &'a Document,
     identity: &'a SessionIdentityReceipt,
+    identity_doc: &'a Document,
+    bindings: &'a FunctionBindings,
+    service_roles: ServiceRoles,
     sign_ins: BTreeMap<&'a LocalId, (&'a ExternalId, &'a SessionApp)>,
     warnings: Vec<Diagnostic>,
     identities: BTreeMap<LocalId, ServiceIdentity>,
@@ -445,17 +473,7 @@ impl Generation<'_> {
         let as_service = function
             .as_service
             .as_ref()
-            .map(|authority| {
-                self.service_identity(service_id, &authority.role, &at)?;
-                Ok(ServiceAuthority {
-                    role: authority.role.clone(),
-                    products: self.products(
-                        &authority.products,
-                        &format!("{at}/asService/products"),
-                        None,
-                    )?,
-                })
-            })
+            .map(|authority| self.service_authority(service_id, authority, &at))
             .transpose()?;
         Ok(SessionFunction {
             id: function.id.clone(),
@@ -682,6 +700,132 @@ impl Generation<'_> {
         Ok(())
     }
 
+    fn service_authority(
+        &mut self,
+        service_id: &LocalId,
+        authority: &CompiledServiceIdentity,
+        at: &str,
+    ) -> Result<ServiceAuthority, Report> {
+        let role = &authority.role;
+        self.service_identity(service_id, role, at)?;
+        let role_at = format!("/functionBindings/serviceRoles/{role}");
+        let binding = self.bindings.service_roles.get(role).ok_or_else(|| {
+            self.binding_problem(
+                &role_at,
+                "the identity receipt has no binding for this service role",
+            )
+        })?;
+        if binding.client_id != self.identities[role].client_id {
+            return Err(self.binding_problem(
+                &format!("{role_at}/clientId"),
+                "the binding does not name the role's generated machine client",
+            ));
+        }
+
+        let profiles_by_kind = &self.service_roles[role.as_str()].access_profiles;
+        let mut products = Vec::new();
+        for (index, product) in authority.products.iter().enumerate() {
+            let module =
+                self.product_module(product, &format!("{at}/asService/products/{index}"), None)?;
+            let pair = ProductModule {
+                product: product.name.clone(),
+                module: module.id.clone(),
+            };
+            let product_at = format!("{role_at}/products/{}", product.name);
+            let grant = binding.products.get(&product.name).ok_or_else(|| {
+                self.binding_problem(
+                    &product_at,
+                    "the service role has no binding for this product",
+                )
+            })?;
+            let kind = product.kind.as_str();
+            let declared_profiles = profiles_by_kind[kind].iter().map(String::as_str);
+            let granted_profiles = grant.access_profiles.iter().map(LocalId::as_str);
+            let same_profiles =
+                declared_profiles.collect::<BTreeSet<_>>() == granted_profiles.collect();
+            let audience = self.session.module_audience(module);
+            for (field, matches, message) in [
+                (
+                    "kind",
+                    grant.kind.as_str() == kind,
+                    "the binding names a different product kind",
+                ),
+                (
+                    "project",
+                    grant.project == product.project,
+                    "the binding names a different product project",
+                ),
+                (
+                    "accessProfiles",
+                    same_profiles,
+                    "the binding does not match the role's access profiles for this product",
+                ),
+                (
+                    "audience",
+                    audience == Some(grant.audience.as_str())
+                        && valid_resource_uri(&grant.audience),
+                    "the binding does not match the product module's effective audience",
+                ),
+                (
+                    "scopes",
+                    grant.scopes.iter().all(|scope| valid_scope(scope)),
+                    "the binding contains an invalid product scope",
+                ),
+            ] {
+                if !matches {
+                    return Err(self.binding_problem(&format!("{product_at}/{field}"), message));
+                }
+            }
+            if !self.identity.inputs.facts.contains_key(&grant.kind) {
+                return Err(self.binding_problem(
+                    &format!("/inputs/facts/{kind}"),
+                    "the identity receipt has no product facts input for this service binding",
+                ));
+            }
+            let scopes = grant.scopes.to_vec();
+            // Keep affirmatively empty lists until coverage has been checked.
+            self.identities
+                .get_mut(role)
+                .expect("generated service identity")
+                .required_scopes
+                .entry(product.name.clone())
+                .or_insert(scopes);
+            products.push(pair);
+        }
+        Ok(ServiceAuthority {
+            role: role.clone(),
+            products: UniqueList::new(products).expect("checked by the service compiler"),
+        })
+    }
+
+    fn check_service_binding_coverage(&self) -> Result<(), Report> {
+        for (role, binding) in &self.bindings.service_roles {
+            let role_at = format!("/functionBindings/serviceRoles/{role}");
+            let identity = self.identities.get(role).ok_or_else(|| {
+                self.binding_problem(&role_at, "no function uses the bound service role")
+            })?;
+            for name in binding.products.keys() {
+                if !identity.required_scopes.contains_key(name) {
+                    return Err(self.binding_problem(
+                        &format!("{role_at}/products/{name}"),
+                        "no function uses this product under the bound service role",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn binding_problem(&self, at: &str, message: &str) -> Report {
+        problem(
+            self.identity_doc,
+            "function-service-binding",
+            at,
+            message,
+            "Regenerate the deployment identity for this service and use its matching Session product modules.",
+        )
+    }
+
     fn products(
         &self,
         products: &[ProductRef],
@@ -703,7 +847,11 @@ impl Generation<'_> {
                         "List the product only once.",
                     ));
                 }
-                self.product_module(product, &at, page)
+                let module = self.product_module(product, &at, page)?;
+                Ok(ProductModule {
+                    product: product.name.clone(),
+                    module: module.id.clone(),
+                })
             })
             .collect::<Result<_, _>>()?;
         Ok(UniqueList::new(pairs).expect("each product name is unique"))
@@ -714,7 +862,7 @@ impl Generation<'_> {
         product: &ProductRef,
         at: &str,
         page: Option<&PageCaller>,
-    ) -> Result<ProductModule, Report> {
+    ) -> Result<&SessionModule, Report> {
         let document = self.compiled.document();
         let kind = product.kind.as_str();
         let mut candidates = self.session.modules.iter().filter(|module| {
@@ -779,10 +927,7 @@ impl Generation<'_> {
                 ));
             }
         }
-        Ok(ProductModule {
-            product: product.name.clone(),
-            module: module.id.clone(),
-        })
+        Ok(module)
     }
 }
 

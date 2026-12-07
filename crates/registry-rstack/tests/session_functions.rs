@@ -23,7 +23,7 @@ roles:
     accessProfiles: {breg: [read]}
   reader:
     actorKind: service
-    accessProfiles: {breg: [read]}
+    accessProfiles: {breg: [read, renew], coordinator: [run]}
   scheduler:
     actorKind: service
     accessProfiles: {breg: [read]}
@@ -66,10 +66,24 @@ fn receipt(service: &str) -> Value {
         "inputs": {
             "service": {"digest": format!("sha256:{}", declaration_digest(service.as_bytes()))},
             "deployment": {"digest": format!("sha256:{}", "0".repeat(64))},
-            "facts": {}, "publicJwks": {}
+            "facts": {"breg": {"digest": format!("sha256:{}", "0".repeat(64))}}, "publicJwks": {}
         },
         "functionBindings": {
-            "machineAudience": "urn:registry:service:permits:functions"
+            "machineAudience": "urn:registry:service:permits:functions",
+            "serviceRoles": {
+                "reader": {
+                    "clientId": "permits-functions-reader",
+                    "products": {
+                        "permits": {
+                            "kind": "breg",
+                            "project": "permits",
+                            "accessProfiles": ["renew", "read"],
+                            "audience": "urn:breg:permits",
+                            "scopes": ["permits:read", "permits:renew"]
+                        }
+                    }
+                }
+            }
         },
         "sessionApps": {
             "clerk-web": {"roles": ["clerk"], "audiences": ["urn:breg:permits"], "products": ["breg"]},
@@ -120,6 +134,198 @@ fn run(service: &str, session: &Value, receipt: &Value, check: bool) -> Output {
         command.arg("--check");
     }
     command.output().unwrap()
+}
+
+const ROLE_BINDING: &str = "/functionBindings/serviceRoles/reader";
+const PRODUCT_BINDING: &str = "/functionBindings/serviceRoles/reader/products/permits";
+
+fn generated_functions(service: &str, session: &Value, receipt: &Value) -> Value {
+    let output = run(service, session, receipt, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Reader::new("functions.yaml")
+        .scan(&output.stdout)
+        .unwrap()
+        .unwrap()
+        .to_json_value()["functions"]
+        .clone()
+}
+
+fn assert_refusal(output: Output, code: &str, pointer: &str) {
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{code}: {error}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        error.contains(code) && error.contains(pointer),
+        "{code}: {error}"
+    );
+}
+
+#[test]
+fn omits_only_affirmatively_unscoped_products() {
+    let mut receipt = receipt(SERVICE);
+    receipt.pointer_mut(PRODUCT_BINDING).unwrap()["scopes"] = json!([]);
+    let functions = generated_functions(SERVICE, &session(), &receipt);
+    assert!(functions["serviceIdentities"][0]
+        .get("requiredScopes")
+        .is_none());
+    assert_eq!(
+        functions["entries"]["renewal"]["asService"]["products"],
+        json!([{"product": "permits", "module": "registry"}])
+    );
+}
+
+#[test]
+fn preserves_older_receipts_for_functions_without_service_authority() {
+    let service = SERVICE.replace("    asService: {role: reader, products: [permits]}\n", "");
+    let mut receipt = receipt(&service);
+    receipt["functionBindings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("serviceRoles");
+    let mut session = session();
+    let functions = generated_functions(&service, &session, &receipt);
+    assert_eq!(functions["serviceIdentities"], json!([]));
+    assert_eq!(
+        functions["entries"]["renewal"]["asCaller"],
+        json!([{"product": "permits", "module": "registry"}])
+    );
+    session["functions"] = functions;
+    assert!(run(&service, &session, &receipt, true).status.success());
+}
+
+#[test]
+fn refuses_missing_or_stale_service_role_bindings() {
+    for (pointer, replacement) in [
+        ("/functionBindings/serviceRoles", None),
+        (ROLE_BINDING, None),
+        (
+            &format!("{ROLE_BINDING}/clientId"),
+            Some(json!("scheduled-a")),
+        ),
+        (PRODUCT_BINDING, None),
+        (
+            &format!("{PRODUCT_BINDING}/kind"),
+            Some(json!("coordinator")),
+        ),
+        (&format!("{PRODUCT_BINDING}/project"), Some(json!("other"))),
+        (&format!("{PRODUCT_BINDING}/project"), None),
+        (
+            &format!("{PRODUCT_BINDING}/accessProfiles"),
+            Some(json!(["read"])),
+        ),
+        (
+            &format!("{PRODUCT_BINDING}/accessProfiles"),
+            Some(json!(["read", "other"])),
+        ),
+        (
+            &format!("{PRODUCT_BINDING}/audience"),
+            Some(json!("urn:breg:other")),
+        ),
+        (
+            &format!("{PRODUCT_BINDING}/scopes"),
+            Some(json!(["permits:read permits:renew"])),
+        ),
+        ("/inputs/facts/breg", None),
+    ] {
+        let mut receipt = receipt(SERVICE);
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        let parent = receipt.pointer_mut(parent).unwrap();
+        match replacement {
+            Some(value) => parent[key] = value,
+            None => {
+                parent.as_object_mut().unwrap().remove(key).unwrap();
+            }
+        }
+        for check in [false, true] {
+            let expected = if pointer == "/functionBindings/serviceRoles" {
+                ROLE_BINDING
+            } else {
+                pointer
+            };
+            assert_refusal(
+                run(SERVICE, &session(), &receipt, check),
+                "function-service-binding",
+                expected,
+            );
+        }
+    }
+
+    let mut receipt = receipt(SERVICE);
+    receipt
+        .pointer_mut(PRODUCT_BINDING)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("scopes");
+    assert_refusal(
+        run(SERVICE, &session(), &receipt, false),
+        "config.missing-key",
+        PRODUCT_BINDING,
+    );
+}
+
+#[test]
+fn checks_each_product_on_a_shared_role_and_keeps_its_scopes_separate() {
+    let service = SERVICE.replace(
+        "  visit: {}\n",
+        "  visit:\n    callers: {page: {}}\n    asService: {role: reader, products: [coordinator]}\n",
+    );
+    let mut receipt = receipt(&service);
+    let mut session = session();
+    session["modules"].as_array_mut().unwrap().push(json!({
+        "id": "workflow", "product": "coordinator", "prefix": "/api/workflow",
+        "audience": "urn:breg:permits"
+    }));
+    let coordinator = "/functionBindings/serviceRoles/reader/products/coordinator";
+    assert_refusal(
+        run(&service, &session, &receipt, false),
+        "function-service-binding",
+        coordinator,
+    );
+
+    receipt["inputs"]["facts"]["coordinator"] = receipt["inputs"]["facts"]["breg"].clone();
+    receipt.pointer_mut(ROLE_BINDING).unwrap()["products"]["coordinator"] = json!({
+        "kind": "coordinator", "project": "notices", "accessProfiles": ["run"],
+        "audience": "urn:breg:permits", "scopes": ["workflows:run"]
+    });
+    let functions = generated_functions(&service, &session, &receipt);
+    assert_eq!(
+        functions["serviceIdentities"][0]["requiredScopes"],
+        json!({"permits": ["permits:read", "permits:renew"], "coordinator": ["workflows:run"]})
+    );
+    assert_eq!(functions["serviceIdentities"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        functions["entries"]["visit"]["asService"]["products"],
+        json!([{"product": "coordinator", "module": "workflow"}])
+    );
+
+    let mut unscoped = receipt.clone();
+    unscoped.pointer_mut(coordinator).unwrap()["scopes"] = json!([]);
+    assert_eq!(
+        generated_functions(&service, &session, &unscoped)["serviceIdentities"][0]
+            ["requiredScopes"],
+        json!({"permits": ["permits:read", "permits:renew"]})
+    );
+
+    let mut stale = receipt.clone();
+    stale["inputs"]["service"]["digest"] =
+        json!(format!("sha256:{}", declaration_digest(SERVICE.as_bytes())));
+    assert_refusal(
+        run(SERVICE, &session, &stale, false),
+        "function-service-binding",
+        coordinator,
+    );
+
+    session["modules"][1]["audience"] = json!("urn:workflow:other");
+    assert_refusal(
+        run(&service, &session, &receipt, false),
+        "function-service-binding",
+        &format!("{coordinator}/audience"),
+    );
 }
 
 #[test]
@@ -201,6 +407,14 @@ fn prints_and_checks_the_complete_k3_block() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stdout.is_empty());
+    session["functions"]["serviceIdentities"][0]["requiredScopes"]["permits"] =
+        json!(["permits:read"]);
+    assert_refusal(
+        run(SERVICE, &session, &receipt, true),
+        "function-block-differs",
+        "/functions/serviceIdentities/0/requiredScopes/permits/1",
+    );
+    session["functions"] = block["functions"].clone();
     session["functions"]["entries"]["renewal"]["timeoutSeconds"] = json!(11);
     let output = run(SERVICE, &session, &receipt, true);
     assert_eq!(output.status.code(), Some(1));
