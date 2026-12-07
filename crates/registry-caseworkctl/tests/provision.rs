@@ -215,6 +215,91 @@ fn print_sql_with_a_global_json_format_reports_without_executing() {
     assert!(!text.contains(MIGRATION_PASSWORD) && !text.contains(RUNTIME_PASSWORD));
 }
 
+#[test]
+fn provision_notices_reflect_the_declared_posture() {
+    let (migration, runtime) = offline_urls();
+    let deployment = deployment(&DatabaseUrls {
+        migration: &migration,
+        runtime: &runtime,
+        ca_pem: None,
+        plaintext: false,
+        bind: "127.0.0.1:8100",
+    });
+    let mut config: Value =
+        serde_norway::from_slice(&fs::read(&deployment.runtime).unwrap()).unwrap();
+    config["secretProviders"]["file"]["mountPolicy"] = json!("compose-native");
+    let issuer = &mut config["authentication"]["oidc"]["issuers"]["main"];
+    issuer["accessTokenType"] = json!("JWT");
+    issuer["scopeClaim"] = json!("scp");
+    fs::write(
+        &deployment.runtime,
+        serde_norway::to_string(&config).unwrap(),
+    )
+    .unwrap();
+
+    let provision = |posture: &str| {
+        let output = ctl(&[
+            "--format",
+            "json",
+            "provision",
+            "--runtime-config",
+            deployment.runtime.to_str().unwrap(),
+            "--print-sql",
+            "--posture",
+            posture,
+        ]);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{report}\n{stderr}");
+        assert_eq!(
+            report["posture"],
+            json!({"value": posture, "source": "flag"})
+        );
+        (report, stderr)
+    };
+
+    let (production_report, production_notices) = provision("production");
+    let (mut development_report, development_notices) = provision("development");
+    development_report["posture"] = production_report["posture"].clone();
+    assert_eq!(development_report, production_report);
+
+    assert_eq!(
+        production_notices.lines().count(),
+        3,
+        "{production_notices}"
+    );
+    for (code, pointer) in [
+        (
+            "compose-native-secret-mount",
+            "/secretProviders/file/mountPolicy",
+        ),
+        (
+            "jwt-access-token",
+            "/authentication/oidc/issuers/main/accessTokenType",
+        ),
+        (
+            "scope-claim",
+            "/authentication/oidc/issuers/main/scopeClaim",
+        ),
+    ] {
+        assert!(
+            production_notices
+                .lines()
+                .any(|line| line.starts_with(&format!(
+                    "Explicit production setting platform.posture.{code} at {pointer}. "
+                ))),
+            "{production_notices}"
+        );
+    }
+    assert_eq!(
+        development_notices,
+        production_notices.replace(
+            "Explicit production setting ",
+            "Explicit setting (development posture) "
+        )
+    );
+}
+
 /// Runs `provision --print-sql` with a JSON report and returns the exit code,
 /// the report, and everything the command wrote, for a leak check.
 fn refused_print(runtime: &Path) -> (Option<i32>, Value, String) {
