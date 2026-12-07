@@ -1767,6 +1767,8 @@ async function main() {
   async function requireBuiltMixedSignInPreview(project) {
     const service = join(project, 'service.yaml')
     const built = await readFile(service, 'utf8')
+    const remedy = 'Use the built preview, or give each sign-in kind its own non-root prefix '
+      + 'and keep its page, asset, module, and WebSocket URLs under that prefix.'
     await replaceIn(service, '  output: dist\n', `  output: dist
   dev:
     command: [node, --version]
@@ -1776,7 +1778,7 @@ async function main() {
       for (const action of ['check', 'start']) {
         await assert.rejects(execute(rstack, devArgs(action, project), { env, timeout: 30_000 }), error => {
           assert.ok(Number.isInteger(error.code) && error.code !== 0, `rstack dev ${action} did not refuse the live preview.`)
-          assert.ok(/use the built preview,? or give each sign-in kind its own non-root page prefix/iu.test(error.stdout + error.stderr),
+          assert.ok((error.stdout + error.stderr).includes(remedy),
             `rstack dev ${action} did not explain how to preview the mixed sign-in pages.`)
           return true
         })
