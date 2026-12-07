@@ -83,6 +83,13 @@ recordTypes:
         minimumLength: 1
         maximumLength: 100
         classification: internal
+      - id: code
+        type: string
+        required: true
+        minimumLength: 12
+        maximumLength: 12
+        classification: internal
+        generate: {{type: random, prefix: "REF-", length: 8}}
 accessProfiles:
   editor:
     default: true
@@ -93,7 +100,7 @@ accessProfiles:
         - recordType: entry
           operations: [create, get]
           rowBoundaries: unrestricted
-          readableFields: [name]
+          readableFields: [name, code]
           writableFields: [name]
 """,
         encoding="utf-8",
@@ -355,6 +362,8 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     ctl(legacy[0], "apply", "--runtime-config", old_config, "--package", baseline, "--initial")
     with serving(legacy[1], old_config, port):
         written = native_record(port, token)
+    code = written["domainData"]["code"]
+    assert code.startswith("REF-") and len(code) == 12
     dump = run("docker", "exec", container, "pg_dump", "-U", "postgres", f"r{release}_old")
     provision(container, f"r{release}_restored", restore=dump)
     restored = runtime(root, f"r{release}_restored", postgres_port, baseline, port)
