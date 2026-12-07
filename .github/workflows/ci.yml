@@ -4531,6 +4531,14 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends bubblewrap
           fi
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] &&
+            [[ $(</proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
+            profile=/etc/apparmor.d/bwrap-userns-restrict
+            if [[ ! -r "$profile" ]]; then
+              profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            fi
+            sudo apparmor_parser --replace "$profile"
+          fi
           bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts \
             --die-with-parent --new-session --cap-drop ALL \
             --ro-bind /usr /usr --symlink usr/lib /lib --ro-bind-try /lib64 /lib64 \
