@@ -504,9 +504,6 @@ if [[ "$profile" == breg || "$profile" == coordinator ]]; then
   "$rstack" service session-functions --service "$preview/service.yaml" --session "$session_file" \
     --identity "$function_identity" --check
 fi
-if [[ "$profile" == coordinator ]]; then
-  node "$recipe/tests/stage-unlisted-coordinator.mjs" "$yaml" "$REFERENCE_CONFIG" "$generated"
-fi
 if "$claim"; then
   # The exchange receipt binds the byte-for-byte serving Session runtime.
   # Reuse both keys now that the generated functions block is in that file.
@@ -525,6 +522,9 @@ install -m 0600 "$generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunder
 install -m 0600 "$generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
 node "$recipe/merge-thunderid-deployment.mjs" "$yaml" "$REFERENCE_CONFIG/thunderid/bootstrap.yaml" \
   "$generated/deployment.yaml" "$REFERENCE_CONFIG/thunderid/deployment.yaml"
+if [[ "$profile" == coordinator ]]; then
+  node "$recipe/tests/stage-unlisted-coordinator.mjs" "$yaml" "$REFERENCE_CONFIG" "$generated"
+fi
 
 session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$session_file")
 "${session[@]}" gateway envoy --posture production \
