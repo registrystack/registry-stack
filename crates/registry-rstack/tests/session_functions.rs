@@ -95,6 +95,7 @@ fn run(service: &str, session: &Value, receipt: &Value, check: bool) -> Output {
         "functions/daily/index.ts",
         "functions/renewal/index.ts",
         "functions/visit/index.ts",
+        "web/.keep",
     ] {
         let path = root.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -119,6 +120,48 @@ fn run(service: &str, session: &Value, receipt: &Value, check: bool) -> Output {
         command.arg("--check");
     }
     command.output().unwrap()
+}
+
+#[test]
+fn pins_the_deployment_declaration_but_checks_the_receipt_against_the_authored_file() {
+    let deployed = format!("{SERVICE}ui:\n  project: web\n  output: dist\n");
+    let mut session = session();
+    let mut emitted = Vec::new();
+    for service in [
+        deployed.clone(),
+        format!("{deployed}  dev: {{command: [node, vite], url: 'http://localhost:5173/'}}\n"),
+        format!(
+            "{deployed}  dev:\n    url: 'http://127.0.0.1:5174/'\n    command: [node, local.cjs]\n"
+        ),
+    ] {
+        let output = run(&service, &session, &receipt(&service), false);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        emitted.push(String::from_utf8(output.stdout).unwrap());
+    }
+    assert_eq!(emitted[1], emitted[0]);
+    assert_eq!(emitted[2], emitted[0]);
+    let block = Reader::new("functions.yaml")
+        .scan(emitted[0].as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    assert_eq!(
+        block["functions"]["declarationDigest"],
+        receipt(&deployed)["inputs"]["service"]["digest"]
+    );
+    session["functions"] = block["functions"].clone();
+    let authored =
+        format!("{deployed}  dev: {{command: [node, vite], url: 'http://localhost:5173/'}}\n");
+    assert!(run(&authored, &session, &receipt(&authored), true)
+        .status
+        .success());
+    let stale = run(&authored, &session, &receipt(&deployed), true);
+    assert_eq!(stale.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("function-identity-digest"));
 }
 
 #[test]

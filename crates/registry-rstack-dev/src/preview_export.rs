@@ -21,8 +21,8 @@ pub(super) struct Exported {
     /// list of `[relative path, SHA-256 of the file]` pairs for every
     /// exported file, sorted by path.
     pub digest: String,
-    /// The manifest's `declarationDigest`, the digest of the checked
-    /// service.yaml the bundle was built from.
+    /// The manifest's `declarationDigest`, the SHA-256 of the checked
+    /// service.yaml with the local-only `ui.dev` member omitted.
     pub declaration_digest: String,
     /// The exported files' relative paths, sorted.
     pub files: Vec<String>,

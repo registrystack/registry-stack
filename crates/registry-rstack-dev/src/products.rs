@@ -1379,22 +1379,7 @@ impl<'a> ProductRunner<'a> {
                     == plan.declaration_digest,
                 "The service declaration changed after it was checked. Start again."
             );
-            let document = registry_platform_yaml::Reader::new(plan.file.to_string_lossy()).read(
-                &bytes,
-                &registry_platform_yaml::Expect::one(
-                    &registry_platform_config::service_compiler::SERVICE_FORMAT,
-                ),
-            )?;
-            let mut declaration: Value = document.decode()?;
-            declaration["ui"]
-                .as_object_mut()
-                .context("missing preview UI declaration")?
-                .remove("dev");
-            build["exportDeclarationDigest"] = json!(
-                registry_platform_config::service_compiler::declaration_digest(
-                    &registry_platform_canonical_json::canonicalize_json(&declaration)?
-                )
-            );
+            build["exportDeclarationDigest"] = json!(plan.deployment_declaration_digest);
         }
         write_private(&source, &serde_json::to_vec(&build)?)?;
         let verb = match (generation.is_some(), self.dev_ui_url.is_some()) {

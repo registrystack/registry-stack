@@ -168,6 +168,9 @@ pub(super) struct BuildPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub registers: Vec<PreviewRegister>,
     pub declaration_digest: String,
+    /// Deployment pin for portable exports from this checked declaration.
+    #[serde(skip)]
+    pub deployment_declaration_digest: String,
     /// Service declaration warnings for the CLI.
     #[serde(skip)]
     pub warnings: Vec<Diagnostic>,
@@ -672,6 +675,8 @@ impl Preview {
                 ..Default::default()
             },
         )?;
+        let declaration_digest = service.declaration_digest().to_owned();
+        let deployment_declaration_digest = service.deployment_declaration_digest().to_owned();
         super::connections::check_mappings(&service.connections, &native.connections)?;
         if service.service_id().is_none()
             && service
@@ -894,7 +899,8 @@ impl Preview {
         }
         route_products.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.id.cmp(&b.id)));
         ensure!(
-            declaration == read_declaration()?,
+            declaration == read_declaration()?
+                && service::declaration_digest(&declaration) == declaration_digest,
             "The service declaration changed while checking the preview. Start again."
         );
         // The gateway reads the authored preview with the callers and actors
@@ -1015,7 +1021,8 @@ impl Preview {
                 audience: native.product(Product::Breg).audience.clone(),
                 profile,
             },
-            declaration_digest: service::declaration_digest(&declaration),
+            declaration_digest,
+            deployment_declaration_digest,
             warnings: service.warnings,
             proposal_author_profiles,
             registers,

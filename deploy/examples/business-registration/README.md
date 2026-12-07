@@ -400,7 +400,9 @@ gateway does. The page loads its assets by relative URL, so the same page runs a
 `rstack dev` and at `/apply/` here. Two exports of the same source give the same
 bytes. The bundle digest is the SHA-256 of a compact UTF-8 JSON array of
 `["path","sha256"]` pairs, one per bundle file, sorted by the bytes of the path,
-and the manifest carries the `declarationDigest` of the checked `service.yaml`.
+and the manifest carries the `declarationDigest` of the checked `service.yaml`
+with any `ui.dev` member omitted. Session's functions generator uses the same
+deployment digest after checking the identity receipt against the full file.
 Derive the digest once from the reviewed export, then include that value in
 the instance's input file. The host recomputes the same digest and refuses a
 bundle that differs from it:

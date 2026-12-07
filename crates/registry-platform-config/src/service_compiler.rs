@@ -23,6 +23,8 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
+mod deployment;
+
 /// Version of the JSON returned by `rstack service plan`.
 pub const SERVICE_PLAN_VERSION: &str = "v1alpha1";
 
@@ -685,6 +687,8 @@ pub struct ServicePlan {
     document: Document,
     #[serde(skip)]
     declaration_digest: String,
+    #[serde(skip)]
+    deployment_declaration_digest: String,
 }
 
 impl ServicePlan {
@@ -696,6 +700,11 @@ impl ServicePlan {
     /// The digest of the exact bytes the compiler checked.
     pub fn declaration_digest(&self) -> &str {
         &self.declaration_digest
+    }
+
+    /// The digest of the authored deployment declaration, with only `ui.dev` omitted.
+    pub fn deployment_declaration_digest(&self) -> &str {
+        &self.deployment_declaration_digest
     }
 
     /// The service ID, `service.publicService`, when the file names one. A
@@ -826,11 +835,17 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         decoded,
         roles,
         declaration_digest,
+        bytes,
     } = read_service(file, options.workspace_root)?;
     let directory = file
         .parent()
         .expect("a readable service file has a directory");
     let doc = &decoded.document;
+    let deployment_declaration_digest = if doc.span_of("/ui/dev").is_some() {
+        self::declaration_digest(&deployment::declaration(&bytes, doc)?)
+    } else {
+        declaration_digest.clone()
+    };
     let input = decoded.value;
     let service = input
         .service
@@ -990,6 +1005,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         dev_plan,
         document: decoded.document,
         declaration_digest,
+        deployment_declaration_digest,
     })
 }
 
@@ -1637,6 +1653,7 @@ struct ServiceDocument {
     decoded: Decoded<ServiceFile>,
     roles: ServiceRoles,
     declaration_digest: String,
+    bytes: Vec<u8>,
 }
 
 fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument, Report> {
@@ -1702,6 +1719,7 @@ fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument
         decoded,
         roles,
         declaration_digest: declaration_digest(&bytes),
+        bytes,
     })
 }
 

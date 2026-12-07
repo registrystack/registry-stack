@@ -1719,6 +1719,108 @@ fn the_declaration_digest_is_the_lower_case_hex_sha256_of_the_service_file() {
     );
 }
 
+#[test]
+fn deployment_declaration_preserves_the_authored_bytes_around_ui_dev() {
+    let flow_dev = "{command: [node, 'é, } # local'], url: 'http://127.0.0.1:5173/',}";
+    let block_dev = "  dev:\n    command:\n    - node\n    - local.cjs\n    url: >-\n      http://localhost:5173/\n";
+    let ordinary = "ui:\n  project: web\n  output: dist\n";
+    let commented = "ui:\n  project: 'wéb' # project\n\n  # Keep the output spelling.\n  output: \"dist\"\n# Keep the trailer.\n";
+    let flow = "ui: {project: 'wéb', output: \"dist\"}\n";
+    let cases = [
+        ("ordinary", ordinary.to_owned(), ordinary),
+        (
+            "first block",
+            format!("ui:\n{block_dev}  project: web\n  output: dist\n"),
+            ordinary,
+        ),
+        ("last block", format!("{ordinary}{block_dev}"), ordinary),
+        (
+            "trivia",
+            commented.replace(
+                "  # Keep",
+                &format!("  \"d\\u0065v\": {flow_dev}\n  # Keep"),
+            ),
+            commented,
+        ),
+        (
+            "explicit block key",
+            format!("{ordinary}  ?\n    >-\n      dev\n  : {flow_dev}"),
+            ordinary,
+        ),
+        (
+            "first flow",
+            format!("ui: {{? dev : {flow_dev}, project: 'wéb', output: \"dist\"}}\n"),
+            flow,
+        ),
+        (
+            "middle flow",
+            format!("ui: {{project: 'wéb', dev: {flow_dev}, output: \"dist\"}}\n"),
+            flow,
+        ),
+        (
+            "last flow",
+            format!("ui: {{project: 'wéb', output: \"dist\", dev: {flow_dev}}}\n"),
+            flow,
+        ),
+        (
+            "flow trailing comma",
+            format!("ui: {{\n  project: web,\n  output: dist,\n  dev: {flow_dev},\n}}\n"),
+            "ui: {\n  project: web,\n  output: dist,\n}\n",
+        ),
+        (
+            "flow comments",
+            format!("ui: {{project: web,\n  dev: {flow_dev}, # keep , }}\n  output: dist}}\n"),
+            "ui: {project: web,\n   # keep , }\n  output: dist}\n",
+        ),
+        (
+            "other dev key",
+            format!("store: {{dev: 'keep'}}\n{ordinary}{block_dev}"),
+            "store: {dev: 'keep'}\nui:\n  project: web\n  output: dist\n",
+        ),
+    ];
+    let compile = |source: &str| {
+        Reader::new("service.yaml")
+            .decode::<ServiceFile>(source.as_bytes(), &Expect::one(&SERVICE_FORMAT))
+            .unwrap_or_else(|report| panic!("{}", report.render_human()))
+    };
+    for (name, authored, deployed) in cases {
+        for line_break in ["\n", "\r\n", "\r"] {
+            let source = |body: &str| {
+                format!("\u{feff}---\n{SERVICE_HEADER}{body}").replace('\n', line_break)
+            };
+            let authored = source(&authored);
+            let deployed = source(deployed);
+            let actual = deployment::declaration(authored.as_bytes(), &compile(&authored).document)
+                .unwrap_or_else(|report| panic!("{name}: {}", report.render_human()));
+            assert_eq!(
+                std::str::from_utf8(&actual).unwrap(),
+                deployed,
+                "{name} with {line_break:?}"
+            );
+            let mut expected = compile(&authored).document.to_json_value();
+            expected["ui"].as_object_mut().unwrap().remove("dev");
+            assert_eq!(
+                compile(&deployed).document.to_json_value(),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    let authored = format!(
+        r#"{{"apiVersion":"{SERVICE_API_VERSION}","kind":"RStackService","ui":{{"project":"wéb","d\u0065v":{{"command":["node"],"url":"http://localhost:5173/"}},"output":"dist"}}}}"#
+    );
+    let deployed = format!(
+        r#"{{"apiVersion":"{SERVICE_API_VERSION}","kind":"RStackService","ui":{{"project":"wéb","output":"dist"}}}}"#
+    );
+    assert_eq!(
+        deployment::declaration(authored.as_bytes(), &compile(&authored).document)
+            .unwrap()
+            .as_ref(),
+        deployed.as_bytes()
+    );
+}
+
 #[cfg(feature = "schema")]
 #[test]
 fn service_schema_explains_who_may_call_from_a_machine_or_coordinator() {
