@@ -7,6 +7,7 @@ import { cp, lstat, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile
 import { homedir, tmpdir } from 'node:os'
 import { createServer, request } from 'node:http'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -1361,6 +1362,28 @@ if (fs.existsSync('add-unserved')) {
           assert.equal((await actorCall(origin, '/api/functions/register-business', {}, get)).status, 404)
         }
       })
+      if (pageOnly) {
+        assert.ok(report.runtimeConfigs?.session, 'The page-only preview must run through Session.')
+        const checked = await readFile(service, 'utf8')
+        const waitForWiringStatus = async expected => {
+          const deadline = Date.now() + 8_000
+          do {
+            const { functionReload } = await dev('status', report.run_id)
+            if (functionReload?.generation === 1 && functionReload.restartNeeded === expected) return
+            await wait(150)
+          } while (Date.now() <= deadline)
+          assert.fail(expected
+            ? 'A page-only Session preview did not report the frontend wiring change.'
+            : 'Restoring the checked frontend wiring did not clear the restart notice.')
+        }
+        try {
+          await replaceIn(service, '"additional build input"', '"changed build input"')
+          await waitForWiringStatus('restart needed: service declaration changed')
+        } finally {
+          await writeFile(service, checked)
+        }
+        await waitForWiringStatus(undefined)
+      }
       await checkBuiltReload(browser, dev, report, declaredSource,
         ['Declared original', 'Declared edited', 'Declared recovered'], 'broken', { watched: !options.includes('--no-watch') })
     } finally {

@@ -734,16 +734,12 @@ impl Watcher {
         let dev_restart = dev_wiring(&dev) != dev_wiring(&self.dev);
         let restart = if dev_restart {
             Some("restart needed: development preview wiring changed".to_owned())
-        } else if session_pending {
-            session_restart
         } else {
-            restart_needed(
-                &self.service,
+            session_restart.or_else(|| {
                 service
                     .as_ref()
-                    .expect("an unpinned declaration was parsed"),
-                self.host,
-            )
+                    .and_then(|edited| restart_needed(&self.service, edited, self.host))
+            })
         };
         if let Some(message) = restart {
             eprintln!("{message}");
