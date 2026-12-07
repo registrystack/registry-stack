@@ -318,6 +318,58 @@ test('prepare accepts one checked Session gateway and exact authored actor profi
     ...run, preview: { ...run.preview, functionHost, session: { ...session, passCheckOrigin: 'http://127.0.0.1:45674' } },
   } })
   assert.equal(preparedFunction.preview.session.passCheckOrigin, 'http://127.0.0.1:45674')
+
+  const serviceArtifact = {
+    ...withFunction, serviceId: 'permits',
+    routeProducts: [...artifact.routeProducts, { id: 'evidence-runtime', functionReference: 'evidence', kind: 'evidence' }],
+    functionServiceProducts: { draft: { role: 'writer', products: ['permits', 'evidence'] } },
+  }
+  const client = 'permits-functions-writer'
+  const serviceProducts = {
+    permits: { runtimeId: 'permits', origin: run.breg.baseUrl, clientProfiles: { [client]: 'permit-writer' } },
+    evidence: { runtimeId: 'evidence-runtime', origin: 'http://127.0.0.1:45677', clientProfiles: { [client]: null } },
+  }
+  const serviceRun = {
+    ...run, preview: { ...preparedFunction.preview, session: { ...preparedFunction.preview.session, serviceProducts } },
+  }
+  const runFile = join(root, 'application-run.json')
+  const authorizationFile = join(root, 'service-authorization')
+  await writeFile(functionHost.keyFile, 'fixture', { mode: 0o600 })
+  await writeFile(authorizationFile, 'Authorization: Bearer synthetic\n', { mode: 0o600 })
+  const serviceCredential = { origin: run.breg.baseUrl, profile: 'permit-writer', authorizationFile }
+  const evidenceCredential = { origin: serviceProducts.evidence.origin, profile: null, authorizationFile }
+  const configureRun = async (manifest, input) => {
+    await writeFile(runFile, JSON.stringify(input))
+    return configure({ artifact: manifest, deployment, runFile })
+  }
+  assert.deepEqual((await configureRun(serviceArtifact, serviceRun)).preview.session.serviceProducts, serviceProducts)
+  for (const invalid of [
+    { permits: serviceProducts.permits },
+    { ...serviceProducts, 'evidence-runtime': serviceProducts.evidence },
+    { ...serviceProducts, evidence: { ...serviceProducts.evidence, runtimeId: 'casework' } },
+    { ...serviceProducts, evidence: { ...serviceProducts.evidence, clientProfiles: { other: null } } },
+    { ...serviceProducts, evidence: { ...serviceProducts.evidence, clientProfiles: { [client]: 'writer' } } },
+    { ...serviceProducts, permits: { ...serviceProducts.permits, origin: 'http://127.0.0.1:45678' } },
+    { ...serviceProducts, evidence: { ...serviceProducts.evidence, origin: session.checkOrigin } },
+  ]) {
+    await assert.rejects(prepareRuntimeConfig({ artifact: serviceArtifact, deployment, run: {
+      ...serviceRun, preview: { ...serviceRun.preview, session: { ...serviceRun.preview.session, serviceProducts: invalid } },
+    } }), /Session.*service product/u)
+  }
+  const mixed = { ...serviceArtifact, machineFunctions: ['draft'] }
+  await assert.rejects(configureRun(mixed, serviceRun), /credential for each declared service role and product/u)
+  const bindings = { writer: { permits: serviceCredential, evidence: evidenceCredential } }
+  const withCredentials = { ...serviceRun, preview: { ...serviceRun.preview, functionServiceCredentials: bindings } }
+  await configureRun(mixed, withCredentials)
+  await assert.rejects(configureRun(mixed, {
+    ...withCredentials, preview: { ...withCredentials.preview, session: preparedFunction.preview.session },
+  }), /Session.*service product/u)
+  const legacyArtifact = { ...serviceArtifact, preview: { ...serviceArtifact.preview, actor: 'applicant', actors: undefined } }
+  const legacy = { ...withCredentials, preview: { ...withCredentials.preview, session: undefined, authorizationFile } }
+  await configureRun(legacyArtifact, legacy)
+  await assert.rejects(configureRun(legacyArtifact, {
+    ...legacy, preview: { ...legacy.preview, functionServiceCredentials: undefined },
+  }), /credential for each declared service role and product/u)
 })
 
 test('the preview gateway serves fonts and refuses unknown built assets', async t => {

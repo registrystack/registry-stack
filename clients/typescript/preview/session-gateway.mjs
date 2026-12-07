@@ -237,12 +237,29 @@ function stripResponseSessionCookies(headers) {
   return filtered
 }
 
+// Only inspect bearers returned by a successful Session decision. The
+// destination product independently verifies the signature.
+function checkedBearerClaims(headers) {
+  if (!(headers instanceof Headers)) return undefined
+  const value = headers.get('authorization')
+  const payload = typeof value === 'string'
+    ? /^Bearer [A-Za-z0-9_-]{1,8192}\.([A-Za-z0-9_-]{1,8192})\.[A-Za-z0-9_-]{1,8192}$/u.exec(value)?.[1]
+    : undefined
+  if (payload === undefined) return undefined
+  try {
+    return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+  } catch {
+    return undefined
+  }
+}
+
 export function createSessionGateway({
   checkOrigin,
   passCheckOrigin,
   publicOrigin,
   actorProfiles = {},
   products = {},
+  serviceProducts = {},
   sessionCookieNames = [],
   timeoutMilliseconds = 3000,
   maximumResponseBytes = defaultMaximumResponseBytes,
@@ -272,6 +289,8 @@ export function createSessionGateway({
     throw new TypeError('products must map runtime product IDs to loopback origins and actor profiles.')
   }
   const profilesByProduct = new Map(productEntries.map(([id, product]) => [id, new Map(Object.entries(product.actorProfiles))]))
+  const serviceProfiles = new Map(Object.entries(serviceProducts)
+    .map(([reference, product]) => [reference, new Map(Object.entries(product.clientProfiles))]))
   const passDeadlines = new Map()
 
   function forgetPass(pass, expected) {
@@ -330,25 +349,21 @@ export function createSessionGateway({
     }
   }
 
-  // Read only a bearer returned by a checked Session product decision. The
-  // product verifies the signature. This selects the profile paired with the
-  // development actor and grants nothing for any other shape.
   function accessActor(headers, productId) {
-    if (!(headers instanceof Headers)) return undefined
-    const value = headers.get('authorization')
-    const payload = typeof value === 'string'
-      ? /^Bearer [A-Za-z0-9_-]{1,8192}\.([A-Za-z0-9_-]{1,8192})\.[A-Za-z0-9_-]{1,8192}$/u.exec(value)?.[1]
-      : undefined
-    if (payload === undefined) return undefined
-    try {
-      const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-      const actor = claims?.rstack_dev_actor
-      const productProfiles = productId === undefined ? profileByActor : profilesByProduct.get(productId)
-      if (typeof actor !== 'string' || productProfiles === undefined || !productProfiles.has(actor)) return undefined
-      return { actor, profile: productProfiles.get(actor) }
-    } catch {
-      return undefined
-    }
+    const actor = checkedBearerClaims(headers)?.rstack_dev_actor
+    const productProfiles = productId === undefined ? profileByActor : profilesByProduct.get(productId)
+    if (typeof actor !== 'string' || !productProfiles?.has(actor)) return undefined
+    return { actor, profile: productProfiles.get(actor) }
+  }
+
+  function accessService(headers, reference) {
+    const claims = checkedBearerClaims(headers)
+    if (!claims || typeof claims !== 'object' || Array.isArray(claims)) return undefined
+    const client = claims.azp ?? claims.client_id
+    if (typeof client !== 'string' || (Object.hasOwn(claims, 'azp') && claims.azp !== client)
+      || (Object.hasOwn(claims, 'client_id') && claims.client_id !== client)) return undefined
+    const profiles = serviceProfiles.get(reference)
+    return profiles?.has(client) ? { profile: profiles.get(client) } : undefined
   }
 
   async function publicRequest(request) {
@@ -444,5 +459,6 @@ export function createSessionGateway({
     stripRequestSessionCookies,
     stripResponseSessionCookies,
     accessActor,
+    accessService,
   })
 }
