@@ -1687,8 +1687,15 @@ A journey that succeeded against kept state, including a read-only journey, runs
 
 BReg's `tests/journeys.yaml` holds native schema tests. The runner exercises those tests before the registry starts.
 
-A journey step takes its BReg access profile from the role of the test person it runs as.
-A step path that names `accessProfile` itself is accepted only when it names that same profile, and the check refuses any other value with the step, both profiles and the fix.
+BReg and Casework journeys select `accessProfile` from the test person's roles on routes that use this query parameter.
+If the person holds several profiles, set `accessProfile` in the path to choose one of them.
+
+For BReg GIS queries, use a collection ID such as `service-area.area-map-reader` to select the profile.
+The runner sends the GIS path and query you provide and authenticates as the named person.
+
+{/* Evidence: crates/registry-rstack-dev/src/plan.rs, uses_query_access_profile;
+    crates/registry-rstack-dev/src/journey.rs, execute_step;
+    crates/registry-breg/src/api/gis.rs, authorize_gis_collection_with_reason. */}
 
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs JOURNEYS_API_VERSION, JOURNEYS_KIND, journeyFile;
     products/platform/generated/dev/journeys.v1alpha1.schema.json RStackJourneys. */}

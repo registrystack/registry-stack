@@ -2430,7 +2430,7 @@ impl Journey {
                 "The request path must be a relative product API path starting with /v1/.",
                 "Set path to a bounded /v1/ path without whitespace, control characters, backslashes, or fragments.",
             )?;
-            if matches!(step.product, Product::Breg | Product::Casework) {
+            if uses_query_access_profile(step.product, &step.path) {
                 let person = step.person.as_ref().expect("validated authenticated step");
                 let grant = &plan.people[person].grants[&step.product];
                 let named = path_access_profile(&step.path);
@@ -2761,6 +2761,16 @@ fn capture_identifier(value: &str) -> bool {
 
 fn pointer(value: &str) -> bool {
     value.is_empty() || value.starts_with('/')
+}
+
+/// BReg GIS authorizes the requested collection from its ID and the bearer.
+pub(super) fn uses_query_access_profile(product: Product, path: &str) -> bool {
+    let route = path.split_once('?').map_or(path, |(route, _)| route);
+    match product {
+        Product::Breg => route != "/v1/gis" && !route.starts_with("/v1/gis/"),
+        Product::Casework => true,
+        _ => false,
+    }
 }
 
 /// The `accessProfile` query value a step path names itself, if any.
@@ -4641,6 +4651,25 @@ journeys: []
             "method": "GET", "path": "/v1/records?accessProfile=operator",
             "expect": {"status": 200}
         }));
+        validate_all(&canonical(&root), &plan).unwrap();
+    }
+
+    #[test]
+    fn breg_gis_plan_accepts_a_collection_for_a_person_with_several_profiles() {
+        let (root, mut plan) = plan(json!({
+            "id": "map", "product": "breg", "as": "operator",
+            "method": "GET", "path": "/v1/gis/collections/area.reader/items",
+            "expect": {"status": 200}
+        }));
+        plan.people
+            .get_mut("operator")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Breg)
+            .unwrap()
+            .additional_profiles
+            .push("reader".to_owned());
+
         validate_all(&canonical(&root), &plan).unwrap();
     }
 
