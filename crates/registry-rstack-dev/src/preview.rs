@@ -294,8 +294,9 @@ impl BuildPlan {
             .chain(self.route_products.iter().filter_map(|route| {
                 let entry = route.entry_in(plan)?;
                 let reference = route.function_reference.as_ref().unwrap_or(&route.id);
-                (direct.contains(&entry.product) || function_products.contains(reference))
-                    .then_some((&route.id, entry))
+                ((entry.product != Product::Breg && direct.contains(&entry.product))
+                    || function_products.contains(reference))
+                .then_some((&route.id, entry))
             }))
             .collect()
     }
@@ -2233,6 +2234,100 @@ functions:
             .session_modules(&native(actors()))
             .iter()
             .any(|module| module.product == "coordinator"));
+    }
+
+    fn secondary_breg_session_products(target_secondary: bool) -> (BuildPlan, plan::Plan) {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path());
+        for name in ["registrations", "taxes"] {
+            fs::create_dir(root.path().join(name)).unwrap();
+            fs::write(root.path().join(name).join("registry.yaml"), "{}\n").unwrap();
+        }
+        let mut service = fs::read_to_string(root.path().join("service.yaml")).unwrap();
+        service = service.replace(
+            "      permits: {path: project}\n",
+            "      permits: {path: project}\n      registrations: {path: registrations}\n      taxes: {path: taxes}\n",
+        );
+        if target_secondary {
+            service.push_str(
+                "  inspect-registration:\n    asCaller: [registrations]\n    callers: {page: {roles: [officer]}}\n",
+            );
+            fs::create_dir_all(root.path().join("functions/inspect-registration")).unwrap();
+            fs::write(
+                root.path().join("functions/inspect-registration/index.ts"),
+                "",
+            )
+            .unwrap();
+        }
+        fs::write(root.path().join("service.yaml"), service).unwrap();
+
+        let mut plan = native(actors());
+        let primary = LocalId::new("permits").unwrap();
+        plan.products
+            .iter_mut()
+            .find(|entry| entry.product == Product::Breg)
+            .unwrap()
+            .id = Some(primary.clone());
+        for person in plan.people.values_mut() {
+            let grant = person.grants.remove(&Product::Breg).unwrap();
+            person.project_grants.insert(primary.clone(), grant);
+        }
+        for name in ["registrations", "taxes"] {
+            let id = LocalId::new(name).unwrap();
+            plan.products.push(plan::ProductPlan {
+                id: Some(id.clone()),
+                product: Product::Breg,
+                project: root.path().join(name).canonicalize().unwrap(),
+                audience: format!("urn:{name}"),
+            });
+            if name == "registrations" {
+                plan.people
+                    .get_mut("officer")
+                    .unwrap()
+                    .project_grants
+                    .insert(
+                        id,
+                        serde_json::from_value(grant("registration-reader")).unwrap(),
+                    );
+            }
+        }
+        let build = plan
+            .preview
+            .as_ref()
+            .unwrap()
+            .build_plan(root.path(), &plan, &people_roles())
+            .unwrap();
+        (build, plan)
+    }
+
+    #[test]
+    fn unused_secondary_bregs_do_not_become_session_products() {
+        let (build, plan) = secondary_breg_session_products(false);
+        assert_eq!(
+            build.function_products[&LocalId::new("assess-permit").unwrap()],
+            [LocalId::new("permits").unwrap()]
+        );
+        let products: BTreeSet<_> = build
+            .session_products(&plan)
+            .into_iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert!(products.contains("permits"));
+        assert!(!products.contains("registrations"));
+        assert!(!products.contains("taxes"));
+    }
+
+    #[test]
+    fn a_page_function_keeps_its_declared_secondary_breg_session_product() {
+        let (build, plan) = secondary_breg_session_products(true);
+        let products: BTreeSet<_> = build
+            .session_products(&plan)
+            .into_iter()
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert!(products.contains("permits"));
+        assert!(products.contains("registrations"));
+        assert!(!products.contains("taxes"));
     }
 
     #[test]
