@@ -142,6 +142,44 @@ test('build stages a page-only preview without any function sources or bundles',
   }
   await assert.rejects(stat(join(artifact, 'project', 'functions')), { code: 'ENOENT' })
   await assert.rejects(stat(join(artifact, 'functions')), { code: 'ENOENT' })
+
+  const reservation = createServer()
+  await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
+  const port = reservation.address().port
+  const origin = 'http://127.0.0.1:' + port
+  const authorizationFile = join(root, 'authorization')
+  const runFile = join(root, 'application-run.json')
+  const configFile = join(root, 'config.json')
+  await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
+  await writeFile(runFile, JSON.stringify({
+    schema: 'registry-stack.local-service-preview/v1', runId: 'fixture-run', origin, port, insecureLocal: true,
+    breg: { baseUrl: 'http://127.0.0.1:34567', audience: manifest.product.audience },
+    preview: { productId: 'licenses', profile: 'holder', declarationDigest: manifest.declarationDigest, authorizationFile },
+  }))
+  const prepared = await configure({ artifact: manifest, deployment: file, runFile })
+  await writeFile(configFile, JSON.stringify(prepared))
+  await new Promise(resolve => reservation.close(resolve))
+  const runner = spawn(process.execPath, [join(artifact, 'run.mjs')], {
+    env: { ...process.env, PATH: root, [configEnvironment]: configFile, RSTACK_PREVIEW_REQUIRE_SANDBOX: '1' },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  let stderr = ''
+  runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  const finished = once(runner, 'close')
+  try {
+    let response
+    for (let attempt = 0; attempt < 200 && runner.exitCode === null; attempt++) {
+      response = await fetch(origin, { signal: AbortSignal.timeout(250) }).catch(() => undefined)
+      if (response?.ok) break
+      await delay(25)
+    }
+    assert.ok(response?.ok, stderr)
+    assert.match(await response.text(), /app\.js/u)
+    await assert.rejects(stat(join(root, 'function-sandbox.json')), { code: 'ENOENT' })
+  } finally {
+    runner.kill()
+    await finished
+  }
 })
 
 test('prepare requires a host for Coordinator-only functions and omits it for function-free previews', async t => {
@@ -496,6 +534,33 @@ test('preview build and run serve a page only page functions, and Coordinator on
   } finally {
     await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
   }
+  // The strict launch must refuse on a host without Bubblewrap.
+  const sandboxReceipt = join(root, 'function-sandbox.json')
+  const noBubblewrap = { PATH: root }
+  const unavailable = process.platform === 'linux' ? 'bubblewrap-missing' : 'requires-linux'
+  async function refuseStrict(availability) {
+    const strict = spawn(process.execPath, [join(artifact, 'run.mjs')], {
+      env: { ...process.env, ...noBubblewrap, [configEnvironment]: configFile, RSTACK_PREVIEW_REQUIRE_SANDBOX: '1' },
+      timeout: 5000, stdio: ['ignore', 'ignore', 'pipe'],
+    })
+    let strictError = ''
+    strict.stderr.setEncoding('utf8').on('data', chunk => { strictError += chunk })
+    const [strictCode] = await once(strict, 'close')
+    assert.equal(strictCode, 1)
+    assert.match(strictError, /require.*Linux.*Bubblewrap/u)
+    assert.deepEqual(JSON.parse(await readFile(sandboxReceipt, 'utf8')), { availability })
+    assert.equal((await stat(sandboxReceipt)).mode & 0o777, 0o600)
+    await assert.rejects(stat(join(root, 'application-preview-function-origin')), { code: 'ENOENT' })
+    await rm(sandboxReceipt)
+  }
+  await refuseStrict(unavailable)
+  if (process.platform === 'linux') {
+    await writeFile(join(root, 'bwrap'), '#!/bin/bash\nset -euo pipefail\nexit 1\n', { mode: 0o700 })
+    await refuseStrict('bubblewrap-unavailable')
+    await writeFile(join(root, 'bwrap'), '#!/bin/bash\nset -euo pipefail\nexec /bin/sleep 30\n')
+    await refuseStrict('bubblewrap-unavailable')
+    await rm(join(root, 'bwrap'))
+  }
   // The run refuses a function module that is not the binding of the function its folder names, and
   // a bundle whose functions name no service.
   const unnamed = JSON.stringify({ ...JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8')), serviceId: undefined })
@@ -518,6 +583,7 @@ test('preview build and run serve a page only page functions, and Coordinator on
     failing.stderr.setEncoding('utf8').on('data', chunk => { output += chunk })
     const [code] = await once(failing, 'close')
     assert.deepEqual([code, output.trim()], [1, message])
+    if (file !== 'manifest.json') await rm(sandboxReceipt)
   }
 
   const launch = extra => spawn(process.execPath, [join(artifact, 'run.mjs')], {
@@ -531,12 +597,13 @@ test('preview build and run serve a page only page functions, and Coordinator on
     }
     return false
   }
-  const runner = launch()
+  const runner = launch(noBubblewrap)
   let stderr = ''
   runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
   const finished = once(runner, 'close')
   try {
     assert.equal(await Promise.race([ready(runner), finished.then(() => false)]), true, stderr)
+    assert.deepEqual(JSON.parse(await readFile(sandboxReceipt, 'utf8')), { availability: unavailable })
     const call = async (name, headers) =>
       (await fetch('http://127.0.0.1:' + hostPort + '/functions/' + name, { method: 'POST', headers })).status
     const page = { authorization: 'Bearer synthetic.actor.token', 'x-registry-preview-function': key }
@@ -618,6 +685,7 @@ test('preview build and run serve a page only page functions, and Coordinator on
     await finished
   }
   await rm(join(root, 'application-preview-function-origin'))
+  await rm(sandboxReceipt)
   const staged = join(root, 'pointer.tmp')
   await writeFile(staged, JSON.stringify({ generation: 2 }), { mode: 0o600 })
   await rename(staged, join(root, 'functions-generation.json'))
@@ -697,6 +765,10 @@ test('a run gives each function only its declared secrets, connections and produ
       + ' productsUrl: host.productsUrl, limits: host.limits, digests: [host.declarationDigest, host.bundleDigest, host.serviceId],'
       + ' dev: host.dev, caller: request.headers.get("registry-call-caller"),'
       + ' timeout: Number(request.headers.get("registry-call-timeout")), path: new URL(request.url).pathname,'
+      + ' handoff: { options: Object.keys(host).sort(),'
+      + ' args: (globalThis as any).process.argv.slice(2), argv: (globalThis as any).process.execArgv,'
+      + ' environment: Object.keys((globalThis as any).process.env),'
+      + ' authorization: request.headers.has("authorization") },'
       + ' module: new URL(import.meta.url).protocol }, { headers: { "x-fixture-request-bytes": String(received) } }) } }')
   }
   const plan = {
@@ -893,7 +965,7 @@ test('a run gives each function only its declared secrets, connections and produ
   }
 
   const runner = spawn(process.execPath, [join(artifact, 'run.mjs')], {
-    env: { ...process.env, [configEnvironment]: configFile }, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...process.env, PATH: root, [configEnvironment]: configFile }, stdio: ['ignore', 'ignore', 'pipe'],
   })
   let stderr = ''
   runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
@@ -925,6 +997,8 @@ test('a run gives each function only its declared secrets, connections and produ
     const host = (name, seconds) => ({
       limits: { timeoutSeconds: seconds, bodyBytes: name === 'draft' ? 2 * 1024 * 1024 : 1024 * 1024 }, digests: [plan.declarationDigest, '', 'permit-service'],
       dev: { showErrors: true }, path: '/api/functions/' + name, module: 'file:',
+      handoff: { options: ['bundleDigest', 'connections', 'declarationDigest', 'dev', 'limits', 'log',
+        'productsUrl', 'secrets', 'serviceId'], args: [], argv: [], environment: [], authorization: false },
     })
     const ledger = { ledger: { kind: 'postgres', url: databaseUrl } }
     assert.deepEqual(await coordinator('draft'),

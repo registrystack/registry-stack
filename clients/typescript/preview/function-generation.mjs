@@ -1,11 +1,15 @@
-import { fork } from 'node:child_process'
-import { lstat, readFile, realpath } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { execFile, fork } from 'node:child_process'
+import { constants } from 'node:fs'
+import { access, lstat, readFile, realpath } from 'node:fs/promises'
+import { delimiter, dirname, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import { functionCallHeaders } from './call-pass.mjs'
 import { previewNotStartedHeader } from './host.mjs'
 import { singleLogLine } from './log.mjs'
 
 const startupMs = 10_000
+const probeMs = 2_000
+const runExecutable = promisify(execFile)
 const validTrace = /^[0-9a-f]{32}$/u
 
 // The binding's overload response is generated host policy. The runner can
@@ -46,11 +50,35 @@ function launchError(name, detail) {
   return new Error('Cannot initialize preview function ' + name + '. Check functions/' + name + '/index.ts.')
 }
 
-async function sandboxArgs(entry, module, caFiles) {
-  if (process.platform !== 'linux') {
-    throw new Error('Preview functions require a Linux sandbox with Bubblewrap.')
+// Probe the same namespaces, Node binary and runtime mounts used for function
+// launches, without mounting or importing any preview code.
+async function resolveSandbox() {
+  if (process.platform !== 'linux') return { availability: 'requires-linux' }
+  let executable
+  for (const directory of (process.env.PATH ?? '/usr/bin:/bin').split(delimiter)) {
+    const candidate = resolve(directory, 'bwrap')
+    try {
+      await access(candidate, constants.X_OK)
+      executable = candidate
+      break
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES'].includes(error.code)) return { availability: 'bubblewrap-unavailable' }
+    }
   }
-  const mounts = [
+  if (!executable) return { availability: 'bubblewrap-missing' }
+  try {
+    const mounts = await sandboxRuntimeMounts()
+    await runExecutable(executable, [...sandboxArgs(mounts), '--eval', 'process.exit(0)'], {
+      env: {}, timeout: probeMs, killSignal: 'SIGKILL', maxBuffer: 4096,
+    })
+    return { availability: 'bubblewrap', executable, mounts }
+  } catch {
+    return { availability: 'bubblewrap-unavailable' }
+  }
+}
+
+async function sandboxRuntimeMounts() {
+  return [
     '--ro-bind', await realpath(process.execPath), '/node',
     '--ro-bind', '/usr/lib', '/usr/lib',
     '--symlink', 'usr/lib', '/lib',
@@ -59,19 +87,15 @@ async function sandboxArgs(entry, module, caFiles) {
     '--ro-bind-try', '/etc/resolv.conf', '/etc/resolv.conf',
     '--ro-bind-try', '/etc/hosts', '/etc/hosts',
     '--ro-bind-try', '/etc/nsswitch.conf', '/etc/nsswitch.conf',
-    '--ro-bind', await realpath(entry), '/child.mjs',
-    '--ro-bind', module, '/function.mjs',
   ]
-  for (const file of caFiles) {
-    const source = await realpath(file)
-    mounts.push('--ro-bind', source, file)
-  }
+}
+
+function sandboxArgs(mounts) {
   return [
     '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts',
     '--die-with-parent', '--new-session', '--cap-drop', 'ALL',
     '--proc', '/proc', '--dev', '/dev', ...mounts, '--chdir', '/', '--',
     '/node', '--permission',
-    ...['/child.mjs', '/function.mjs', ...caFiles].map(file => '--allow-fs-read=' + file),
   ]
 }
 
@@ -100,12 +124,24 @@ async function readBody(request, limit, signal) {
   }
 }
 
-async function startChild(entry, { name, module, host, log, scrub = value => value, caFiles = [] }, retired) {
+async function startChild(entry, { name, module, host, log, scrub = value => value, caFiles = [] }, retired, sandbox) {
   const metadata = await lstat(module).catch(() => undefined)
   if (!metadata?.isFile()) throw launchError(name)
-  const args = await sandboxArgs(entry, module, caFiles)
-  const child = fork('/child.mjs', [], {
-    execPath: 'bwrap', execArgv: args, env: {}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  const sandboxed = sandbox.availability === 'bubblewrap'
+  let childEntry = entry
+  let childModule = module
+  let execPath = process.execPath
+  let execArgv = []
+  if (sandboxed) {
+    childEntry = '/child.mjs'
+    childModule = '/function.mjs'
+    execPath = sandbox.executable
+    const mounts = [...sandbox.mounts, '--ro-bind', await realpath(entry), childEntry, '--ro-bind', module, childModule]
+    for (const file of caFiles) mounts.push('--ro-bind', await realpath(file), file)
+    execArgv = [...sandboxArgs(mounts), ...[childEntry, childModule, ...caFiles].map(file => '--allow-fs-read=' + file)]
+  }
+  const child = fork(childEntry, [], {
+    execPath, execArgv, env: {}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     serialization: 'advanced',
   })
   const ready = Promise.withResolvers()
@@ -115,7 +151,9 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
   let stopped = false
   let retireTimer
   const fail = () => {
-    ready.reject(new Error('Cannot start the sandbox for preview function ' + name + '. Check Bubblewrap and function initialization.'))
+    ready.reject(new Error(sandboxed
+      ? 'Cannot start the sandbox for preview function ' + name + '. Check Bubblewrap and function initialization.'
+      : 'Cannot start the child for preview function ' + name + '. Check function initialization.'))
     for (const call of calls.values()) call.fail(new Error('The preview function child exited.'))
   }
   const stop = () => {
@@ -153,7 +191,7 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
   })
   const timer = setTimeout(fail, startupMs)
   try {
-    send({ kind: 'init', name, module: '/function.mjs', options: host })
+    send({ kind: 'init', name, module: childModule, options: host })
     await ready.promise
   } catch (error) {
     stop()
@@ -271,7 +309,7 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
 // The supervisor renames an owner-written pointer into the run directory only
 // after it has finished writing the immutable generation directory. An absent
 // pointer means the original artifact (generation 1).
-export function createFunctionGenerations({ childEntry, pointer, load, onResult = async () => {}, log = console.error }) {
+export function createFunctionGenerations({ childEntry, pointer, load, onSandbox = async () => {}, onResult = async () => {}, log = console.error }) {
   const generations = new Map()
   const retired = new Set()
   let active
@@ -281,10 +319,19 @@ export function createFunctionGenerations({ childEntry, pointer, load, onResult 
   let closed = false
   let reloadError
   let interval
+  let sandbox
 
   async function prepare(id) {
     const { functions, ...state } = await load(id)
-    const settled = await Promise.allSettled(functions.map(item => startChild(childEntry, item, retired)))
+    if (functions.length) {
+      sandbox ??= resolveSandbox().then(async capability => {
+        await onSandbox(capability.availability)
+        return capability
+      })
+    }
+    const capability = functions.length ? await sandbox : undefined
+    if (closed) return
+    const settled = await Promise.allSettled(functions.map(item => startChild(childEntry, item, retired, capability)))
     const handlers = new Map()
     for (const [index, result] of settled.entries()) {
       if (result.status === 'fulfilled') handlers.set(functions[index].name, result.value)

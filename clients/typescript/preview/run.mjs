@@ -119,6 +119,13 @@ async function run() {
     const generations = createFunctionGenerations({
       childEntry: join(artifactDirectory, 'function-child.mjs'),
       pointer,
+      async onSandbox(availability) {
+        await writeFile(join(dirname(configFile), 'function-sandbox.json'),
+          JSON.stringify({ availability }) + '\n', { flag: 'wx', mode: 0o600 })
+        if (process.env.RSTACK_PREVIEW_REQUIRE_SANDBOX === '1' && availability !== 'bubblewrap') {
+          throw new Error('Strict preview functions require Linux with working Bubblewrap (' + availability + ').')
+        }
+      },
       async onResult(receipt) {
         const file = join(dirname(pointer), 'functions-active.json')
         const staged = file + '.tmp'
