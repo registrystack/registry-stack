@@ -289,6 +289,31 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
 }
 
 #[test]
+fn unmarked_predecessors_are_supported_only_during_the_v055_release_line() {
+    let mut compiler = CompilerIdentity {
+        id: COMPILER_ID.to_owned(),
+        source_revision: "fixture-project-revision".to_owned(),
+        profile: PackageCompileProfile::Production,
+        release: None,
+    };
+    for release in ["0.55.0", "0.55.1"] {
+        assert_eq!(
+            validate_predecessor_compiler_release(&compiler, release),
+            Ok(())
+        );
+    }
+    let refusal = validate_predecessor_compiler_release(&compiler, "0.56.0").unwrap_err();
+    assert_eq!(refusal, PackageError::PredecessorReleaseUnmarked);
+    assert!(refusal.to_string().contains("v0.55.x"));
+
+    compiler.release = Some("0.55.0".to_owned());
+    assert_eq!(
+        validate_predecessor_compiler_release(&compiler, "0.56.0"),
+        Ok(())
+    );
+}
+
+#[test]
 fn predecessor_refuses_the_v052_authoring_envelope_with_release_guidance() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v0.52.0-notification-predecessor/package");

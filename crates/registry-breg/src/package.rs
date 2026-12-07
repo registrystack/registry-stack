@@ -841,6 +841,8 @@ pub enum PackageError {
     PredecessorUnreadable,
     #[error("this release cannot read the predecessor's v1alpha1 project or module format. Use BReg v0.52.x or the release line that sealed it to inspect the original package, then follow that release's supported upgrade path")]
     PredecessorAlphaFormat,
+    #[error("this release cannot read a v1 predecessor without a recorded compiler release. Use BReg v0.55.x to activate a successor from the original seal, then upgrade from that successor")]
+    PredecessorReleaseUnmarked,
     /// A package whose generated files name a Record type `entityId`, as
     /// releases up to v0.41.0 wrote them.
     #[error(
@@ -4526,6 +4528,7 @@ fn load_predecessor_closure(
     validate_captured_bindings(&manifest, &sources.project, &sources.modules)
         .map_err(predecessor_model_refusal)?;
     validate_predecessor_source_versions(&manifest, &loaded)?;
+    validate_predecessor_compiler_release(&manifest.compiler, env!("CARGO_PKG_VERSION"))?;
     let governed = package_predecessor_governed_model(&manifest, &loaded)
         .map_err(predecessor_model_refusal)?;
     validate_predecessor_registry_bindings(&manifest, &governed)
@@ -4597,6 +4600,18 @@ fn validate_predecessor_source_versions(
         ) {
             return Err(PackageError::PredecessorAlphaFormat);
         }
+    }
+    Ok(())
+}
+
+fn validate_predecessor_compiler_release(
+    compiler: &CompilerIdentity,
+    reader_release: &str,
+) -> Result<()> {
+    // v0.53 and v0.54 sealed v1 sources without recording the compiler
+    // release. v0.55 is the bridge from either seal to a marked successor.
+    if compiler.release.is_none() && !reader_release.starts_with("0.55.") {
+        return Err(PackageError::PredecessorReleaseUnmarked);
     }
     Ok(())
 }
