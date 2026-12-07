@@ -554,8 +554,11 @@ python3 -B deploy/stack_operator.py --kube-context "$KUBE_CONTEXT" \
 ```
 
 Use the same bundle for `status`, `stop`, and `install` to reopen the exact
-release. Use the ordinary operator path and its backup procedure for
-[an upgrade or restore](OPERATIONS.md#upgrade-a-release).
+release. Before changing an existing release, the operator checks its saved
+chart's bundle digest, Helm values, and workload manifest against one reviewed
+stage. Use the ordinary operator path if the release has moved to another
+chart or values. Follow the [upgrade](OPERATIONS.md#upgrade-a-release) or
+[restore](OPERATIONS.md#restore-to-a-clean-target) procedure as appropriate.
 
 ## Use a Restricted namespace
 

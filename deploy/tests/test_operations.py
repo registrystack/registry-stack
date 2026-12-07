@@ -254,14 +254,57 @@ class InstallReferenceTest(unittest.TestCase):
                 installation.stop.assert_not_called()
                 installation.job.assert_called_once_with("plan", DIGEST)
 
+    def test_bundle_refuses_existing_release_with_same_values_and_a_different_manifest(self):
+        serving = release_values(self.target, serve=True)
+        for action in ("install", "stop"):
+            with self.subTest(action=action):
+                installation = self.installation(serving, DIGEST)
+                installation.args.bundle_review = installation.args.values.parent
+                installation.args.bundle_manifest_sha256 = "7" * 64
+                installation.chart = installation.args.bundle_review / "chart"
+                installation.chart.mkdir()
+                (installation.chart / "Chart.yaml").write_text('{"apiVersion": "v2", "name": "example", "version": "1.0.0"}')
+                (installation.args.bundle_review / "workloads.yaml").write_text("the reviewed workload\n")
+                installation.releases.return_value = [{"revision": "2"}]
+                plan, digest = installation.job.side_effect("plan", DIGEST)
+                plan["databaseId"] = installation.args.database_id
+                installation.job.side_effect = [(plan, digest), (self.status, digest), ({"ok": True}, digest)]
+                installation.apply_values = Mock()
+                installation.wait_for_pods = Mock()
+                if action == "stop":
+                    installation.stop = Installation.stop.__get__(installation)
+
+                def helm(command, label, data=None, timeout=60):
+                    if command[5] == "status":
+                        return json.dumps({
+                            "name": "directory", "namespace": "pilot", "version": 2,
+                            "config": serving, "manifest": "a different workload",
+                        })
+                    if command[5:7] == ["get", "metadata"]:
+                        return json.dumps({
+                            "name": "directory", "namespace": "pilot", "revision": 2,
+                            "annotations": {"registrystack.org/reviewed-bundle-sha256": "7" * 64},
+                        })
+                    self.assertEqual(command[5], "template")
+                    return "the reviewed workload\n"
+
+                with patch("stack_operator.command_output", side_effect=helm):
+                    with self.assertRaisesRegex(OperationError, "not a reviewed stage of this bundle"):
+                        (installation.apply if action == "install" else installation.stop)()
+                installation.job.assert_not_called()
+                installation.stage_bundle_configmaps.assert_not_called()
+                installation.apply_release.assert_not_called()
+                installation.apply_values.assert_not_called()
+
     def test_bundle_helm_apply_only_templates_the_reviewed_workload_file(self):
         installation = self.installation(None, None)
         review = installation.args.values.parent
         installation.args.bundle_review = review
+        installation.args.bundle_manifest_sha256 = "7" * 64
         chart = review / "chart"
         chart.mkdir()
         installation.chart = chart
-        (chart / "Chart.yaml").write_text("apiVersion: v2\nname: example\nversion: 1.0.0\n")
+        (chart / "Chart.yaml").write_text('{"apiVersion": "v2", "name": "example", "version": "1.0.0"}')
         (chart / "templates").mkdir()
         (chart / "templates" / "renamed.yaml").write_text("an unreviewed resource")
         reviewed = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: reviewed}\n"
@@ -271,6 +314,8 @@ class InstallReferenceTest(unittest.TestCase):
             self.assertEqual(command[5:8], ["upgrade", "--install", "directory"])
             submitted = Path(command[8])
             self.assertEqual((submitted / "reviewed.yaml").read_text(), reviewed)
+            annotations = json.loads((submitted / "Chart.yaml").read_text())["annotations"]
+            self.assertEqual(annotations, {"registrystack.org/reviewed-bundle-sha256": "7" * 64})
             self.assertEqual(list((submitted / "templates").iterdir()), [submitted / "templates/reviewed.yaml"])
             self.assertEqual((submitted / "templates/reviewed.yaml").read_text(), '{{ .Files.Get "reviewed.yaml" }}\n')
             self.assertEqual(json.loads(data), release_values(self.target, serve=True))
