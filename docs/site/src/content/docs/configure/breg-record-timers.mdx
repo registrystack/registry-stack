@@ -454,7 +454,7 @@ Later releases build successor packages from the package this release activated.
 {/* Evidence: crates/registry-breg/src/package/tests/predecessor_sources.rs
     predecessor_with_legacy_engine_features_is_refused, unknown_engine_features_are_not_read;
     crates/registry-bregctl/tests/cli.rs
-    apply_over_a_pre_timer_store_active_package_names_the_fresh_database_path. */}
+    apply_over_a_pre_timer_store_active_package_names_the_release_and_fresh_database_path. */}
 
 For a successor, `bregctl plan` reports each added, changed, removed, or effect-input-migration
 timer without Record values.
