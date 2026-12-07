@@ -96,6 +96,20 @@
             "string",
             "null"
           ]
+        },
+        "serviceRoles": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "Dedicated outbound identities keyed by the service role. Older\nreceipts omit this map and cannot affirm any service product binding.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/ServiceRoleBinding"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         }
       },
       "type": "object"
@@ -193,6 +207,69 @@
       "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
       "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
       "type": "string"
+    },
+    "ServiceProductBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "accessProfiles": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "audience": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "project": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The inventory project for BReg, Coordinator and Evidence."
+        },
+        "scopes": {
+          "description": "The scope union of the named profiles on this product. An empty set\naffirms those profiles require no scope in the token request.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "kind",
+        "accessProfiles",
+        "audience",
+        "scopes"
+      ],
+      "type": "object"
+    },
+    "ServiceRoleBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "products": {
+          "additionalProperties": false,
+          "description": "The product names as written in the functions' `asService.products`.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/ServiceProductBinding"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "clientId",
+        "products"
+      ],
+      "type": "object"
     },
     "SessionApp": {
       "additionalProperties": false,

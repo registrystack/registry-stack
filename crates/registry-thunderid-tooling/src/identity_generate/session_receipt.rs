@@ -10,7 +10,7 @@ use registry_platform_yaml::{
     ApiVersion, Decoded, Digest, EnvelopeRule, Expect, ExternalId, FormatSpec, LocalId, Reader,
     Report, UniqueList, Url,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{RECEIPT_API_VERSION, RECEIPT_KIND};
 
@@ -76,12 +76,41 @@ pub struct InputDigest {
     pub digest: Digest,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FunctionBindings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_audience: Option<String>,
+    /// Dedicated outbound identities keyed by the service role. Older
+    /// receipts omit this map and cannot affirm any service product binding.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub service_roles: BTreeMap<LocalId, ServiceRoleBinding>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceRoleBinding {
+    pub client_id: ExternalId,
+    /// The product names as written in the functions' `asService.products`.
+    pub products: BTreeMap<LocalId, ServiceProductBinding>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceProductBinding {
+    pub kind: LocalId,
+    /// The inventory project for BReg, Coordinator and Evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub project: Option<LocalId>,
+    pub access_profiles: UniqueList<LocalId>,
+    pub audience: String,
+    /// The scope union of the named profiles on this product. An empty set
+    /// affirms those profiles require no scope in the token request.
+    pub scopes: UniqueList<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
