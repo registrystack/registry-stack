@@ -34,6 +34,21 @@ function holdsPrefix(prefix, path) {
   return path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : prefix + '/')
 }
 
+function devUiRoute(target) {
+  const rawPath = devUiRequestPath(target)
+  if (rawPath === undefined || /%2f/iu.test(rawPath)) return undefined
+  try {
+    // Match route ownership after decoding. Refuse ambiguous separators and
+    // dot segments before the frontend can interpret them differently.
+    const path = decodeURIComponent(rawPath)
+    if (/[\\%?#\p{Cc}]/u.test(path) || path.includes('//')
+      || path.split('/').some(part => part === '.' || part === '..')) return undefined
+    return { path, target: path === rawPath ? target : encodeURI(path) + target.slice(rawPath.length) }
+  } catch {
+    return undefined
+  }
+}
+
 const devUiAssetDestinations = new Set(['font', 'image', 'script', 'style'])
 
 function isDevUiAsset(path, headersDistinct) {
@@ -612,6 +627,8 @@ export async function startPreviewGateway({
   const moduleRoutes = sessionRoutes?.slice().sort((first, second) => second.prefix.length - first.prefix.length)
   const scopedSessionPage = path => sessionPages.some(prefix => prefix !== '/' && holdsPrefix(prefix, path))
   const sharedAuthoredSessionPath = path => sessionPages.includes('/') && !scopedSessionPage(path)
+  const privateDevUiPath = path => (session !== undefined && (holdsPrefix('/session', path) || holdsPrefix(releasePath, path)))
+    || (privateSourceRelay && holdsPrefix('/source/v1', path))
   function moduleRoute(path) {
     const module = moduleRoutes?.find(route => holdsPrefix(route.prefix, path))
     if (module === undefined || sessionPages.some(prefix => prefix.length > module.prefix.length && holdsPrefix(prefix, path))) {
@@ -946,7 +963,7 @@ export async function startPreviewGateway({
       response.writeHead(204, responseSecurity).end()
       return
     }
-    const sessionRequest = () => ({ method, target: rawTarget, headers: new Headers(request.headers) })
+    const sessionRequest = (target = rawTarget) => ({ method, target, headers: new Headers(request.headers) })
     if (session !== undefined && (rawPath === '/session' || rawPath.startsWith('/session/'))) {
       const body = ['GET', 'HEAD'].includes(method) ? undefined : await readRequestBody(request, maxProductBodySize)
       await sendFetchResponse(response, await session.public({ ...sessionRequest(), body }))
@@ -963,6 +980,15 @@ export async function startPreviewGateway({
     const built = !devUi && active?.staticFiles !== undefined
     const eventsRequest = built && rawPath === eventsPath
     const authoredModule = moduleRoute(rawPath)
+    const isApi = isApiPath(rawPath) || authoredModule !== undefined
+    let liveRoute
+    if (devUi && !isApi && ['GET', 'HEAD'].includes(method)) {
+      liveRoute = devUiRoute(rawTarget)
+      if (liveRoute === undefined || privateDevUiPath(liveRoute.path)
+        || isApiPath(liveRoute.path) || moduleRoute(liveRoute.path) !== undefined) {
+        throw new RequestError(404, 'Unknown preview route')
+      }
+    }
     const [, prefix, legacyId, ...rest] = rawPath.split('/')
     const id = moduleRoutes === undefined ? legacyId : authoredModule?.product
     const legacyProduct = prefix !== 'registry' ? undefined
@@ -1042,14 +1068,13 @@ export async function startPreviewGateway({
         return
       }
     }
-    const isApi = isApiPath(rawPath) || authoredModule !== undefined
     const assetType = files?.get(rawPath)?.type
     const publicAsset = method === 'GET' && rawPath !== '/' && !isApi
-      && (devUi ? sharedAuthoredSessionPath(rawPath) && isDevUiAsset(rawPath, request.headersDistinct)
+      && (liveRoute ? sharedAuthoredSessionPath(liveRoute.path) && isDevUiAsset(liveRoute.path, request.headersDistinct)
         : !scopedSessionPage(rawPath) && assetType !== undefined && assetType !== 'text/html; charset=utf-8')
     const sessionChecked = session === undefined || publicAsset
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')
-      ? undefined : await session.check(sessionRequest(), { deadline: pageDeadline })
+      ? undefined : await session.check(sessionRequest(liveRoute?.target), { deadline: pageDeadline })
     if (sessionChecked?.kind === 'expired') {
       sendAdmissionTimeout()
       return
@@ -1077,8 +1102,7 @@ export async function startPreviewGateway({
       response.writeHead(200, { ...responseSecurity, 'content-type': 'text/javascript; charset=utf-8' }).end(reloadScript)
       return
     }
-    if (devUi && !isApi && ['GET', 'HEAD'].includes(method)) {
-      if (devUiRequestPath(rawTarget) === undefined) throw new RequestError(404, 'Unknown preview route')
+    if (liveRoute !== undefined) {
       const script = publicAsset && request.headersDistinct['sec-fetch-dest']?.[0] === 'script'
       await devUi.page(request, response, origin, { asset: publicAsset, script })
       return
@@ -1294,20 +1318,16 @@ export async function startPreviewGateway({
   if (devUi) {
     server.on('upgrade', (request, socket, head) => {
       void (async () => {
-        const path = devUiRequestPath(request.url)
-        const privatePath = path !== undefined && (
-          (session !== undefined && (holdsPrefix('/session', path) || holdsPrefix(releasePath, path)))
-          || (privateSourceRelay && holdsPrefix('/source/v1', path))
-        )
+        const route = devUiRoute(request.url)
         if (!ownHost(request) || request.headersDistinct.origin?.length !== 1 || request.headers.origin !== origin
           || request.method !== 'GET' || request.headers.upgrade?.toLowerCase() !== 'websocket'
-          || path === undefined || privatePath || isApiPath(path) || moduleRoute(path) !== undefined) {
+          || route === undefined || privateDevUiPath(route.path) || isApiPath(route.path) || moduleRoute(route.path) !== undefined) {
           rejectUpgrade(socket, 403)
           return
         }
         const viteHmr = devUi.isHmr(request)
         if (session !== undefined) {
-          if (sharedAuthoredSessionPath(path) && viteHmr) {
+          if (sharedAuthoredSessionPath(route.path) && viteHmr) {
             const headers = new Headers()
             if (request.headers.cookie !== undefined) headers.set('cookie', request.headers.cookie)
             const answer = await session.public({ method: 'GET', target: '/session/me', headers })
@@ -1318,7 +1338,7 @@ export async function startPreviewGateway({
               return
             }
           } else {
-            const decision = await session.check({ method: request.method, target: request.url, headers: new Headers(request.headers) })
+            const decision = await session.check({ method: request.method, target: route.target, headers: new Headers(request.headers) })
             if (decision.kind === 'answer') {
               rejectUpgrade(socket, decision.response.status)
               return

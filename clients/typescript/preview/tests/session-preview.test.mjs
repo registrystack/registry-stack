@@ -58,7 +58,7 @@ test('root-relative assets remain public across multiple Session pages while a n
 
 test('a live frontend keeps shared root and HMR assets public while pages and scoped assets stay checked', async t => {
   const sessionPeer = await listen(t, (request, response) => {
-    if (['/check/review.html', '/check/@vite/client'].includes(request.url)) {
+    if (['/check/review.html', '/check/@vite/client', '/check/apply/reviewer.ts?import'].includes(request.url)) {
       response.writeHead(200, {
         'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
       }).end()
@@ -118,19 +118,29 @@ test('a live frontend keeps shared root and HMR assets public while pages and sc
   assert.equal((await get('/main.woff2', 'font')).status, 200)
   assert.equal((await get('/cached.js', 'script')).status, 304)
   assert.equal((await get('/src/main.ts', 'script')).status, 200)
+  assert.equal((await get('/src/%6dain.ts?import', 'script')).status, 200)
   assert.equal((await get('/src/theme.ts', 'script')).status, 404)
   const fallback = await get('/fallback.js', 'script')
   assert.equal(fallback.status, 404)
   assert.equal(await fallback.text(), '')
   assert.equal((await get('/apply/app.js', 'script')).status, 302)
+  const scopedModule = await get('/%61pply/main.ts?import', 'script')
+  assert.equal(scopedModule.status, 302)
+  assert.match(scopedModule.headers.get('location'), /return=%2Fapply%2Fmain.ts%3Fimport$/u)
+  assert.equal((await get('/%61pply/reviewer.ts?import', 'script')).status, 200)
+  for (const path of ['/registry-call-pass', '/registry-call-pass/child.ts', '/src/%invalid.ts']) {
+    assert.equal((await get(path, 'script')).status, 404, path)
+  }
   assert.equal((await get('/', 'document')).status, 302)
   assert.equal((await get('/@vite/client', 'script')).status, 200)
   assert.equal((await get('/app.js', 'document')).status, 302)
   assert.deepEqual(sessionPeer.calls.map(call => call.url), [
-    '/check/review.html', '/check/apply/app.js', '/check/', '/check/app.js',
+    '/check/review.html', '/check/apply/app.js', '/check/apply/main.ts?import', '/check/apply/reviewer.ts?import',
+    '/check/', '/check/app.js',
   ])
   assert.deepEqual(frontend.calls.map(call => call.url), [
-    '/review.html', '/app.js', '/main.css', '/logo.svg', '/main.woff2', '/cached.js', '/src/main.ts', '/src/theme.ts', '/fallback.js', '/@vite/client',
+    '/review.html', '/app.js', '/main.css', '/logo.svg', '/main.woff2', '/cached.js', '/src/main.ts', '/src/%6dain.ts?import',
+    '/src/theme.ts', '/fallback.js', '/%61pply/reviewer.ts?import', '/@vite/client',
   ])
   for (const call of frontend.calls) {
     assert.equal(call.headers.cookie, undefined)
