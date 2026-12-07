@@ -2,28 +2,27 @@
 # SPDX-License-Identifier: Apache-2.0
 """Rehearse the forward state path from the previous release to this source.
 
-The rehearsal downloads the previous release's published Evidence and Messaging
-binaries, authenticates them the way release/VERIFY.md describes, and uses them
-to write real state: an Evidence audit stream with a signed response and a
-Messaging package ledger with scheduled and cancelled messages. Evidence
+The rehearsal downloads the previous release's published Evidence, Messaging,
+and BReg binaries and authenticates them as release/VERIFY.md describes. Evidence
 continues the predecessor's installed deployment and checks its authority and
 audit while verifying a signed disclosure. The v0.48.0 transition retains
 authority and audit byte-for-byte and proves an initial activation and signed
 disclosure in a separate production deployment. Messaging continues its
 database and both audit streams and checks that retained views still agree and
-no table lost a row.
+no table lost a row. BReg applies a tested successor to the active sealed
+predecessor and reads a Record written before the upgrade.
 A product the previous release did not ship, or whose contract starts at a
 new baseline, has no supported state to carry forward. Its leg is omitted and
 the report says why. The forward state path started at 0.42.0 with Evidence's
 normalized baseline and the Messaging and Scheduling fresh schema baselines.
 Release 0.43.0 continued that path from 0.42.0. Release 0.44.0 starts Casework
 and Scheduling at a fresh version 200 baseline and has BReg refuse the 0.43.0
-attachment verification state, so those legs remain omitted. Release 0.45.0
+attachment verification state. Release 0.45.0
 retired the tagged Evidence Source form for Adapter packs; a 0.44.0 Evidence
 project moves forward only by hand migration. Release 0.46.0 renamed a
 Messaging access profile's `role` to `actsAs`, so a 0.45.0 Messaging project is
-re-authored as the Messaging CHANGELOG documents. The current predecessor is
-v0.52.0. Messaging checks the corrected dispatch job shape after the upgrade.
+re-authored as the Messaging CHANGELOG documents. Messaging checks the
+corrected dispatch job shape after the upgrade.
 
 While no release on the forward state path is published, there is no
 predecessor to download: the rehearsal then runs every leg with this source's
@@ -94,14 +93,14 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 # the workspace version: the forward state path then starts at that release,
 # and this source reads no state an earlier release wrote.
 # The forward state path started at 0.42.0. BReg and Casework start on a fresh
-# database (RETIRED_PRODUCTS). Evidence's normalized project, target, and
+# database at that boundary. Evidence's normalized project, target, and
 # separately activated complete authority replace the split question/source
 # projects and bundled authority, which the current compiler refuses. Messaging
 # and Scheduling each install one schema baseline and refuse a pre-1.0 ledger by
 # name. Release 0.43.0 continued that path from 0.42.0. Release 0.44.0 starts
 # Casework and Scheduling again at a version 200 baseline that refuses a ledger
-# below 200, and BReg refuses the 0.43.0 attachment verification shape, so all
-# three are RETIRED_PRODUCTS. Release 0.45.0 retired the tagged Evidence Source
+# below 200, and BReg refuses the 0.43.0 attachment verification shape.
+# Release 0.45.0 retired the tagged Evidence Source
 # form for Adapter packs, so a 0.44.0 Evidence project moves forward only by the
 # hand migration products/evidence/reference/authoring-projects/CONFIG.md
 # describes. Release 0.46.0 renamed a Messaging access profile's `role` to
@@ -115,16 +114,17 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 # retained Evidence and Messaging state without a migration.
 FORWARD_PATH_FLOOR = (0, 54, 0)
 EVIDENCE_FRESH_AUTHORITY_PREDECESSOR = (0, 48, 0)
+BREG_REHEARSAL_FIRST_PREDECESSOR = (0, 54, 0)
 
 STACK_VERSION = re.compile(r"\Astack:\n(?:  .*\n)*?  version: (\S+)\n")
 STACK_RELEASED = re.compile(r"\Astack:\n(?:  .*\n)*?  status: released\n")
 
 BINARIES = (
-    "evidence", "evidencectl", "messaging", "messagingctl",
+    "evidence", "evidencectl", "messaging", "messagingctl", "breg", "bregctl",
 )
 PLATFORMS = ("linux-amd64", "macos-arm64")
-PRODUCTS = ("evidence", "messaging")
-PRODUCT_CHOICES = (*PRODUCTS, "breg", "casework", "scheduling")
+PRODUCTS = ("evidence", "messaging", "breg")
+PRODUCT_CHOICES = (*PRODUCTS, "casework", "scheduling")
 # Keep retired products selectable so a focused request receives their
 # supported transition instead of argparse's generic invalid-choice error.
 BREG_NO_IN_PLACE_UPGRADE = (
@@ -152,12 +152,10 @@ SCHEDULING_NO_IN_PLACE_UPGRADE = (
     "the policy package with schedulingctl plan and schedulingctl apply"
 )
 RETIRED_PRODUCTS = {
-    "breg": BREG_NO_IN_PLACE_UPGRADE,
     "casework": CASEWORK_NO_IN_PLACE_UPGRADE,
     "scheduling": SCHEDULING_NO_IN_PLACE_UPGRADE,
 }
-# A product joins the rehearsal from the first release that published it, and
-# is downloaded only for the platforms that release publishes it for.
+# Download each product only for the platforms that publish its binaries.
 # release_roster.MESSAGING_FIRST_RELEASE names Messaging's first release; while
 # it is None, Messaging has not joined a release and no starting release holds
 # Messaging state to upgrade.
@@ -332,6 +330,12 @@ def select_products(requested: list[str] | None, from_tag: str, platform: str,
         platforms = PRODUCT_PLATFORMS.get(product, PLATFORMS)
         if product in RETIRED_PRODUCTS:
             reason = RETIRED_PRODUCTS[product]
+        elif product == "breg" and start < BREG_REHEARSAL_FIRST_PREDECESSOR:
+            if start < (0, 44, 0):
+                reason = BREG_NO_IN_PLACE_UPGRADE
+            else:
+                first = "v{}.{}.{}".format(*BREG_REHEARSAL_FIRST_PREDECESSOR)
+                reason = f"the BReg release rehearsal starts with {first}"
         elif product == "messaging" and not release_roster.messaging_in_release(start):
             first = release_roster.MESSAGING_FIRST_RELEASE
             if first is None:
@@ -810,13 +814,15 @@ class Postgres:
     def __init__(self, name: str, tls: Path) -> None:
         self.name = name
         self.ca_file = tls / "ca.pem"
+        self._admin_password = secrets.token_hex(16)
         self._make_certificates(tls)
         run(["docker", "rm", "-f", name], check=False)
         run(["docker", "run", "-d", "--name", name, "-p", "127.0.0.1::5432",
-             "-e", "POSTGRES_PASSWORD=" + secrets.token_hex(16),
+             "-e", "POSTGRES_PASSWORD",
              "-v", f"{tls / 'server.pem'}:/tls/server.pem:ro",
              "-v", f"{tls / 'server.key'}:/tls/server.key.source:ro",
-             "--entrypoint", "bash", POSTGRES_IMAGE, "-c", POSTGRES_TLS_ENTRYPOINT])
+             "--entrypoint", "bash", POSTGRES_IMAGE, "-c", POSTGRES_TLS_ENTRYPOINT],
+            env={**os.environ, "POSTGRES_PASSWORD": self._admin_password})
         mapped = run(["docker", "port", name, "5432/tcp"]).stdout.strip().splitlines()[0]
         self.port = int(mapped.rsplit(":", 1)[1])
         deadline = time.monotonic() + READY_TIMEOUT_SECONDS
@@ -850,6 +856,9 @@ class Postgres:
 
     def url(self, role: str, password: str, database: str) -> str:
         return f"postgresql://{role}:{password}@localhost:{self.port}/{database}"
+
+    def admin_url(self) -> str:
+        return self.url("postgres", self._admin_password, "postgres")
 
     def row_counts(self, database: str) -> dict[str, int]:
         output = self.sql(database, """
@@ -1427,6 +1436,157 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
     if differences or losses:
         raise RehearsalError("Messaging state did not survive the upgrade: "
                              + "; ".join(differences + losses))
+
+
+# ---------------------------------------------------------------------------
+# BReg: activate a sealed baseline, write a Record, and verify its successor.
+
+
+BREG_EXAMPLE = ROOT / "products/breg/examples/minimal"
+BREG_KID = "upgrade-rehearsal-breg-issuer"
+
+
+def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
+                  report: dict[str, Any]) -> None:
+    private_directory(work)
+    secret_dir = private_directory(work / "secrets")
+    write_secret(secret_dir / "audit-key", secrets.token_hex(32))
+    write_secret(secret_dir / "cursor-key", secrets.token_hex(32))
+    write_secret(secret_dir / "postgres-ca.pem", postgres.ca_file.read_bytes())
+    write_secret(secret_dir / "jwks.json", json.dumps({"keys": [keys.ed25519_jwk(BREG_KID)]}))
+    admin_url = write_secret(work / "admin-url", postgres.admin_url())
+    passwords = {role: secrets.token_hex(16) for role in ("runtime", "migration")}
+    empty_package = private_directory(work / "empty-package")
+    port = free_port()
+    origin = f"http://127.0.0.1:{port}"
+    example_runtime = BREG_EXAMPLE / "runtime.example.yaml"
+
+    def runtime_config(name: str, database: str, package: Path,
+                       digest: str | None = None) -> Path:
+        runtime = load_yaml(example_runtime)
+        runtime["listener"]["bind"] = f"127.0.0.1:{port}" if digest else "127.0.0.1:0"
+        runtime["identity"]["databaseId"] = database
+        runtime["secretProviders"]["file"]["root"] = str(secret_dir)
+        runtime["database"]["caBundleRef"] = "secret:file/postgres-ca.pem"
+        for role, password in passwords.items():
+            filename = f"{database}-{role}-url"
+            write_secret(secret_dir / filename, postgres.url(f"breg_{role}", password, database))
+            runtime["database"][f"{role}UrlRef"] = f"secret:file/{filename}"
+        runtime["audit"]["path"] = str(work / f"{database}-audit.jsonl")
+        runtime["package"]["root"] = str(package)
+        if digest:
+            runtime["package"]["expectedDigest"] = digest
+        issuer = runtime["authentication"]["oidc"]["issuers"]["primary"]
+        issuer.update(accessTokenType="at+jwt", actorKind="service",
+                      jwksSource={"type": "static", "documentRef": "secret:file/jwks.json"})
+        path = work / f"{name}.yaml"
+        dump_yaml(path, runtime)
+        return path
+
+    project = work / "project"
+    shutil.copytree(BREG_EXAMPLE, project)
+    journey_path = project / "tests/journeys.yaml"
+    journeys = load_yaml(journey_path)
+    journey = journeys["journeys"][0]
+    journey["steps"] = journey["steps"][:2]
+    dump_yaml(journey_path, journeys)
+    create, read = journey["steps"]
+    claims = create["claims"]
+    issuer = load_yaml(example_runtime)["authentication"]["oidc"]["issuers"]["primary"]
+
+    def token() -> str:
+        return keys.mint("EdDSA", BREG_KID, {
+            "iss": issuer["issuer"], "aud": issuer["audience"],
+            "sub": claims["principal"], "client_id": issuer["allowedClients"][0],
+            "registry_actor_kind": "service", "registry_principal": claims["principal"],
+            "registry_purpose": claims["purpose"], "scope": " ".join(claims["scopes"]),
+            **claims["directClaims"],
+        }, lifetime=COMMAND_TIMEOUT_SECONDS)
+
+    credentials = work / "schema-test-credentials.yaml"
+    dump_yaml(credentials, {
+        "apiVersion": "id.registrystack.org/formats/breg/schema-test-credentials/v1",
+        "kind": "BRegSchemaTestCredentials",
+        "bindings": [
+            {"journeyId": journey["id"], "stepId": step["id"],
+             "credential": {"type": "bearer", "tokenRef": "secret:file/schema-test-token"}}
+            for step in (create, read)
+        ],
+    })
+
+    def build(side: Side, name: str, baseline: Path | None = None) -> tuple[Path, str]:
+        runtime = runtime_config(name, f"breg_{name}", empty_package)
+        side.run("bregctl", "provision", "--runtime-config", str(runtime),
+                 "--admin-url-file", str(admin_url))
+        write_secret(secret_dir / "schema-test-token", token())
+        baseline_args = ["--baseline-package", str(baseline)] if baseline else []
+        receipt = work / f"{name}-receipt.json"
+        output = work / name
+        side.run("bregctl", "test", str(project), *baseline_args,
+                 "--runtime-config", str(runtime), "--credentials", str(credentials),
+                 "--output", str(receipt))
+        built = side.run_json("bregctl", "package", str(project), *baseline_args,
+                              "--test-receipt", str(receipt), "--output", str(output),
+                              "--format", "json")
+        return output / "package", built["packageDigest"]
+
+    baseline, old_digest = build(old, "baseline")
+    provision = runtime_config("provision", "breg_rehearsal", empty_package)
+    old.run("bregctl", "provision", "--runtime-config", str(provision),
+            "--admin-url-file", str(admin_url))
+    old_runtime = ["--runtime-config",
+                   str(runtime_config("runtime-from", "breg_rehearsal", baseline, old_digest))]
+    old.run("bregctl", "apply", *old_runtime, "--package", str(baseline),
+            "--expected-digest", old_digest, "--initial")
+
+    def record(method: str, url: str, expected: int, **kwargs: Any) -> dict[str, Any]:
+        status, _, body = http(method, url, **kwargs)
+        expect_status(f"BReg {method} contact", status, body, expected)
+        data = body["data"]
+        return {key: data[key] for key in ("recordId", "revisionId", "domainData")}
+
+    service = Service(old, "breg", old_runtime, work / "breg-from.log", origin + "/ready")
+    try:
+        headers = {"Authorization": f"Bearer {token()}"}
+        contacts = origin + "/v1/records/contacts"
+        created = record("POST", contacts, 201,
+                         headers={**headers, "Idempotency-Key": create["id"]},
+                         body={"data": create["request"]["data"]})
+        contact = f"{contacts}/{created['recordId']}"
+        before = record("GET", contact, 200, headers=headers)
+        if before != created or before["domainData"] != read["expect"]["fields"]:
+            raise RehearsalError("BReg did not read back the Record the predecessor created")
+    finally:
+        service.stop()
+
+    # A compatible additive change exercises activation even when the same
+    # source build stands on both sides of the rehearsal.
+    manifest = project / "registry.yaml"
+    model = load_yaml(manifest)
+    model["recordTypes"]["contact"]["fields"].append(
+        {"id": "notes", "type": "string", "maximumLength": 120, "classification": "internal"})
+    dump_yaml(manifest, model)
+    successor, digest = build(new, "successor", baseline)
+    target = ["--package", str(successor), "--expected-digest", digest]
+    plan = new.run_json("bregctl", "plan", *old_runtime, *target, "--format", "json")
+    if (plan["activePackageDigest"] != old_digest or plan["packageDigest"] != digest
+            or plan["activation"] != "successor" or plan["pending"] is not True):
+        raise RehearsalError("BReg plan did not name the active predecessor and pending successor")
+    new.run("bregctl", "apply", *old_runtime, *target)
+    new_runtime = ["--runtime-config",
+                   str(runtime_config("runtime-to", "breg_rehearsal", successor, digest))]
+    service = Service(new, "breg", new_runtime, work / "breg-to.log", origin + "/ready")
+    try:
+        status = new.run_json("bregctl", "status", *new_runtime, "--format", "json")
+        if status["activePackageDigest"] != digest or status["maintenanceStatus"] != "ready":
+            raise RehearsalError("BReg status did not show the successor active and ready")
+        after = record("GET", contact, 200, headers={"Authorization": f"Bearer {token()}"})
+        if after != before:
+            raise RehearsalError("BReg Record changed across the upgrade")
+    finally:
+        service.stop()
+    report["breg"] = {"predecessorPackageDigest": old_digest, "activePackageDigest": digest,
+                      "recordsRetained": 1}
 
 
 # ---------------------------------------------------------------------------
@@ -2073,8 +2233,8 @@ def check_binaries(side: Side, expected_version: str | None,
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--to-bin-dir", type=Path,
-                        help="directory holding evidence, evidencectl, "
-                             "messaging, and messagingctl built from this source")
+                        help="directory holding the selected product binaries "
+                             "built from this source")
     parser.add_argument("--fetch-only", action="store_true",
                         help="download and authenticate the previous release's binaries "
                              "into WORK_DIR/from-bin, check their versions, and stop")
@@ -2173,7 +2333,7 @@ def main(argv: list[str]) -> int:
         keys = Keys(work / "keys")
         postgres = None
         try:
-            if "messaging" in products:
+            if "messaging" in products or "breg" in products:
                 postgres = Postgres(args.container_name, tls)
             else:
                 Postgres._make_certificates(tls)
@@ -2182,13 +2342,14 @@ def main(argv: list[str]) -> int:
                 leg_work = work / product
                 if product == "messaging":
                     rehearse_messaging(leg_work, keys, postgres, old, new, report)
+                    print("messaging: state served and no rows dropped", flush=True)
+                elif product == "breg":
+                    rehearse_breg(leg_work, keys, postgres, old, new, report)
+                    print("breg: successor active and predecessor Record retained", flush=True)
                 else:
                     rehearse_evidence(leg_work, keys, tls, old, new, report)
-                if product == "evidence":
                     print("evidence: predecessor state retained and signed use verified",
                           flush=True)
-                else:
-                    print(f"{product}: state served and no rows dropped", flush=True)
         finally:
             if postgres is not None:
                 postgres.remove()

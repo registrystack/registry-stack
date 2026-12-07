@@ -71,7 +71,8 @@ jobs:
           set -euo pipefail
           cargo build --locked --profile ci \
             -p registry-evidence -p registry-evidencectl \
-            -p registry-messaging -p registry-messagingctl --bins
+            -p registry-messaging -p registry-messagingctl \
+            -p registry-breg -p registry-bregctl --bins
 
       - name: Rehearse the upgrade from verified release assets
         shell: bash

@@ -345,13 +345,14 @@ class ProductSelectionTest(unittest.TestCase):
         with unittest.mock.patch.object(
             MODULE.release_roster, "MESSAGING_FIRST_RELEASE", None
         ):
-            for tag in ("v0.35.0", "v0.36.0", "v1.0.0"):
+            for tag, breg_rehearsed in (("v0.35.0", False), ("v0.36.0", False), ("v1.0.0", True)):
                 with self.subTest(tag=tag):
                     products, omitted = MODULE.select_products(
                         None, tag, "linux-amd64", True
                     )
-                    self.assertEqual(products, ["evidence"])
-                    self.assertEqual(list(omitted), ["breg", "casework", "scheduling", "messaging"])
+                    self.assertEqual(products, ["evidence", "breg"] if breg_rehearsed else ["evidence"])
+                    self.assertEqual("breg" in omitted, not breg_rehearsed)
+                    self.assertEqual(set(omitted) - {"breg"}, {"casework", "scheduling", "messaging"})
                     self.assertEqual(omitted["casework"], MODULE.CASEWORK_NO_IN_PLACE_UPGRADE)
                     self.assertIn("messaging has not joined a release yet",
                                   omitted["messaging"])
@@ -366,20 +367,38 @@ class ProductSelectionTest(unittest.TestCase):
     def test_a_default_run_omits_a_product_the_starting_release_did_not_ship(self) -> None:
         products, omitted = MODULE.select_products(None, "v0.35.0", "linux-amd64", True)
         self.assertEqual(products, ["evidence"])
-        self.assertEqual(list(omitted), ["breg", "casework", "scheduling", "messaging"])
+        self.assertEqual(set(omitted), {"breg", "casework", "scheduling", "messaging"})
         self.assertEqual(omitted["casework"], MODULE.CASEWORK_NO_IN_PLACE_UPGRADE)
         self.assertIn("first shipped in v0.36.0", omitted["messaging"])
 
     def test_messaging_joins_the_default_run_from_its_first_release(self) -> None:
-        for tag in ("v0.36.0", "v0.36.2", "v1.0.0"):
+        for tag, breg_rehearsed in (("v0.36.0", False), ("v0.36.2", False), ("v1.0.0", True)):
             with self.subTest(tag=tag):
                 products, omitted = MODULE.select_products(None, tag, "linux-amd64", True)
-                self.assertEqual(products, list(MODULE.PRODUCTS))
-                self.assertEqual(omitted, {
-                    "breg": MODULE.BREG_NO_IN_PLACE_UPGRADE,
+                expected_products = ["evidence", "messaging"]
+                expected_omissions = {
                     "casework": MODULE.CASEWORK_NO_IN_PLACE_UPGRADE,
                     "scheduling": MODULE.SCHEDULING_NO_IN_PLACE_UPGRADE,
-                })
+                }
+                if breg_rehearsed:
+                    expected_products.append("breg")
+                else:
+                    expected_omissions["breg"] = MODULE.BREG_NO_IN_PLACE_UPGRADE
+                self.assertEqual(products, expected_products)
+                self.assertEqual(omitted, expected_omissions)
+
+    def test_breg_joins_at_v0_54_0_on_both_asset_platforms(self) -> None:
+        for platform in MODULE.PLATFORMS:
+            with self.subTest(platform=platform):
+                products, omitted = MODULE.select_products(None, "v0.54.0", platform, True)
+                self.assertIn("breg", products)
+                self.assertNotIn("breg", omitted)
+                self.assertEqual(
+                    MODULE.select_products(["breg"], "v0.54.0", platform, True),
+                    (["breg"], {}),
+                )
+                with self.assertRaisesRegex(Error, "v0.54.0"):
+                    MODULE.select_products(["breg"], "v0.53.0", platform, True)
 
     def test_casework_scheduling_and_breg_name_the_fresh_baselines_of_0_44_0(self) -> None:
         for product in ("casework", "scheduling"):
@@ -481,7 +500,9 @@ class ForwardPathFloorTest(unittest.TestCase):
                 unittest.mock.patch.object(MODULE, "rehearse_evidence",
                                            side_effect=leg("evidence")), \
                 unittest.mock.patch.object(MODULE, "rehearse_messaging",
-                                           side_effect=leg("messaging")):
+                                           side_effect=leg("messaging")), \
+                unittest.mock.patch.object(MODULE, "rehearse_breg", create=True,
+                                           side_effect=leg("breg")):
             status = MODULE.main(arguments)
         seen["fetched"] = fetched.call_args_list
         return status, stdout.getvalue(), stderr.getvalue(), seen
@@ -513,7 +534,8 @@ class ForwardPathFloorTest(unittest.TestCase):
         from_bin = Path(temporary).resolve() / "work/from-bin"
         self.assertEqual(seen["sides"], [("from", from_bin, "0.54.0"), ("to", built, None)])
         self.assertEqual(seen["legs"],
-                         [("evidence", from_bin, built), ("messaging", from_bin, built)])
+                         [("evidence", from_bin, built), ("messaging", from_bin, built),
+                          ("breg", from_bin, built)])
 
     def test_fetch_only_downloads_v0_54_0(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -528,6 +550,11 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertNotIn("no release from", stdout)
         self.assertEqual(len(seen["fetched"]), 1)
         self.assertEqual(seen["fetched"][0].args[0], "v0.54.0")
+        self.assertEqual(seen["fetched"][0].args[4],
+                         ("evidence", "evidencectl", "messaging", "messagingctl",
+                          "breg", "bregctl"))
+        self.assertEqual(document["fromVersions"]["breg"], "breg 0.54.0")
+        self.assertEqual(document["fromVersions"]["bregctl"], "bregctl 0.54.0")
         self.assertEqual(seen["sides"], [("from", work.resolve() / "from-bin", "0.54.0")])
         self.assertEqual(document["from"], "v0.54.0")
         self.assertEqual(document["platform"], "linux-amd64")
@@ -537,7 +564,8 @@ class ForwardPathFloorTest(unittest.TestCase):
         for chosen in (["--from-tag", "v0.53.0"],
                        ["--from-tag", "v0.53.0", "--from-bin-dir", "/previous"],
                        ["--from-tag", "v0.53.0", "--product", "evidence"],
-                       ["--from-tag", "v0.53.0", "--product", "messaging"]):
+                       ["--from-tag", "v0.53.0", "--product", "messaging"],
+                       ["--from-tag", "v0.53.0", "--product", "breg"]):
             with self.subTest(chosen=chosen), tempfile.TemporaryDirectory() as temporary:
                 work = Path(temporary) / "work"
                 status, _stdout, stderr, seen = self.run_main(
@@ -563,7 +591,8 @@ class ForwardPathFloorTest(unittest.TestCase):
                     unittest.mock.patch.object(MODULE, "released_versions",
                                                return_value=["0.53.0", "0.54.0"]), \
                     unittest.mock.patch.dict(MODULE.PRODUCT_PLATFORMS,
-                                             {"evidence": ("linux-amd64",)}), \
+                                             {"evidence": ("linux-amd64",),
+                                              "breg": ("linux-amd64",)}), \
                     unittest.mock.patch.object(MODULE, "fetch_release", side_effect=AssertionError("download")), \
                     unittest.mock.patch.object(MODULE, "Keys", side_effect=AssertionError("keys")), \
                     unittest.mock.patch.object(MODULE, "Postgres", side_effect=AssertionError("container")):
@@ -577,6 +606,7 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(document["fromProvenance"], "no supported product predecessor selected")
         self.assertIn("evidence", document["omitted"])
         self.assertIn("messaging", document["omitted"])
+        self.assertIn("breg", document["omitted"])
         self.assertNotIn("evidence", document)
         self.assertNotIn("messaging", document)
 
@@ -688,6 +718,7 @@ class SideTest(unittest.TestCase):
     def test_a_focused_run_needs_only_the_named_products_binaries(self) -> None:
         self.assertEqual(MODULE.product_binaries(["evidence"]), ("evidence", "evidencectl"))
         self.assertEqual(MODULE.product_binaries(["messaging"]), ("messaging", "messagingctl"))
+        self.assertEqual(MODULE.product_binaries(["breg"]), ("breg", "bregctl"))
         self.assertEqual(MODULE.product_binaries(list(MODULE.PRODUCTS)), MODULE.BINARIES)
         assets = MODULE.asset_names("v0.33.0", "linux-amd64", ("evidence", "evidencectl"))
         self.assertEqual(sorted(assets), ["evidence", "evidencectl"])
@@ -2167,7 +2198,8 @@ class GateWiringTest(unittest.TestCase):
         for required in ("workflow_dispatch:", "pull_request:", "release/manifests/**",
                          "release/scripts/rehearse-upgrade.py",
                          "sigstore/cosign-installer@", "--platform linux-amd64",
-                         "-p registry-messaging -p registry-messagingctl"):
+                         "-p registry-messaging -p registry-messagingctl",
+                         "-p registry-breg -p registry-bregctl"):
             self.assertTrue(required in workflow, f"workflow lacks {required!r}")
         for refused in ("--from-bin-dir", "contents: write", "id-token: write"):
             self.assertFalse(refused in workflow, f"workflow carries {refused!r}")
