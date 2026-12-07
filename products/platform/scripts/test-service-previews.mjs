@@ -474,6 +474,9 @@ async function claim(page, url) {
   const number = page.getByRole('textbox', { name: 'Registration number' })
   const proof = page.getByLabel('Claim code')
   const alert = page.getByRole('alert')
+  const retry = page.getByRole('button', { name: 'Retry claim' })
+  const newCode = page.getByRole('button', { name: 'Use a new claim code' })
+  const uncertain = 'The earlier claim may have gone through. Retry the same attempt.'
   async function enter(code) {
     await number.fill(claimNumber)
     await proof.fill(code)
@@ -493,30 +496,52 @@ async function claim(page, url) {
   await enter('AAAAAAAAAA')
   await refused()
 
-  const keys = []
-  await page.route(claimPath, async route => {
-    keys.push((await route.request().allHeaders())['idempotency-key'])
-    const response = await route.fetch({ timeout: 8_000 })
-    assert.equal(response.status(), 200)
-    if (keys.length === 1) {
-      await response.body()
-      await route.abort()
-    } else {
-      await route.fulfill({ response })
-    }
-  })
+  async function loseFirstClaimResponse(status) {
+    const keys = []
+    await page.route(claimPath, async route => {
+      keys.push((await route.request().allHeaders())['idempotency-key'])
+      const response = await route.fetch({ timeout: 8_000 })
+      assert.equal(response.status(), status)
+      if (keys.length === 1) {
+        await response.body()
+        await route.abort()
+      } else {
+        await route.fulfill({ response })
+      }
+    })
+    return keys
+  }
+
+  const rejectedKeys = await loseFirstClaimResponse(422)
+  await enter('AAAAAAAAAA')
+  await form.click()
+  await alert.getByText(uncertain, { exact: true }).waitFor()
+  const rejection = page.waitForResponse(response => response.url().endsWith('/api/functions/claim-business'))
+  await retry.click()
+  assert.equal((await rejection).status(), 422)
+  await alert.getByText(uncertain, { exact: true }).waitFor()
+  assert.match(rejectedKeys[0] ?? '', uuid)
+  assert.deepEqual(rejectedKeys, [rejectedKeys[0], rejectedKeys[0]])
+  assert.equal(await proof.inputValue() === '', true)
+  assert.equal(await newCode.isVisible(), true, 'An uncertain refusal must allow an explicit new claim.')
+  await newCode.click()
+  await page.getByText('Check with the registry steward that the earlier claim did not complete before submitting a new code.').waitFor()
+  await page.unroute(claimPath)
+
+  const keys = await loseFirstClaimResponse(200)
   await enter(claimProof)
   await form.click()
-  await alert.getByText('The earlier claim may have gone through. Retry the same attempt.', { exact: true }).waitFor()
+  await alert.getByText(uncertain, { exact: true }).waitFor()
   const readback = page.waitForResponse(response => {
     const read = new URL(response.url())
     return read.origin === url.origin && read.pathname.startsWith('/registry/businesses/v1/records/businesses/')
       && read.searchParams.get('accessProfile') === 'business-claimant'
   })
-  await page.getByRole('button', { name: 'Retry claim' }).click()
+  await retry.click()
   await page.getByRole('heading', { name: 'Business claimed' }).waitFor()
   assert.equal((await readback).status(), 200)
   assert.match(keys[0] ?? '', uuid)
+  assert.notEqual(keys[0], rejectedKeys[0])
   assert.deepEqual(keys, [keys[0], keys[0]])
   assert.equal(await proof.inputValue() === '', true)
   for (const value of ['Registry Stack Startup Cooperative', claimNumber, 'central', 'registered']) {
@@ -534,7 +559,7 @@ async function claim(page, url) {
   await page.getByRole('heading', { name: 'Claim a business' }).waitFor()
   await enter(claimProof)
   await refused()
-  return { wrongProofStatus: 422, spentProofStatus: 422, retriedSameAttempt: true, linkedRead: true }
+  return { wrongProofStatus: 422, spentProofStatus: 422, retriedSameAttempt: true, recoveredWithNewCode: true, linkedRead: true }
 }
 
 async function functionFreeBusiness(browser, url, _journey, report) {
