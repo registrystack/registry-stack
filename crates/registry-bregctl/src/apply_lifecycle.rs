@@ -32,6 +32,12 @@ pub(crate) enum ApplyLifecycleError {
         expected: String,
         found: String,
     },
+    /// The runtime identity is not the one `--expected-database-id` names.
+    /// Both values are deployment identities and not secrets.
+    DatabaseIdMismatch {
+        expected: String,
+        found: String,
+    },
     Uninitialized,
     EventDestinations(String),
     FieldEncryptionConfiguration,
@@ -59,6 +65,7 @@ pub(crate) struct ApplyLifecycleRequest<'a> {
     pub backups: &'a [String],
     pub operator_reference: Option<&'a str>,
     pub expected_digest: Option<&'a str>,
+    pub expected_database_id: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,6 +90,7 @@ pub(crate) struct ApplyLifecycleOutcome {
 pub(crate) struct PlanLifecycleOutcome {
     pub diagnostics: Vec<registry_platform_yaml::Diagnostic>,
     pub package_digest: String,
+    pub database_id: String,
     pub registry_revision: String,
     pub active_package_digest: Option<String>,
     pub plan: ActivationPlan,
@@ -94,6 +102,7 @@ pub(crate) struct PlanLifecycleRequest<'a> {
     pub package: &'a Path,
     pub backups: &'a [String],
     pub expected_digest: Option<&'a str>,
+    pub expected_database_id: Option<&'a str>,
 }
 
 pub(crate) fn run(
@@ -123,6 +132,7 @@ pub(crate) fn plan(
             backups: request.backups,
             operator_reference: None,
             expected_digest: request.expected_digest,
+            expected_database_id: request.expected_database_id,
         },
         LifecycleMode::Plan,
     )? {
@@ -250,6 +260,17 @@ fn execute(
         identity.instance_id(),
         identity.database_id(),
     );
+    // Bind the orchestration claim to the exact identity this deployment
+    // carries into every activation check and write. This happens before
+    // database authority is resolved or the activation audit is opened.
+    if let Some(expected) = request.expected_database_id {
+        if expected != deployment.database_id() {
+            return Err(ApplyLifecycleError::DatabaseIdMismatch {
+                expected: expected.to_owned(),
+                found: deployment.database_id().to_owned(),
+            });
+        }
+    }
     // A plan can verify delivery bindings before opening database authority.
     let planned_destinations = if mode == LifecycleMode::Plan {
         Some(
@@ -484,6 +505,7 @@ fn execute(
         return Ok(Executed::Planned(Box::new(PlanLifecycleOutcome {
             diagnostics,
             package_digest: target.package_digest().to_owned(),
+            database_id: deployment.database_id().to_owned(),
             registry_revision: target.registry().revision().to_owned(),
             active_package_digest: current_identity.map(|current| current.package_digest),
             plan,

@@ -57,6 +57,8 @@ const identity = await read(stage('identity-deployment.yaml'))
 const servicePath = join(project, '..', 'service.yaml')
 const serviceSource = await readFile(servicePath, 'utf8')
 const service = parse(serviceSource)
+await cp(policyDir, join(project, '..', 'casework'), { recursive: true })
+service.products.casework = { path: 'casework' }
 service.roles = (await read(stage('service.yaml'))).roles
 const caseworkAudience = 'urn:example:standalone-decision'
 const keys = [
@@ -90,6 +92,8 @@ await write(servicePath, service)
 const devPath = join(project, '..', 'dev.yaml')
 const dev = await read(devPath)
 const { actor, breg: registrarRoutes, ...preview } = dev.preview
+dev.audiences.casework = caseworkAudience
+dev.people[actor].roles.push('casework-staff')
 dev.people.operator = {
   subject: '00000000-0000-4000-8000-000000000203', client: registrar.id, roles: ['operator'],
 }

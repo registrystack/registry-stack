@@ -876,6 +876,20 @@ fn parse_expected_digest(value: &str) -> Result<String, String> {
     }
 }
 
+/// An `--expected-database-id` value follows the runtime deployment-value
+/// bounds so a refusal can safely name it in either report format.
+fn parse_expected_database_id(value: &str) -> Result<String, String> {
+    if !value.is_empty()
+        && value.trim() == value
+        && value.len() <= 256
+        && !value.chars().any(char::is_control)
+    {
+        Ok(value.to_owned())
+    } else {
+        Err("`--expected-database-id` must be 1 to 256 bytes without surrounding whitespace or control characters".to_owned())
+    }
+}
+
 #[derive(Debug, Args)]
 struct PackageArgs {
     #[command(flatten)]
@@ -976,6 +990,10 @@ struct ApplyArgs {
     /// Package digest the target package must have, as plan and package print it; apply refuses another package before any database contact.
     #[arg(long, value_name = "SHA256_DIGEST", value_parser = parse_expected_digest)]
     expected_digest: Option<String>,
+
+    /// Database identity the runtime configuration must name. Apply refuses another identity before any database contact.
+    #[arg(long, value_name = "DATABASE_ID", value_parser = parse_expected_database_id)]
+    expected_database_id: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -998,6 +1016,10 @@ struct PlanArgs {
     /// Package digest the target package must have, as package prints it; plan refuses another package before any database contact.
     #[arg(long, value_name = "SHA256_DIGEST", value_parser = parse_expected_digest)]
     expected_digest: Option<String>,
+
+    /// Database identity the runtime configuration must name. Plan refuses another identity before any database contact.
+    #[arg(long, value_name = "DATABASE_ID", value_parser = parse_expected_database_id)]
+    expected_database_id: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -2571,6 +2593,7 @@ struct PlanSuccessReport {
     pending: bool,
     activation: PlanActivation,
     package_digest: String,
+    database_id: String,
     registry_revision: String,
     active_package_digest: Option<String>,
     role_mode: &'static str,
@@ -7236,6 +7259,7 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
             backups: &args.backups,
             operator_reference: args.operator_reference.as_deref(),
             expected_digest: args.expected_digest.as_deref(),
+            expected_database_id: args.expected_database_id.as_deref(),
         },
     )
     .map_err(|error| lifecycle_refusal("apply", error))?;
@@ -7281,6 +7305,7 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
             package: &args.package,
             backups: &args.backups,
             expected_digest: args.expected_digest.as_deref(),
+            expected_database_id: args.expected_database_id.as_deref(),
         },
     )
     .map_err(|error| lifecycle_refusal("plan", error))?;
@@ -7296,6 +7321,7 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
             registry_breg::migration::PlannedActivation::AlreadyActive => PlanActivation::None,
         },
         package_digest: outcome.package_digest,
+        database_id: outcome.database_id,
         registry_revision: outcome.registry_revision,
         active_package_digest: outcome.active_package_digest,
         role_mode: outcome.plan.role_mode,
@@ -7968,6 +7994,23 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                 )],
             };
         }
+        ApplyLifecycleError::DatabaseIdMismatch { expected, found } => {
+            return FailureReport {
+                ok: false,
+                command,
+                diagnostics: vec![tool_diagnostic(
+                    diagnostic(
+                        "apply.database.expected-id-mismatch",
+                        "identity.databaseId",
+                        &format!(
+                            "--expected-database-id is {expected} but the runtime configuration's identity.databaseId is {found}; point the operation at the intended runtime configuration or pass its databaseId. Nothing was changed"
+                        ),
+                    ),
+                    DiagnosticArtifact::RuntimeConfiguration,
+                    SuggestedAction::CorrectRuntimeConfiguration,
+                )],
+            };
+        }
         ApplyLifecycleError::TargetPackage(error @ PackageError::EngineFeatureUpgradeRequired)
         | ApplyLifecycleError::TargetPackage(error @ PackageError::EntityIdMember)
         | ApplyLifecycleError::TargetPackage(error @ PackageError::PreviousReleaseSources(_)) => {
@@ -7990,6 +8033,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
         ),
         ApplyLifecycleError::RuntimeConfig(_) => unreachable!("handled before match"),
         ApplyLifecycleError::PackageDigestMismatch { .. } => unreachable!("handled before match"),
+        ApplyLifecycleError::DatabaseIdMismatch { .. } => unreachable!("handled before match"),
         ApplyLifecycleError::TargetPackagePath => (
             "apply.package.path-invalid",
             "package",
@@ -14931,6 +14975,7 @@ fn write_plan_success(
                 .to_owned(),
             ),
             ("package digest", report.package_digest.clone()),
+            ("database id", report.database_id.clone()),
             ("registry revision", report.registry_revision.clone()),
         ];
         if let Some(active) = &report.active_package_digest {
