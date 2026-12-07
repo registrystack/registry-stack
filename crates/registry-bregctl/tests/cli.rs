@@ -11234,7 +11234,7 @@ fn assert_apply_over_previous_release_active_package_refuses(
     code: &str,
     action: &str,
     recovery: &[&str],
-) {
+) -> String {
     let fixture = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
     let runtime = fixture.variant(
         "previous-release-active",
@@ -11270,6 +11270,7 @@ fn assert_apply_over_previous_release_active_package_refuses(
         assert!(message.contains(guidance), "{message}");
     }
     assert!(!message.contains("--baseline-package"), "{message}");
+    message.to_owned()
 }
 
 fn historical_package(fixture_name: &str) -> PathBuf {
@@ -11324,10 +11325,9 @@ fn rewrite_package_manifest(root: &Path, rewrite: impl FnOnce(&mut Value)) {
     .expect("the rewritten package closes");
 }
 
-/// A copy of a historical package that declares this release's engine
-/// features, as a package built by the release before this one does, so only
-/// its stored sources predate this release.
-fn historical_package_with_current_engine_features(fixture_name: &str, parent: &Path) -> PathBuf {
+/// A copy of a historical list-form package with the Record timer feature,
+/// as v0.45 and v0.46 wrote it.
+fn historical_list_form_package_with_record_timers(fixture_name: &str, parent: &Path) -> PathBuf {
     let root = parent.join(fixture_name);
     copy_package(&historical_package(fixture_name), &root);
     rewrite_package_manifest(&root, |manifest| {
@@ -11399,17 +11399,33 @@ fn apply_over_a_pre_release_entity_id_active_package_names_the_engine_upgrade() 
 }
 
 #[test]
-fn apply_over_an_active_package_with_old_sources_names_the_authoring_release_line() {
+fn apply_over_an_active_package_with_list_form_sources_names_the_fresh_database_path() {
     let parent = tempfile::tempdir().expect("temporary directory creates");
-    let active = historical_package_with_current_engine_features(
+    let active = historical_list_form_package_with_record_timers(
         "pre-record-timer-store-package",
         parent.path(),
     );
-    assert_apply_over_previous_release_active_package_refuses(
+    let message = assert_apply_over_previous_release_active_package_refuses(
         &active,
+        "apply.package.predecessor-sources-refused",
+        "correct-package-build",
+        &[
+            "release line that sealed it",
+            "v0.45.x or v0.46.x",
+            "v0.47.0",
+            registry_breg::package::FRESH_DATABASE_PATH,
+        ],
+    );
+    assert!(!message.contains("v0.52"), "{message}");
+}
+
+#[test]
+fn apply_over_a_v052_active_package_names_the_alpha_release_line() {
+    assert_apply_over_previous_release_active_package_refuses(
+        &historical_package("v0.52.0-notification-predecessor"),
         "apply.package.predecessor-unreadable",
         "verify-package-integrity",
-        &["v1alpha1", "v0.52.x"],
+        &["v1alpha1", "v0.52.x for packages sealed on that line"],
     );
 }
 

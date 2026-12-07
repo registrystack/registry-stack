@@ -374,7 +374,8 @@ fn predecessor_refuses_the_v052_authoring_envelope_with_release_guidance() {
         .err()
         .expect("a package sealed before v0.53.0 is outside the compatibility window");
     let message = refusal.to_string();
-    assert!(message.contains("v0.52"), "{message}");
+    assert!(message.contains("v0.52.x"), "{message}");
+    assert!(!message.contains("v0.47.0"), "{message}");
     assert!(message.contains("predecessor"), "{message}");
 }
 
@@ -1219,17 +1220,22 @@ fn predecessor_with_list_form_sources_is_refused_even_as_a_plain_predecessor() {
     let root = list_form_package_with_manifest(parent.path(), |manifest| {
         manifest["engineFeatures"] = serde_json::to_value(current_engine_features()).unwrap();
     });
-
-    let Err(refusal) = load_predecessor_package(
-        &root,
-        &PackageLoadContext {
-            posture: registry_platform_config::Posture::Development,
-        },
-    ) else {
-        panic!("stored list-form sources are not read from a predecessor");
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Development,
     };
-
-    assert_eq!(refusal, PackageError::PredecessorAlphaFormat);
+    let refusal = load_predecessor_package(&root, &context)
+        .err()
+        .expect("stored list-form sources are not read from a predecessor");
+    assert_eq!(
+        load_predecessor_rehearsal_baseline(&root, &context).err(),
+        Some(refusal.clone())
+    );
+    let message = refusal.to_string();
+    assert!(message.contains("release line that sealed it"), "{message}");
+    assert!(message.contains("v0.45.x or v0.46.x"), "{message}");
+    assert!(message.contains("v0.47.0"), "{message}");
+    assert!(message.contains(FRESH_DATABASE_PATH), "{message}");
+    assert!(!message.contains("v0.52"), "{message}");
 }
 
 #[test]
