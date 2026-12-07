@@ -333,6 +333,8 @@ formats:
         whenOmitted: closed
       - pointer: /modules/*/signIns
         whenOmitted: open
+      - pointer: /functions/serviceIdentities/*/productSigningKeys
+        whenOmitted: closed
       - pointer: /pages/*/signIn
         whenOmitted: refused
       - pointer: /signIns/*/clientId

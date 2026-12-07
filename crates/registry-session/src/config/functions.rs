@@ -612,6 +612,58 @@ fn service_identities_findings(
         ) {
             findings.push(block_finding(&error));
         }
+        let products: std::collections::BTreeSet<_> = block
+            .entries
+            .iter()
+            .filter_map(|entry| entry.as_service.as_ref())
+            .filter(|authority| authority.role == identity.role)
+            .flat_map(|authority| authority.products.iter().map(|pair| &pair.product))
+            .collect();
+        let key_base = format!("/functions/serviceIdentities/{index}/productSigningKeys");
+        let key_refs = &identity.product_signing_keys;
+        if !key_refs.is_empty() && !config.preview_root() {
+            findings.push(Finding::new(
+                "config.invalid-value",
+                &key_base,
+                "product signing keys are reserved for supervised development previews",
+                "Use the role's signingKeyRef for a deployed Session service.",
+            ));
+        } else if key_refs.len() > MAXIMUM_SERVICE_SCOPE_PRODUCTS {
+            findings.push(Finding::new(
+                "config.out-of-range",
+                &key_base,
+                "the service identity names too many product signing keys",
+                "Use a signing key for each product the development role reaches.",
+            ));
+        } else if config.preview_root() && (!key_refs.is_empty() || products.len() > 1) {
+            if key_refs.len() != products.len() {
+                findings.push(Finding::new(
+                    "config.invalid-value",
+                    &key_base,
+                    "the service identity needs one key for each of its authored products",
+                    "Use the keys generated for this development preview.",
+                ));
+            }
+            let mut used = std::collections::HashSet::new();
+            for (product, key) in key_refs {
+                let reference = &key.signing_key_ref;
+                let at = format!("{key_base}/{product}");
+                if !products.contains(product) || !used.insert(reference) {
+                    findings.push(Finding::new(
+                        "config.invalid-value",
+                        &at,
+                        "the signing key must be distinct and name a product reached by the role",
+                        "Use the generated signing key for this exact asService product.",
+                    ));
+                }
+                if let Err(error) = config.secret_providers.check_reference(
+                    &format!("functions.serviceIdentities.{index}.productSigningKeys.{product}.signingKeyRef"),
+                    reference.as_str(),
+                ) {
+                    findings.push(block_finding(&error));
+                }
+            }
+        }
         let base = format!("/functions/serviceIdentities/{index}/requiredScopes");
         if identity.required_scopes.len() > MAXIMUM_SERVICE_SCOPE_PRODUCTS {
             findings.push(Finding::new(
@@ -624,16 +676,7 @@ fn service_identities_findings(
         }
         for (product, scopes) in &identity.required_scopes {
             let at = format!("{base}/{}", product.as_str());
-            let admitted = block.entries.iter().any(|entry| {
-                entry.as_service.as_ref().is_some_and(|authority| {
-                    authority.role == identity.role
-                        && authority
-                            .products
-                            .iter()
-                            .any(|pair| &pair.product == product)
-                })
-            });
-            if !admitted {
+            if !products.contains(product) {
                 findings.push(Finding::new(
                     "config.invalid-value",
                     &at,
@@ -991,6 +1034,98 @@ pub(crate) mod tests {
                 "      callers:\n",
                 "      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\n      callers:\n",
             )
+    }
+
+    pub(crate) fn development_service_runtime() -> String {
+        with_service_scope_map("{permits: [records:lookup]}")
+            .replace("10.0.0.5:8120", "127.0.0.1:8120")
+            .replace("10.0.0.5:8121", "127.0.0.1:8121")
+            .replace("operator-controlled-upstream", "development-loopback")
+            .replace("https://app.example", "http://127.0.0.1:8120")
+            .replace("https://id.example", "http://127.0.0.1:9000")
+            .replace(
+                "audience: https://casework.example/api\n    signIns: [staff]",
+                "audience: https://casework.example/api\n    signIns: []",
+            )
+            .replace(
+                "products: [{product: permits, module: breg}]",
+                "products: [{product: permits, module: breg}, {product: review, module: casework}]",
+            )
+            + "cookieNamespace: \"00000000000040008000000000000123\"\n"
+    }
+
+    #[test]
+    fn preview_service_only_module_admits_no_person() {
+        let runtime = development_service_runtime();
+        let without_keys = runtime
+            .replace(
+                "products: [{product: permits, module: breg}, {product: review, module: casework}]",
+                "products: [{product: review, module: casework}]",
+            )
+            .replace("      requiredScopes: {permits: [records:lookup]}\n", "");
+        let loaded = load(&without_keys).expect("a preview service-only module loads");
+        let casework = loaded
+            .modules
+            .iter()
+            .find(|module| module.id.as_str() == "casework")
+            .unwrap();
+        assert!(!casework.admits("citizen"));
+        assert!(!casework.admits("staff"));
+        assert!(!loaded
+            .audience_set("staff")
+            .contains(&"https://casework.example/api"));
+
+        found(
+            &without_keys
+                .lines()
+                .filter(|line| !line.starts_with("cookieNamespace:"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            &code("empty-module-sign-ins"),
+            "/modules/2/signIns",
+        );
+        found(
+            &without_keys.replace("module: casework}]", "module: breg}]"),
+            &code("empty-module-sign-ins"),
+            "/modules/2/signIns",
+        );
+    }
+
+    pub(crate) fn development_service_keys() -> String {
+        development_service_runtime().replace(
+            "      signingKeyRef: secret:file/lookup-key\n",
+            "      signingKeyRef: secret:file/lookup-key\n      productSigningKeys: {permits: {signingKeyRef: secret:file/lookup-key}, review: {signingKeyRef: secret:file/review-key}}\n",
+        )
+    }
+
+    #[test]
+    fn preview_service_keys_follow_the_exact_authored_products() {
+        let runtime = development_service_keys();
+        let loaded = load(&runtime).expect("exact preview keys load");
+        let block = serde_json::to_value(loaded.functions.unwrap()).unwrap();
+        assert_eq!(
+            block["serviceIdentities"][0]["productSigningKeys"],
+            serde_json::json!({
+                "permits": {"signingKeyRef": "secret:file/lookup-key"},
+                "review": {"signingKeyRef": "secret:file/review-key"}
+            })
+        );
+        found(
+            &runtime.replace(
+                "review: {signingKeyRef: secret:file/review-key}",
+                "casework: {signingKeyRef: secret:file/review-key}",
+            ),
+            "config.invalid-value",
+            "/functions/serviceIdentities/0/productSigningKeys/casework",
+        );
+        found(
+            &runtime.replace(
+                "review: {signingKeyRef: secret:file/review-key}",
+                "review: {signingKeyRef: secret:file/lookup-key}",
+            ),
+            "config.invalid-value",
+            "/functions/serviceIdentities/0/productSigningKeys/review",
+        );
     }
 
     #[test]

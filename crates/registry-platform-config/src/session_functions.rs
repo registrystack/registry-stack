@@ -235,11 +235,37 @@ pub struct ServiceIdentity {
     pub role: LocalId,
     pub client_id: ExternalId,
     pub signing_key_ref: SecretReference,
+    /// Generated development preview credentials by exact authored product.
+    /// The deployed form uses the role's signing key for its products.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "product_signing_keys_schema")
+    )]
+    pub product_signing_keys: BTreeMap<LocalId, ProductSigningKey>,
     /// Scopes requested for a product, keyed by its exact authored name in
     /// the role's service authority. Omit a product to request no scopes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "required_scopes_schema"))]
     pub required_scopes: BTreeMap<LocalId, Vec<String>>,
+}
+
+/// A signing key reserved by the run for one authored product.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProductSigningKey {
+    pub signing_key_ref: SecretReference,
+}
+
+#[cfg(feature = "schema")]
+fn product_signing_keys_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "maxProperties": MAXIMUM_SERVICE_SCOPE_PRODUCTS,
+        "propertyNames": generator.subschema_for::<LocalId>(),
+        "additionalProperties": generator.subschema_for::<ProductSigningKey>()
+    })
 }
 
 #[cfg(feature = "schema")]

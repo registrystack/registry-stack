@@ -381,6 +381,7 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
 const claimRefusal = 'The business could not be claimed.'
 const claimNumber = 'BR-STARTUP-2026-001'
 const claimProof = 'GHTY2W6FNB'
+const claimServiceClient = 'register-business-functions-claim-service'
 
 async function seedBusinessClaim(project) {
   await replaceIn(join(project, 'dev.yaml'), '\njourneyFile:', `
@@ -427,6 +428,41 @@ roles:
               ifMatch: "{{issueCondition}}"
         expect:
           status: 200
+`)
+}
+
+async function setupScopeFreeBusinessRead(project) {
+  const registry = join(project, 'project', 'registry.yaml')
+  await replaceIn(registry, /\n  claim-business:\n[\s\S]*?(?=\n  issue-business-claim-proof:)/u, '')
+  await replaceIn(registry, /\n  business-claim-service:\n[\s\S]*?(?=\n  business-claimant:)/u, `
+  business-claim-service:
+    actorKind: service
+    requesterClients: [${claimServiceClient}]
+    principalClaim: sub
+    requiredScopes: unrestricted
+    permissions:
+      records:
+        - recordType: business
+          operations: [get]
+          readableFields: [status]
+          rowBoundaries:
+            - field: legal-name
+              claim: sub
+              operator: equals
+`)
+  await replaceIn(join(project, 'dev-journeys.yaml'), 'Registry Stack Startup Cooperative', claimServiceClient)
+  await writeFile(join(project, 'functions', 'claim-business', 'index.ts'), `
+import { defineFunction } from '../../generated/server.js'
+
+export default defineFunction('claim-business', async (request, ctx) => {
+  const { recordId } = await request.json() as { recordId: string }
+  const result = await ctx.asService.businesses.call('records.business.get', {
+    path: { record_id: recordId },
+    query: { accessProfile: 'business-claim-service' },
+    signal: ctx.signal,
+  })
+  return Response.json({ recordId: result.data.data.recordId })
+})
 `)
 }
 
@@ -926,7 +962,7 @@ async function permitReview(browser, url, report, coordinatorOnly, peers) {
   }
 }
 
-async function exercise(browser, url, journey, report) {
+async function exercise(browser, url, journey, report, actor) {
   const page = await browser.newPage({ viewport: { width: 390, height: 900 } })
   page.setDefaultTimeout(8_000)
   const errors = []
@@ -938,7 +974,7 @@ async function exercise(browser, url, journey, report) {
     if (path.startsWith('/registry/') || path.startsWith('/api/functions/')) requests.push(request)
   })
   try {
-    await signInPreview(page, report)
+    await signInPreview(page, report, actor)
     const result = await journey(page, url)
     assert.deepEqual(errors, [])
     assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/')))
@@ -951,6 +987,68 @@ async function exercise(browser, url, journey, report) {
       assert.equal(headers['registry-client'], 'page')
     }
     return { ...result, browserBearer: false }
+  } finally {
+    await page.close()
+  }
+}
+
+async function verifyClaimSession(report, scopes) {
+  assert.ok(report.runtimeConfigs?.session, 'The business claim must use Registry Session.')
+  assert.equal(report.previewActors, undefined)
+  assert.deepEqual(report.signInAs, ['business-claimant', 'registrar'])
+  const runtime = JSON.parse(await readFile(report.runtimeConfigs.session, 'utf8'))
+  const identity = runtime.functions.serviceIdentities.find(entry => entry.role === 'claim-service')
+  assert.ok(identity)
+  assert.deepEqual(identity.requiredScopes?.businesses ?? [], scopes)
+}
+
+async function verifyClaimSessionAudit(report) {
+  const journal = join(dirname(report.runtimeConfigs.session), 'session-audit.jsonl')
+  const deadline = Date.now() + 3_000
+  do {
+    const audit = (await readFile(journal, 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line))
+    const records = audit.filter(entry => entry.phase === 'response').map(entry => entry.record)
+      .filter(record => record.outcome === 'ok' && record.serviceRole === 'claim-service')
+    if (records.some(record => record.action === 'service-token' && record.expiresAt)
+      && records.some(record => record.action === 'function-swap' && record.authority === 'service')) return
+    await wait(100)
+  } while (Date.now() <= deadline)
+  assert.fail('Registry Session did not audit the token and service swap.')
+}
+
+async function sessionClaim(browser, url, journey, report, actor) {
+  await verifyClaimSession(report, ['registry:business:claim'])
+  const refusal = await withPreviewFetch(browser, report, get =>
+    actorCall(url, '/api/functions/claim-business', { method: 'POST' }, get), 'registrar')
+  assert.equal(refusal.status, 403, 'The registrar was admitted to the claim function.')
+
+  const result = await exercise(browser, url, journey, report, actor)
+  await verifyClaimSessionAudit(report)
+  return { ...result, registrarRefused: true, sessionServiceAuthority: true }
+}
+
+async function scopeFreeBusinessRead(browser, url, _journey, report, actor) {
+  await verifyClaimSession(report, [])
+  const listUrl = registryUrl(url, 'businesses', 'businesses', 'business-registrar')
+  const { items } = await withPreviewFetch(browser, report, get => registryGet(listUrl, get), 'registrar')
+  const target = items.find(item => item.domainData.legalName === claimServiceClient)
+  assert.ok(target, 'The scope-free service Record was seeded.')
+  const page = await browser.newPage()
+  try {
+    await signInPreview(page, report, actor)
+    const request = page.waitForRequest('**/api/functions/claim-business')
+    const answer = await page.evaluate(async ({ recordId, attempt }) => {
+      const response = await fetch('/api/functions/claim-business', {
+        method: 'POST',
+        headers: { 'Registry-Client': 'page', 'Content-Type': 'application/json', 'Idempotency-Key': attempt },
+        body: JSON.stringify({ recordId }),
+      })
+      return { status: response.status, body: await response.json() }
+    }, { recordId: target.recordId, attempt: randomUUID() })
+    assert.deepEqual(answer, { status: 200, body: { recordId: target.recordId } })
+    assert.equal((await (await request).allHeaders()).authorization, undefined)
+    await verifyClaimSessionAudit(report)
+    return { status: answer.status, sessionServiceAuthority: true, browserBearer: false }
   } finally {
     await page.close()
   }
@@ -1631,7 +1729,7 @@ async function main() {
       const status = await dev('status', report.run_id)
       assert.equal(status.status, 'ready')
       const actor = { 'register-business': 'registrar', 'claim-business': 'business-claimant' }[functionName]
-      const previewUrl = run => loopback(actor ? run.previewActors[actor] : run.preview ?? run.application)
+      const previewUrl = run => loopback((actor && run.previewActors?.[actor]) ?? run.preview ?? run.application)
       url = previewUrl(report)
       assert.equal(previewUrl(status).href, url.href)
       const marker = join(dirname(report.logs), 'application-preview-function-origin')
@@ -1656,7 +1754,7 @@ async function main() {
         assert.equal(wrongOrigin.status, 403, 'The preview gateway allowed a different browser origin.')
         await wrongOrigin.body?.cancel()
       }
-      result = await drive(browser, url, journey, report)
+      result = await drive(browser, url, journey, report, actor)
     } finally {
       const stopped = await dev('stop', report.run_id, '--clean')
       assert.equal(stopped.cleaned, true)
@@ -1724,7 +1822,14 @@ async function main() {
     const claimProject = await installProject('business-registration', 'business-claim')
     await seedBusinessClaim(claimProject)
     const registered = await runProject(businessProject, 'register-business', business)
-    const claimed = await runProject(claimProject, 'claim-business', claim)
+    const claimed = await runProject(claimProject, 'claim-business', claim, undefined, sessionClaim)
+    let scopeFreeRead
+    if (!managed) {
+      const project = await installProject('business-registration', 'scope-free-business-read')
+      await setupScopeFreeBusinessRead(project)
+      const { result } = await runProject(project, 'claim-business', null, undefined, scopeFreeBusinessRead)
+      scopeFreeRead = { name: 'scope-free-business-read', ...result }
+    }
     assert.notEqual(medical.volume, registered.volume)
     // Every run proves permit-review, unless a managed candidate whose release
     // ships no Coordinator says so explicitly; a missing install then fails.
@@ -1815,6 +1920,7 @@ async function main() {
     ]
 
     if (pageOnlyResult) results.push(pageOnlyResult)
+    if (scopeFreeRead) results.push(scopeFreeRead)
     if (currentSource) results.push(currentSource)
 
     if (!managed) {
@@ -1836,9 +1942,9 @@ async function main() {
       const editedRun = await runProject(businessProject, 'register-business',
         (page, url) => business(page, url, 'Rebuilt Service Cooperative'), restoreNativeSource,
         async (browser, url, journey, report) => {
-          const result = await exercise(browser, url, journey, report)
+          const result = await exercise(browser, url, journey, report, 'registrar')
           const thrown = await withPreviewFetch(browser, report, get =>
-            actorCall(url, '/api/functions/register-business/fixture-handler-throw', {}, get))
+            actorCall(url, '/api/functions/register-business/fixture-handler-throw', {}, get), 'registrar')
           assert.equal(thrown.status, 500)
           assert.equal(thrown.body?.code, 'function.failed')
           assert.ok(thrown.body?.detail === exception, 'The preview did not return the handler diagnostic.')

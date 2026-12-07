@@ -1420,7 +1420,10 @@ fn prepare_preview_service_clients(
     let Some(preview) = &input.preview else {
         return Ok(keys);
     };
-    for service in preview.plan.function_service_products.values() {
+    for service in preview
+        .plan
+        .local_service_authorities(input.session_binary.is_some())
+    {
         let role = service.role.as_str();
         let identity = input
             .plan
@@ -2976,10 +2979,13 @@ mod tests {
             .next()
             .unwrap();
         authority.products.push(empty);
-        let authority = preview.function_service_products.values().next().unwrap();
-        let (registrations, keys) =
-            prepare_session_service_clients(root.path(), &run, [authority, authority].into_iter())
-                .unwrap();
+        let authority = authority.clone();
+        let (registrations, keys) = prepare_session_service_clients(
+            root.path(),
+            &run,
+            [&authority, &authority].into_iter(),
+        )
+        .unwrap();
         assert_eq!(registrations.len(), 3);
         let key_for = |reference: &str| {
             let reference = LocalId::new(reference).unwrap();

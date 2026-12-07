@@ -81,7 +81,7 @@ pub(crate) fn load_signing_key(
         .ok_or_else(|| RuntimeError::Secret(format!("{field} must hold a private signing JWK")))
 }
 
-fn dedicated_key(
+pub(crate) fn dedicated_key(
     secrets: &SecretResolver,
     field: &str,
     reference: &str,

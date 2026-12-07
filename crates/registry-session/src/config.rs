@@ -387,14 +387,12 @@ pub struct ModuleConfig {
     /// The audience of the token the service attaches to calls to the module.
     pub audience: ModuleAudience,
     /// The kinds that may call the module. Omitted, every kind may.
+    /// A generated development preview uses an empty list for a module
+    /// reached only through a function's service authority.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
-        schemars(
-            with = "UniqueList<LocalId>",
-            skip_serializing_if = "Option::is_none",
-            length(min = 1)
-        )
+        schemars(with = "UniqueList<LocalId>", skip_serializing_if = "Option::is_none")
     )]
     pub sign_ins: Option<UniqueList<LocalId>>,
     /// The host's cluster the gateway forwards the module's calls to. Required
@@ -1558,7 +1556,15 @@ fn sign_in_authentication_findings(
         .flat_map(|block| &block.service_identities);
     let mut key_references: std::collections::HashSet<_> = service_identities
         .clone()
-        .map(|identity| identity.signing_key_ref.clone())
+        .flat_map(|identity| {
+            std::iter::once(&identity.signing_key_ref).chain(
+                identity
+                    .product_signing_keys
+                    .values()
+                    .map(|key| &key.signing_key_ref),
+            )
+        })
+        .cloned()
         .collect();
     let mut product_clients: std::collections::HashSet<_> = service_identities
         .map(|identity| identity.client_id.as_str())
@@ -2189,6 +2195,19 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
             .sign_ins
             .as_ref()
             .is_some_and(|kinds| kinds.is_empty())
+            && !(config.preview_root()
+                && config.functions().iter().any(|entry| {
+                    entry.as_service.as_ref().is_some_and(|authority| {
+                        authority
+                            .products
+                            .iter()
+                            .any(|pair| pair.module == module.id)
+                    })
+                })
+                && !config
+                    .functions()
+                    .iter()
+                    .any(|entry| entry.as_caller.iter().any(|pair| pair.module == module.id)))
         {
             findings.push(Finding::new(
                 "platform.session-runtime.empty-module-sign-ins",

@@ -18,7 +18,7 @@ use tokio::{
 
 use crate::{
     config::RuntimeConfig,
-    issuer::{access_token_accepted, jwt_claims, load_signing_key},
+    issuer::{access_token_accepted, dedicated_key, jwt_claims},
     journal::Journal,
     runtime::RuntimeError,
 };
@@ -65,18 +65,21 @@ impl ServiceTokens {
         let endpoint = config.issuer.token.to_url();
         let mut roles = HashMap::new();
         for (index, identity) in block.service_identities.iter().enumerate() {
-            let field = format!("functions.serviceIdentities.{index}.signingKeyRef");
-            let key = load_signing_key(secrets, &field, identity.signing_key_ref.as_str())?;
-            if !sign_in_keys.is_empty() {
-                let thumbprint = key.public().jkt().map_err(|_| {
-                    RuntimeError::Secret(format!("{field} has no usable key thumbprint"))
-                })?;
-                if let Some(owner) = sign_in_keys.get(&thumbprint) {
-                    return Err(RuntimeError::Secret(format!(
-                        "{field} holds the same key as {owner}"
-                    )));
-                }
-            }
+            let base = format!("functions.serviceIdentities.{index}");
+            let role_field = format!("{base}.signingKeyRef");
+            let mut owners = sign_in_keys.clone();
+            let role_key = identity
+                .product_signing_keys
+                .is_empty()
+                .then(|| {
+                    dedicated_key(
+                        secrets,
+                        &role_field,
+                        identity.signing_key_ref.as_str(),
+                        &mut owners,
+                    )
+                })
+                .transpose()?;
             let client = identity.client_id.as_str();
             let mut credentials = HashMap::new();
             for pair in block
@@ -89,6 +92,28 @@ impl ServiceTokens {
                 if credentials.contains_key(pair.product.as_str()) {
                     continue;
                 }
+                let (field, key) = match &role_key {
+                    Some(key) => (role_field.clone(), key.clone()),
+                    None => {
+                        let field =
+                            format!("{base}.productSigningKeys.{}.signingKeyRef", pair.product);
+                        let reference = identity
+                            .product_signing_keys
+                            .get(&pair.product)
+                            .ok_or_else(|| {
+                                RuntimeError::Secret(format!(
+                                    "{field} is required for the preview product"
+                                ))
+                            })?;
+                        let key = dedicated_key(
+                            secrets,
+                            &field,
+                            reference.signing_key_ref.as_str(),
+                            &mut owners,
+                        )?;
+                        (field, key)
+                    }
+                };
                 let audience = config
                     .modules
                     .iter()
@@ -102,7 +127,6 @@ impl ServiceTokens {
                 let open = {
                     let endpoint = endpoint.clone();
                     let client = client.to_owned();
-                    let key = key.clone();
                     let role = identity.role.as_str().to_owned();
                     let scopes = identity.required_scopes.get(&pair.product).cloned();
                     let issuer = issuer.to_owned();

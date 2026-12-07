@@ -1505,12 +1505,9 @@ fn start(
         .collect::<Result<_>>()?;
     let session_binary = preview
         .as_ref()
-        .filter(|preview| {
-            inspection.preview_review_source.is_none()
-                && preview.plan.page_service_function().is_none()
-        })
+        .filter(|_| inspection.preview_review_source.is_none())
         .map(|preview| {
-            session_run::check_audiences(&preview.plan.session_modules(&plan))?;
+            session_run::check_audiences(&preview.plan.session_modules(&plan)?)?;
             session_run::binary()
         })
         .transpose()?;
@@ -2245,7 +2242,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 .into_iter()
                 .map(|(_, entry)| entry.key().to_owned())
                 .collect();
-            let client = products.prepare_preview_browser(issuer.clone())?;
+            let (client, service_clients) = products.prepare_preview_browser(issuer.clone())?;
             browser = Some(BrowserServer::start_preview(
                 listener,
                 input.clone(),
@@ -2253,6 +2250,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 client,
                 preview.browser_actors(plan).map(str::to_owned).collect(),
                 product_keys,
+                service_clients,
             )?);
         }
         let urls = products.start(
@@ -2367,10 +2365,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                     .collect::<BTreeMap<_, _>>()
             });
             if input.session_binary.is_none()
-                || input
-                    .preview
-                    .as_ref()
-                    .is_some_and(|build| !build.plan.function_service_products.is_empty())
+                || input.preview.as_ref().is_some_and(|build| {
+                    build.plan.local_service_authorities(true).next().is_some()
+                })
             {
                 preview_signer = Some(issuer);
             }
@@ -2445,14 +2442,6 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             report["previewSignInNotice"] = json!(
                 "This preview uses actor addresses because Casework reads live BReg context."
             );
-        } else if let Some(function) = input
-            .preview
-            .as_ref()
-            .and_then(|build| build.plan.page_service_function())
-        {
-            report["previewSignInNotice"] = json!(format!(
-                "This preview uses actor addresses because page function {function} uses service authority."
-            ));
         }
         if input
             .preview
