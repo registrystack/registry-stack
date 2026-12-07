@@ -450,7 +450,7 @@ async function setupScopeFreeBusinessRead(project) {
               claim: sub
               operator: equals
 `)
-  await replaceIn(join(project, 'dev-journeys.yaml'), 'Registry Stack Startup Cooperative', claimServiceClient)
+  await replaceIn(join(project, 'dev-journeys.yaml'), /Registry Stack Startup Cooperative/gu, claimServiceClient)
   await writeFile(join(project, 'functions', 'claim-business', 'index.ts'), `
 import { defineFunction } from '../../generated/server.js'
 
