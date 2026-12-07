@@ -26,9 +26,8 @@ binding, isolation and recovery.
 Copy either maintained example, `medical-renewal` or `business-registration`, from
 `products/platform/examples/service-previews/` in the matching Stack source.
 Install Node.js 24, Docker, and the matching `rstack`, `breg`, and `bregctl` components.
-Both examples run functions. Use a Linux machine with Bubblewrap installed and user and PID
-namespaces available to it. Your Node.js installation must run with the sandbox's system libraries.
-{/* Evidence: clients/typescript/preview/function-generation.mjs sandboxArgs. */}
+Both examples run functions. See [Preview function isolation](#preview-function-isolation)
+for when the local runner uses a sandbox and what that means for your run credentials.
 
 The examples use Base Registry Engine (BReg) to store their Records.
 Place the client tarball that matches the starter lock beside `package-lock.json`.
@@ -652,20 +651,35 @@ mapping. PostgreSQL connections need no development mapping.
     crates/registry-rstack-dev/src/lib.rs worker;
     clients/typescript/preview/config.mjs readFunctionConnections. */}
 
-Each preview function runs in a separate Bubblewrap child. The parent keeps the run host key
-and actor credential files. The child receives its bundle, its declared development secrets
-and connection settings, and a call pass for an admitted request. The sandbox prevents it from
-reading the parent credentials. This applies at startup and when you use `--no-watch`.
+#### Preview function isolation
+
+Each preview function runs in its own Node child and handles calls over IPC. The child starts
+with an empty environment and receives its bundle and only its declared secrets and connections.
+The parent retains the run host key and actor credentials and sends a scoped call pass with each
+admitted call.
+
+On Linux, the runner uses the Bubblewrap sandbox when it can start with the required namespaces.
+The sandbox keeps the child from reading the run's credential files. Otherwise, an ordinary start
+runs the same child without a sandbox. That child runs as your user and can read this run's local
+credentials. `rstack dev start` and `rstack dev status RUN_ID` each show that notice once per output.
+
+Use `rstack dev start --strict` to serve the built UI and require a working sandbox for functions.
+If the sandbox is unavailable, strict mode reports what is missing and refuses to start the functions.
+Page-only runs need no Bubblewrap. These rules also apply with `--no-watch`.
 
 An active function host rebuilds changes to function code, limits, and declared secrets.
 It can add or remove functions within the run's existing wiring. Restart a page-only preview
 when you add its first function, so the runner can start a function host. Restart when you
 change callers, roles, products or connections.
+Function reload works the same with or without the sandbox. If a rebuild fails, the last good
+generation keeps serving.
 
 The runner releases the reserved private listener port, then the host binds it.
 Another local process could claim that port during the handover and receive the host key.
 
 {/* Evidence: clients/typescript/preview/function-generation.mjs sandboxArgs, startChild. */}
+{/* TODO[evidence]: Verify the fallback, strict refusal and notice against the implementation of
+    the [amended contract](https://github.com/registrystack/registry-stack/issues/3008#issuecomment-7470712422). */}
 {/* Evidence: clients/typescript/preview/run.mjs run. */}
 {/* Evidence: crates/registry-rstack-dev/src/reload.rs restart_needed. */}
 {/* Evidence: crates/registry-rstack-dev/src/products.rs start_application. */}
@@ -1717,6 +1731,7 @@ It strips browser credentials before forwarding them. The built host still handl
 API requests and writes. The configuration command receives the public browser URL as `origin`
 and the host's private loopback listen port as `port`.
 Use `--strict` to run the built application directly, with the development server disabled.
+For services with functions, see [Preview function isolation](#preview-function-isolation).
 
 {/* Evidence: crates/registry-platform-config/src/service_compiler.rs development_ui. */}
 {/* Evidence: crates/registry-rstack-dev/src/products.rs prepare_application, start_application. */}
