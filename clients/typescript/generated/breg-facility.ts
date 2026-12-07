@@ -548,24 +548,39 @@ export class Client {
     const { data } = await this.call("proposals.list", { ...options, query: cursor === undefined ? options.query : { ...options.query, cursor } })
     return { items: data.items, nextCursor: data.nextCursor ?? null, ...(data.notFound === undefined ? {} : { notFound: data.notFound }) }
   }
-  async records_directory_entry_listPage(options: Operations["records.directory-entry.list"]["input"] = {}, cursor?: string): Promise<Page<({ "domainData": ({ "email"?: (string); "jurisdiction"?: (string); "name"?: (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.directory-entry.list", { ...options, query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+  async records_directory_entry_listPage(options: Omit<Operations["records.directory-entry.list"]["input"], "accept"> = {}, cursor?: string): Promise<Page<({ "domainData": ({ "email"?: (string); "jurisdiction"?: (string); "name"?: (string) }); "recordId": (string); "revisionId": (string) })>> {
+    const { data } = await this.call("records.directory-entry.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+      throw new TypeError("Expected an application/json page")
+    }
     return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
   }
-  async records_facility_listPage(options: Operations["records.facility.list"]["input"] = {}, cursor?: string): Promise<Page<({ "domainData": ({ "addressLine"?: (string); "city"?: (string); "facilityCode"?: (string); "jurisdiction"?: (string); "name"?: (string); "postalCode"?: (string); "status"?: ("active" | "inactive") & (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.facility.list", { ...options, query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+  async records_facility_listPage(options: Omit<Operations["records.facility.list"]["input"], "accept"> = {}, cursor?: string): Promise<Page<({ "domainData": ({ "addressLine"?: (string); "city"?: (string); "facilityCode"?: (string); "jurisdiction"?: (string); "name"?: (string); "postalCode"?: (string); "status"?: ("active" | "inactive") & (string) }); "recordId": (string); "revisionId": (string) })>> {
+    const { data } = await this.call("records.facility.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+      throw new TypeError("Expected an application/json page")
+    }
     return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
   }
-  async records_facility_path_operatorsPage(options: Operations["records.facility.path.operators"]["input"], cursor?: string): Promise<Page<({ "domainData": ({ "jurisdiction"?: (string); "operatorCode"?: (string); "status"?: ("active" | "inactive") & (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.facility.path.operators", { ...options, query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+  async records_facility_path_operatorsPage(options: Omit<Operations["records.facility.path.operators"]["input"], "accept">, cursor?: string): Promise<Page<({ "domainData": ({ "jurisdiction"?: (string); "operatorCode"?: (string); "status"?: ("active" | "inactive") & (string) }); "recordId": (string); "revisionId": (string) })>> {
+    const { data } = await this.call("records.facility.path.operators", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+      throw new TypeError("Expected an application/json page")
+    }
     return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
   }
-  async records_facility_assignment_listPage(options: Operations["records.facility-assignment.list"]["input"] = {}, cursor?: string): Promise<Page<({ "domainData": ({ "facility"?: (string); "jurisdiction"?: (string); "operator"?: (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.facility-assignment.list", { ...options, query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+  async records_facility_assignment_listPage(options: Omit<Operations["records.facility-assignment.list"]["input"], "accept"> = {}, cursor?: string): Promise<Page<({ "domainData": ({ "facility"?: (string); "jurisdiction"?: (string); "operator"?: (string) }); "recordId": (string); "revisionId": (string) })>> {
+    const { data } = await this.call("records.facility-assignment.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+      throw new TypeError("Expected an application/json page")
+    }
     return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
   }
-  async records_operator_listPage(options: Operations["records.operator.list"]["input"] = {}, cursor?: string): Promise<Page<({ "domainData": ({ "jurisdiction"?: (string); "operatorCode"?: (string); "status"?: ("active" | "inactive") & (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.operator.list", { ...options, query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+  async records_operator_listPage(options: Omit<Operations["records.operator.list"]["input"], "accept"> = {}, cursor?: string): Promise<Page<({ "domainData": ({ "jurisdiction"?: (string); "operatorCode"?: (string); "status"?: ("active" | "inactive") & (string) }); "recordId": (string); "revisionId": (string) })>> {
+    const { data } = await this.call("records.operator.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+      throw new TypeError("Expected an application/json page")
+    }
     return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
   }
   list<K extends keyof ListOptions>(recordType: K, ...args: {} extends ListOptions[K] ? [options?: ListOptions[K]] : [options: ListOptions[K]]): Promise<ListPage<RecordRow<ListRows[K]["domainData"]>>>

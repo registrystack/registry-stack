@@ -274,8 +274,11 @@ export class Client {
     const { data } = await this.call("proposals.list", { ...options, query: cursor === undefined ? options.query : { ...options.query, cursor } })
     return { items: data.items, nextCursor: data.nextCursor ?? null, ...(data.notFound === undefined ? {} : { notFound: data.notFound }) }
   }
-  async records_contact_listPage(options: Operations["records.contact.list"]["input"] = {}, cursor?: string): Promise<Page<({ "domainData": ({ "email"?: (string); "jurisdiction"?: (string); "name"?: (string) }); "recordId": (string); "revisionId": (string) })>> {
-    const { data } = await this.call("records.contact.list", { ...options, query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+  async records_contact_listPage(options: Omit<Operations["records.contact.list"]["input"], "accept"> = {}, cursor?: string): Promise<Page<({ "domainData": ({ "email"?: (string); "jurisdiction"?: (string); "name"?: (string) }); "recordId": (string); "revisionId": (string) })>> {
+    const { data } = await this.call("records.contact.list", { ...options, accept: "application/json", query: cursor === undefined ? options.query : { accessProfile: options.query?.accessProfile, "cursor": cursor } })
+    if (!data || typeof data !== "object" || !("items" in data) || !("pageInfo" in data)) {
+      throw new TypeError("Expected an application/json page")
+    }
     return { items: data.items, nextCursor: data.pageInfo.nextCursor ?? null }
   }
   list<K extends keyof ListOptions>(recordType: K, ...args: {} extends ListOptions[K] ? [options?: ListOptions[K]] : [options: ListOptions[K]]): Promise<ListPage<RecordRow<ListRows[K]["domainData"]>>>
