@@ -62,8 +62,19 @@ function shellQuote(value) {
 async function writeFixture(project, archive, { pageAsService = false } = {}) {
   await cp(example, project, {
     recursive: true,
-    filter: file => file !== join(example, 'node_modules'),
+    filter: file => file !== join(example, 'node_modules') && file !== join(example, 'functions', 'claim-business'),
   })
+  // The fixture declares only the registration page and its own probe functions.
+  const pageSource = join(project, 'web', 'src', 'page.ts')
+  const source = await readFile(pageSource, 'utf8')
+  const claimSource = source.indexOf('\n// The mount and preview query select the view.')
+  assert.ok(claimSource > 0, 'The business example claim view boundary no longer matches.')
+  await writeFile(pageSource, source.slice(0, claimSource))
+  const pageHtml = join(project, 'web', 'public', 'index.html')
+  const html = await readFile(pageHtml, 'utf8')
+  const registrationHtml = html.replace(/^    <template id="claimant-view">\n[\s\S]*?^    <\/template>\n/mu, '')
+  assert.notEqual(registrationHtml, html, 'The business example claim template no longer matches.')
+  await writeFile(pageHtml, registrationHtml)
   await stagePreviewClient(project, archive, { pin: true })
   await writeFile(join(project, 'dev.yaml'), `# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
@@ -202,7 +213,8 @@ vocabularies:
 
 export default defineFunction('session-probe', async (_request, ctx) => {
   const { items } = await ctx.asCaller.businesses.list('business', { accessProfile: 'business-registrar' })
-  return Response.json({ caller: ctx.caller, records: items.length, codeChanged: false, secretChanged: ctx.secrets['reload-value'] === 'revision-two' })
+${pageAsService ? `  const service = await ctx.asService.businesses.list('business', { accessProfile: 'business-automation' })
+` : ''}  return Response.json({ caller: ctx.caller, records: items.length, ${pageAsService ? 'serviceRecords: service.items.length, ' : ''}codeChanged: false, secretChanged: ctx.secrets['reload-value'] === 'revision-two' })
 })
 `)
   const machineFunctionDirectory = join(project, 'functions', 'machine-session-probe')
@@ -245,6 +257,59 @@ async function signIn(context, origin, alias) {
   assert.equal(me.body?.claims?.rstack_dev_actor, alias)
   assert.equal(me.body?.claims?.sub, people[alias])
   return page
+}
+
+async function browserPageAsServiceProbe(browser, report) {
+  assert.equal(report.status, 'ready')
+  assert.equal(report.previewActors, undefined)
+  assert.deepEqual(report.signInAs, pickerPeople)
+  const origin = loopback(report.application)
+  const runtimeFile = report.runtimeConfigs?.session
+  assert.ok(typeof runtimeFile === 'string' && isAbsolute(runtimeFile))
+  const runtime = JSON.parse(await readFile(runtimeFile, 'utf8'))
+  const identity = runtime.functions.serviceIdentities.find(entry => entry.role === 'automation')
+  assert.deepEqual(identity?.requiredScopes?.businesses, ['registry:business:register'])
+
+  const context = await browser.newContext()
+  try {
+    const page = await signIn(context, origin, 'registrar')
+    const [request, answer] = await Promise.all([
+      page.waitForRequest('**/api/functions/session-probe'),
+      page.evaluate(async key => {
+        const response = await fetch('/api/functions/session-probe', {
+          method: 'POST',
+          headers: { Accept: 'application/json', 'Idempotency-Key': key, 'Registry-Client': 'page' },
+        })
+        return { status: response.status, body: await response.json() }
+      }, randomUUID()),
+    ])
+    assert.equal((await request.allHeaders()).authorization, undefined)
+    assert.equal(answer.status, 200)
+    assert.equal(answer.body?.caller?.kind, 'person')
+    assert.equal(answer.body?.caller?.person?.subject, people.registrar)
+    assert.equal(answer.body?.caller?.person?.claims?.rstack_dev_actor, 'registrar')
+    assert.ok(answer.body?.records >= 1, 'The page function did not complete its asCaller BReg read.')
+    assert.ok(answer.body?.serviceRecords >= 1, 'The page function did not complete its asService BReg read.')
+
+    const journal = join(dirname(runtimeFile), 'session-audit.jsonl')
+    const audit = (await readFile(journal, 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line))
+    const accepted = audit.filter(entry => entry.phase === 'response' && entry.record?.outcome === 'ok')
+      .map(entry => entry.record)
+    const admission = accepted.find(record => record.action === 'function-admit'
+      && record.function === 'session-probe' && record.door === 'cookie'
+      && record.callerKind === 'person' && record.via === 'page')
+    assert.ok(admission?.callId, 'Session did not audit the admitted page call.')
+    assert.ok(accepted.some(record => record.action === 'service-token' && record.serviceRole === 'automation'
+      && record.audience === 'urn:example:business-register' && record.expiresAt),
+      'Session did not audit the automation token for the business registry.')
+    const swaps = accepted.filter(record => record.action === 'function-swap' && record.callId === admission.callId
+      && record.module === 'businesses' && record.product === 'breg' && record.methodClass === 'read')
+    assert.ok(swaps.some(record => record.authority === 'caller'), 'Session did not audit the caller swap.')
+    assert.ok(swaps.some(record => record.authority === 'service' && record.serviceRole === 'automation'),
+      'Session did not audit the automation swap for the same page call.')
+  } finally {
+    await context.close()
+  }
 }
 
 async function browserSessionProbe(browser, first, second, auditFile) {
@@ -390,18 +455,18 @@ async function main() {
   const installRoot = join(scratch, 'install-root')
   const firstProject = join(scratch, 'first', 'business-registration')
   const secondProject = join(scratch, 'second', 'business-registration')
-  const compatibilityProject = join(scratch, 'compatibility', 'business-registration')
+  const serviceProject = join(scratch, 'as-service', 'business-registration')
   await Promise.all([
     mkdir(dirname(firstProject), { recursive: true, mode: 0o700 }),
     mkdir(dirname(secondProject), { recursive: true, mode: 0o700 }),
-    mkdir(dirname(compatibilityProject), { recursive: true, mode: 0o700 }),
+    mkdir(dirname(serviceProject), { recursive: true, mode: 0o700 }),
     mkdir(state, { mode: 0o700 }),
     mkdir(installRoot, { mode: 0o700 }),
   ])
   await Promise.all([
     writeFixture(firstProject, archive),
     writeFixture(secondProject, archive),
-    writeFixture(compatibilityProject, archive, { pageAsService: true }),
+    writeFixture(serviceProject, archive, { pageAsService: true }),
   ])
 
   // macOS removes DYLD_* variables at protected executable boundaries. Carry the
@@ -447,8 +512,8 @@ exec ${shellQuote(bregctl)} "$@"
     runs.push(firstReport.run_id)
     const secondReport = await dev('start', secondProject, '--ttl', '5m')
     runs.push(secondReport.run_id)
-    const compatibilityReport = await dev('start', compatibilityProject, '--ttl', '5m')
-    runs.push(compatibilityReport.run_id)
+    const serviceReport = await dev('start', serviceProject, '--ttl', '5m')
+    runs.push(serviceReport.run_id)
     setupComplete = true
     const first = loopback(firstReport.application)
     const second = loopback(secondReport.application)
@@ -500,15 +565,6 @@ exec ${shellQuote(bregctl)} "$@"
       assert.equal(answer.caller?.via, 'machine')
       assert.equal(answer.caller?.role, 'automation')
       assert.ok(answer.records >= 1, 'The machine function did not complete its asService BReg read.')
-    })
-
-    await probe('page asService preview stays on the compatibility path', async () => {
-      assert.equal(compatibilityReport.status, 'ready')
-      assert.deepEqual(Object.keys(compatibilityReport.previewActors ?? {}).sort(), pickerPeople)
-      assert.equal(
-        compatibilityReport.previewSignInNotice,
-        'This preview uses actor addresses because page function session-probe uses service authority.',
-      )
     })
 
     await probe('generated Session runtime is development-only', async () => {
@@ -649,6 +705,8 @@ exec ${shellQuote(bregctl)} "$@"
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM })
     await probe('browser sign-in, functions, sign-out and run isolation', () =>
       browserSessionProbe(browser, first, second, join(dirname(firstReport.logs), 'session-audit.jsonl')))
+    await probe('signed-in page function uses scoped service authority through Session', () =>
+      browserPageAsServiceProbe(browser, serviceReport))
   } finally {
     if (browser) await browser.close().catch(() => {})
     for (const run of runs.reverse()) {
