@@ -133,6 +133,7 @@ chmod 0755 "$k3d"
 phase 'stage the preview client'
 preview="$scratch/preview"
 cp -R "$repo/products/platform/examples/service-previews/business-registration" "$preview"
+node "$recipe/tests/claim-config.mjs" "$yaml" "$preview"
 archive=$(npm pack "$client" --ignore-scripts --silent --pack-destination "$scratch")
 node --input-type=module - "$repo" "$preview" "$scratch/$archive" <<'JS'
 import { join } from 'node:path'

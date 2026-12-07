@@ -387,7 +387,7 @@ ports 8443 and 9443 are fixed.
 Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to a
 disposable copy of the release source's
 `products/platform/examples/service-previews/business-registration` directory.
-These steps stage the registrar-only declaration for the base Compose recipe.
+These steps stage the registrar-only preview for the base Compose recipe.
 Place the matching client archive pinned by the
 preview's `package-lock.json` there as `registry-preview-client.tgz`. Set
 `REGISTRY_FUNCTIONS_BUNDLE` to a path that does not exist yet. The commands set
