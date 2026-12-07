@@ -70,4 +70,3 @@ zeroize.workspace = true
 
 [dev-dependencies]
 registry-platform-oidc.workspace = true
-registry-session.workspace = true
