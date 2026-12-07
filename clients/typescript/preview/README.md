@@ -3,11 +3,13 @@
 The initial preview build supplies generation 1 and starts the private
 function host and its gateways. The runner keeps the listeners, caller
 authorization, pass minting, credential files, and per-call admission
-limits. Each function has its own Linux Bubblewrap child. The child receives
+limits. Each function runs in its own Node child and handles calls over IPC.
+The child starts with an empty environment and receives
 its own bundle and runtime options, including the values of its declared
 secrets, the settings for its declared connections, and the internal pass
 listener address. A declared PostgreSQL connection can read its CA
-certificate. Scoped call passes travel with individual calls.
+certificate. Scoped call passes travel with individual calls. The parent
+keeps the run host key and actor credentials out of the child configuration.
 
 ## Supervisor interface
 
@@ -44,9 +46,16 @@ New calls use the live generation. Retired workers remain alive through
 their last dispatched call's deadline, allowing response streaming and
 work registered with `afterResponse` to finish.
 
-Function previews currently require Linux, a usable Bubblewrap with user
-and PID namespaces, and a Node 24 installation that runs with the sandbox's
-system libraries. Page-only previews use the original launch path.
+On Linux, the runner uses the Bubblewrap sandbox when it can start with the
+required namespaces. Otherwise an ordinary start runs the same Node IPC child
+without a sandbox. The unsandboxed child runs as your user and can read this
+run's local credentials. `rstack dev start` and `rstack dev status RUN_ID`
+each show that notice once per output.
+
+`rstack dev start --strict` serves the built UI and requires a working
+sandbox for functions. If the sandbox is unavailable, strict mode reports
+what is missing and refuses to start the functions. Page-only runs need no
+Bubblewrap. Function reload and last-good behaviour are the same in both modes.
 
 The builder records project-local source inputs used by the bundled function
 outputs in `function-inputs.json`. The supervisor watches these paths along
