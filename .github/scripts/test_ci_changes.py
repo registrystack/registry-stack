@@ -2878,14 +2878,47 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["breg_tutorial"])
 
-    def test_casework_node_setup_follows_uv(self) -> None:
-        steps = self.workflow_jobs["casework-tutorial"]["steps"]
-        actions = [step.get("uses", "").split("@", 1)[0] for step in steps]
-        self.assertLess(
-            actions.index("astral-sh/setup-uv"),
-            actions.index("actions/setup-node"),
-            "setup-uv must add its tool directories before setup-node pins Node on PATH",
+    def test_casework_managed_journey_keeps_pinned_node_under_uv(self) -> None:
+        step = next(
+            step
+            for step in self.workflow_jobs["casework-tutorial"]["steps"]
+            if "--database managed" in step.get("run", "")
         )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pinned, system, tools = (root / name for name in ("pinned", "system", "tools"))
+            for directory in (pinned, system, tools):
+                directory.mkdir()
+            scripts = {
+                pinned / "node": "printf '%s\\n' v24.11.0\n",
+                system / "node": "printf '%s\\n' v22.23.5\n",
+                tools / "uv": 'shift 4\nexport PATH="$UV_SCRIPTS_DIR:$PATH"\nexec "$@"\n',
+                tools / "python3": 'node --version\nprintf "%s\\n" "$@"\n',
+            }
+            for file, body in scripts.items():
+                file.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + body)
+                file.chmod(0o700)
+            result = subprocess.run(
+                ("bash", "-c", step["run"]),
+                env={
+                    **os.environ,
+                    "PATH": f"{pinned}{os.pathsep}{tools}{os.pathsep}{os.environ['PATH']}",
+                    "GITHUB_WORKSPACE": str(root),
+                    "RUNNER_TEMP": str(root),
+                    "UV_SCRIPTS_DIR": str(system),
+                },
+                capture_output=True,
+                check=True,
+                text=True,
+            )
+            self.assertEqual(
+                result.stdout.splitlines(),
+                [
+                    "v24.11.0", "products/platform/scripts/test-rstack-dev.py",
+                    "--bin-dir", str(root / "target/debug"), "--database", "managed",
+                    "--scratch-parent", str(root), "--spatial",
+                ],
+            )
 
     def test_casework_tutorial_inputs_cover_every_replayed_tutorial(self) -> None:
         # Each page's tutorial_test frontmatter is the source of truth for

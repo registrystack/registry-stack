@@ -3490,8 +3490,8 @@ jobs:
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           version: "0.11.16"
-      # Pin Node after uv adds its tool directories to PATH. The managed BReg
-      # application fixture needs Node 24, even when the runner has older Node.
+      # Put the pinned Node first in the workflow shell before recording its
+      # directory for the managed application journey.
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
@@ -3575,7 +3575,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
+          # uv run can prepend system Python's scripts directory, which can
+          # also contain an older Node. Restore the pin inside its environment.
+          node_bin="$(dirname "$(command -v node)")"
+          # shellcheck disable=SC2016
+          uv run --no-project --with PyYAML==6.0.2 bash -c '
+            export PATH="$1:$PATH"
+            shift
+            exec python3 products/platform/scripts/test-rstack-dev.py "$@"
+          ' bash "${node_bin}" \
             --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
             --database managed \
             --scratch-parent "${RUNNER_TEMP}" \
