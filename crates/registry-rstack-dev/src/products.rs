@@ -615,6 +615,23 @@ impl<'a> ProductRunner<'a> {
         root: &'a Path,
         terminate: &'a AtomicBool,
     ) -> Result<Self> {
+        if input.session_binary.is_some() {
+            let reserved = super::issuer::preview_identity_client(&input.run_id);
+            for entry in input
+                .plan
+                .products
+                .iter()
+                .filter(|entry| entry.product == Product::Breg)
+            {
+                ensure!(
+                    !input
+                        .breg_authority_for(entry)
+                        .is_some_and(|authority| authority.named_clients.contains(&reserved)),
+                    "{} declares the reserved preview identity client. Choose a different requester client.",
+                    entry.key()
+                );
+            }
+        }
         let breg_client_declarations = input.plan.breg_client_declarations()?;
         Ok(Self {
             input,
@@ -1025,11 +1042,8 @@ impl<'a> ProductRunner<'a> {
             };
             let binaries = &self.input.binaries[&product];
             if let Some(client) = &identity_client {
-                let declared_by_breg = input
-                    .breg_authority_for(entry)
-                    .is_some_and(|authority| authority.named_clients.contains(client));
                 ensure!(
-                    !declared_by_breg && !names_client(&authored_document(&config)?, client),
+                    !names_client(&authored_document(&config)?, client),
                     "{} declares the reserved preview identity client. Choose a different requester client.",
                     entry.key()
                 );
@@ -9609,6 +9623,27 @@ exit 1
             &json!({"allowedClients": ["rstack-preview", "viewer"]}),
             &identity
         ));
+    }
+
+    #[test]
+    fn session_preview_startup_refuses_its_reserved_breg_requester() {
+        let scratch = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let mut input = scopeless_breg_input();
+        let reserved = super::super::issuer::preview_identity_client(&input.run_id);
+        input
+            .breg_authority
+            .as_mut()
+            .unwrap()
+            .named_clients
+            .insert(reserved);
+        input.session_binary = Some(scratch.path().join("registry-session"));
+        let error = ProductRunner::new(Arc::new(input), scratch.path(), &terminate)
+            .err()
+            .expect("a configured requester must never overlap with the preview identity");
+        assert!(error
+            .to_string()
+            .contains("breg declares the reserved preview identity client"));
     }
 
     #[test]

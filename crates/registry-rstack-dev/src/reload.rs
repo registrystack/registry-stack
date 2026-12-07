@@ -90,17 +90,21 @@ pub(super) fn add_status(root: &Path, report: &mut Value) -> Result<()> {
     let last_reload = receipt.as_ref().and_then(|receipt| receipt.last_reload);
     let mut status =
         json!({"watching": state.enabled, "generation": generation, "lastReload": last_reload});
+    let restart_needed = state.restart_needed.is_some();
     if let Some(message) = state.restart_needed {
         status["restartNeeded"] = json!(message);
-    } else if let Some(error) = state.build_error {
+    }
+    if let Some(error) = state.build_error {
         status["buildError"] = json!(error);
-    } else if let Some(receipt) =
-        receipt.filter(|receipt| receipt.attempted == state.attempted && receipt.startup_failed)
-    {
-        status["startupError"] = json!({ "file": "service.yaml", "line": 1,
-            "message": format!("Preview generation {} could not be activated. Inspect the owner-only preview runtime log.", receipt.attempted) });
-    } else if state.attempted > generation {
-        status["pendingGeneration"] = json!(state.attempted);
+    } else if !restart_needed {
+        if let Some(receipt) =
+            receipt.filter(|receipt| receipt.attempted == state.attempted && receipt.startup_failed)
+        {
+            status["startupError"] = json!({ "file": "service.yaml", "line": 1,
+                "message": format!("Preview generation {} could not be activated. Inspect the owner-only preview runtime log.", receipt.attempted) });
+        } else if state.attempted > generation {
+            status["pendingGeneration"] = json!(state.attempted);
+        }
     }
     report["functionReload"] = status;
     Ok(())
@@ -209,7 +213,7 @@ fn watch_page(
     }
 }
 
-fn read_authored(project: &Path, name: &str) -> Result<(Value, String)> {
+fn read_authored_bytes(project: &Path, name: &str) -> Result<(Vec<u8>, String)> {
     let path = project.join(name);
     ensure!(
         path.canonicalize()? == path,
@@ -217,10 +221,19 @@ fn read_authored(project: &Path, name: &str) -> Result<(Value, String)> {
     );
     let bytes = plan::read(&path, MAX_DOCUMENT)?;
     let digest = registry_platform_config::sha256_uri(&bytes);
+    Ok((bytes, digest))
+}
+
+fn parse_authored(name: &str, bytes: &[u8]) -> Result<Value> {
     let node = Reader::new(name)
-        .scan(&bytes)?
+        .scan(bytes)?
         .context("missing preview declaration")?;
-    Ok((node.to_json_value(), digest))
+    Ok(node.to_json_value())
+}
+
+fn read_authored(project: &Path, name: &str) -> Result<(Value, String)> {
+    let (bytes, digest) = read_authored_bytes(project, name)?;
+    Ok((parse_authored(name, &bytes)?, digest))
 }
 
 fn safe_relative(path: &Path) -> bool {
@@ -258,7 +271,7 @@ fn session_declaration_restart(
     edited_digest: &str,
     run_id: &str,
 ) -> Option<String> {
-    if edited_digest.strip_prefix("sha256:") == Some(active_digest) {
+    if !session_declaration_pending(active_digest, edited_digest) {
         return None;
     }
     let previous = before["functions"].as_object();
@@ -303,24 +316,26 @@ fn session_declaration_restart(
     ))
 }
 
-struct SessionDeclarationForReload<'a> {
-    /// The declaration the live Session and gateway already enforce.
-    build: &'a Value,
-    restart: Option<String>,
+fn session_declaration_pending(active_digest: &str, edited_digest: &str) -> bool {
+    edited_digest.strip_prefix("sha256:") != Some(active_digest)
 }
 
-fn session_declaration_for_reload<'a>(
+fn service_for_reload<'a>(
     live: &'a Value,
-    edited: &'a Value,
-    active_digest: &str,
-    edited_digest: &str,
-    run_id: &str,
-) -> SessionDeclarationForReload<'a> {
-    let restart = session_declaration_restart(live, edited, active_digest, edited_digest, run_id);
-    SessionDeclarationForReload {
-        build: if restart.is_some() { live } else { edited },
-        restart,
+    edited: Option<&'a Value>,
+    session_pending: bool,
+) -> &'a Value {
+    if session_pending {
+        live
+    } else {
+        edited.expect("an unpinned declaration was parsed")
     }
+}
+
+fn invalid_session_declaration_restart(run_id: &str) -> String {
+    format!(
+        "Restart needed because service.yaml is invalid. The running preview still serves the previous declarations. Run `rstack dev stop {run_id}` and repeat your `rstack dev start` command."
+    )
 }
 
 fn restart_needed(before: &Value, after: &Value, host: bool) -> Option<String> {
@@ -439,6 +454,13 @@ fn reload_input_changed(before: &Snapshot, after: &Snapshot) -> bool {
     })
 }
 
+fn reload_diagnostic(
+    build: Option<&BuildDiagnostic>,
+    declaration: Option<&BuildDiagnostic>,
+) -> Option<BuildDiagnostic> {
+    build.cloned().or_else(|| declaration.cloned())
+}
+
 pub(super) struct Watcher {
     root: PathBuf,
     dev: Value,
@@ -446,6 +468,8 @@ pub(super) struct Watcher {
     host: bool,
     page: Option<(PathBuf, PathBuf, bool)>,
     state: WatchState,
+    build_error: Option<BuildDiagnostic>,
+    declaration_error: Option<BuildDiagnostic>,
     inputs: BTreeSet<PathBuf>,
     secrets: BTreeSet<PathBuf>,
     snapshot: Snapshot,
@@ -488,6 +512,8 @@ impl Watcher {
             host: preview.plan.serves_functions(),
             page,
             state,
+            build_error: None,
+            declaration_error: None,
             inputs: BTreeSet::new(),
             secrets: BTreeSet::new(),
             snapshot: BTreeMap::new(),
@@ -606,10 +632,11 @@ impl Watcher {
                 return Ok(());
             } else {
                 self.pending = None;
-                self.state.build_error = Some(BuildDiagnostic {
+                self.build_error = Some(BuildDiagnostic {
                     message: "The preview did not acknowledge the build generation. Inspect its owner-only runtime log.".to_owned(),
                     ..BuildDiagnostic::generic()
                 });
+                self.refresh_diagnostic();
                 write_state(&self.root, &self.state)?;
             }
         }
@@ -670,55 +697,73 @@ impl Watcher {
     ) -> std::result::Result<(), BuildDiagnostic> {
         let (dev, _) = read_authored(&input.project, "dev.yaml")
             .map_err(|error| authored_failure("dev.yaml", &error))?;
-        let (service, service_digest) = read_authored(&input.project, "service.yaml")
-            .map_err(|error| authored_failure("service.yaml", &error))?;
-        let session_declaration = input
-            .session_binary
-            .as_ref()
-            .and(input.preview.as_ref())
-            .map(|preview| {
-                session_declaration_for_reload(
+        let (service_bytes, service_digest) =
+            read_authored_bytes(&input.project, "service.yaml")
+                .map_err(|error| authored_failure("service.yaml", &error))?;
+        let preview = input.session_binary.as_ref().and(input.preview.as_ref());
+        let session_pending = preview.is_some_and(|preview| {
+            session_declaration_pending(&preview.plan.declaration_digest, &service_digest)
+        });
+        let service = match parse_authored("service.yaml", &service_bytes) {
+            Ok(service) => {
+                self.declaration_error = None;
+                Some(service)
+            }
+            Err(error) if session_pending => {
+                self.declaration_error = Some(authored_failure("service.yaml", &error));
+                None
+            }
+            Err(error) => return Err(authored_failure("service.yaml", &error)),
+        };
+        self.refresh_diagnostic();
+        let session_restart = preview.and_then(|preview| {
+            if let Some(service) = service.as_ref() {
+                session_declaration_restart(
                     &self.service,
-                    &service,
+                    service,
                     &preview.plan.declaration_digest,
                     &service_digest,
                     &input.run_id,
                 )
-            });
-        let session_restart = session_declaration
-            .as_ref()
-            .and_then(|declaration| declaration.restart.clone());
-        let pinned_service = session_declaration
-            .as_ref()
-            .map(|declaration| declaration.build.clone())
-            .unwrap_or_else(|| service.clone());
-        let session_pending = session_restart.is_some();
+            } else {
+                Some(invalid_session_declaration_restart(&input.run_id))
+            }
+        });
+        let pinned_service =
+            service_for_reload(&self.service, service.as_ref(), session_pending).clone();
         let dev_restart = dev_wiring(&dev) != dev_wiring(&self.dev);
         let restart = if dev_restart {
             Some("restart needed: development preview wiring changed".to_owned())
+        } else if session_pending {
+            session_restart
         } else {
-            session_restart.or_else(|| restart_needed(&self.service, &service, self.host))
+            restart_needed(
+                &self.service,
+                service
+                    .as_ref()
+                    .expect("an unpinned declaration was parsed"),
+                self.host,
+            )
         };
         if let Some(message) = restart {
             eprintln!("{message}");
             self.state.restart_needed = Some(message);
-            self.state.build_error = None;
+            self.refresh_diagnostic();
             write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
             if dev_restart || !session_pending || !reload_input_changed {
                 return Ok(());
             }
         } else {
             self.state.restart_needed = None;
-            if session_declaration.is_some() && service_declaration_changed && !reload_input_changed
-            {
-                self.state.build_error = None;
+            if preview.is_some() && service_declaration_changed && !reload_input_changed {
+                self.refresh_diagnostic();
                 write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
                 return Ok(());
             }
         }
         if !self.host && self.page.is_none() {
             // A forwarded page with no functions has nothing to rebuild.
-            self.state.build_error = None;
+            self.refresh_diagnostic();
             write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
             return Ok(());
         }
@@ -814,8 +859,9 @@ impl Watcher {
     }
 
     fn publish_failure(&mut self, error: BuildDiagnostic) -> Result<()> {
+        self.build_error = Some(error.clone());
         if !self.host && self.page.is_none() {
-            self.state.build_error = Some(error);
+            self.refresh_diagnostic();
             return write_state(&self.root, &self.state);
         }
         let generation = self.state.attempted + 1;
@@ -828,9 +874,15 @@ impl Watcher {
             pointer["error"] = json!(error);
         }
         write_private(&self.root.join(POINTER), &serde_json::to_vec(&pointer)?)?;
+        self.build_error = error;
         self.state.attempted = generation;
-        self.state.build_error = error;
+        self.refresh_diagnostic();
         write_state(&self.root, &self.state)
+    }
+
+    fn refresh_diagnostic(&mut self) {
+        self.state.build_error =
+            reload_diagnostic(self.build_error.as_ref(), self.declaration_error.as_ref());
     }
 }
 

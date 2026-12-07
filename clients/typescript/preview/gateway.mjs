@@ -1041,17 +1041,27 @@ export async function startPreviewGateway({
         return
       }
       response.setHeader(functionCallHeaders.id, callId)
+      // Session admission can span a code reload. Select again immediately
+      // before relayFunction synchronously leases the generation, and confirm
+      // the selected build still admits the checked function and actor.
+      const dispatchGeneration = generations?.current()
+      const dispatchPolicy = dispatchGeneration?.policy ?? policy
+      if (!applicationOrigin || !dispatchPolicy.functions.has(name)) {
+        if (session !== undefined) await session.release(checkedHeaders.get(functionCallHeaders.pass), 404)
+        sendSessionProblem(response, 404, ['not-found', 'Not found'])
+        return
+      }
       // A function the plan names actors for admits only those, as the session
       // service admits only the page caller roles a function declares, and
       // refuses the others before it mints a pass.
       const selectedActor = session === undefined ? signedIn : selectedFunctionActor
-      const admitted = functionPolicy.functionActors.get(name)
+      const admitted = dispatchPolicy.functionActors.get(name)
       if (admitted !== undefined && !admitted.has(selectedActor)) {
         if (session !== undefined) await session.release(checkedHeaders.get(functionCallHeaders.pass), 403)
         sendSessionProblem(response, 403)
         return
       }
-      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, generation,
+      await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, dispatchGeneration,
         undefined, undefined, checkedHeaders)
       return
     }

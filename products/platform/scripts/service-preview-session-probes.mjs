@@ -536,6 +536,94 @@ exec ${shellQuote(bregctl)} "$@"
       await generation(4, 'the secret value edit')
     })
 
+    await probe('a malformed pending declaration keeps pinned reloads and unrelated diagnostics', async () => {
+      const serviceFile = join(firstProject, 'service.yaml')
+      const service = await readFile(serviceFile, 'utf8')
+      const original = service.replace(
+        '\n  session-probe:\n    limits: { timeoutSeconds: 3 }\n',
+        '\n  session-probe:\n',
+      )
+      assert.notEqual(original, service, 'The valid pending declaration was not present.')
+      await writeFile(serviceFile, original)
+
+      async function statusWhen(check, failure) {
+        const deadline = Date.now() + 12_000
+        do {
+          const status = await dev('status', firstReport.run_id)
+          if (check(status.functionReload)) return status.functionReload
+          await wait(150)
+        } while (Date.now() <= deadline)
+        assert.fail(failure)
+      }
+
+      await statusWhen(
+        reload => reload?.generation === 4 && reload.restartNeeded === undefined && reload.buildError === undefined,
+        'Restoring the original declaration did not clear its restart notice.',
+      )
+      const malformed = original.replace('kind: RStackService', 'kind: [RStackService')
+      assert.notEqual(malformed, original, 'The malformed declaration insertion no longer matches.')
+      await writeFile(serviceFile, malformed)
+      const malformedStatus = await statusWhen(
+        reload => reload?.generation === 4 && reload.buildError?.file === 'service.yaml'
+          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? ''),
+        'The malformed declaration did not produce a safe diagnostic.',
+      )
+      assert.ok(Number.isInteger(malformedStatus.buildError.line) && malformedStatus.buildError.line > 0)
+      assert.match(malformedStatus.buildError.message, /^[A-Za-z0-9_.-]+$/u)
+
+      const entry = join(firstProject, 'functions', 'session-probe', 'index.ts')
+      const source = await readFile(entry, 'utf8')
+      const changedSource = source
+        .replace("ctx.secrets['reload-value'] === 'revision-two'", "ctx.secrets['reload-value'] === 'revision-three'")
+        .replace('codeChanged: true,', 'codeChanged: true, malformedPending: true,')
+      assert.notEqual(changedSource, source, 'The malformed-pending code edit no longer matches.')
+      await writeFile(entry, changedSource)
+      let generation = (await statusWhen(
+        reload => reload?.generation > 4 && reload.buildError?.file === 'service.yaml'
+          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? ''),
+        'Function code did not reload through the malformed pending declaration.',
+      )).generation
+
+      const page = join(firstProject, 'web', 'public', 'index.html')
+      const html = await readFile(page, 'utf8')
+      assert.ok(html.includes('</body>'))
+      await writeFile(page, html.replace('</body>', '<p data-malformed-reload>Malformed declaration reload</p></body>'))
+      generation = (await statusWhen(
+        reload => reload?.generation > generation && reload.buildError?.file === 'service.yaml'
+          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? ''),
+        'The page did not reload through the malformed pending declaration.',
+      )).generation
+
+      await writeFile(join(firstProject, 'fixture', 'reload-value'), 'revision-three')
+      generation = (await statusWhen(
+        reload => reload?.generation > generation && reload.buildError?.file === 'service.yaml'
+          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? ''),
+        'The secret value did not reload through the malformed pending declaration.',
+      )).generation
+
+      const brokenSource = changedSource + '\nconst broken: = true\n'
+      await writeFile(entry, brokenSource)
+      const failed = await statusWhen(
+        reload => reload?.generation === generation && reload.buildError?.file === 'functions/session-probe/index.ts'
+          && /service\.yaml is invalid/u.test(reload.restartNeeded ?? ''),
+        'The unrelated function build failure was not reported.',
+      )
+      assert.match(failed.buildError.message, /^TS[0-9]{4}$/u)
+      await writeFile(serviceFile, original)
+      const restored = await statusWhen(
+        reload => reload?.generation === generation && reload.restartNeeded === undefined
+          && reload.buildError?.file === failed.buildError.file,
+        'Restoring service.yaml erased the unrelated build diagnostic.',
+      )
+      assert.deepEqual(restored.buildError, failed.buildError)
+
+      await writeFile(entry, changedSource)
+      await statusWhen(
+        reload => reload?.generation > generation && reload.buildError === undefined,
+        'Correcting the function did not resolve its retained build diagnostic.',
+      )
+    })
+
     const { chromium } = await import(pathToFileURL(browserModule).href)
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM })
     await probe('browser sign-in, functions, sign-out and run isolation', () =>
