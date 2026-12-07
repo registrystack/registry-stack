@@ -1139,6 +1139,10 @@ struct MalformedSignInSubjectReference;
 #[error("sign-in subject person is not a browser actor")]
 struct UnknownSignInSubjectPerson(String);
 
+#[derive(Debug, thiserror::Error)]
+#[error("sign-in subject kind is not an external sign-in kind")]
+struct UnavailableSignInSubjectKind(String);
+
 fn validate_expansion<T>(result: Result<T>, field: &str) -> SemanticResult<T> {
     match result {
         Ok(value) => Ok(value),
@@ -1171,9 +1175,49 @@ fn validate_body_expansion<T>(result: Result<T>, field: &str) -> SemanticResult<
                 ),
                 "Use a browser-eligible person selected by preview.actor or preview.actors.",
             ),
-            Err(error) => validate_expansion(Err(error), field),
+            Err(error) => match error.downcast::<UnavailableSignInSubjectKind>() {
+                Ok(unavailable) => refuse(
+                    field,
+                    &format!(
+                        "The sign-in subject reference names {}, which is not an available external sign-in kind in this preview.",
+                        unavailable.0
+                    ),
+                    "Use an external sign-in kind declared by the checked Session file.",
+                ),
+                Err(error) => validate_expansion(Err(error), field),
+            },
         },
         Ok(value) => Ok(value),
+    }
+}
+
+fn validate_body_value(
+    value: &Value,
+    field: &str,
+    lookup: impl Fn(&str) -> Result<String> + Copy,
+) -> SemanticResult<()> {
+    match value {
+        Value::String(value) => validate_body_expansion(expand(value, lookup), field).map(drop),
+        Value::Array(values) => {
+            for (index, value) in values.iter().enumerate() {
+                validate_body_value(value, &format!("{field}/{index}"), lookup)?;
+            }
+            Ok(())
+        }
+        Value::Object(values) => {
+            for (name, value) in values {
+                validate_body_value(
+                    value,
+                    &format!(
+                        "{field}/{}",
+                        registry_platform_yaml::escape_pointer_segment(name)
+                    ),
+                    lookup,
+                )?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1504,7 +1548,11 @@ fn validate_plan(root: &Path, decoded: &AuthoredPlan) -> Result<()> {
         .map_err(|refusal| refusal_report(decoded, &refusal).into())
 }
 
-fn read_journeys(root: &Path, plan: &Plan) -> Result<(Vec<Journey>, String)> {
+fn read_journeys(
+    root: &Path,
+    plan: &Plan,
+    external_sign_ins: Option<&BTreeSet<String>>,
+) -> Result<(Vec<Journey>, String)> {
     let file = root.join(&plan.journey_file);
     let bytes = read(
         &file,
@@ -1516,7 +1564,7 @@ fn read_journeys(root: &Path, plan: &Plan) -> Result<(Vec<Journey>, String)> {
             remedy: WRITE_THE_VALUE,
         })
         .decode::<JourneyFile>(&bytes, &Expect::one(&JOURNEYS_FORMAT))?;
-    if let Err(refusal) = decoded.value.validate(plan) {
+    if let Err(refusal) = decoded.value.validate(plan, external_sign_ins) {
         let diagnostic = decoded.document.diagnostic_at_value(
             Severity::Error,
             "rstack.dev.invalid-scenarios",
@@ -1551,8 +1599,13 @@ pub(crate) fn check(
 ) -> Result<(Report, Option<super::products::PreviewReviewSource>)> {
     let (decoded, authored_digests, review_access) = read_plan(root, true, terminate)?;
     validate_plan(root, &decoded)?;
-    read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
+    let external_sign_ins = preview
+        .as_ref()
+        .and_then(|preview| preview.authored_session.as_ref())
+        .map(super::esignet_run::external_sign_in_kinds)
+        .transpose()?;
+    read_journeys(root, &decoded.value, external_sign_ins.as_ref())?;
     application_ui(root, &decoded.value, &authored_digests)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
         return Err(refusal_report(&decoded, &refusal).into());
@@ -1613,8 +1666,14 @@ pub(super) fn application_ui(
 pub(super) fn load_with_signals(root: &Path, terminate: &AtomicBool) -> Result<LoadedPlan> {
     let (decoded, authored_digests, review_access) = read_plan(root, false, terminate)?;
     validate_plan(root, &decoded)?;
-    let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
+    let external_sign_ins = preview
+        .as_ref()
+        .and_then(|preview| preview.authored_session.as_ref())
+        .map(super::esignet_run::external_sign_in_kinds)
+        .transpose()?;
+    let (scenarios, scenario_digest) =
+        read_journeys(root, &decoded.value, external_sign_ins.as_ref())?;
     if let Some(preview) = &preview {
         for warning in &preview.warnings {
             eprint!("{}", warning.render_human());
@@ -2249,7 +2308,12 @@ impl Plan {
 }
 
 impl Journey {
-    fn validate(&self, plan: &Plan, base: &str) -> SemanticResult<()> {
+    fn validate(
+        &self,
+        plan: &Plan,
+        base: &str,
+        external_sign_ins: Option<&BTreeSet<String>>,
+    ) -> SemanticResult<()> {
         require(
             identifier(&self.id),
             &format!("{base}/id"),
@@ -2445,8 +2509,11 @@ impl Journey {
             if let Some(body) = &step.body {
                 let verify_body_reference = |value: &str| -> Result<String> {
                     if value.starts_with("run.signInSubject") {
-                        let (_, person) = sign_in_subject_reference(value)
+                        let (kind, person) = sign_in_subject_reference(value)
                             .ok_or(MalformedSignInSubjectReference)?;
+                        if !external_sign_ins.is_some_and(|kinds| kinds.contains(kind)) {
+                            return Err(UnavailableSignInSubjectKind(kind.to_owned()).into());
+                        }
                         if !browser_actors.contains(person) {
                             return Err(UnknownSignInSubjectPerson(person.to_owned()).into());
                         }
@@ -2455,10 +2522,7 @@ impl Journey {
                         verify_reference(value)
                     }
                 };
-                validate_body_expansion(
-                    expand_json(body, verify_body_reference),
-                    &format!("{field}/body"),
-                )?;
+                validate_body_value(body, &format!("{field}/body"), verify_body_reference)?;
             }
             require(
                 step.expect.json.keys().all(|value| pointer(value)),
@@ -2583,7 +2647,11 @@ impl Journey {
 }
 
 impl JourneyFile {
-    fn validate(&self, plan: &Plan) -> SemanticResult<()> {
+    fn validate(
+        &self,
+        plan: &Plan,
+        external_sign_ins: Option<&BTreeSet<String>>,
+    ) -> SemanticResult<()> {
         if plan.jwks_uri().is_some() {
             return require(
                 self.journeys.is_empty(),
@@ -2612,7 +2680,7 @@ impl JourneyFile {
             "Reduce the total to at most 64 steps.",
         )?;
         for (index, journey) in self.journeys.iter().enumerate() {
-            journey.validate(plan, &format!("/journeys/{index}"))?;
+            journey.validate(plan, &format!("/journeys/{index}"), external_sign_ins)?;
         }
         Ok(())
     }
@@ -3086,7 +3154,7 @@ mod tests {
         }}))
         .unwrap();
         let error = journey_file(root.path(), &plan)
-            .validate(&plan)
+            .validate(&plan, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("/steps/0/as"), "{error}");
@@ -3101,11 +3169,13 @@ mod tests {
         assert!(plan.validate(root.path()).is_err());
         plan.external_jwks_uri = Some(format!("{}/keys", plan.issuer));
         plan.validate(root.path()).unwrap();
-        assert!(journey_file(root.path(), &plan).validate(&plan).is_err());
+        assert!(journey_file(root.path(), &plan)
+            .validate(&plan, None)
+            .is_err());
         let empty = JourneyFile {
             journeys: Vec::new(),
         };
-        empty.validate(&plan).unwrap();
+        empty.validate(&plan, None).unwrap();
 
         for uri in [
             "http://identity.example.test/keys",
@@ -3407,7 +3477,7 @@ mod tests {
     /// Validates the plan and then its journeys file, as `check` does.
     fn validate_all(root: &Path, plan: &Plan) -> SemanticResult<()> {
         plan.validate(root)?;
-        journey_file(root, plan).validate(plan)
+        journey_file(root, plan).validate(plan, Some(&BTreeSet::from(["esignet".to_owned()])))
     }
 
     // Exercise the production file readers, not serde_json's independent decoder.
@@ -3432,7 +3502,7 @@ mod tests {
         )?;
         let decoded = read_snapshot_fixture_plan(root.path())?;
         validate_plan(root.path(), &decoded)?;
-        let mut journeys = read_journeys(root.path(), &decoded.value)?.0;
+        let mut journeys = read_journeys(root.path(), &decoded.value, None)?.0;
         Ok(journeys.remove(0).steps.remove(0).expect)
     }
 
@@ -3513,7 +3583,10 @@ journeys: []
             )
             .unwrap();
             let plan = read_snapshot_fixture_plan(root.path()).unwrap().value;
-            let error = read_journeys(root.path(), &plan).err().unwrap().to_string();
+            let error = read_journeys(root.path(), &plan, None)
+                .err()
+                .unwrap()
+                .to_string();
             assert!(error.contains(code), "{old}: {error}");
         }
     }
@@ -4433,6 +4506,50 @@ journeys: []
             error.contains("missing") && error.contains("not a browser actor"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn validation_refuses_a_sign_in_subject_without_an_external_session_kind() {
+        let (root, plan) = subject_preview_fixture(json!({
+            "id": "seed", "product": "breg", "as": "operator",
+            "method": "POST", "path": "/v1/records",
+            "body": {"owner": {"subject": "{{run.signInSubject.esignet.operator}}"}},
+            "expect": {"status": 200}
+        }));
+        plan.validate(&canonical(&root)).unwrap();
+        let error = journey_file(&canonical(&root), &plan)
+            .validate(&plan, None)
+            .expect_err("a run without a checked external kind must refuse the reference")
+            .to_string();
+        assert!(
+            error.contains("/body/owner/subject")
+                && error.contains("esignet")
+                && error.contains("external sign-in"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn validation_refuses_native_and_missing_sign_in_subject_kinds() {
+        for kind in ["native", "missing"] {
+            let (root, plan) = subject_preview_fixture(json!({
+                "id": "seed", "product": "breg", "as": "operator",
+                "method": "POST", "path": "/v1/records",
+                "body": {"owner": {"subject": format!("{{{{run.signInSubject.{kind}.operator}}}}")}},
+                "expect": {"status": 200}
+            }));
+            plan.validate(&canonical(&root)).unwrap();
+            let error = journey_file(&canonical(&root), &plan)
+                .validate(&plan, Some(&BTreeSet::from(["external".to_owned()])))
+                .expect_err("only a checked external kind has a pairwise subject")
+                .to_string();
+            assert!(
+                error.contains("/body/owner/subject")
+                    && error.contains(kind)
+                    && error.contains("external sign-in"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

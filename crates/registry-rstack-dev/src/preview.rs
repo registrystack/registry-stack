@@ -1314,9 +1314,10 @@ fn capture_external_session(file: &Path) -> Result<Option<AuthoredSession>> {
     };
     let document = document.to_json_value();
     let external = document["signIns"].as_object().is_some_and(|sign_ins| {
-        sign_ins
-            .values()
-            .any(|kind| kind.get("identityProvider").is_some())
+        sign_ins.values().any(|kind| {
+            kind.get("identityProvider")
+                .is_some_and(|provider| !provider.is_null())
+        })
     });
     Ok(external.then(|| AuthoredSession {
         file: file.to_owned(),
@@ -2111,6 +2112,32 @@ functions:
         assert_eq!(
             captured.digest,
             registry_platform_config::sha256_uri(session.as_bytes())
+        );
+    }
+
+    #[test]
+    fn a_preview_treats_a_null_identity_provider_as_native_only() {
+        let session = concat!(
+            "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\n",
+            "kind: PlatformSessionRuntimeConfig\n",
+            "signIns:\n",
+            "  citizen:\n",
+            "    clientId: example-client\n",
+            "    clientSecretRef: secret:file/native-client\n",
+            "    scopes: []\n",
+            "    identityProvider: null\n",
+        );
+        let error = refusal(build_with(actors(), |root| {
+            fs::write(root.join("session.yaml"), session).unwrap();
+            fs::write(
+                root.join("service.yaml"),
+                format!("{SERVICE}session: session.yaml\n"),
+            )
+            .unwrap();
+        }));
+        assert!(
+            error.contains("Checked Session routes are unsupported in local browser previews."),
+            "{error}"
         );
     }
 

@@ -1693,18 +1693,19 @@ async fn token(
     }
 }
 
-struct VerifiedEsignetIdentity {
-    alias: String,
-    subject: String,
+pub(super) struct VerifiedEsignetIdentity<'a> {
+    pub(super) alias: String,
+    pub(super) subject: String,
+    pub(super) assertion_issuer: &'a str,
     expires: u64,
-    claims: serde_json::Map<String, Value>,
+    pub(super) claims: serde_json::Map<String, Value>,
 }
 
-fn verify_esignet_identity(
+fn verify_esignet_identity<'a>(
     token: &str,
-    client: &EsignetExchangeClient,
+    client: &'a EsignetExchangeClient,
     now: u64,
-) -> Option<VerifiedEsignetIdentity> {
+) -> Option<VerifiedEsignetIdentity<'a>> {
     if token.len() > ASSERTION_LIMIT {
         return None;
     }
@@ -1777,6 +1778,7 @@ fn verify_esignet_identity(
     Some(VerifiedEsignetIdentity {
         alias,
         subject: subject.to_owned(),
+        assertion_issuer: &client.provider_issuer,
         expires,
         claims,
     })
@@ -1942,9 +1944,7 @@ async fn exchange_esignet_identity(
         .sign_esignet_exchange(
             &state.input,
             product_key,
-            &identity.alias,
-            &identity.subject,
-            &identity.claims,
+            &identity,
             &client.client_id,
             &scopes,
             expires,
@@ -4058,6 +4058,11 @@ mod tests {
 
     #[test]
     fn esignet_product_exchange_binds_each_provider_and_downstream_client() {
+        use registry_platform_oidc::{
+            AccessTokenAlgorithm, JwksFetcher, JwksFetcherConfig, OidcError, TokenVerifier,
+            TokenVerifierConfig, ASSERTION_ISSUER_CLAIM,
+        };
+
         let scratch = tempfile::tempdir().unwrap();
         let run_root = scratch.path().join("run");
         std::fs::create_dir(&run_root).unwrap();
@@ -4231,6 +4236,27 @@ mod tests {
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .body(body)
             };
+            let jwks = Arc::new(JwksFetcher::new_with_fetch_url_policy(
+                format!("{}/jwks", server.origin),
+                JwksFetcherConfig::defaults(),
+                registry_platform_httputil::FetchUrlPolicy::https_or_loopback(),
+            ));
+            let verifier_for = |client: &str, authority: &str| {
+                TokenVerifier::new(
+                    TokenVerifierConfig::access_token_profile(
+                        server.origin.clone(),
+                        vec!["registry-service".to_owned()],
+                        vec![AccessTokenAlgorithm::ES256.to_jsonwebtoken()],
+                        vec!["at+jwt".to_owned()],
+                    )
+                    .with_allowed_clients(vec![client.to_owned()])
+                    .with_assertion_issuers(BTreeMap::from([(
+                        client.to_owned(),
+                        vec![authority.to_owned()],
+                    )])),
+                    jwks.clone(),
+                )
+            };
 
             let crossed_assertion = assertion(
                 second_client_key.clone(),
@@ -4333,6 +4359,7 @@ mod tests {
                 expected_scope,
                 expected_actor,
                 expected_subject,
+                provider_issuer,
                 jti,
             ) in [
                 (
@@ -4343,6 +4370,7 @@ mod tests {
                     "registry.read",
                     "resident",
                     first_provider.pairwise_subject("resident-login", "resident-subject"),
+                    "http://127.0.0.1:41001",
                     "resident-exchange",
                 ),
                 (
@@ -4353,6 +4381,7 @@ mod tests {
                     "",
                     "registrar",
                     second_provider.pairwise_subject("registrar-login", "registrar-subject"),
+                    "http://127.0.0.1:41002",
                     "registrar-exchange",
                 ),
             ] {
@@ -4372,12 +4401,22 @@ mod tests {
                 } else {
                     assert_eq!(answer["scope"], expected_scope);
                 }
-                let encoded = answer["access_token"]
-                    .as_str()
-                    .unwrap()
-                    .split('.')
-                    .nth(1)
-                    .unwrap();
+                let access_token = answer["access_token"].as_str().unwrap();
+                let verified = verifier_for(client, provider_issuer)
+                    .verify(access_token)
+                    .await
+                    .expect("the product admits the verified external assertion issuer");
+                assert_eq!(
+                    verified.claims.extra[ASSERTION_ISSUER_CLAIM],
+                    provider_issuer
+                );
+                assert!(matches!(
+                    verifier_for(client, &server.origin)
+                        .verify(access_token)
+                        .await,
+                    Err(OidcError::AssertionIssuerNotAllowed)
+                ));
+                let encoded = access_token.split('.').nth(1).unwrap();
                 let claims: Value =
                     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
                 assert_eq!(claims["aud"], "registry-service");

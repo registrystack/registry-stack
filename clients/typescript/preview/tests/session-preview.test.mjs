@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, request as httpRequest } from 'node:http'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -23,6 +23,37 @@ test('direct browser product routing selects only the primary BReg register', ()
   assert.equal(browserProduct(products, 'primary', 'primary'), primary)
   assert.equal(browserProduct(products, 'review', 'primary'), review)
   assert.equal(browserProduct(products, 'secondary', 'primary'), undefined)
+})
+
+test('root-relative assets remain public across multiple Session pages while a nested page prefix stays checked', async t => {
+  const checked = []
+  const session = {
+    async check(request) {
+      checked.push(request.target)
+      return { kind: 'allow', headers: new Headers() }
+    },
+  }
+  const root = await mkdtemp(join(tmpdir(), 'registry-session-pages-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Home</p>')
+  await writeFile(join(root, 'review.html'), '<p>Review</p>')
+  await writeFile(join(root, 'app.js'), 'globalThis.app = true')
+  await mkdir(join(root, 'apply'))
+  await writeFile(join(root, 'apply', 'app.js'), 'globalThis.apply = true')
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:8000', publicDirectory: root, session,
+    sessionProducts: { permits: { origin: 'http://127.0.0.1:8000', kind: 'breg' } },
+    sessionPages: ['/', '/review.html', '/apply/'],
+    preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
+  })
+  t.after(() => gateway.close())
+
+  assert.equal((await fetch(gateway.origin + '/app.js')).status, 200)
+  assert.deepEqual(checked, [])
+  assert.equal((await fetch(gateway.origin + '/review.html')).status, 200)
+  assert.deepEqual(checked, ['/review.html'])
+  assert.equal((await fetch(gateway.origin + '/apply/app.js')).status, 200)
+  assert.deepEqual(checked, ['/review.html', '/apply/app.js'])
 })
 
 async function listen(t, handler) {
