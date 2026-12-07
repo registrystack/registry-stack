@@ -407,7 +407,14 @@ fn selected_product_preserves_arguments_directory_and_exit_status() {
     assert_eq!(listing["schema_version"], "registry.rstack.components.v1");
     assert_eq!(listing["release"], current_release());
     let components = listing["components"].as_array().unwrap();
-    assert_eq!(components.len(), 10);
+    assert_eq!(components.len(), 11);
+    let session = components
+        .iter()
+        .find(|component| component["name"] == "session")
+        .unwrap();
+    assert_eq!(session["installed"], false);
+    assert_eq!(session["available"], false);
+    assert!(session["path"].is_null());
     let evidence = components
         .iter()
         .find(|component| component["name"] == "evidence")
