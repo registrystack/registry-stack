@@ -1665,8 +1665,13 @@ impl<'a> ProductRunner<'a> {
             plan.config_environment.clone(),
             config_file.to_string_lossy().into_owned(),
         );
-        if preview_artifact.is_some() && self.input.no_watch {
-            environment.insert("RSTACK_PREVIEW_NO_WATCH".to_owned(), "1".to_owned());
+        if preview_artifact.is_some() {
+            if self.input.no_watch {
+                environment.insert("RSTACK_PREVIEW_NO_WATCH".to_owned(), "1".to_owned());
+            }
+            if self.input.strict {
+                environment.insert("RSTACK_PREVIEW_REQUIRE_SANDBOX".to_owned(), "1".to_owned());
+            }
         }
         if review_listener.is_some() {
             environment.insert(guard::REVIEW_LISTENER_ENV.to_owned(), "0".to_owned());

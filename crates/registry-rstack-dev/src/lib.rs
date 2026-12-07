@@ -887,6 +887,48 @@ fn add_preview_actors(report: &mut Value, actors: &BTreeMap<String, String>) {
     add_substitution(report, PREVIEW_ACTOR_SUBSTITUTION);
 }
 
+fn add_preview_sandbox_notice(root: &Path, report: &mut Value) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    enum Availability {
+        Bubblewrap,
+        RequiresLinux,
+        BubblewrapMissing,
+        BubblewrapUnavailable,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Receipt {
+        availability: Availability,
+    }
+
+    const LIMIT: u64 = 256;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(root.join("function-sandbox.json"))
+        .context("cannot open the preview function sandbox status")?;
+    let metadata = file.metadata()?;
+    ensure!(
+        metadata.is_file()
+            && metadata.uid() == rustix::process::geteuid().as_raw()
+            && metadata.mode() & 0o077 == 0
+            && metadata.len() <= LIMIT,
+        "preview function sandbox status must be a bounded owner-only file"
+    );
+    let receipt: Receipt = serde_json::from_reader(file.take(LIMIT))
+        .context("cannot read the preview function sandbox status")?;
+    if !matches!(receipt.availability, Availability::Bubblewrap) {
+        add_substitution(
+            report,
+            "preview functions run without a sandbox on this host and can read this run's local credentials.",
+        );
+    }
+    Ok(())
+}
+
 fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Result<()> {
     if machine {
         return writeln!(output, "{report}");
@@ -2324,6 +2366,13 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         products.report_client_credentials(&mut report, expires_at);
         if let Some(actors) = &preview_actors {
             add_preview_actors(&mut report, actors);
+        }
+        if input
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.plan.serves_functions())
+        {
+            add_preview_sandbox_notice(root, &mut report)?;
         }
         if input
             .preview
@@ -3985,6 +4034,52 @@ mod tests {
                 && text.contains("  Substitution per-actor gateway origin (development)\n"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn preview_without_a_sandbox_reports_local_credential_access_once() {
+        let run = tempfile::tempdir().unwrap();
+        for availability in [
+            "requires-linux",
+            "bubblewrap-missing",
+            "bubblewrap-unavailable",
+        ] {
+            let mut report = json!({
+                "run_id": RUN_ID, "status": "ready", "substitutions": ["other substitution"]
+            });
+            write_private(
+                &run.path().join("function-sandbox.json"),
+                &serde_json::to_vec(&json!({"availability": availability})).unwrap(),
+            )
+            .unwrap();
+            add_preview_sandbox_notice(run.path(), &mut report).unwrap();
+            let saved = capture_report(&report).unwrap();
+            let status = serde_json::from_slice(&saved).unwrap();
+            for value in [&report, &status] {
+                assert_eq!(value["substitutions"].as_array().unwrap().len(), 2);
+                let mut output = Vec::new();
+                emit(&mut output, value, false).unwrap();
+                let text = String::from_utf8(output).unwrap();
+                assert_eq!(
+                    text.matches("can read this run's local credentials")
+                        .count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn using_bubblewrap_adds_no_preview_sandbox_notice() {
+        let run = tempfile::tempdir().unwrap();
+        write_private(
+            &run.path().join("function-sandbox.json"),
+            br#"{"availability":"bubblewrap"}"#,
+        )
+        .unwrap();
+        let mut report = json!({"run_id": RUN_ID, "status": "ready"});
+        add_preview_sandbox_notice(run.path(), &mut report).unwrap();
+        assert!(report.get("substitutions").is_none());
     }
 
     #[test]

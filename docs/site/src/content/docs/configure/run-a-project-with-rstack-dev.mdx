@@ -677,10 +677,9 @@ generation keeps serving.
 The runner releases the reserved private listener port, then the host binds it.
 Another local process could claim that port during the handover and receive the host key.
 
-{/* Evidence: clients/typescript/preview/function-generation.mjs sandboxArgs, startChild. */}
-{/* TODO[evidence]: Verify the fallback, strict refusal and notice against the implementation of
-    the [amended contract](https://github.com/registrystack/registry-stack/issues/3008#issuecomment-7470712422). */}
+{/* Evidence: clients/typescript/preview/function-generation.mjs resolveSandbox, sandboxArgs, startChild. */}
 {/* Evidence: clients/typescript/preview/run.mjs run. */}
+{/* Evidence: crates/registry-rstack-dev/src/lib.rs add_preview_sandbox_notice. */}
 {/* Evidence: crates/registry-rstack-dev/src/reload.rs restart_needed. */}
 {/* Evidence: crates/registry-rstack-dev/src/products.rs start_application. */}
 
