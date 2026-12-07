@@ -732,14 +732,13 @@ export async function startPreviewGateway({
       }
       checkDeadline()
     } catch (error) {
+      const late = error?.name === 'TimeoutError'
+      if (late) replyRetryable(504, functionTimeout, false)
       if (sessionCall !== undefined) {
-        const status = error?.name === 'TimeoutError' ? 504 : error instanceof RequestError ? error.status : 502
+        const status = late ? 504 : error instanceof RequestError ? error.status : 502
         await session.release(sessionCall.get(functionCallHeaders.pass), status)
       }
-      if (error?.name === 'TimeoutError') {
-        replyRetryable(504, functionTimeout, false)
-        return
-      }
+      if (late) return
       if (!(error instanceof RequestError) || error.status !== 413) throw error
       sendFunctionProblem(response, 413, callId, bodyTooLarge, false)
       return
@@ -814,22 +813,24 @@ export async function startPreviewGateway({
       const late = error?.name === 'TimeoutError' || performance.now() >= deadline
       const refused = upstream === undefined && error?.cause?.code === 'ECONNREFUSED'
       const mayHaveStarted = dispatched && !refused
-      if (!mayHaveStarted) await releaseNotStarted(late ? 504 : refused ? 503 : 502)
+      if (late) {
+        log('Function ' + name + ' call ' + callId + ' did not answer in time.')
+        replyRetryable(504, functionTimeout, mayHaveStarted)
+        if (!mayHaveStarted) await releaseNotStarted(504)
+        return
+      }
+      if (!mayHaveStarted) await releaseNotStarted(refused ? 503 : 502)
       // An answer the function gave in time that the page cannot be given is
       // the function's failure: 500, with a function problem.
       let unanswerable
-      if (!late && error instanceof AnswerTooLarge) unanswerable = ['its answer exceeds 4 MiB.', answerTooLarge]
-      else if (!late && undecodable(error)) unanswerable = ['its answer could not be decoded.', answerUndecodable]
+      if (error instanceof AnswerTooLarge) unanswerable = ['its answer exceeds 4 MiB.', answerTooLarge]
+      else if (undecodable(error)) unanswerable = ['its answer could not be decoded.', answerUndecodable]
       if (unanswerable !== undefined) {
         log('Function ' + name + ' call ' + callId + ': ' + unanswerable[0])
         sendFunctionProblem(response, 500, callId, unanswerable[1])
         return
       }
-      log('Function ' + name + ' call ' + callId + (late ? ' did not answer in time.' : ' could not complete.'))
-      if (late) {
-        replyRetryable(504, functionTimeout, mayHaveStarted)
-        return
-      }
+      log('Function ' + name + ' call ' + callId + ' could not complete.')
       if (refused) {
         sendFunctionProblem(response, 503, callId, functionNotStarted, false, { 'retry-after': '1' })
         return
