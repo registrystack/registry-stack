@@ -945,9 +945,12 @@ BReg starts from the native Record, Dataset, Action, and Proposal model. State
 and packages from the retired entity/Request model have no in-place upgrade
 path; pilot operators start a new native registry. Native package successors,
 history, activation recovery, and backup/restore remain covered by the BReg
-operator workflow gates. The previous-release rehearsal does not select BReg;
-a named `--product breg` request refuses with this guidance before any network
-lookup, asset download, or PostgreSQL start.
+operator workflow gates. Starting with predecessor `v0.54.0`, the release
+rehearsal also builds BReg and bregctl, activates a package with the exact
+released binaries, and writes a Record. It tests and builds a successor
+against the original seal, plans and applies it with the predecessor still
+pinned in the runtime configuration, and checks that the restarted service
+serves the same Record with the successor active.
 
 Evidence's normalized model starts at `v0.42.0`. Earlier releases wrote split
 question/source projects and targets containing `governance.yaml` and
