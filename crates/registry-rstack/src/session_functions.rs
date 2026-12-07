@@ -17,8 +17,8 @@ use registry_platform_config::session_functions::{
 };
 use registry_platform_config::{AuthoredExpressions, SecretProvider};
 use registry_platform_yaml::{
-    escape_pointer_segment, BoundedU32, Diagnostic, Document, Expect, ExternalId, FormatSpec,
-    LocalId, Reader, RemovedKey, Report, Severity, UniqueList,
+    escape_pointer_segment, BoundedU32, Diagnostic, Digest, Document, Expect, ExternalId,
+    FormatSpec, LocalId, Reader, RemovedKey, Report, Severity, UniqueList,
 };
 use registry_thunderid_tooling::identity_generate::session_receipt::{
     self, ClientKind, SessionApp, SessionIdentityReceipt,
@@ -275,7 +275,11 @@ pub(crate) fn session_functions_block(
     Ok((
         SessionFunctionsBlock {
             service_id: Some(service_id.clone()),
-            declaration_digest: identity.inputs.service.digest.clone(),
+            declaration_digest: Digest::new(format!(
+                "sha256:{}",
+                compiled.deployment_declaration_digest()
+            ))
+            .expect("a computed SHA-256 digest"),
             machine_audience: machine_audience
                 .map(|audience| ResourceUri::new(audience).expect("generated resource URI")),
             passes: caps,

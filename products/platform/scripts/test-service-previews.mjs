@@ -754,7 +754,7 @@ async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch })
   const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
   assert.deepEqual(manifest.functions, [])
   assert.equal(manifest.serviceId, 'register-business')
-  assert.match(manifest.declarationDigest, /^[0-9a-f]{64}$/u)
+  assert.equal(manifest.declarationDigest, sha256(await readFile(join(project, 'service.yaml'))))
   assert.equal(manifest.declarationDigest, report.declarationDigest)
   const staticOutput = 'project/web/dist'
   assert.equal(manifest.staticOutput, staticOutput)
@@ -870,6 +870,8 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
     assert.ok((await readFile(join(first.output, file))).equals(await readFile(join(second.output, file))), file)
   }
   const manifest = await readFile(join(first.output, 'manifest.json'), 'utf8')
+  assert.equal(first.report.declarationDigest, createHash('sha256')
+    .update(await readFile(join(project, 'service.yaml'))).digest('hex'))
   assert.equal(JSON.parse(manifest).declarationDigest, first.report.declarationDigest)
   // Each function is an item: its module, secrets and limits. The bundle
   // names the service.
@@ -1045,7 +1047,7 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
     assert.equal(await requestStatus('/', { Host: 'foreign.invalid' }), 403)
     assert.equal(await requestStatus('/hmr', {
       Origin: 'http://foreign.invalid', Connection: 'Upgrade', Upgrade: 'websocket',
-      'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13',
+      'Sec-WebSocket-Key': randomBytes(16).toString('base64'), 'Sec-WebSocket-Version': '13',
     }), 403)
     const registry = '/registry/businesses/v1/records/businesses'
     assert.equal(await requestStatus(registry, {}), 403)
@@ -1173,7 +1175,7 @@ async function builtUiPreview(project, scratch, browser, dev) {
     }
   }
   const build = '  build: [node, build-ui.cjs, "literal argument"]\n'
-  const frontend = command => `  dev:\n    command: [node, ${command}]\n    url: http://127.0.0.1:5173/\n`
+  const frontend = (command, port = 5173) => `  dev:\n    command: [node, ${command}]\n    url: http://127.0.0.1:${port}/\n`
   const author = extra => writeFile(service, original.replace('  output: dist\n', '  output: dist\n' + build + extra))
   const entry = join(ui, 'src/page.ts')
   const originalEntry = await readFile(entry, 'utf8')
@@ -1242,15 +1244,26 @@ if (fs.existsSync('add-unserved')) {
   }
   await author(frontend('must-not-launch.cjs'))
   await checkStart({}, '--strict')
+  await author('')
+  const deploymentDigest = createHash('sha256').update(await readFile(service)).digest('hex')
   const exports = []
-  for (const [index, extra] of [frontend('must-not-launch.cjs'), frontend('changed.cjs'), ''].entries()) {
+  for (const [index, extra] of [frontend('must-not-launch.cjs'), frontend('changed.cjs', 5174), ''].entries()) {
     await author(extra)
     if (index === 1) await writeFile(join(ui, 'add-unserved'), '')
     const directory = join(scratch, `built-export-${index}`)
     const report = await dev('export-preview', project, '--output', directory)
-    exports.push([report.bundleDigest, report.declarationDigest, await treeDigest(directory)])
+    const manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8'))
+    assert.equal(report.declarationDigest, deploymentDigest)
+    assert.equal(manifest.declarationDigest, deploymentDigest)
+    exports.push({ directory, report })
   }
-  assert.deepEqual(exports, [exports[0], exports[0], exports[0]])
+  for (const { directory, report } of exports.slice(1)) {
+    assert.equal(report.bundleDigest, exports[0].report.bundleDigest)
+    assert.deepEqual(report.files, exports[0].report.files)
+    for (const file of report.files) {
+      assert.deepEqual(await readFile(join(directory, file)), await readFile(join(exports[0].directory, file)), file)
+    }
+  }
   const published = join(scratch, 'built-export-2')
   const assets = join(published, 'project/web/dist')
   const files = await readdir(assets)
@@ -1259,8 +1272,8 @@ if (fs.existsSync('add-unserved')) {
     assert.ok(!files.includes(file), file)
   }
   const { bundleDigest, startHost } = await installReferenceHost(join(scratch, 'built-reference-host'))
-  assert.equal(await bundleDigest(published), exports[2][0])
-  const host = await startHost(published, exports[2][0], {
+  assert.equal(await bundleDigest(published), exports[2].report.bundleDigest)
+  const host = await startHost(published, exports[2].report.bundleDigest, {
     functionsPort: 0, pagesPort: 0, publicOrigin: 'https://preview.example', productsUrl: '127.0.0.1:1',
     report: () => {},
   })
@@ -1272,8 +1285,9 @@ if (fs.existsSync('add-unserved')) {
   }
   await replaceIn(service, 'literal argument"]', 'literal argument", "additional build input"]')
   const changed = await dev('export-preview', project, '--output', join(scratch, 'built-export-changed'))
-  assert.notEqual(changed.declarationDigest, exports[0][1])
-  assert.notEqual(changed.bundleDigest, exports[0][0])
+  assert.equal(changed.declarationDigest, createHash('sha256').update(await readFile(service)).digest('hex'))
+  assert.notEqual(changed.declarationDigest, deploymentDigest)
+  assert.notEqual(changed.bundleDigest, exports[0].report.bundleDigest)
   await checkStart({}, '--no-watch')
   await rm(join(project, 'functions'), { recursive: true })
   await replaceIn(service, /^functions:\n(?: {2}.*\n)+/mu, '')

@@ -720,8 +720,9 @@ module as `entry` (`functions/ID.mjs`), the `secrets` and `connections` it decla
 every service connection declaration. The export refuses a manifest without a valid `serviceId`, so a
 service that exports its preview names `service.publicService`.
 
-The report gives the bundle digest and
-the manifest's `declarationDigest` of the canonical service declaration with `ui.dev` omitted.
+The report gives the bundle digest and the manifest's `declarationDigest`.
+The declaration digest hashes the bytes of `service.yaml` with only the `ui.dev` member omitted.
+`rstack service session-functions` uses the same digest for Session's deployment pin.
 The bundle digest is the
 lowercase hex SHA-256 of a compact UTF-8 JSON array with one `["path","sha256"]` pair per file:
 the path relative to the bundle with `/` separators, and the file's lowercase hex SHA-256. The
@@ -737,7 +738,8 @@ README lists the few answers that differ on purpose.
     crates/registry-rstack-dev/src/preview_export.rs;
     deploy/examples/business-registration/host.mjs, bundleDigest, startHost;
     crates/registry-platform-config/src/service_roles.rs, roles_from_document();
-    crates/registry-platform-config/src/service_compiler.rs;
+    crates/registry-platform-config/src/service_compiler.rs deployment_declaration_digest;
+    crates/registry-rstack/src/session_functions.rs session_functions_block;
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/static-files.mjs;
