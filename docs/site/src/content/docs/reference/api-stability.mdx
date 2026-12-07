@@ -473,7 +473,8 @@ The promise is machine-checked where a checker exists:
   the same build; it does not demonstrate compatibility between releases. Once a release on the
   forward state path is published, the default run downloads eligible product binaries from it.
   Default omissions record the unsupported transition; a focused unsupported product request
-  refuses. Casework and Scheduling have separate current-schema operator checks.
+  refuses. Casework, Scheduling, and Coordinator state require separate verification.
+  Casework and Scheduling have current-schema operator checks.
 
 {/* Evidence: .github/workflows/release-upgrade-rehearsal.yml;
     release/scripts/rehearse-upgrade.py, main(), fetch_release(), rehearse_evidence(),
