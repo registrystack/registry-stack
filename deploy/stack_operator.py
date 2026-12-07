@@ -44,6 +44,7 @@ FRONT = ("session", "application")
 ACTIVATION_KINDS = ("apply-initial", "apply-successor")
 BUNDLE_OPERATIONS = ("plan", "apply-initial", "status", "doctor")
 BUNDLE_CHANGE_REFERENCE = "reviewed-change-reference"
+BUNDLE_ANNOTATION = "registrystack.org/reviewed-bundle-sha256"
 OPERATION_ID = "registrystack.org/operation-id"
 BREG_JOB_TEMPLATE = "templates/breg-operation-job.yaml"
 MAX_OPERATOR_REFERENCE_BYTES = 256
@@ -575,13 +576,15 @@ class Installation:
             )
 
     def stop(self):
-        if not self.releases():
+        releases = self.releases()
+        if not releases:
             raise OperationError("Helm has no release to stop.")
         # Keep the release's recorded inputs, which name the active package,
         # and record serve=false so any later Helm apply keeps it stopped.
-        recorded = self.values(all_values=False) or {}
         if getattr(self.args, "bundle_review", None) is not None:
-            require_install_retry(self.target, recorded)
+            recorded = self.require_reviewed_revision(releases)
+        else:
+            recorded = self.values(all_values=False) or {}
         stopped = release_values(recorded, serve=False)
         if recorded != stopped:
             front_stopped = without_front(recorded)
@@ -698,26 +701,78 @@ class Installation:
         except OperationError as error:
             raise OperationError(f"The chart refuses the serving values. Nothing was changed. {error}") from error
 
-    def apply_values(self, values, label):
-        review = getattr(self.args, "bundle_review", None)
-        if review is None:
-            self.helm_apply(self.chart, values, label)
-            return
-        reviewed = next((review / file for file, expected in bundle_release_renders(self.target).items()
-                         if values == expected), None)
-        if reviewed is None:
-            raise OperationError("These Helm values have no reviewed workload manifest. Use the ordinary operator path.")
+    def reviewed_stage(self, values):
+        return next((self.args.bundle_review / file for file, expected in bundle_release_renders(self.target).items()
+                     if values == expected), None)
+
+    @contextlib.contextmanager
+    def reviewed_workload_chart(self, reviewed):
         # Helm still owns release history and wait semantics. Its only template
         # emits the reviewed resources as a file, without evaluating their contents.
         with tempfile.TemporaryDirectory(prefix="registry-stack-reviewed-chart-") as directory:
             chart = Path(directory)
-            for file in ("Chart.yaml", "values.yaml", "values.schema.json"):
+            metadata = decode_json((self.chart / "Chart.yaml").read_text(encoding="utf-8"), "Bundle chart metadata")
+            metadata["annotations"] = {
+                **(metadata.get("annotations") or {}), BUNDLE_ANNOTATION: self.args.bundle_manifest_sha256,
+            }
+            (chart / "Chart.yaml").write_text(json.dumps(metadata) + "\n", encoding="utf-8")
+            for file in ("values.yaml", "values.schema.json"):
                 if (self.chart / file).is_file():
                     shutil.copyfile(self.chart / file, chart / file)
             templates = chart / "templates"
             templates.mkdir()
             shutil.copyfile(reviewed, chart / "reviewed.yaml")
             (templates / "reviewed.yaml").write_text('{{ .Files.Get "reviewed.yaml" }}\n', encoding="utf-8")
+            yield chart
+
+    def require_reviewed_revision(self, releases):
+        refusal = OperationError(
+            "The existing Helm release is not a reviewed stage of this bundle. "
+            "Use its original reviewed bundle or the ordinary operator path."
+        )
+        if len(releases) != 1:
+            raise refusal
+        revision = str(releases[0].get("revision", ""))
+        if not re.fullmatch(r"[1-9][0-9]*", revision):
+            raise refusal
+        flags = [self.args.release, "--revision", revision, "-o", "json"]
+        metadata = decode_json(command_output([*self.helm, "get", "metadata", *flags],
+                                              "Read the existing Helm chart metadata"), "helm get metadata")
+        target = (self.args.release, self.args.namespace, int(revision))
+        if (metadata.get("name"), metadata.get("namespace"), metadata.get("revision")) != target:
+            raise refusal
+        if (metadata.get("annotations") or {}).get(BUNDLE_ANNOTATION) != self.args.bundle_manifest_sha256:
+            raise refusal
+        release = decode_json(command_output([*self.helm, "status", *flags],
+                                             "Read the existing Helm release"), "helm status")
+        if (release.get("name"), release.get("namespace"), release.get("version")) != target or release.get("hooks"):
+            raise refusal
+        values = release.get("config")
+        reviewed = self.reviewed_stage(values)
+        manifest = release.get("manifest", "")
+        if reviewed is None or not isinstance(manifest, str):
+            raise refusal
+        with self.reviewed_workload_chart(reviewed) as chart:
+            expected = command_output(
+                [*self.helm, "template", self.args.release, str(chart), "-f", "-"],
+                "Render the reviewed workload stage", data=json.dumps(values),
+            )
+        # Helm template trims the surrounding whitespace of the stored manifest.
+        if manifest.strip() != expected.strip():
+            raise refusal
+        return values
+
+    def apply_values(self, values, label):
+        review = getattr(self.args, "bundle_review", None)
+        if review is None:
+            self.helm_apply(self.chart, values, label)
+            return
+        reviewed = self.reviewed_stage(values)
+        if reviewed is None:
+            raise OperationError("These Helm values have no reviewed workload manifest. Use the ordinary operator path.")
+        if releases := self.releases():
+            self.require_reviewed_revision(releases)
+        with self.reviewed_workload_chart(reviewed) as chart:
             self.helm_apply(chart, values, label)
 
     def helm_apply(self, chart, values, label):
@@ -952,9 +1007,12 @@ class Installation:
                     self.chart = self.args.chart
         self.require_no_upgrade_record()
         self.check_serving_render()
-        existing = bool(self.releases())
+        existing = self.releases()
         if existing:
-            require_install_retry(self.target, self.values(all_values=False))
+            if getattr(self.args, "bundle_review", None) is not None:
+                self.require_reviewed_revision(existing)
+            else:
+                require_install_retry(self.target, self.values(all_values=False))
         digest = self.target["breg"]["package"]["expectedDigest"]
         plan, _ = self.job("plan", digest)
         if getattr(self.args, "bundle_review", None) is not None and plan.get("databaseId") != self.args.database_id:
