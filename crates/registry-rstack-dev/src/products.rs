@@ -635,7 +635,24 @@ fn route_prefix_holds(prefix: &str, path: &str) -> bool {
         .is_some_and(|suffix| prefix.ends_with('/') || suffix.is_empty() || suffix.starts_with('/'))
 }
 
-fn sign_in_return_path(document: &Value, preview_path: &str, kind: &str) -> Option<String> {
+fn reserved_sign_in_return(path: &str, private_source_relay: bool) -> bool {
+    [
+        "/session",
+        FUNCTIONS_PREFIX.trim_end_matches('/'),
+        MACHINE_FUNCTIONS_PREFIX.trim_end_matches('/'),
+        "/registry-call-pass",
+    ]
+    .into_iter()
+    .any(|prefix| route_prefix_holds(prefix, path))
+        || private_source_relay && route_prefix_holds("/source/v1", path)
+}
+
+fn sign_in_return_path(
+    document: &Value,
+    preview_path: &str,
+    kind: &str,
+    private_source_relay: bool,
+) -> Option<String> {
     let pages = document["pages"].as_array()?;
     let page = pages
         .iter()
@@ -651,15 +668,7 @@ fn sign_in_return_path(document: &Value, preview_path: &str, kind: &str) -> Opti
         .max_by_key(|prefix| prefix.len());
     // Registry Session reserves these paths in previews, including function
     // paths that have no matching declaration.
-    let reserved = [
-        "/session",
-        FUNCTIONS_PREFIX.trim_end_matches('/'),
-        MACHINE_FUNCTIONS_PREFIX.trim_end_matches('/'),
-        "/registry-call-pass",
-    ]
-    .into_iter()
-    .any(|prefix| route_prefix_holds(prefix, preview_path));
-    let page_wins = !reserved
+    let page_wins = !reserved_sign_in_return(preview_path, private_source_relay)
         && page.is_some_and(|(_, page_prefix)| {
             module.is_none_or(|module_prefix| page_prefix.len() > module_prefix.len())
         });
@@ -667,9 +676,10 @@ fn sign_in_return_path(document: &Value, preview_path: &str, kind: &str) -> Opti
         return Some(preview_path.to_owned());
     }
     pages.iter().find_map(|page| {
-        (page["signIn"].as_str() == Some(kind))
-            .then(|| page["prefix"].as_str().map(str::to_owned))
-            .flatten()
+        let prefix = page["prefix"].as_str()?;
+        (page["signIn"].as_str() == Some(kind)
+            && !reserved_sign_in_return(prefix, private_source_relay))
+        .then(|| prefix.to_owned())
     })
 }
 
@@ -1444,11 +1454,17 @@ impl<'a> ProductRunner<'a> {
         let preview = url::Url::parse(page_url)?;
         let mut origin = preview.clone();
         origin.set_path(session_run::SIGN_IN_PATH);
+        let private_source_relay = self.has_review_door();
         let sign_ins = session
             .facts
             .iter()
             .map(|fact| {
-                let return_path = sign_in_return_path(&document, preview.path(), &fact.kind);
+                let return_path = sign_in_return_path(
+                    &document,
+                    preview.path(),
+                    &fact.kind,
+                    private_source_relay,
+                );
                 let address = return_path.map(|path| {
                     let mut address = origin.clone();
                     address.query_pairs_mut().append_pair("return", &path);
@@ -6881,19 +6897,20 @@ mod tests {
             }}
         });
         assert_eq!(
-            sign_in_return_path(&document, "/review.html", "applicant").as_deref(),
+            sign_in_return_path(&document, "/review.html", "applicant", false).as_deref(),
             Some("/")
         );
         assert_eq!(
-            sign_in_return_path(&document, "/review.html", "reviewer").as_deref(),
+            sign_in_return_path(&document, "/review.html", "reviewer", false).as_deref(),
             Some("/review.html")
         );
         assert_eq!(
-            sign_in_return_path(&document, "/apply/source/form.html", "applicant").as_deref(),
+            sign_in_return_path(&document, "/apply/source/form.html", "applicant", false)
+                .as_deref(),
             Some("/")
         );
         assert_eq!(
-            sign_in_return_path(&document, "/api/functions/lookup", "applicant").as_deref(),
+            sign_in_return_path(&document, "/api/functions/lookup", "applicant", false).as_deref(),
             Some("/")
         );
         for reserved in [
@@ -6903,11 +6920,30 @@ mod tests {
             "/registry-call-pass/guide.html",
         ] {
             assert_eq!(
-                sign_in_return_path(&document, reserved, "applicant").as_deref(),
+                sign_in_return_path(&document, reserved, "applicant", false).as_deref(),
                 Some("/"),
                 "Session reserves {reserved}"
             );
         }
+    }
+
+    #[test]
+    fn external_sign_in_report_avoids_the_private_casework_source_relay() {
+        let document = json!({
+            "pages": [
+                {"prefix": "/", "signIn": "applicant"},
+                {"prefix": "/source/v1/", "signIn": "reviewer"},
+                {"prefix": "/review/", "signIn": "reviewer"}
+            ]
+        });
+        assert_eq!(
+            sign_in_return_path(&document, "/source/v1/example.html", "reviewer", true).as_deref(),
+            Some("/review/")
+        );
+        assert_eq!(
+            sign_in_return_path(&document, "/source/v1/example.html", "reviewer", false).as_deref(),
+            Some("/source/v1/example.html")
+        );
     }
 
     #[test]

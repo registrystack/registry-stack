@@ -76,7 +76,7 @@ test('a live frontend keeps shared root and HMR assets public while pages and sc
       return
     }
     const html = request.url.endsWith('.html') || request.url === '/fallback.js'
-    const css = request.url.endsWith('.css')
+    const css = request.url.endsWith('.css') || request.url === '/src/theme.ts'
     const image = request.url.endsWith('.svg')
     const font = request.url.endsWith('.woff2')
     const type = html ? 'text/html; charset=utf-8' : css ? 'text/css; charset=utf-8'
@@ -117,6 +117,8 @@ test('a live frontend keeps shared root and HMR assets public while pages and sc
   assert.equal((await get('/logo.svg', 'image')).status, 200)
   assert.equal((await get('/main.woff2', 'font')).status, 200)
   assert.equal((await get('/cached.js', 'script')).status, 304)
+  assert.equal((await get('/src/main.ts', 'script')).status, 200)
+  assert.equal((await get('/src/theme.ts', 'script')).status, 404)
   const fallback = await get('/fallback.js', 'script')
   assert.equal(fallback.status, 404)
   assert.equal(await fallback.text(), '')
@@ -128,7 +130,7 @@ test('a live frontend keeps shared root and HMR assets public while pages and sc
     '/check/review.html', '/check/apply/app.js', '/check/', '/check/app.js',
   ])
   assert.deepEqual(frontend.calls.map(call => call.url), [
-    '/review.html', '/app.js', '/main.css', '/logo.svg', '/main.woff2', '/cached.js', '/fallback.js', '/@vite/client',
+    '/review.html', '/app.js', '/main.css', '/logo.svg', '/main.woff2', '/cached.js', '/src/main.ts', '/src/theme.ts', '/fallback.js', '/@vite/client',
   ])
   for (const call of frontend.calls) {
     assert.equal(call.headers.cookie, undefined)
@@ -1070,7 +1072,7 @@ test('foreign Session passes use the pass door while local machine service passe
   assert.equal(passCalls.length, checkCount)
 })
 
-test('Session authenticates an HMR WebSocket before the dev UI receives it', async t => {
+test('Session authenticates only the configured Vite HMR WebSocket before the dev UI receives it', { timeout: 5000 }, async t => {
   const sessionPeer = await listen(t, (request, response) => {
     if (request.url === '/session/me') {
       if (request.headers.cookie !== sessionCookie) {
@@ -1081,14 +1083,13 @@ test('Session authenticates an HMR WebSocket before the dev UI receives it', asy
         .end(JSON.stringify({ signIn: 'reviewer', claims: { sub: 'reviewer-subject' } }))
       return
     }
-    if (request.url === '/check/apply/hmr') {
-      response.writeHead(403, { 'registry-session-answer': '1' }).end()
+    if (request.url === '/check/?token=native') {
+      response.writeHead(200, {
+        'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+      }).end()
       return
     }
-    assert.equal(request.url, '/check/hmr')
-    response.writeHead(200, {
-      'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
-    }).end()
+    response.writeHead(403, { 'registry-session-answer': '1' }).end()
   })
   const upgrades = []
   const uiServer = createServer()
@@ -1096,8 +1097,9 @@ test('Session authenticates an HMR WebSocket before the dev UI receives it', asy
     upgrades.push(request)
     const accept = createHash('sha1').update(request.headers['sec-websocket-key']
       + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    const protocol = request.url.includes('badProtocol') ? 'application-socket' : 'vite-hmr'
     socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
-      + 'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n')
+      + 'Sec-WebSocket-Accept: ' + accept + '\r\nSec-WebSocket-Protocol: ' + protocol + '\r\n\r\n')
   })
   await new Promise(resolve => uiServer.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => uiServer.close(resolve)))
@@ -1108,7 +1110,7 @@ test('Session authenticates an HMR WebSocket before the dev UI receives it', asy
   })
   const gateway = await startPreviewGateway({
     origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', devUiUrl: new URL(uiOrigin), session,
-    sessionPages: ['/', '/review.html', '/apply/'],
+    sessionPages: ['/', '/review.html', '/apply/'], privateSourceRelay: true,
     preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
   })
   t.after(() => gateway.close())
@@ -1117,29 +1119,43 @@ test('Session authenticates an HMR WebSocket before the dev UI receives it', asy
     preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
   })
   t.after(() => native.close())
-  const upgrade = (origin, path, cookie) => new Promise((resolve, reject) => {
+  const upgrade = (origin, path, cookie, protocol) => new Promise((resolve, reject) => {
     const request = httpRequest(origin + path, { headers: {
       connection: 'Upgrade', upgrade: 'websocket', origin, ...(cookie && { cookie }),
       authorization: 'Bearer browser-forged',
       'sec-websocket-key': randomBytes(16).toString('base64'), 'sec-websocket-version': '13',
+      ...(protocol && { 'sec-websocket-protocol': protocol }),
     } })
-    request.once('upgrade', (response, socket) => { socket.destroy(); resolve(response.statusCode) })
-    request.once('response', response => { response.resume(); resolve(response.statusCode) })
+    request.once('upgrade', (response, socket) => {
+      socket.destroy()
+      resolve({ status: response.statusCode, protocol: response.headers['sec-websocket-protocol'] })
+    })
+    request.once('response', response => { response.resume(); resolve({ status: response.statusCode }) })
     request.once('error', reject).end()
   })
-  assert.equal(await upgrade(gateway.origin, '/hmr', undefined), 401)
+  assert.equal((await upgrade(gateway.origin, '/?token=unsigned', undefined, 'vite-hmr')).status, 401)
   assert.equal(upgrades.length, 0)
-  assert.equal(await upgrade(gateway.origin, '/hmr', sessionCookie), 101)
-  assert.equal(await upgrade(gateway.origin, '/apply/hmr', sessionCookie), 403)
-  assert.equal(await upgrade(native.origin, '/hmr', sessionCookie), 101)
+  assert.deepEqual(await upgrade(gateway.origin, '/?token=reviewer', sessionCookie, 'vite-hmr'), { status: 101, protocol: 'vite-hmr' })
+  assert.equal((await upgrade(gateway.origin, '/socket', sessionCookie)).status, 403)
+  assert.equal((await upgrade(gateway.origin, '/hmr', sessionCookie, 'vite-hmr')).status, 403)
+  assert.equal((await upgrade(gateway.origin, '/apply/hmr', sessionCookie, 'vite-hmr')).status, 403)
+  assert.equal((await upgrade(gateway.origin, '/session/me', sessionCookie, 'vite-hmr')).status, 403)
+  assert.equal((await upgrade(gateway.origin, '/registry-call-pass', sessionCookie, 'vite-hmr')).status, 403)
+  assert.equal((await upgrade(gateway.origin, '/registry-call-pass/other', sessionCookie, 'vite-hmr')).status, 403)
+  assert.equal((await upgrade(gateway.origin, '/source/v1/records', sessionCookie, 'vite-hmr')).status, 403)
+  assert.deepEqual(await upgrade(native.origin, '/?token=native', sessionCookie, 'vite-hmr'), { status: 101, protocol: 'vite-hmr' })
+  assert.equal((await upgrade(gateway.origin, '/?badProtocol=1', sessionCookie, 'vite-hmr')).status, 502)
   assert.deepEqual(sessionPeer.calls.map(call => [call.url, call.headers.cookie, call.headers.authorization]), [
     ['/session/me', undefined, undefined], ['/session/me', sessionCookie, undefined],
-    ['/check/apply/hmr', sessionCookie, undefined], ['/check/hmr', sessionCookie, undefined],
+    ['/check/socket', sessionCookie, undefined], ['/check/hmr', sessionCookie, undefined],
+    ['/check/apply/hmr', sessionCookie, undefined], ['/check/?token=native', sessionCookie, undefined],
+    ['/session/me', sessionCookie, undefined],
   ])
-  assert.deepEqual(upgrades.map(request => request.url), ['/hmr', '/hmr'])
+  assert.deepEqual(upgrades.map(request => request.url), ['/?token=reviewer', '/?token=native', '/?badProtocol=1'])
   for (const request of upgrades) {
     assert.equal(request.headers.cookie, undefined)
     assert.equal(request.headers.authorization, undefined)
+    assert.equal(request.headers['sec-websocket-protocol'], 'vite-hmr')
   }
 })
 
