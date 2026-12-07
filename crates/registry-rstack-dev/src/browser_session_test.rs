@@ -317,6 +317,7 @@ fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
             client,
             ["person".to_owned()].into_iter().collect(),
             ["breg".to_owned()].into_iter().collect(),
+            Vec::new(),
         )
     } else {
         BrowserServer::start(issuer_listener, input, issuer, client)

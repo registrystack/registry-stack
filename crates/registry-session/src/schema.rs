@@ -89,6 +89,21 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     ]);
     runtime["allOf"] = json!([
         {
+            "if": {
+                "required": ["cookieNamespace"],
+                "not": {"required": ["gateway"]},
+                "properties": {"listener": {"properties": {
+                    "tlsTermination": {"const": "development-loopback"}
+                }}}
+            },
+            "else": {"properties": {
+                "modules": {"items": {"properties": {"signIns": {"minItems": 1}}}},
+                "functions": {"properties": {"serviceIdentities": {"items": {
+                    "properties": {"productSigningKeys": {"maxProperties": 0}}
+                }}}}
+            }}
+        },
+        {
             "if": {"required": ["functions"], "properties": {
                 "functions": {"required": ["machineAudience"]}
             }},
@@ -433,6 +448,22 @@ mod tests {
         assert!(!schema.is_valid(&as_json(
             &crate::config::tests::document_with_unknown_module_member()
         )));
+    }
+
+    #[test]
+    fn preview_service_schema_limits_private_modules_and_keys_to_the_preview() {
+        let schema = validator();
+        let mut runtime = as_json(&crate::config::functions_tests::development_service_keys());
+        assert!(schema.is_valid(&runtime));
+        runtime.as_object_mut().unwrap().remove("cookieNamespace");
+        assert!(!schema.is_valid(&runtime));
+        runtime["modules"][2]["signIns"] = json!(["staff"]);
+        assert!(!schema.is_valid(&runtime));
+        runtime["functions"]["serviceIdentities"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("productSigningKeys");
+        assert!(schema.is_valid(&runtime));
     }
 
     fn validator() -> JSONSchema {

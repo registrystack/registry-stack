@@ -251,6 +251,11 @@ A role may list up to 64 products, with 1 to 32 distinct OAuth scope names per
 product, up to 256 bytes per name and 4096 bytes joined with spaces. Omit a
 product to request its audience without a `scope` parameter.
 
+For a supervised development preview, `rstack dev` generates
+`productSigningKeys` with a `signingKeyRef` for each product the role reaches. It keeps
+these keys in the private run directory. Modules used solely under
+`asService` in that preview have `signIns: []` and admit no people.
+
 When scopes are configured, Session requires every requested scope in the
 issuer-returned access token's `scope` claim and in the OAuth response's
 `scope` member if present. A missing, malformed or insufficient claim makes

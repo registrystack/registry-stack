@@ -33,7 +33,10 @@ use std::{
 };
 
 use super::{
-    bindings::{Bindings, RunInitiator, RunProducer, RuntimeBindings},
+    bindings::{
+        prepare_session_service_clients, Bindings, RunInitiator, RunProducer, RuntimeBindings,
+        SessionServiceClient, SessionServiceKeyRefs,
+    },
     browser::BrowserClient,
     clock,
     database::{Database, DatabaseUrls},
@@ -589,6 +592,7 @@ pub(super) struct ProductRunner<'a> {
     function_host: Option<FunctionHost>,
     preview_gateway: RefCell<Option<TcpListener>>,
     function_connections: BTreeMap<LocalId, super::connections::HostInput>,
+    session_service_keys: SessionServiceKeyRefs,
     review_door: Option<PreviewReviewDoor>,
     /// The mock gateway Messaging's `http` providers send to, stopped with the
     /// run.
@@ -658,6 +662,7 @@ impl<'a> ProductRunner<'a> {
             function_host: None,
             preview_gateway: RefCell::new(None),
             function_connections: BTreeMap::new(),
+            session_service_keys: SessionServiceKeyRefs::new(),
             review_door: None,
             gateway: None,
             hook_sink: None,
@@ -1185,7 +1190,10 @@ impl<'a> ProductRunner<'a> {
         self.review_door.is_some()
     }
 
-    pub(super) fn prepare_preview_browser(&mut self, issuer: Arc<Issuer>) -> Result<BrowserClient> {
+    pub(super) fn prepare_preview_browser(
+        &mut self,
+        issuer: Arc<Issuer>,
+    ) -> Result<(BrowserClient, Vec<SessionServiceClient>)> {
         self.issuer = Some(issuer);
         self.reserve_function_host()?;
         let origin = if let Some(machine) = self
@@ -1205,11 +1213,26 @@ impl<'a> ProductRunner<'a> {
             &self.root.join(session_run::CLIENT_SECRET),
             secret.as_bytes(),
         )?;
-        Ok(BrowserClient::for_callback(
-            session_run::CLIENT.to_owned(),
-            secret,
-            &origin,
-            session_run::CALLBACK_PATH,
+        let build = &self
+            .input
+            .preview
+            .as_ref()
+            .context("missing preview build")?
+            .plan;
+        let (clients, keys) = prepare_session_service_clients(
+            self.root,
+            &self.input,
+            build.page_service_authorities(),
+        )?;
+        self.session_service_keys = keys;
+        Ok((
+            BrowserClient::for_callback(
+                session_run::CLIENT.to_owned(),
+                secret,
+                &origin,
+                session_run::CALLBACK_PATH,
+            ),
+            clients,
         ))
     }
 
@@ -1871,12 +1894,12 @@ impl<'a> ProductRunner<'a> {
         )?;
         let public = session_run::reserve_listener()?;
         let check = session_run::reserve_listener()?;
-        let functions = build.session_functions()?;
+        let functions = build.session_functions(&self.input.plan, &self.session_service_keys)?;
         let pass = functions
             .as_ref()
             .map(|_| session_run::reserve_listener())
             .transpose()?;
-        let modules = build.session_modules(&self.input.plan);
+        let modules = build.session_modules(&self.input.plan)?;
         let settings = SessionRuntime {
             run_id: &self.input.run_id,
             application_origin: origin,
@@ -1899,6 +1922,40 @@ impl<'a> ProductRunner<'a> {
         });
         if let Some(pass) = settings.pass {
             run_config["passCheckOrigin"] = json!(format!("http://{pass}"));
+        }
+        let mut service_products = serde_json::Map::new();
+        for (role, references) in &self.session_service_keys {
+            let identity = self
+                .input
+                .plan
+                .function_identities
+                .get(role.as_str())
+                .context("missing preview service identity")?;
+            for reference in references.keys() {
+                let (runtime, entry) = build
+                    .product_binding(reference, &self.input.plan)
+                    .context("missing preview service product")?;
+                let origin = urls
+                    .get(entry.key())
+                    .context("missing preview service origin")?;
+                let grant = identity
+                    .grant_for(entry)
+                    .context("missing preview service grant")?;
+                let target = service_products
+                    .entry(reference.as_str())
+                    .or_insert_with(|| {
+                        json!({
+                            "runtimeId": runtime,
+                            "origin": origin,
+                            "clientProfiles": {},
+                        })
+                    });
+                target["clientProfiles"][identity.client.as_str()] =
+                    json!(preview_profile(entry.product, &grant.profile));
+            }
+        }
+        if !service_products.is_empty() {
+            run_config["serviceProducts"] = Value::Object(service_products);
         }
         Ok((
             PreparedSession {
@@ -4415,10 +4472,11 @@ pub(super) fn inspect_with(
             breg_authority = Some(authority);
         }
     }
-    if let Some(declaration) = plan.preview.as_ref().filter(|_| {
-        preview_review_source.is_none()
-            && preview.is_some_and(|build| build.page_service_function().is_none())
-    }) {
+    if let Some(declaration) = plan
+        .preview
+        .as_ref()
+        .filter(|_| preview_review_source.is_none() && preview.is_some())
+    {
         super::browser::check_preview_subjects(plan, declaration.browser_actors(plan))?;
     }
     let casework_principals =

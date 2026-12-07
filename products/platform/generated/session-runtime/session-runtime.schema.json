@@ -674,11 +674,10 @@
           "description": "The maintained product this route reaches. Required for person-audience\nmembers."
         },
         "signIns": {
-          "description": "The kinds that may call the module. Omitted, every kind may.",
+          "description": "The kinds that may call the module. Omitted, every kind may.\nA generated development preview uses an empty list for a module\nreached only through a function's service authority.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
-          "minItems": 1,
           "type": "array",
           "uniqueItems": true
         },
@@ -868,6 +867,19 @@
       ],
       "type": "object"
     },
+    "ProductSigningKey": {
+      "additionalProperties": false,
+      "description": "A signing key reserved by the run for one authored product.",
+      "properties": {
+        "signingKeyRef": {
+          "$ref": "#/$defs/SecretReference"
+        }
+      },
+      "required": [
+        "signingKeyRef"
+      ],
+      "type": "object"
+    },
     "ProductTokensConfig": {
       "additionalProperties": false,
       "properties": {
@@ -1034,6 +1046,17 @@
       "properties": {
         "clientId": {
           "$ref": "#/$defs/ExternalId"
+        },
+        "productSigningKeys": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProductSigningKey"
+          },
+          "description": "Generated development preview credentials by exact authored product.\nThe deployed form uses the role's signing key for its products.",
+          "maxProperties": 64,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         },
         "requiredScopes": {
           "additionalProperties": {
@@ -1235,6 +1258,53 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "allOf": [
+    {
+      "else": {
+        "properties": {
+          "functions": {
+            "properties": {
+              "serviceIdentities": {
+                "items": {
+                  "properties": {
+                    "productSigningKeys": {
+                      "maxProperties": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "modules": {
+            "items": {
+              "properties": {
+                "signIns": {
+                  "minItems": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "not": {
+          "required": [
+            "gateway"
+          ]
+        },
+        "properties": {
+          "listener": {
+            "properties": {
+              "tlsTermination": {
+                "const": "development-loopback"
+              }
+            }
+          }
+        },
+        "required": [
+          "cookieNamespace"
+        ]
+      }
+    },
     {
       "else": {
         "not": {

@@ -122,20 +122,24 @@ listener. The listener returns 401 to an anonymous request for a selected functi
 
 To offer several people on the sign-in page, replace `actor` and `breg` with `actors`.
 Each actor names a declared person and lists the product paths that person may reach.
-For previews with live Casework context or a page function that uses service authority,
-the start report gives the existing actor addresses and explains the reason.
+For previews with live Casework context, the start report gives the actor addresses
+and explains the reason.
 Casework and the Coordinator are reachable only through `actors`, by their service product ID
 under `/registry/`. On a Session-backed preview, the Coordinator receives query parameters on
 the declared route and applies its own query rules. Direct page routes reach one
 Casework project and one Coordinator project at most. Functions can reach several named Coordinator
 projects through their declared references.
 An actor may call a function with a page caller when the actor's person holds one of its page
-`roles`. Every actor may call one that names no roles. Each call reaches the function's declared
-products with that actor's own credentials.
+`roles`. Every actor may call one that names no roles. A function uses the person's credentials
+for its `asCaller` products. For `asService` products, Session requests the configured scopes
+from the run issuer using the function's service role and a key bound to the exact product.
+A product reached only through service authority stays outside the person's sign-in and browser routes.
 Preview sign-ins represent individual development people. Run `rstack service session-functions --check` with your deployment files to see `rstack.service.function-role-shares-sign-in` when a sign-in kind admits roles beyond the function's page roles.
 
 {/* Evidence: crates/registry-rstack-dev/src/preview.rs serve_functions;
     crates/registry-rstack/src/session_functions.rs session_functions_block. */}
+{/* Evidence: crates/registry-rstack-dev/src/bindings.rs prepare_session_service_clients;
+    clients/typescript/preview/gateway.mjs createSessionPassForwarder. */}
 
 Use `GET /session/me` to find the signed-in person. The response includes the
 allowed identity claims. Submit a same-origin form to `POST /session/sign-out`

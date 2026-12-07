@@ -41,11 +41,13 @@ pub(super) struct SessionModule<'a> {
     pub id: &'a str,
     pub product: &'a str,
     pub audience: &'a str,
+    pub admits_people: bool,
 }
 
 pub(super) fn check_audiences(modules: &[SessionModule<'_>]) -> Result<()> {
     let audiences = modules
         .iter()
+        .filter(|module| module.admits_people)
         .map(|module| module.audience)
         .collect::<BTreeSet<_>>();
     ensure!(
@@ -53,6 +55,7 @@ pub(super) fn check_audiences(modules: &[SessionModule<'_>]) -> Result<()> {
         "A preview sign-in supports four product audiences. This preview reaches {}.",
         modules
             .iter()
+            .filter(|module| module.admits_people)
             .map(|module| module.id)
             .collect::<Vec<_>>()
             .join(", "),
@@ -80,12 +83,16 @@ impl SessionRuntime<'_> {
             .modules
             .iter()
             .map(|module| {
-                json!({
+                let mut document = json!({
                     "id": module.id,
                     "product": module.product,
                     "prefix": format!("/registry/{}/", module.id),
                     "audience": module.audience,
-                })
+                });
+                if !module.admits_people {
+                    document["signIns"] = json!([]);
+                }
+                document
             })
             .collect();
         let mut document = json!({
@@ -149,6 +156,7 @@ mod tests {
             id: name,
             product: "breg",
             audience: name,
+            admits_people: true,
         });
         assert!(check_audiences(&modules[..4]).is_ok());
         let error = check_audiences(&modules).expect_err("a fifth audience is refused");

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{clock, issuer, plan, write_private, Issuer, Product, RunInput};
+use super::{
+    bindings::SessionServiceKeyRefs, clock, issuer, plan, write_private, Issuer, Product, RunInput,
+};
 use anyhow::{ensure, Context, Result};
 use registry_platform_config::service_compiler::{self as service, ProductKind, UiReference};
 use registry_platform_config::session_functions::{PassCaps, SessionFunctionsBlock};
@@ -272,10 +274,21 @@ impl BuildPlan {
         })
     }
 
-    pub(super) fn page_service_function(&self) -> Option<&str> {
+    pub(super) fn page_service_authorities(
+        &self,
+    ) -> impl Iterator<Item = &FunctionServiceProducts> {
         self.page_functions()
-            .find(|function| self.function_service_products.contains_key(&function.id))
-            .map(|function| function.id.as_str())
+            .filter_map(|function| self.function_service_products.get(&function.id))
+    }
+
+    pub(super) fn local_service_authorities(
+        &self,
+        session: bool,
+    ) -> impl Iterator<Item = &FunctionServiceProducts> {
+        self.function_service_products
+            .iter()
+            .filter(move |(function, _)| !session || self.machine_callers.contains_key(*function))
+            .map(|(_, authority)| authority)
     }
 
     pub(super) fn session_products<'a>(
@@ -308,52 +321,116 @@ impl BuildPlan {
     pub(super) fn session_modules<'a>(
         &'a self,
         plan: &'a plan::Plan,
-    ) -> Vec<super::session_run::SessionModule<'a>> {
-        self.session_products(plan)
+    ) -> Result<Vec<super::session_run::SessionModule<'a>>> {
+        let mut modules: Vec<_> = self
+            .session_products(plan)
             .into_iter()
             .map(|(id, entry)| super::session_run::SessionModule {
                 id: id.as_str(),
                 product: entry.product.name(),
                 audience: &entry.audience,
+                admits_people: true,
             })
-            .collect()
+            .collect();
+        let mut seen: BTreeSet<_> = modules.iter().map(|module| module.id).collect();
+        for reference in self
+            .page_service_authorities()
+            .flat_map(|authority| &authority.products)
+        {
+            let (id, entry) = self
+                .product_binding(reference, plan)
+                .context("missing preview service module")?;
+            if seen.insert(id.as_str()) {
+                modules.push(super::session_run::SessionModule {
+                    id: id.as_str(),
+                    product: entry.product.name(),
+                    audience: &entry.audience,
+                    admits_people: false,
+                });
+            }
+        }
+        Ok(modules)
     }
 
-    pub(super) fn session_functions(&self) -> Result<Option<SessionFunctionsBlock>> {
+    pub(super) fn session_functions(
+        &self,
+        plan: &plan::Plan,
+        keys: &SessionServiceKeyRefs,
+    ) -> Result<Option<SessionFunctionsBlock>> {
+        let products = |references: &[LocalId]| -> Result<Vec<Value>> {
+            references
+                .iter()
+                .map(|product| {
+                    let (module, _) = self
+                        .product_binding(product, plan)
+                        .context("missing preview function module")?;
+                    Ok(json!({"product": product, "module": module}))
+                })
+                .collect()
+        };
         let entries = self
             .page_functions()
             .map(|function| {
                 let name = function.id.as_str();
-                let products = self
+                let callers = self
                     .function_products
                     .get(&function.id)
-                    .into_iter()
-                    .flatten()
-                    .map(|product| {
-                        let module = self
-                            .route_product_for_reference(product)
-                            .map_or(&self.product.id, |route| &route.id);
-                        json!({"product": product, "module": module})
-                    })
-                    .collect::<Vec<_>>();
-                (
-                    name.to_owned(),
-                    json!({
-                        "prefix": format!("/api/functions/{name}"),
-                        "asCaller": products,
-                        "callers": {"page": {"signIns": [super::session_run::SIGN_IN]}},
-                        "timeoutSeconds": function.timeout_seconds,
-                    }),
-                )
+                    .map_or(&[] as &[LocalId], Vec::as_slice);
+                let mut entry = json!({
+                    "prefix": format!("/api/functions/{name}"),
+                    "asCaller": products(callers)?,
+                    "callers": {"page": {"signIns": [super::session_run::SIGN_IN]}},
+                    "timeoutSeconds": function.timeout_seconds,
+                });
+                if let Some(authority) = self.function_service_products.get(&function.id) {
+                    entry["asService"] = json!({
+                        "role": authority.role,
+                        "products": products(&authority.products)?,
+                    });
+                }
+                Ok((name.to_owned(), entry))
             })
-            .collect::<serde_json::Map<String, Value>>();
+            .collect::<Result<serde_json::Map<String, Value>>>()?;
         if entries.is_empty() {
             return Ok(None);
+        }
+        let mut identities = Vec::new();
+        for (role, references) in keys {
+            let identity = plan
+                .function_identities
+                .get(role.as_str())
+                .context("missing preview service identity")?;
+            let default = references
+                .values()
+                .next()
+                .context("missing preview service key")?;
+            let mut required_scopes = BTreeMap::new();
+            let mut product_signing_keys = BTreeMap::new();
+            for (product, reference) in references {
+                let entry = self
+                    .product_for_reference(product, plan)
+                    .context("missing preview service product")?;
+                let grant = identity
+                    .grant_for(entry)
+                    .context("missing preview service grant")?;
+                if !grant.scopes.is_empty() {
+                    required_scopes.insert(product, &grant.scopes);
+                }
+                product_signing_keys.insert(product, json!({"signingKeyRef": reference}));
+            }
+            identities.push(json!({
+                "role": role,
+                "clientId": identity.client,
+                "signingKeyRef": default,
+                "productSigningKeys": product_signing_keys,
+                "requiredScopes": required_scopes,
+            }));
         }
         serde_json::from_value(json!({
             "serviceId": self.service_id,
             "declarationDigest": format!("sha256:{}", self.declaration_digest),
             "entries": entries,
+            "serviceIdentities": identities,
         }))
         .context("cannot compile the preview's Session functions")
         .map(Some)
@@ -386,11 +463,20 @@ impl BuildPlan {
         reference: &LocalId,
         native: &'a plan::Plan,
     ) -> Option<&'a plan::ProductPlan> {
+        self.product_binding(reference, native)
+            .map(|(_, entry)| entry)
+    }
+
+    pub(super) fn product_binding<'a>(
+        &self,
+        reference: &LocalId,
+        native: &'a plan::Plan,
+    ) -> Option<(&LocalId, &'a plan::ProductPlan)> {
         if reference == &self.product.id {
-            Some(native.product(Product::Breg))
+            Some((&self.product.id, native.product(Product::Breg)))
         } else {
-            self.route_product_for_reference(reference)
-                .and_then(|route| route.entry_in(native))
+            let route = self.route_product_for_reference(reference)?;
+            Some((&route.id, route.entry_in(native)?))
         }
     }
 
@@ -1386,8 +1472,7 @@ pub(super) fn authorization(
             let mut files = BTreeMap::new();
             for product in build
                 .plan
-                .function_service_products
-                .values()
+                .local_service_authorities(input.session_binary.is_some())
                 .filter(|identity| identity.role.as_str() == role)
                 .flat_map(|identity| &identity.products)
                 .collect::<BTreeSet<_>>()
@@ -1430,7 +1515,9 @@ pub(super) fn authorization(
                 };
                 files.insert(product.as_str().to_owned(), file);
             }
-            written.services.insert(role.clone(), files);
+            if !files.is_empty() {
+                written.services.insert(role.clone(), files);
+            }
         }
     }
     Ok(written)
@@ -2327,6 +2414,7 @@ functions:
         );
         assert!(built
             .session_modules(&native(actors()))
+            .unwrap()
             .iter()
             .any(|module| module.product == "coordinator"));
     }
