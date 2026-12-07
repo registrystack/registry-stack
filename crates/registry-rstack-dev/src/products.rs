@@ -7058,6 +7058,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a built Registry Session executable in RSTACK_SESSION_BIN"]
     fn generated_session_keeps_only_referenced_service_only_aliases() {
         let root = tempfile::tempdir().unwrap();
         let functions = serde_json::from_value(json!({
@@ -7122,21 +7123,20 @@ mod tests {
         assert_eq!(document["modules"][0]["signIns"], json!([]));
         let path = root.path().canonicalize().unwrap().join("session.json");
         fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
-        let checked = registry_session::config::check_runtime(
-            &path,
-            false,
-            registry_platform_config::DeclaredPosture {
-                posture: registry_platform_config::Posture::Development,
-                source: registry_platform_config::PostureSource::Flag,
-            },
+        let session_binary = std::env::var_os("RSTACK_SESSION_BIN")
+            .expect("set RSTACK_SESSION_BIN to a built Registry Session executable");
+        let output = Command::new(session_binary)
+            .args(["--posture", "development", "--runtime-config"])
+            .arg(&path)
+            .args(["check", "--format", "json"])
+            .output()
+            .expect("run the Registry Session configuration checker");
+        assert!(
+            output.status.success(),
+            "Registry Session refused the projected runtime: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
-        let errors = checked
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.severity == registry_platform_yaml::Severity::Error)
-            .map(|diagnostic| (&diagnostic.code, &diagnostic.path))
-            .collect::<Vec<_>>();
-        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
