@@ -24,6 +24,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
+    net::Ipv4Addr,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -2370,6 +2371,8 @@ impl Journey {
             .iter()
             .flat_map(|preview| preview.browser_actors(plan))
             .collect::<BTreeSet<_>>();
+        let check_origin = ParsedUrl::parse(&format!("http://{}/", Ipv4Addr::LOCALHOST))
+            .expect("valid check origin");
         for (index, step) in self.steps.iter().enumerate() {
             let field = format!("{base}/steps/{index}");
             require(
@@ -2430,10 +2433,22 @@ impl Journey {
                 "The request path must be a relative product API path starting with /v1/.",
                 "Set path to a bounded /v1/ path without whitespace, control characters, backslashes, or fragments.",
             )?;
-            if uses_query_access_profile(step.product, &step.path) {
+            let url = check_origin.join(&step.path).map_err(|_| {
+                SemanticRefusal::new(
+                    format!("{field}/path"),
+                    "The request path could not be parsed as a URL.",
+                    "Set path to a relative product API path starting with /v1/.",
+                )
+            })?;
+            // A path capture can change the normalized BReg route. Use the
+            // expanded URL at execution time to decide which profile rule applies.
+            let authored_route = step.path.split('?').next().unwrap_or_default();
+            let route_depends_on_capture =
+                step.product == Product::Breg && authored_route.contains("{{");
+            if !route_depends_on_capture && uses_query_access_profile(step.product, &url) {
                 let person = step.person.as_ref().expect("validated authenticated step");
                 let grant = &plan.people[person].grants[&step.product];
-                let named = path_access_profile(&step.path);
+                let named = query_access_profile(&url);
                 require(
                     grant.additional_profiles.is_empty() || named.is_some(),
                     &format!("{field}/path"),
@@ -2764,19 +2779,17 @@ fn pointer(value: &str) -> bool {
 }
 
 /// BReg GIS authorizes the requested collection from its ID and the bearer.
-pub(super) fn uses_query_access_profile(product: Product, path: &str) -> bool {
-    let route = path.split_once('?').map_or(path, |(route, _)| route);
+pub(super) fn uses_query_access_profile(product: Product, url: &ParsedUrl) -> bool {
     match product {
-        Product::Breg => route != "/v1/gis" && !route.starts_with("/v1/gis/"),
+        Product::Breg => url.path() != "/v1/gis" && !url.path().starts_with("/v1/gis/"),
         Product::Casework => true,
         _ => false,
     }
 }
 
 /// The `accessProfile` query value a step path names itself, if any.
-pub(super) fn path_access_profile(path: &str) -> Option<String> {
-    let (_, query) = path.split_once('?')?;
-    url::form_urlencoded::parse(query.as_bytes())
+pub(super) fn query_access_profile(url: &ParsedUrl) -> Option<String> {
+    url.query_pairs()
         .find(|(name, _)| name == "accessProfile")
         .map(|(_, value)| value.into_owned())
 }
@@ -4655,11 +4668,80 @@ journeys: []
     }
 
     #[test]
+    fn query_profile_selection_distinguishes_breg_gis_from_other_routes() {
+        for (product, path, expected) in [
+            (Product::Breg, "/v1/gis", false),
+            (Product::Breg, "/v1/gis/", false),
+            (Product::Breg, "/v1/gisx", true),
+            (Product::Casework, "/v1/gis", true),
+        ] {
+            let url = ParsedUrl::parse(&format!("http://{}{path}", Ipv4Addr::LOCALHOST)).unwrap();
+            assert_eq!(
+                uses_query_access_profile(product, &url),
+                expected,
+                "{} {path}",
+                product.name()
+            );
+        }
+    }
+
+    #[test]
     fn breg_gis_plan_accepts_a_collection_for_a_person_with_several_profiles() {
+        for path in [
+            "/v1/gis/collections/area.reader/items",
+            "/v1/./gis/collections/area.reader/items?limit=10",
+            "/v1/%2E/gis/collections/area.reader/items?limit=10",
+        ] {
+            let (root, mut plan) = plan(json!({
+                "id": "map", "product": "breg", "as": "operator",
+                "method": "GET", "path": path, "expect": {"status": 200}
+            }));
+            plan.people
+                .get_mut("operator")
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap()
+                .additional_profiles
+                .push("reader".to_owned());
+
+            validate_all(&canonical(&root), &plan)
+                .unwrap_or_else(|error| panic!("{path}: {error}"));
+        }
+    }
+
+    #[test]
+    fn breg_gis_plan_defers_profile_selection_until_a_route_capture_is_expanded() {
+        let source = json!({
+            "id": "source", "product": "breg", "as": "operator", "method": "GET",
+            "path": "/v1/gis", "expect": {"status": 200},
+            "capture": {"route": {"type": "pointer", "pointer": "/route"}}
+        });
+        let (root, mut plan) = plan(source.clone());
+        plan.people
+            .get_mut("operator")
+            .unwrap()
+            .grants
+            .get_mut(&Product::Breg)
+            .unwrap()
+            .additional_profiles
+            .push("reader".to_owned());
+        write_journeys(
+            root.path(),
+            json!({"id": "map", "steps": [source, {
+                "id": "read", "product": "breg", "as": "operator", "method": "GET",
+                "path": "/v1/{{route}}/collections/area.reader/items", "expect": {"status": 200}
+            }]}),
+        );
+
+        validate_all(&canonical(&root), &plan).unwrap();
+    }
+
+    #[test]
+    fn breg_gis_plan_requires_a_query_profile_when_the_path_normalizes_to_records() {
         let (root, mut plan) = plan(json!({
-            "id": "map", "product": "breg", "as": "operator",
-            "method": "GET", "path": "/v1/gis/collections/area.reader/items",
-            "expect": {"status": 200}
+            "id": "read", "product": "breg", "as": "operator", "method": "GET",
+            "path": "/v1/gis/../records", "expect": {"status": 200}
         }));
         plan.people
             .get_mut("operator")
@@ -4670,7 +4752,10 @@ journeys: []
             .additional_profiles
             .push("reader".to_owned());
 
-        validate_all(&canonical(&root), &plan).unwrap();
+        let error = validate_all(&canonical(&root), &plan)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("needs an explicit accessProfile"), "{error}");
     }
 
     #[test]
