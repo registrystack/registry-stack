@@ -39,9 +39,9 @@ async function stage(t, profile, { chartReview = false, claim = false } = {}) {
   const previewProject = join(preview, 'project')
   const project = chartReview || claim ? join(root, 'chart-preview', 'project') : previewProject
   if (chartReview || claim) {
-    cpSync(previewProject, project, { recursive: true })
-    cpSync(join(preview, 'service.yaml'), join(project, '..', 'service.yaml'))
-    cpSync(join(preview, 'dev.yaml'), join(project, '..', 'dev.yaml'))
+    cpSync(preview, join(project, '..'), {
+      recursive: true, filter: path => path !== join(preview, 'node_modules'),
+    })
     const flags = claim ? ['--claim'] : []
     const prepared = spawnSync('node', [join(recipe, 'tests/claim-config.mjs'), yamlModule,
       join(project, '..'), ...flags], { encoding: 'utf8' })
@@ -93,9 +93,18 @@ test('the chart checks the enriched declaration before rendering the Session gat
   const service = read(serviceFile)
   const digest = createHash('sha256').update(read(serviceFile, text => text)).digest('hex')
   assert.deepEqual(Object.keys(service.functions), ['register-business'])
+  assert.doesNotMatch(read('chart-preview/web/src/page.ts', text => text), /claim-business/u)
+  assert.doesNotMatch(read('chart-preview/web/public/index.html', text => text), /claimant-view/u)
+  assert.throws(() => read('chart-preview/functions/claim-business/index.ts', text => text), { code: 'ENOENT' })
   assert.ok(service.roles.operator && service.roles['casework-staff'])
   assert.equal(read('session.yaml').functions.declarationDigest, 'sha256:' + digest)
-  assert.ok(read('chart-preview/project/registry.yaml').actions['correct-status'])
+  const registry = read('chart-preview/project/registry.yaml')
+  assert.deepEqual(Object.keys(registry.actions).sort(), ['correct-status', 'register-business'])
+  assert.deepEqual(Object.keys(registry.accessProfiles).sort(),
+    ['business-registrar', 'operator', 'review-status', 'reviewer'])
+  assert.equal(registry.recordTypes['business-claim-membership'], undefined)
+  assert.deepEqual(registry.recordTypes.business.fields.map(field => field.id),
+    ['legal-name', 'registration-number', 'registering-office', 'status'])
   const dev = read('chart-preview/dev.yaml')
   assert.deepEqual(dev.people.operator.roles, ['operator'])
   assert.equal(dev.preview.actors['business-claimant'], undefined)
@@ -106,10 +115,12 @@ test('the chart checks the enriched declaration before rendering the Session gat
   })())
 
   const runner = readFileSync(join(cluster, 'run-one-host.sh'), 'utf8')
+  const projection = runner.indexOf('node "$recipe/tests/claim-config.mjs" "$yaml" "$preview"')
+  const inputs = runner.indexOf('node "$recipe/tests/prepare-inputs.mjs" casework')
   const identity = runner.indexOf('identity generate thunderid --deployment "$preview/identity-deployment.yaml"')
   const check = runner.indexOf('service session-functions --service "$preview/service.yaml" --session "$REFERENCE_CONFIG/session.yaml"')
   const render = runner.indexOf('python3 -I "$repo/deploy/one_host_config.py"')
-  assert.ok(identity >= 0 && check > identity && render > check)
+  assert.ok(projection >= 0 && inputs > projection && identity > inputs && check > identity && render > check)
   assert.ok(runner.slice(check, render).includes('--identity "$generated/identity-receipt.json" --check'))
 })
 

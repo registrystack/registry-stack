@@ -105,6 +105,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const serviceFile = join(preview, 'service.yaml')
   const service = parseDocument(await readFile(serviceFile, 'utf8'))
   if (service.errors.length) throw new Error('The preview service declaration is not valid YAML.')
+  const registryFile = join(preview, 'project', 'registry.yaml')
   if (mode === '--claim') {
     service.setIn(['roles', 'claim-steward-fixture'], {
       actorKind: 'human', accessProfiles: { breg: ['business-claim-steward'] },
@@ -112,7 +113,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     service.setIn(['roles', proofReaderRole], {
       actorKind: 'service', claims: ['registry_office'], accessProfiles: { breg: [proofReaderClient] },
     })
-    const registryFile = join(preview, 'project', 'registry.yaml')
     const registry = parseDocument(await readFile(registryFile, 'utf8'))
     if (registry.errors.length) throw new Error('The preview registry declaration is not valid YAML.')
     registry.setIn(['accessProfiles', proofReaderClient], {
@@ -127,7 +127,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await writeFile(registryFile, String(registry))
     await writeFile(serviceFile, String(service))
   } else if (service.hasIn(['functions', 'claim-business'])) {
+    const registry = parseDocument(await readFile(registryFile, 'utf8'))
+    if (registry.errors.length) throw new Error('The preview registry declaration is not valid YAML.')
+    for (const profile of [claimServiceProfile, 'business-claimant', 'business-claim-steward']) {
+      registry.deleteIn(['accessProfiles', profile])
+    }
+    for (const action of ['claim-business', 'issue-business-claim-proof', 'deactivate-business-claim']) {
+      registry.deleteIn(['actions', action])
+    }
+    registry.deleteIn(['recordTypes', 'business-claim-membership'])
+    registry.deleteIn(['recordTypes', 'business', 'lookups'])
+    const fields = registry.getIn(['recordTypes', 'business', 'fields'])
+    fields.items = fields.items.filter(field => !['claimed', 'claim-proof'].includes(field.get('id')))
     await removeClaimAssets(preview)
+    await writeFile(registryFile, String(registry))
     await writeFile(serviceFile, registrarDocument(service).toString({ flowCollectionPadding: false }))
     const devFile = join(preview, 'dev.yaml')
     const dev = parseDocument(await readFile(devFile, 'utf8'))
