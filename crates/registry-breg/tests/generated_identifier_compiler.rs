@@ -2,7 +2,7 @@
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_project_json, ConstraintSource};
-use registry_breg::model::CompiledGeneratedIdentifierStrategy;
+use registry_breg::model::{CompiledEntity, CompiledGeneratedIdentifierStrategy};
 use registry_platform_canonical_json::parse_json_strict;
 use serde_json::{json, Value};
 
@@ -172,6 +172,45 @@ fn generated_identifiers_compile_storage_authority_and_scoped_uniqueness() {
     assert!(seed.sql.contains("ltrim(suffix, '0')"));
     assert!(seed.sql.contains("char_length(canonical_digits) <= 19"));
     assert!(!seed.sql.contains("suffix::numeric"));
+}
+
+#[test]
+fn archived_record_model_preserves_generated_identifier_constraints() {
+    let compiled = compile(&project_value()).expect("generated identifiers compile");
+    let effective = compiled
+        .artifacts()
+        .get("compiled/effective-model.json")
+        .expect("the governed model is generated");
+    let effective = parse_json_strict(&effective.bytes).expect("the model is strict JSON");
+    let archived: CompiledEntity =
+        serde_json::from_value(effective["recordTypes"]["record"].clone())
+            .expect("an archived Record decodes its compiler-owned uniqueness constraints");
+    assert_eq!(archived, compiled.entities()["record"]);
+}
+
+#[test]
+fn archived_generated_identifier_constraints_require_the_generated_shape() {
+    let compiled = compile(&project_value()).expect("generated identifiers compile");
+    let archived = serde_json::to_value(&compiled.entities()["record"]).unwrap();
+    let key = "generated:registration-code";
+    let mut renamed = archived.clone();
+    renamed["constraints"][key]["id"] = json!("registration-code");
+    let mut wrong_field = archived.clone();
+    wrong_field["constraints"][key]["fields"] = json!(["jurisdiction", "public-token"]);
+    let mut conditional = archived.clone();
+    conditional["constraints"][key]["when"] = json!([{"type": "active-lifecycle"}]);
+    let mut wrong_kind = archived.clone();
+    wrong_kind["constraints"][key] =
+        json!({"type": "int-range", "id": key, "field": "registration-code", "minimum": 1});
+    for malformed in [renamed, wrong_field, conditional, wrong_kind] {
+        assert!(serde_json::from_value::<CompiledEntity>(malformed).is_err());
+    }
+
+    let authored = serde_json::from_value::<ConstraintSource>(archived["constraints"][key].clone());
+    assert!(
+        authored.is_err(),
+        "authored constraint IDs still require a LocalId"
+    );
 }
 
 #[test]
