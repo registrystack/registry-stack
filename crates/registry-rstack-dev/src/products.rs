@@ -16,7 +16,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{Read, Seek, SeekFrom},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
     os::fd::OwnedFd,
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
@@ -35,12 +35,14 @@ use std::{
 use super::{
     bindings::{
         prepare_session_service_clients, Bindings, RunInitiator, RunProducer, RuntimeBindings,
-        SessionServiceClient, SessionServiceKeyRefs,
+        SessionServiceKeyRefs,
     },
-    browser::BrowserClient,
+    browser::{BrowserClient, BrowserServer},
     clock,
     database::{Database, DatabaseUrls},
     docker::Docker,
+    esignet_preview::{self, ModuleRoute, ProductBinding},
+    esignet_run::{self, ExternalKindFact, ProviderBinding},
     explain::{breg_facts, BregFacts, InvalidBregProject},
     generated_yaml, guard,
     issuer::Issuer,
@@ -193,6 +195,18 @@ pub(super) struct PreparedSession {
     public: TcpListener,
     check: TcpListener,
     pass: Option<TcpListener>,
+    review: Option<TcpListener>,
+    journey: Option<std::result::Result<esignet_preview::JourneyBinding, String>>,
+}
+
+struct ExternalPreviewSession {
+    providers: Vec<BrowserServer>,
+    provider_bindings: BTreeMap<String, ProviderBinding>,
+    secret_references: BTreeMap<String, String>,
+    routes: Vec<ModuleRoute>,
+    facts: Vec<ExternalKindFact>,
+    caller_actors: Vec<Value>,
+    sign_in_subjects: super::journey::SignInSubjects,
 }
 
 pub(super) struct RunningPreview {
@@ -449,7 +463,6 @@ pub(super) fn field_key_file(root: &Path) -> Option<PathBuf> {
 struct PreviewReviewDoor {
     listener: TcpListener,
     origin: String,
-    actors: BTreeMap<String, bool>,
     profile: String,
 }
 
@@ -553,17 +566,15 @@ impl PreviewReviewDoor {
             );
             return Ok(None);
         };
+        if input.session_binary.is_none() {
+            return Ok(None);
+        }
         let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("reserve the preview review door")
             .map_err(operational)?;
         Ok(Some(Self {
             origin: format!("http://{}", reservation.local_addr()?),
             listener: reservation,
-            actors: source
-                .actors
-                .iter()
-                .map(|actor| (actor.clone(), true))
-                .collect(),
             profile: source.profile.clone(),
         }))
     }
@@ -591,9 +602,14 @@ pub(super) struct ProductRunner<'a> {
     coordinator_issuers: BTreeMap<String, evidence::JwksServer>,
     function_host: Option<FunctionHost>,
     preview_gateway: RefCell<Option<TcpListener>>,
+    external_preview_session: Option<ExternalPreviewSession>,
     function_connections: BTreeMap<LocalId, super::connections::HostInput>,
     session_service_keys: SessionServiceKeyRefs,
     review_door: Option<PreviewReviewDoor>,
+    journey_session: Option<(
+        String,
+        std::result::Result<esignet_preview::JourneyBinding, String>,
+    )>,
     /// The mock gateway Messaging's `http` providers send to, stopped with the
     /// run.
     gateway: Option<GatewayServer>,
@@ -661,9 +677,11 @@ impl<'a> ProductRunner<'a> {
             coordinator_issuers: BTreeMap::new(),
             function_host: None,
             preview_gateway: RefCell::new(None),
+            external_preview_session: None,
             function_connections: BTreeMap::new(),
             session_service_keys: SessionServiceKeyRefs::new(),
             review_door: None,
+            journey_session: None,
             gateway: None,
             hook_sink: None,
             signed_hook_sinks: BTreeMap::new(),
@@ -1192,9 +1210,10 @@ impl<'a> ProductRunner<'a> {
 
     pub(super) fn prepare_preview_browser(
         &mut self,
+        listener: TcpListener,
         issuer: Arc<Issuer>,
-    ) -> Result<(BrowserClient, Vec<SessionServiceClient>)> {
-        self.issuer = Some(issuer);
+    ) -> Result<BrowserServer> {
+        self.issuer = Some(issuer.clone());
         self.reserve_function_host()?;
         let origin = if let Some(machine) = self
             .function_host
@@ -1208,37 +1227,219 @@ impl<'a> ProductRunner<'a> {
             *self.preview_gateway.borrow_mut() = Some(listener);
             origin
         };
-        let secret = random_secret()?;
-        write_private(
-            &self.root.join(session_run::CLIENT_SECRET),
-            secret.as_bytes(),
-        )?;
         let build = &self
             .input
             .preview
             .as_ref()
             .context("missing preview build")?
             .plan;
-        let (clients, keys) = prepare_session_service_clients(
+        let (session_service_clients, keys) = prepare_session_service_clients(
             self.root,
             &self.input,
             build.page_service_authorities(),
         )?;
         self.session_service_keys = keys;
-        Ok((
-            BrowserClient::for_callback(
-                session_run::CLIENT.to_owned(),
-                secret,
+        let plan = &self.input.plan;
+        let preview = plan.preview.as_ref().context("missing preview people")?;
+        let products = build.session_products(plan);
+        let actors = preview
+            .browser_actors(plan)
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        let keys = products
+            .iter()
+            .map(|(_, entry)| entry.key().to_owned())
+            .collect();
+        if let Some(authored) = &build.authored_session {
+            let inventory = products
+                .iter()
+                .map(|(id, entry)| ProductBinding {
+                    id: id.as_str(),
+                    key: entry.key(),
+                    kind: entry.product.name(),
+                    audience: &entry.audience,
+                })
+                .collect::<Vec<_>>();
+            let modules = esignet_preview::load_modules(authored, &inventory)?;
+            let people = actors
+                .iter()
+                .map(|alias| (alias.clone(), plan.people[alias].subject.clone()))
+                .collect();
+            let retained = self
+                .input
+                .project_state(self.root)
+                .map(|state| state.join("esignet"));
+            let esignet_run::PreparedExternalSignIns {
+                secret_references,
+                provider_bindings,
+                providers,
+                exchanges,
+                native_clients,
+                facts,
+                ..
+            } = esignet_run::prepare_external_sign_ins(
+                &authored.file,
+                &authored.digest,
+                self.root,
+                retained.as_deref(),
                 &origin,
-                session_run::CALLBACK_PATH,
-            ),
-            clients,
-        ))
+                &people,
+                &modules.audiences,
+            )?;
+            let providers = providers
+                .into_iter()
+                .map(|provider| {
+                    BrowserServer::start_esignet(
+                        provider.listener,
+                        self.input.clone(),
+                        provider.issuer,
+                        provider.client,
+                        actors.clone(),
+                    )
+                    .with_context(|| {
+                        format!("cannot start the eSignet stand-in for {}", provider.kind)
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut caller_actors = Vec::new();
+            let mut sign_in_subjects = super::journey::SignInSubjects::new();
+            for exchange in &exchanges {
+                caller_actors.extend(exchange.subjects.iter().map(|(subject, alias)| {
+                    json!([exchange.kind, exchange.provider_issuer, subject, alias])
+                }));
+                sign_in_subjects.insert(
+                    exchange.kind.clone(),
+                    exchange
+                        .subjects
+                        .iter()
+                        .map(|(subject, alias)| (alias.clone(), subject.clone()))
+                        .collect(),
+                );
+            }
+            let clients =
+                native_clients
+                    .into_iter()
+                    .map(|native| {
+                        caller_actors.extend(people.iter().map(|(alias, subject)| {
+                            json!([native.kind, plan.issuer, subject, alias])
+                        }));
+                        native.client
+                    })
+                    .collect();
+            let browser = BrowserServer::start_preview_with_clients_and_esignet_exchanges(
+                listener,
+                self.input.clone(),
+                issuer,
+                clients,
+                actors,
+                keys,
+                exchanges,
+                session_service_clients,
+            )?;
+            self.external_preview_session = Some(ExternalPreviewSession {
+                providers,
+                provider_bindings,
+                secret_references,
+                routes: modules.routes,
+                facts,
+                caller_actors,
+                sign_in_subjects,
+            });
+            return Ok(browser);
+        }
+        let secret = random_secret()?;
+        write_private(
+            &self.root.join(session_run::CLIENT_SECRET),
+            secret.as_bytes(),
+        )?;
+        let client = BrowserClient::for_callback(
+            session_run::CLIENT.to_owned(),
+            secret,
+            &origin,
+            session_run::CALLBACK_PATH,
+        );
+        BrowserServer::start_preview(
+            listener,
+            self.input.clone(),
+            issuer,
+            client,
+            actors,
+            keys,
+            session_service_clients,
+        )
+    }
+
+    pub(super) fn activate_preview_identity(&self, expires_at: u64) {
+        if let Some(session) = &self.external_preview_session {
+            for provider in &session.providers {
+                provider.activate(expires_at);
+            }
+        }
+    }
+
+    pub(super) fn preview_identity_alive(&self) -> bool {
+        self.external_preview_session
+            .as_ref()
+            .is_none_or(|session| session.providers.iter().all(BrowserServer::alive))
+    }
+
+    pub(super) fn stop_preview_identity(&mut self) {
+        self.external_preview_session.take();
+    }
+
+    pub(super) fn preview_identity_report(&self, page_url: &str) -> Result<Option<Value>> {
+        let Some(session) = &self.external_preview_session else {
+            return Ok(None);
+        };
+        let path = self
+            .runtime_configs
+            .get("session")
+            .context("missing Registry Session runtime")?;
+        let bytes = super::read_private(path)?.context("missing Registry Session runtime file")?;
+        let document: Value = serde_json::from_slice(&bytes)?;
+        let preview = url::Url::parse(page_url)?;
+        let mut origin = preview.clone();
+        origin.set_path(session_run::SIGN_IN_PATH);
+        let sign_ins = session
+            .facts
+            .iter()
+            .map(|fact| {
+                let pages = document["pages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|page| {
+                        (page["signIn"].as_str() == Some(&fact.kind))
+                            .then(|| page["prefix"].as_str())
+                            .flatten()
+                    })
+                    .collect::<Vec<_>>();
+                let return_path = pages
+                    .iter()
+                    .copied()
+                    .find(|prefix| {
+                        preview.path() == *prefix
+                            || preview.path().strip_prefix(prefix).is_some_and(|suffix| {
+                                prefix.ends_with('/') || suffix.starts_with('/')
+                            })
+                    })
+                    .map(|_| preview.path())
+                    .or_else(|| pages.first().copied());
+                let address = return_path.map(|path| {
+                    let mut address = origin.clone();
+                    address.query_pairs_mut().append_pair("return", path);
+                    address.to_string()
+                });
+                json!({"kind": fact.kind, "replaces": fact.replaced_provider_id, "signIn": address})
+            })
+            .collect::<Vec<_>>();
+        Ok(Some(json!(sign_ins)))
     }
 
     pub(super) fn start_session(&mut self, launch: PreparedSession) -> Result<()> {
         self.ensure_active()?;
         let origin = format!("http://{}", launch.check.local_addr()?);
+        self.journey_session = launch.journey.map(|journey| (origin.clone(), journey));
         let binary = self
             .input
             .session_binary
@@ -1252,7 +1453,7 @@ impl<'a> ProductRunner<'a> {
             .arg(&launch.config)
             .stdout(log.try_clone()?)
             .stderr(log);
-        drop((launch.public, launch.check, launch.pass));
+        drop((launch.public, launch.check, launch.pass, launch.review));
         let child = command
             .spawn()
             .context("cannot start Registry Session")
@@ -1640,11 +1841,10 @@ impl<'a> ProductRunner<'a> {
             }
             self.add_preview_function_host(&mut run_preview)?;
             if let Some(door) = &self.review_door {
-                run_preview["reviewDoor"] = json!({
-                    "port": door.listener.local_addr()?.port(),
-                    "actors": door.actors,
-                    "profile": door.profile,
-                });
+                ensure!(
+                    self.input.session_binary.is_some(),
+                    "A current-source Casework preview needs Registry Session."
+                );
                 review_listener = Some(door.listener.try_clone()?);
             }
             if build.serves_functions() {
@@ -1700,7 +1900,9 @@ impl<'a> ProductRunner<'a> {
                 self.add_preview_people(&mut run_preview)?;
             }
             let client = if self.input.session_binary.is_some() {
-                let (prepared, config) = self.prepare_preview_session(build, &origin, urls)?;
+                let (prepared, config, function_door) =
+                    self.prepare_preview_session(build, &origin, urls)?;
+                held.extend(function_door);
                 session = Some(prepared);
                 run_preview["session"] = config;
                 None
@@ -1849,7 +2051,7 @@ impl<'a> ProductRunner<'a> {
         build: &super::preview::BuildPlan,
         origin: &str,
         urls: &BTreeMap<String, String>,
-    ) -> Result<(PreparedSession, Value)> {
+    ) -> Result<(PreparedSession, Value, Option<TcpListener>)> {
         let preview = self
             .input
             .plan
@@ -1871,14 +2073,15 @@ impl<'a> ProductRunner<'a> {
                 let profile =
                     grant.and_then(|grant| preview_profile(entry.product, &grant.profile));
                 profiles.insert(*actor, profile);
-                scopes.extend(
-                    grant
-                        .into_iter()
-                        .flat_map(|grant| &grant.scopes)
-                        .filter(|scope| scope.as_str() != "openid")
-                        .cloned(),
-                );
             }
+            scopes.extend(
+                actors
+                    .iter()
+                    .filter_map(|actor| self.input.plan.people[*actor].grant_for(entry))
+                    .flat_map(|grant| &grant.scopes)
+                    .filter(|scope| scope.as_str() != "openid")
+                    .cloned(),
+            );
             products.insert(
                 id.as_str().to_owned(),
                 json!({
@@ -1899,7 +2102,54 @@ impl<'a> ProductRunner<'a> {
             .as_ref()
             .map(|_| session_run::reserve_listener())
             .transpose()?;
+        let function_door = functions
+            .as_ref()
+            .and(self.review_door.as_ref())
+            .map(|_| session_run::reserve_listener())
+            .transpose()?;
+        let review = self
+            .review_door
+            .as_ref()
+            .map(|_| session_run::reserve_listener())
+            .transpose()?;
         let modules = build.session_modules(&self.input.plan)?;
+        let casework_module = modules
+            .iter()
+            .find(|module| module.product == Product::Casework.name())
+            .map(|module| module.id.to_owned());
+        let mut journey = casework_module.as_ref().map(|module| {
+            Ok(esignet_preview::JourneyBinding {
+                issuer_origin: self.input.plan.issuer.clone(),
+                sign_in_return: "/".to_owned(),
+                casework_prefix: format!("/registry/{module}/"),
+                casework_rewrite: Some("/".to_owned()),
+                external: false,
+            })
+        });
+        let source = self
+            .review_door
+            .as_ref()
+            .map(|door| session_run::SessionReview {
+                check: review
+                    .as_ref()
+                    .expect("review check reservation")
+                    .local_addr()
+                    .expect("review check address"),
+                relay: door.listener.local_addr().expect("review relay address"),
+                source_module: build.product.id.as_str(),
+                source_audience: &primary.audience,
+                profile: &door.profile,
+            });
+        let function_gateway = function_door.as_ref().map(|door| {
+            let host = self
+                .function_host
+                .as_ref()
+                .expect("Session functions have a reserved function host");
+            session_run::SessionFunctionGateway {
+                door: door.local_addr().expect("function door address"),
+                host: SocketAddr::from((Ipv4Addr::LOCALHOST, host.port)),
+            }
+        });
         let settings = SessionRuntime {
             run_id: &self.input.run_id,
             application_origin: origin,
@@ -1911,9 +2161,11 @@ impl<'a> ProductRunner<'a> {
             modules: &modules,
             scopes: &scopes,
             functions: functions.as_ref(),
+            review: source,
+            function_gateway,
         };
         let config = self.root.join(session_run::RUNTIME_FILE);
-        write_private(&config, &serde_json::to_vec(&settings.document(self.root))?)?;
+        let mut document = settings.document(self.root);
         let mut run_config = json!({
             "publicOrigin": format!("http://{}", settings.public),
             "checkOrigin": format!("http://{}", settings.check),
@@ -1957,14 +2209,58 @@ impl<'a> ProductRunner<'a> {
         if !service_products.is_empty() {
             run_config["serviceProducts"] = Value::Object(service_products);
         }
+        if let Some(review) = &settings.review {
+            run_config["reviewCheckOrigin"] = json!(format!("http://{}", review.check));
+            run_config["reviewRelay"] = json!({"port": review.relay.port()});
+        }
+        if let Some(functions) = &settings.function_gateway {
+            run_config["functionDoor"] = json!({"port": functions.door.port()});
+        }
+        if let Some(external) = &self.external_preview_session {
+            let authored = build
+                .authored_session
+                .as_ref()
+                .context("missing authored Session file")?;
+            document = esignet_run::project(
+                &authored.file,
+                Some(&authored.digest),
+                document,
+                &external.provider_bindings,
+                &external.secret_references,
+            )?;
+            if let Some(casework) = &casework_module {
+                journey = Some(
+                    esignet_preview::casework_journey(
+                        &document,
+                        &external.routes,
+                        &external.provider_bindings,
+                        casework,
+                        &self.input.plan.issuer,
+                    )
+                    .map_err(|error| format!("{error:#}")),
+                );
+            }
+            run_config["moduleRoutes"] = json!(external.routes);
+            run_config["callerActors"] = json!(external.caller_actors);
+            run_config["pagePrefixes"] = json!(document["pages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|page| page["prefix"].as_str())
+                .collect::<Vec<_>>());
+        }
+        write_private(&config, &serde_json::to_vec(&document)?)?;
         Ok((
             PreparedSession {
                 config,
                 public,
                 check,
                 pass,
+                review,
+                journey,
             },
             run_config,
+            function_door,
         ))
     }
 
@@ -3625,13 +3921,52 @@ impl<'a> ProductRunner<'a> {
         urls: &BTreeMap<String, String>,
         journey: &plan::Journey,
         preview: Option<&super::preview::PreviewAuthorization>,
+        session_origin: Option<&str>,
     ) -> Result<super::journey::JourneyReport> {
+        let needs_session = journey.steps.iter().any(|step| {
+            step.product == Product::Casework
+                && step.person.as_ref().is_some_and(|actor| {
+                    self.input
+                        .preview_review_source
+                        .as_ref()
+                        .is_some_and(|source| source.actors.contains(actor))
+                })
+        });
+        let session = if needs_session {
+            session_origin
+                .zip(self.journey_session.as_ref())
+                .map(|(public_origin, (check_origin, binding))| -> Result<_> {
+                    let binding = binding
+                        .as_ref()
+                        .map_err(|error| anyhow::anyhow!(error.clone()))?;
+                    Ok(super::journey_session::Config {
+                        public_origin: public_origin.to_owned(),
+                        check_origin: check_origin.clone(),
+                        issuer_origin: binding.issuer_origin.clone(),
+                        external: binding.external,
+                        sign_in_return: binding.sign_in_return.clone(),
+                        casework_prefix: binding.casework_prefix.clone(),
+                        casework_rewrite: binding.casework_rewrite.clone(),
+                        run_id: self.input.run_id.clone(),
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
         super::journey::run(
             &self.input,
             issuer,
             &self.singleton_urls(urls),
             journey,
-            preview,
+            super::journey::PreviewContext {
+                authorization: preview,
+                session,
+                sign_in_subjects: self
+                    .external_preview_session
+                    .as_ref()
+                    .map(|external| &external.sign_in_subjects),
+            },
             || self.ensure_active(),
         )
     }
@@ -8166,8 +8501,13 @@ mod tests {
         input.preview_review_source =
             PreviewReviewSource::select(&input.plan, &input.preview.as_ref().unwrap().plan, &facts)
                 .unwrap();
+        assert_eq!(
+            input.preview_review_source.as_ref().unwrap().actors,
+            BTreeSet::from(["reviewer".to_owned()])
+        );
+        assert!(PreviewReviewDoor::reserve(&input).unwrap().is_none());
+        input.session_binary = Some(PathBuf::from("registry-session"));
         let door = PreviewReviewDoor::reserve(&input).unwrap().unwrap();
-        assert_eq!(door.actors, BTreeMap::from([("reviewer".to_owned(), true)]));
         assert_eq!(door.profile, "reviewer");
     }
 

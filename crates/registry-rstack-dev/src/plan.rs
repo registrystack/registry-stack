@@ -1131,6 +1131,14 @@ pub(super) fn refuse<T>(field: &str, reason: &str, remedy: &str) -> SemanticResu
 #[error("capture reference must name an earlier capture")]
 struct EarlierCapture;
 
+#[derive(Debug, thiserror::Error)]
+#[error("malformed sign-in subject reference")]
+struct MalformedSignInSubjectReference;
+
+#[derive(Debug, thiserror::Error)]
+#[error("sign-in subject person is not a browser actor")]
+struct UnknownSignInSubjectPerson(String);
+
 fn validate_expansion<T>(result: Result<T>, field: &str) -> SemanticResult<T> {
     match result {
         Ok(value) => Ok(value),
@@ -1144,6 +1152,28 @@ fn validate_expansion<T>(result: Result<T>, field: &str) -> SemanticResult<T> {
             "The field has an unclosed capture reference.",
             "Close the capture reference with `}}`.",
         ),
+    }
+}
+
+fn validate_body_expansion<T>(result: Result<T>, field: &str) -> SemanticResult<T> {
+    match result {
+        Err(error) if error.downcast_ref::<MalformedSignInSubjectReference>().is_some() => refuse(
+            field,
+            "The sign-in subject reference is malformed.",
+            "Use `{{run.signInSubject.<kind>.<person>}}` with a local sign-in kind and person alias.",
+        ),
+        Err(error) => match error.downcast::<UnknownSignInSubjectPerson>() {
+            Ok(unknown) => refuse(
+                field,
+                &format!(
+                    "The sign-in subject reference names {}, who is not a browser actor in this preview.",
+                    unknown.0
+                ),
+                "Use a browser-eligible person selected by preview.actor or preview.actors.",
+            ),
+            Err(error) => validate_expansion(Err(error), field),
+        },
+        Ok(value) => Ok(value),
     }
 }
 
@@ -2233,6 +2263,11 @@ impl Journey {
             "Add or remove steps until the journey contains between 1 and 32 steps.",
         )?;
         let mut captures = BTreeSet::new();
+        let browser_actors = plan
+            .preview
+            .iter()
+            .flat_map(|preview| preview.browser_actors(plan))
+            .collect::<BTreeSet<_>>();
         for (index, step) in self.steps.iter().enumerate() {
             let field = format!("{base}/steps/{index}");
             require(
@@ -2408,8 +2443,20 @@ impl Journey {
                 validate_expansion(expand(value, verify_reference), &format!("{field}/headers"))?;
             }
             if let Some(body) = &step.body {
-                validate_expansion(
-                    expand_json(body, verify_reference),
+                let verify_body_reference = |value: &str| -> Result<String> {
+                    if value.starts_with("run.signInSubject") {
+                        let (_, person) = sign_in_subject_reference(value)
+                            .ok_or(MalformedSignInSubjectReference)?;
+                        if !browser_actors.contains(person) {
+                            return Err(UnknownSignInSubjectPerson(person.to_owned()).into());
+                        }
+                        Ok(value.to_owned())
+                    } else {
+                        verify_reference(value)
+                    }
+                };
+                validate_body_expansion(
+                    expand_json(body, verify_body_reference),
                     &format!("{field}/body"),
                 )?;
             }
@@ -2664,6 +2711,14 @@ pub(super) fn valid_path(value: &str) -> bool {
         && (value.starts_with("/v1/") || value == ADAPTER_CONTRACT_PATH)
         && !value.contains(['\\', '#'])
         && !value.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+pub(super) fn sign_in_subject_reference(reference: &str) -> Option<(&str, &str)> {
+    let reference = reference.strip_prefix("run.signInSubject.")?;
+    let mut parts = reference.split('.');
+    let kind = parts.next()?;
+    let person = parts.next()?;
+    (parts.next().is_none() && identifier(kind) && identifier(person)).then_some((kind, person))
 }
 
 pub(super) fn expand(value: &str, lookup: impl Fn(&str) -> Result<String>) -> Result<String> {
@@ -4258,6 +4313,126 @@ journeys: []
         }));
         let error = format!("{:#}", validate_all(&canonical(&root), &plan).unwrap_err());
         assert!(error.contains("earlier capture"), "{error}");
+    }
+
+    fn subject_preview_fixture(step: Value) -> (tempfile::TempDir, Plan) {
+        let (root, mut plan) = plan(step);
+        plan.issuer = "run".to_owned();
+        plan.preview = Some(
+            serde_json::from_value(json!({
+                "page": "index.html",
+                "actors": {"operator": {"breg": {"get": ["/v1/records"]}}}
+            }))
+            .unwrap(),
+        );
+        plan.people.insert(
+            "observer".to_owned(),
+            serde_json::from_value(json!({
+                "subject": "observer", "client": "observer-client",
+                "grants": {"breg": {"profile": "observer", "scopes": []}}
+            }))
+            .unwrap(),
+        );
+        (root, plan)
+    }
+
+    #[test]
+    fn sign_in_subject_reference_requires_exact_local_kind_and_person() {
+        assert_eq!(
+            sign_in_subject_reference("run.signInSubject.esignet.operator"),
+            Some(("esignet", "operator"))
+        );
+        for reference in [
+            "run.signInSubject.esignet",
+            "run.signInSubject.esignet.operator.extra",
+            "run.signInSubject.ESIGNET.operator",
+            "run.signInSubject.esignet.bad/person",
+            "run.signinsubject.esignet.operator",
+        ] {
+            assert_eq!(sign_in_subject_reference(reference), None, "{reference}");
+        }
+    }
+
+    #[test]
+    fn validation_accepts_preview_sign_in_subject_only_in_json_body() {
+        let (root, plan) = subject_preview_fixture(json!({
+            "id": "seed", "product": "breg", "as": "operator",
+            "method": "POST", "path": "/v1/records",
+            "body": {"subject": "{{run.signInSubject.esignet.operator}}"},
+            "expect": {"status": 200}
+        }));
+
+        validate_all(&canonical(&root), &plan).unwrap();
+
+        let (root, plan) = subject_preview_fixture(json!({
+            "id": "seed", "product": "breg", "as": "operator",
+            "method": "GET",
+            "path": "/v1/records/{{run.signInSubject.esignet.operator}}",
+            "expect": {"status": 200}
+        }));
+        let error = validate_all(&canonical(&root), &plan)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("/path") && error.contains("earlier capture"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn validation_refuses_malformed_or_non_preview_sign_in_subject_people() {
+        for (reference, expected) in [
+            ("run.signInSubject.esignet", "malformed"),
+            ("run.signInSubject.esignet.observer", "not a browser actor"),
+        ] {
+            let (root, plan) = subject_preview_fixture(json!({
+                "id": "seed", "product": "breg", "as": "operator",
+                "method": "POST", "path": "/v1/records",
+                "body": {"subject": format!("{{{{{reference}}}}}")},
+                "expect": {"status": 200}
+            }));
+            let error = validate_all(&canonical(&root), &plan)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("/body") && error.contains(expected),
+                "{error}"
+            );
+        }
+
+        let (root, plan) = plan(json!({
+            "id": "seed", "product": "breg", "as": "operator",
+            "method": "POST", "path": "/v1/records",
+            "body": {"subject": "{{run.signInSubject.esignet.operator}}"},
+            "expect": {"status": 200}
+        }));
+        let error = validate_all(&canonical(&root), &plan)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not a browser actor"), "{error}");
+    }
+
+    #[test]
+    fn validation_refuses_a_subject_for_an_undeclared_preview_actor() {
+        let (root, mut plan) = subject_preview_fixture(json!({
+            "id": "seed", "product": "breg", "as": "operator",
+            "method": "POST", "path": "/v1/records",
+            "body": {"subject": "{{run.signInSubject.esignet.missing}}"},
+            "expect": {"status": 200}
+        }));
+        plan.preview = Some(
+            serde_json::from_value(json!({
+                "page": "/", "actors": {"missing": {"breg": {"get": ["/v1/records"]}}}
+            }))
+            .unwrap(),
+        );
+        let error = validate_all(&canonical(&root), &plan)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("missing") && error.contains("not a browser actor"),
+            "{error}"
+        );
     }
 
     #[test]

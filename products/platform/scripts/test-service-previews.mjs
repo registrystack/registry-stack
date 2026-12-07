@@ -14,7 +14,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
 import { editAfterBuild, editBeforeCapture, failedStart } from './service-preview-supervisor-probes.mjs'
 
-import { checkCurrentSourceProfiles, currentSourceReview, stageCurrentSourcePreview } from './service-preview-current-source.mjs'
+import {
+  checkCurrentSourceProfiles,
+  currentSourceEsignetReview,
+  currentSourcePageAsService,
+  currentSourceReview,
+  stageCurrentSourcePreview,
+} from './service-preview-current-source.mjs'
+import { esignetPreview, stageEsignetPreview } from './service-preview-esignet.mjs'
 
 const execute = promisify(execFile)
 const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
@@ -1707,13 +1714,23 @@ if (fs.existsSync('add-unserved')) {
 async function main() {
   const devUiOnly = process.argv.includes('--dev-ui')
   const builtUiOnly = process.argv.includes('--built-ui')
-  const inputs = process.argv.slice(2).filter(input => !['--dev-ui', '--built-ui'].includes(input))
+  const esignetOnly = process.argv.includes('--esignet')
+  const currentSourceOnly = process.argv.includes('--current-source')
+  const currentSourceEsignet = process.argv.includes('--current-source-esignet')
+  const currentSourcePageService = process.argv.includes('--current-source-page-as-service')
+  const inputs = process.argv.slice(2)
+    .filter(input => ![
+      '--dev-ui', '--built-ui', '--current-source', '--current-source-esignet',
+      '--current-source-page-as-service', '--esignet',
+    ].includes(input))
   assert.ok(inputs.length === 3 && inputs.every(isAbsolute),
-    'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz [--dev-ui | --built-ui]')
+    'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz [--dev-ui | --built-ui | --current-source | --current-source-esignet | --current-source-page-as-service | --esignet]')
   const [rstack, browserModule, clientTarball] = inputs
   const examples = process.env.RSTACK_PREVIEW_EXAMPLES_DIR ?? sourceExamples
   const roots = [process.env.RSTACK_PREVIEW_INSTALL_ROOT, process.env.RSTACK_PREVIEW_BIN_DIR]
   const managed = roots.some(value => value !== undefined)
+  assert.ok(!(currentSourceOnly || currentSourceEsignet || currentSourcePageService) || !managed,
+    'Current-source previews need the source-build product binaries.')
   assert.ok(!managed || roots.every(value => value && isAbsolute(value)),
     'Set RSTACK_PREVIEW_INSTALL_ROOT and RSTACK_PREVIEW_BIN_DIR together to absolute paths.')
   assert.ok(isAbsolute(examples), 'RSTACK_PREVIEW_EXAMPLES_DIR must be absolute.')
@@ -1805,15 +1822,33 @@ async function main() {
     return { result, volume: report.database.volume }
   }
 
+  async function runEsignetRegistration() {
+    assert.ok(!managed && env.RSTACK_SESSION_BIN, 'An eSignet source preview needs RSTACK_SESSION_BIN.')
+    const project = await installProject('business-registration', 'esignet-business-registration')
+    await stageEsignetPreview(project, replaceIn)
+    keepScratch = true
+    const result = await esignetPreview(browser, project, dev, async runtimeConfig => {
+      await assert.rejects(execute(env.RSTACK_SESSION_BIN,
+        ['--posture', 'production', '--runtime-config', runtimeConfig, 'check', '--format', 'json'], { env }),
+        error => Number.isInteger(error.code) && error.code !== 0 && /platform\.posture\./u.test(error.stdout + error.stderr))
+    })
+    keepScratch = false
+    return { name: 'esignet-business-registration', ...result }
+  }
+
   try {
     await mkdir(state, { mode: 0o700 })
-    if ((!managed && !devUiOnly) || builtUiOnly) {
+    if (esignetOnly) {
+      console.log(JSON.stringify(await runEsignetRegistration()))
+      return
+    }
+    if (!(currentSourceOnly || currentSourceEsignet || currentSourcePageService) && ((!managed && !devUiOnly) || builtUiOnly)) {
       keepScratch = true
       await builtUiPreview(await installProject('business-registration', 'built-ui-business'), scratch, browser, dev)
       keepScratch = false
       if (builtUiOnly) return
     }
-    if (!managed || devUiOnly) {
+    if (!(currentSourceOnly || currentSourceEsignet || currentSourcePageService) && (!managed || devUiOnly)) {
       keepScratch = true
       await devUiPreview(await installProject('business-registration', 'dev-ui-business'), browser, dev)
       keepScratch = false
@@ -1822,13 +1857,38 @@ async function main() {
     let currentSource
     if (!managed) {
       const review = await installProject('business-registration', 'current-source-review')
-      await stageCurrentSourcePreview(review)
-      await checkCurrentSourceProfiles(review, async () =>
-        JSON.parse((await execute(rstack, devArgs('check', review), { env })).stdout))
-      const { result } = await runProject(review, 'review-context', null, undefined, currentSourceReview)
+      await stageCurrentSourcePreview(review, {
+        eSignet: currentSourceEsignet,
+        pageAsService: currentSourcePageService || currentSourceEsignet,
+      })
+      if (!currentSourceEsignet) {
+        await checkCurrentSourceProfiles(review, async () =>
+          JSON.parse((await execute(rstack, devArgs('check', review), { env })).stdout))
+      }
+      const drive = currentSourcePageService
+        ? currentSourcePageAsService
+        : currentSourceEsignet ? currentSourceEsignetReview : currentSourceReview
+      const { result } = await runProject(review, 'review-context', null, undefined, drive)
       const { privateListener, ...proof } = result
-      await assert.rejects(fetch(privateListener, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
-      currentSource = { name: 'current-source-review', ...proof }
+      if (privateListener) {
+        await assert.rejects(fetch(privateListener, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
+      }
+      currentSource = { name: currentSourceEsignet ? 'current-source-esignet-review' : 'current-source-review', ...proof }
+      if (currentSourceOnly || currentSourceEsignet || currentSourcePageService) {
+        console.log(JSON.stringify([currentSource]))
+        return
+      }
+    }
+    let currentSourceEsignetResult
+    if (!managed) {
+      const review = await installProject('business-registration', 'current-source-esignet-review')
+      await stageCurrentSourcePreview(review, { eSignet: true, pageAsService: true })
+      const { result } = await runProject(review, 'review-context', null, undefined, currentSourceEsignetReview)
+      const { privateListener, ...proof } = result
+      if (privateListener) {
+        await assert.rejects(fetch(privateListener, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
+      }
+      currentSourceEsignetResult = { name: 'current-source-esignet-review', ...proof }
     }
     let pageOnlyResult
     if (!managed) {
@@ -1955,8 +2015,10 @@ async function main() {
     if (pageOnlyResult) results.push(pageOnlyResult)
     if (scopeFreeRead) results.push(scopeFreeRead)
     if (currentSource) results.push(currentSource)
+    if (currentSourceEsignetResult) results.push(currentSourceEsignetResult)
 
     if (!managed) {
+      results.push(await runEsignetRegistration())
       const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
       // Keep the normal function binding and use distinctive data to prove the edit was built.
       await replaceIn(entry,

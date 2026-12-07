@@ -4,10 +4,11 @@
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, ETAG};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
+    sync::OnceLock,
     thread,
     time::{Duration, Instant},
 };
@@ -23,6 +24,88 @@ use super::{
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 const JOURNEY_TRANSFER_LIMIT: usize = 8 * 1024 * 1024;
 const JOURNEY_ATTEMPT_LIMIT: usize = 512;
+
+#[derive(Deserialize)]
+struct SourcePairContract {
+    shapes: Vec<SourcePairShape>,
+}
+
+#[derive(Deserialize)]
+struct SourcePairShape {
+    method: String,
+    path: String,
+}
+
+fn source_pair_routes() -> &'static [SourcePairShape] {
+    static ROUTES: OnceLock<Vec<SourcePairShape>> = OnceLock::new();
+    ROUTES.get_or_init(|| {
+        serde_json::from_str::<SourcePairContract>(include_str!(
+            "../../../products/casework/contracts/source-pair-routes.json"
+        ))
+        .expect("checked Casework source-pair route contract")
+        .shapes
+    })
+}
+
+fn source_pair_route(method: &reqwest::Method, path: &str) -> bool {
+    source_pair_routes().iter().any(|shape| {
+        shape.method == method.as_str() && super::preview::route_matches(&shape.path, path)
+    })
+}
+
+fn authored_current_source_review(input: &RunInput, step: &Step, url: &url::Url) -> bool {
+    if step.product != Product::Casework {
+        return false;
+    }
+    let Some(actor) = step.person.as_deref() else {
+        return false;
+    };
+    let method: reqwest::Method = (&step.method).into();
+    input
+        .preview_review_source
+        .as_ref()
+        .is_some_and(|source| source.actors.contains(actor))
+        && input
+            .plan
+            .preview
+            .as_ref()
+            .is_some_and(|preview| preview.allows_casework(actor, method.as_str(), url.path()))
+        && source_pair_route(&method, url.path())
+}
+
+fn checked_session_review(input: &RunInput, step: &Step, url: &url::Url) -> bool {
+    input.session_binary.is_some() && authored_current_source_review(input, step, url)
+}
+
+fn legacy_current_source_profile<'a>(
+    input: &'a RunInput,
+    step: &Step,
+    url: &url::Url,
+) -> Option<&'a str> {
+    input
+        .session_binary
+        .is_none()
+        .then_some(input.preview_review_source.as_ref())
+        .flatten()
+        .filter(|_| authored_current_source_review(input, step, url))
+        .map(|source| source.profile.as_str())
+}
+
+fn preview_review_authorization<'a>(
+    input: &RunInput,
+    step: &Step,
+    preview: Option<&'a PreviewAuthorization>,
+) -> Option<&'a std::path::Path> {
+    // A page asService preview keeps the legacy two-token source path until
+    // Session can issue its service authority. Do not let its page credential
+    // bypass the native Casework plus BReg startup token pair below.
+    preview
+        .filter(|_| input.session_binary.is_some() || input.preview_review_source.is_none())
+        .filter(|_| step.product == Product::Casework)
+        .and_then(|preview| preview.actors.get(step.person.as_ref()?))
+        .and_then(|products| products.get(Product::Casework.name()))
+        .map(std::path::PathBuf::as_path)
+}
 
 #[derive(Serialize)]
 pub(super) struct JourneyReport {
@@ -94,12 +177,21 @@ struct ResponseData {
     problem: Option<Value>,
 }
 
+pub(super) type SignInSubjects = BTreeMap<String, BTreeMap<String, String>>;
+
+#[derive(Default)]
+pub(super) struct PreviewContext<'a> {
+    pub(super) authorization: Option<&'a PreviewAuthorization>,
+    pub(super) session: Option<super::journey_session::Config>,
+    pub(super) sign_in_subjects: Option<&'a SignInSubjects>,
+}
+
 pub(super) fn run(
     input: &RunInput,
     issuer: &Issuer,
     urls: &BTreeMap<Product, String>,
     journey: &Journey,
-    preview: Option<&PreviewAuthorization>,
+    preview: PreviewContext<'_>,
     active: impl Fn() -> Result<()>,
 ) -> Result<JourneyReport> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -118,54 +210,67 @@ pub(super) fn run(
     let mut captures = BTreeMap::<String, Value>::new();
     let mut transferred = 0usize;
     let mut attempts = 0usize;
+    let mut sessions = super::journey_session::JourneySessions::new(preview.session, http.clone());
 
-    for step in &journey.steps {
-        active()?;
-        let outcome = execute_step(
-            input,
-            issuer,
-            urls,
-            step,
-            preview,
-            &captures,
-            &http,
-            &runtime,
-            &active,
-            &mut transferred,
-            &mut attempts,
-        );
-        let outcome = match outcome {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                // A stop signal or the startup deadline interrupts the
-                // journey; it is not a failure of this step.
-                active()?;
-                StepOutcome {
-                    status: 0,
-                    reason: Some(bounded_reason(&format!("{error:#}"))),
-                    updates: BTreeMap::new(),
-                    problem: None,
+    let journey_result = (|| -> Result<JourneyReport> {
+        for step in &journey.steps {
+            active()?;
+            let outcome = execute_step(
+                input,
+                issuer,
+                urls,
+                step,
+                preview.authorization,
+                preview.sign_in_subjects,
+                &mut sessions,
+                &captures,
+                &http,
+                &runtime,
+                &active,
+                &mut transferred,
+                &mut attempts,
+            );
+            let outcome = match outcome {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    // A stop signal or the startup deadline interrupts the
+                    // journey; it is not a failure of this step.
+                    active()?;
+                    StepOutcome {
+                        status: 0,
+                        reason: Some(bounded_reason(&format!("{error:#}"))),
+                        updates: BTreeMap::new(),
+                        problem: None,
+                    }
                 }
+            };
+            let passed = outcome.reason.is_none();
+            if passed {
+                captures.extend(outcome.updates);
             }
-        };
-        let passed = outcome.reason.is_none();
-        if passed {
-            captures.extend(outcome.updates);
+            report.steps.push(StepReport {
+                id: step.id.clone(),
+                status: outcome.status,
+                expected_status: step.expect.status.first(),
+                result: if passed { "passed" } else { "failed" },
+                reason: outcome.reason,
+                problem: outcome.problem,
+            });
+            if !passed {
+                report.result = "failed";
+                break;
+            }
         }
-        report.steps.push(StepReport {
-            id: step.id.clone(),
-            status: outcome.status,
-            expected_status: step.expect.status.first(),
-            result: if passed { "passed" } else { "failed" },
-            reason: outcome.reason,
-            problem: outcome.problem,
-        });
-        if !passed {
-            report.result = "failed";
-            break;
-        }
+        Ok(report)
+    })();
+    let sign_out = runtime.block_on(sessions.sign_out_all());
+    match (journey_result, sign_out) {
+        (Ok(report), Ok(())) => Ok(report),
+        (Ok(_), Err(error)) | (Err(error), Ok(())) => Err(error),
+        (Err(error), Err(sign_out)) => Err(error.context(format!(
+            "journey Session sign-out also failed: {sign_out:#}"
+        ))),
     }
-    Ok(report)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -175,6 +280,8 @@ fn execute_step(
     urls: &BTreeMap<Product, String>,
     step: &Step,
     preview: Option<&PreviewAuthorization>,
+    sign_in_subjects: Option<&SignInSubjects>,
+    sessions: &mut super::journey_session::JourneySessions,
     captures: &BTreeMap<String, Value>,
     http: &reqwest::Client,
     runtime: &tokio::runtime::Runtime,
@@ -196,10 +303,7 @@ fn execute_step(
     let mut url = request_url(&urls[&step.product], &path)?;
     let person = step.person.as_ref().map(|alias| &input.plan.people[alias]);
     // Casework's review door matches the exact bearer issued to a preview actor.
-    let review_authorization = preview
-        .filter(|_| step.product == Product::Casework)
-        .and_then(|preview| preview.actors.get(step.person.as_ref()?))
-        .and_then(|products| products.get(Product::Casework.name()));
+    let review_authorization = preview_review_authorization(input, step, preview);
     if matches!(step.product, Product::Breg | Product::Casework) {
         if let Some(person) = person {
             let grant = &person.grants[&step.product];
@@ -229,7 +333,7 @@ fn execute_step(
     let json_body = step
         .body
         .as_ref()
-        .map(|body| expand_json(body, lookup))
+        .map(|body| expand_body(body, lookup, sign_in_subjects))
         .transpose()?;
     let raw_body = step
         .raw
@@ -257,7 +361,29 @@ fn execute_step(
         add_attempt(attempts)?;
         add_transfer(transferred, request_bytes)?;
         let mut request = http.request((&step.method).into(), url.clone());
-        if let Some(file) = review_authorization {
+        let uses_checked_session_review =
+            sessions.enabled() && checked_session_review(input, step, &url);
+        let sends_source_profile = headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("Registry-Source-Profile"));
+        let inferred_source_profile = (!sends_source_profile)
+            .then(|| legacy_current_source_profile(input, step, &url))
+            .flatten();
+        if uses_checked_session_review {
+            let actor = step
+                .person
+                .as_deref()
+                .context("a Session Casework journey step needs its declared person")?;
+            let mut target = url.path().to_owned();
+            if let Some(query) = url.query() {
+                target.push('?');
+                target.push_str(query);
+            }
+            let method: reqwest::Method = (&step.method).into();
+            let authorization =
+                runtime.block_on(sessions.authorization(actor, &method, &target))?;
+            request = request.header(AUTHORIZATION, authorization);
+        } else if let Some(file) = review_authorization {
             let bytes = Zeroizing::new(
                 super::read_private(file)?.context("missing preview Casework credential")?,
             );
@@ -273,13 +399,13 @@ fn execute_step(
             let token = issuer.startup_token(input, person, step.product)?;
             request = request.bearer_auth(&*token);
             if step.product == Product::Casework {
-                let sends_source_profile = headers
-                    .iter()
-                    .any(|(name, _)| name.eq_ignore_ascii_case("Registry-Source-Profile"));
                 let sends_source_auth = headers
                     .iter()
                     .any(|(name, _)| name.eq_ignore_ascii_case("Registry-Source-Authorization"));
-                if sends_source_profile
+                if let Some(profile) = inferred_source_profile {
+                    request = request.header("Registry-Source-Profile", profile);
+                }
+                if (sends_source_profile || inferred_source_profile.is_some())
                     && !sends_source_auth
                     && person.grants.contains_key(&Product::Breg)
                 {
@@ -292,6 +418,12 @@ fn execute_step(
             }
         }
         for (name, value) in &headers {
+            if uses_checked_session_review
+                && (name.eq_ignore_ascii_case("Registry-Source-Profile")
+                    || name.eq_ignore_ascii_case("Registry-Source-Authorization"))
+            {
+                continue;
+            }
             request = request.header(name, value);
         }
         if let Some(body) = &json_body {
@@ -595,6 +727,25 @@ fn scalar_capture(value: Value) -> Result<Value> {
     Ok(value)
 }
 
+fn expand_body(
+    value: &Value,
+    lookup: impl Fn(&str) -> Result<Value> + Copy,
+    sign_in_subjects: Option<&SignInSubjects>,
+) -> Result<Value> {
+    expand_json(value, |name| {
+        let Some((kind, person)) = plan::sign_in_subject_reference(name) else {
+            return lookup(name);
+        };
+        let subject = sign_in_subjects
+            .and_then(|subjects| subjects.get(kind))
+            .and_then(|people| people.get(person))
+            .with_context(|| {
+                format!("no checked external sign-in subject for kind {kind} and person {person}")
+            })?;
+        Ok(Value::String(subject.clone()))
+    })
+}
+
 fn expand_json(value: &Value, lookup: impl Fn(&str) -> Result<Value> + Copy) -> Result<Value> {
     match value {
         Value::String(value) => {
@@ -720,6 +871,7 @@ mod tests {
     use crate::plan::ExpectedStatus;
     use serde_json::json;
     use std::{
+        collections::BTreeSet,
         io::{Read, Write},
         net::{Ipv4Addr, TcpListener, TcpStream},
         path::PathBuf,
@@ -923,8 +1075,24 @@ mod tests {
         }))
         .unwrap();
 
-        let first_report = run(&input, &issuer, &urls, &first, None, || Ok(())).unwrap();
-        let second_report = run(&input, &issuer, &urls, &second, None, || Ok(())).unwrap();
+        let first_report = run(
+            &input,
+            &issuer,
+            &urls,
+            &first,
+            PreviewContext::default(),
+            || Ok(()),
+        )
+        .unwrap();
+        let second_report = run(
+            &input,
+            &issuer,
+            &urls,
+            &second,
+            PreviewContext::default(),
+            || Ok(()),
+        )
+        .unwrap();
 
         assert_eq!(first_report.result, "passed");
         assert_eq!(second_report.result, "failed");
@@ -949,7 +1117,15 @@ mod tests {
         let input = polling_input(1000, 50);
         let urls = BTreeMap::from([(Product::Breg, server.url.clone())]);
 
-        let report = run(&input, &issuer, &urls, &input.scenarios[0], None, || Ok(())).unwrap();
+        let report = run(
+            &input,
+            &issuer,
+            &urls,
+            &input.scenarios[0],
+            PreviewContext::default(),
+            || Ok(()),
+        )
+        .unwrap();
 
         assert_eq!(report.result, "failed");
         assert_eq!(report.steps[0].status, 202);
@@ -971,7 +1147,15 @@ mod tests {
         let input = polling_input(1000, 1000);
         let urls = BTreeMap::from([(Product::Breg, server.url.clone())]);
 
-        let report = run(&input, &issuer, &urls, &input.scenarios[0], None, || Ok(())).unwrap();
+        let report = run(
+            &input,
+            &issuer,
+            &urls,
+            &input.scenarios[0],
+            PreviewContext::default(),
+            || Ok(()),
+        )
+        .unwrap();
 
         assert_eq!(report.result, "failed");
         assert_eq!(report.steps[0].status, 202);
@@ -1019,6 +1203,61 @@ mod tests {
         )
         .unwrap();
         assert_eq!(expanded, json!({"revision": 7, "label": "revision-7"}));
+    }
+
+    #[test]
+    fn a_journey_body_selects_the_exact_sign_in_kind_and_person() {
+        let subjects = BTreeMap::from([
+            (
+                "review".to_owned(),
+                BTreeMap::from([
+                    ("reader".to_owned(), "review-reader-subject".to_owned()),
+                    ("officer".to_owned(), "review-officer-subject".to_owned()),
+                ]),
+            ),
+            (
+                "apply".to_owned(),
+                BTreeMap::from([("reader".to_owned(), "apply-reader-subject".to_owned())]),
+            ),
+        ]);
+        let expanded = expand_body(
+            &json!({"staff": [{"subject": "{{run.signInSubject.review.reader}}"}], "revision": "{{revision}}"}),
+            |name| {
+                assert_eq!(name, "revision");
+                Ok(json!(7))
+            },
+            Some(&subjects),
+        )
+        .unwrap();
+        assert_eq!(
+            expanded,
+            json!({"staff": [{"subject": "review-reader-subject"}], "revision": 7})
+        );
+    }
+
+    #[test]
+    fn a_journey_subject_requires_a_checked_external_sign_in() {
+        let server = synthetic_server(Vec::new());
+        let root = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(root.path()).unwrap();
+        let mut input = polling_input(1000, 50);
+        input.scenarios[0].steps[0].body = Some(json!({
+            "subject": "{{run.signInSubject.review.reader}}"
+        }));
+        let report = run(
+            &input,
+            &issuer,
+            &BTreeMap::from([(Product::Breg, server.url.clone())]),
+            &input.scenarios[0],
+            PreviewContext::default(),
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(report.result, "failed");
+        assert!(report.steps[0].reason.as_deref().is_some_and(|reason| {
+            reason.contains("no checked external sign-in subject for kind review and person reader")
+        }));
+        assert_eq!(server.finish(), 0);
     }
 
     #[test]
@@ -1198,7 +1437,7 @@ mod tests {
             &issuer,
             &BTreeMap::from([(Product::Breg, server.url.clone())]),
             &input.scenarios[0],
-            None,
+            PreviewContext::default(),
             || Ok(()),
         )
         .unwrap();
@@ -1284,12 +1523,15 @@ mod tests {
                 .build()
                 .unwrap();
             let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let mut sessions = crate::journey_session::JourneySessions::new(None, client.clone());
             let result = execute_step(
                 &input,
                 &issuer,
                 &BTreeMap::from([(Product::Breg, server.url.clone())]),
                 &step,
                 None,
+                None,
+                &mut sessions,
                 &BTreeMap::new(),
                 &client,
                 &runtime,
@@ -1337,7 +1579,7 @@ mod tests {
             &issuer,
             &BTreeMap::from([(Product::Breg, server.url.clone())]),
             &input.scenarios[0],
-            None,
+            PreviewContext::default(),
             || Ok(()),
         )
         .unwrap();
@@ -1415,6 +1657,214 @@ mod tests {
     }
 
     #[test]
+    fn checked_session_review_uses_the_25_route_contract_and_authored_actor_route() {
+        assert_eq!(source_pair_routes().len(), 25);
+        let mut input = polling_input(1000, 50);
+        input.plan.products.push(plan::ProductPlan {
+            id: None,
+            product: Product::Casework,
+            project: "casework".into(),
+            audience: "urn:dev:casework".to_owned(),
+        });
+        input.plan.preview = Some(
+            serde_json::from_value(json!({
+                "page": "/",
+                "actors": {"reader": {"casework": {"get": [
+                    "/v1/review-tasks",
+                    "/v1/review-tasks/{taskId}/context"
+                ]}}}
+            }))
+            .unwrap(),
+        );
+        input.preview_review_source = Some(super::super::products::PreviewReviewSource {
+            action: "review".to_owned(),
+            profile: "reader".to_owned(),
+            actors: BTreeSet::from(["reader".to_owned()]),
+        });
+        let step = |path| {
+            serde_json::from_value::<Step>(json!({
+                "id": "read",
+                "product": "casework",
+                "as": "reader",
+                "method": "GET",
+                "path": path,
+                "expect": {"status": 200}
+            }))
+            .unwrap()
+        };
+        let first = "/v1/review-tasks";
+        assert!(!checked_session_review(
+            &input,
+            &step(first),
+            &url::Url::parse(&format!("http://127.0.0.1:4000{first}")).unwrap()
+        ));
+        input.session_binary = Some(PathBuf::from("registry-session"));
+        for path in [
+            "/v1/review-tasks",
+            "/v1/review-tasks/b2426e46-1dfa-45f5-b63a-a19f1a866999/context",
+        ] {
+            assert!(checked_session_review(
+                &input,
+                &step(path),
+                &url::Url::parse(&format!("http://127.0.0.1:4000{path}")).unwrap()
+            ));
+        }
+        assert!(!checked_session_review(
+            &input,
+            &step("/v1/directory/bootstrap"),
+            &url::Url::parse("http://127.0.0.1:4000/v1/directory/bootstrap").unwrap()
+        ));
+        let mut breg = step("/v1/review-tasks");
+        breg.product = Product::Breg;
+        assert!(!checked_session_review(
+            &input,
+            &breg,
+            &url::Url::parse("http://127.0.0.1:4000/v1/review-tasks").unwrap()
+        ));
+        let bad_context_id = "/v1/review-tasks/task-1/context";
+        assert!(!checked_session_review(
+            &input,
+            &step(bad_context_id),
+            &url::Url::parse(&format!("http://127.0.0.1:4000{bad_context_id}")).unwrap()
+        ));
+    }
+
+    #[test]
+    fn legacy_current_source_uses_the_native_token_pair_not_the_page_credential() {
+        let mut input = polling_input(1000, 50);
+        input.preview_review_source = Some(super::super::products::PreviewReviewSource {
+            action: "review".to_owned(),
+            profile: "reader".to_owned(),
+            actors: BTreeSet::from(["reader".to_owned()]),
+        });
+        let step: Step = serde_json::from_value(json!({
+            "id": "read",
+            "product": "casework",
+            "as": "reader",
+            "method": "GET",
+            "path": "/v1/review-tasks",
+            "expect": {"status": 200}
+        }))
+        .unwrap();
+        let credential = PathBuf::from("preview-casework-credential");
+        let preview = PreviewAuthorization {
+            single: None,
+            actors: BTreeMap::from([(
+                "reader".to_owned(),
+                BTreeMap::from([(Product::Casework.name().to_owned(), credential.clone())]),
+            )]),
+            services: BTreeMap::new(),
+        };
+
+        assert!(preview_review_authorization(&input, &step, Some(&preview)).is_none());
+        input.preview_review_source = None;
+        assert_eq!(
+            preview_review_authorization(&input, &step, Some(&preview)),
+            Some(credential.as_path())
+        );
+    }
+
+    #[test]
+    fn legacy_current_source_infers_the_native_source_pair() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let n = stream.read(&mut buf).unwrap();
+            let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .unwrap();
+            raw
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(root.path()).unwrap();
+        let mut input = polling_input(1000, 50);
+        input.plan.products.push(plan::ProductPlan {
+            id: None,
+            product: Product::Casework,
+            project: "casework".into(),
+            audience: "urn:dev:casework".to_owned(),
+        });
+        input.plan.people.get_mut("reader").unwrap().grants.insert(
+            Product::Casework,
+            plan::Grant {
+                breg_role: None,
+                additional_profiles: Vec::new(),
+                profile: "staff".to_owned(),
+                scopes: vec!["casework:staff".to_owned()],
+                claims: serde_json::Map::new(),
+            },
+        );
+        input.plan.preview = Some(
+            serde_json::from_value(json!({
+                "page": "/",
+                "actors": {"reader": {"casework": {"get": ["/v1/review-tasks"]}}}
+            }))
+            .unwrap(),
+        );
+        input.preview_review_source = Some(super::super::products::PreviewReviewSource {
+            action: "review".to_owned(),
+            profile: "reviewer".to_owned(),
+            actors: BTreeSet::from(["reader".to_owned()]),
+        });
+        input
+            .casework_principals
+            .insert("staff".to_owned(), "sub".to_owned());
+        let journey: Journey = serde_json::from_value(json!({
+            "id": "legacy-source-pair",
+            "steps": [{
+                "id": "list",
+                "product": "casework",
+                "as": "reader",
+                "method": "GET",
+                "path": "/v1/review-tasks",
+                "expect": {"status": 200}
+            }]
+        }))
+        .unwrap();
+        let preview = PreviewAuthorization {
+            single: None,
+            actors: BTreeMap::from([(
+                "reader".to_owned(),
+                BTreeMap::from([(
+                    Product::Casework.name().to_owned(),
+                    PathBuf::from("unused-page-credential"),
+                )]),
+            )]),
+            services: BTreeMap::new(),
+        };
+        let report = run(
+            &input,
+            &issuer,
+            &BTreeMap::from([(Product::Casework, format!("http://{addr}/"))]),
+            &journey,
+            PreviewContext {
+                authorization: Some(&preview),
+                ..Default::default()
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(report.result, "passed", "{:?}", report.steps[0].reason);
+
+        let raw = captured.join().unwrap().to_ascii_lowercase();
+        assert!(
+            raw.contains("registry-source-profile: reviewer\r\n"),
+            "{raw}"
+        );
+        assert!(
+            raw.contains("registry-source-authorization: bearer "),
+            "{raw}"
+        );
+    }
+
+    #[test]
     fn total_request_work_is_bounded_across_steps() {
         let mut attempts = 0;
         for _ in 0..JOURNEY_ATTEMPT_LIMIT {
@@ -1424,7 +1874,7 @@ mod tests {
     }
 
     #[test]
-    fn casework_step_with_source_profile_sends_two_one_audience_tokens() {
+    fn ordinary_casework_step_keeps_native_tokens_when_a_preview_session_is_running() {
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -1478,7 +1928,34 @@ mod tests {
         }))
         .unwrap();
         let urls = BTreeMap::from([(Product::Casework, format!("http://{addr}/"))]);
-        let report = run(&input, &issuer, &urls, &journey, None, || Ok(())).unwrap();
+        let preview = PreviewAuthorization {
+            single: None,
+            actors: BTreeMap::new(),
+            services: BTreeMap::new(),
+        };
+        let session = super::super::journey_session::Config {
+            public_origin: "http://127.0.0.1:1".to_owned(),
+            check_origin: "http://127.0.0.1:2".to_owned(),
+            issuer_origin: "http://127.0.0.1:3".to_owned(),
+            external: false,
+            sign_in_return: "/".to_owned(),
+            casework_prefix: "/registry/casework/".to_owned(),
+            casework_rewrite: Some("/".to_owned()),
+            run_id: input.run_id.clone(),
+        };
+        let report = run(
+            &input,
+            &issuer,
+            &urls,
+            &journey,
+            PreviewContext {
+                authorization: Some(&preview),
+                session: Some(session),
+                ..Default::default()
+            },
+            || Ok(()),
+        )
+        .unwrap();
         assert_eq!(report.result, "passed", "{:?}", report.steps[0].reason);
 
         let raw = captured.join().unwrap();

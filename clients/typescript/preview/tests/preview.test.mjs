@@ -296,6 +296,25 @@ test('prepare accepts one checked Session gateway and exact authored actor profi
   }
   const prepared = await prepareRuntimeConfig({ artifact, deployment, run })
   assert.deepEqual(prepared.preview.session, session)
+  const reviewSession = {
+    ...session,
+    reviewCheckOrigin: 'http://127.0.0.1:45677',
+    reviewRelay: { port: 45678 },
+  }
+  const preparedReview = await prepareRuntimeConfig({ artifact, deployment, run: {
+    ...run, preview: { ...run.preview, session: reviewSession },
+  } })
+  assert.deepEqual(preparedReview.preview.session.reviewRelay, { port: 45678 })
+  for (const changed of [
+    { ...reviewSession, reviewRelay: undefined },
+    { ...session, reviewRelay: { port: 45678 } },
+    { ...reviewSession, reviewRelay: { port: 45670 } },
+    { ...reviewSession, reviewCheckOrigin: session.checkOrigin },
+  ]) {
+    await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: {
+      ...run, preview: { ...run.preview, session: changed },
+    } }), /Session/u)
+  }
   for (const changed of [
     { ...session, actorProfiles: { applicant: 'permit-applicant' } },
     { ...session, actorProfiles: { ...session.actorProfiles, invented: 'permit-reader' } },
@@ -318,6 +337,15 @@ test('prepare accepts one checked Session gateway and exact authored actor profi
     ...run, preview: { ...run.preview, functionHost, session: { ...session, passCheckOrigin: 'http://127.0.0.1:45674' } },
   } })
   assert.equal(preparedFunction.preview.session.passCheckOrigin, 'http://127.0.0.1:45674')
+
+  const preparedReviewFunction = await prepareRuntimeConfig({ artifact: withFunction, deployment, run: {
+    ...run, preview: { ...run.preview, functionHost, session: {
+      ...reviewSession,
+      passCheckOrigin: 'http://127.0.0.1:45674',
+      functionDoor: { port: 45679 },
+    } },
+  } })
+  assert.deepEqual(preparedReviewFunction.preview.session.functionDoor, { port: 45679 })
 
   const serviceArtifact = {
     ...withFunction, serviceId: 'permits',
@@ -396,6 +424,36 @@ test('the preview gateway serves fonts and refuses unknown built assets', async 
   for (const name of ['ignored.wasm', 'ignored.txt']) {
     assert.equal((await fetch(gateway.origin + '/' + name, { headers: { 'Registry-Client': 'page' } })).status, 404, name)
   }
+})
+
+test('a Session preview refuses its private source namespace without asking Session', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-private-source-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  await writeFile(join(root, 'main.css'), 'body {}')
+  await writeFile(join(root, 'source-guide.css'), 'body {}')
+  let checks = 0
+  const session = {
+    check: async () => {
+      checks++
+      return { kind: 'answer', response: new Response(null, { status: 401 }) }
+    },
+  }
+  const gateway = await startPreviewGateway({
+    port: 0,
+    session,
+    sessionProducts: { registry: { origin: 'http://127.0.0.1:8000', kind: 'breg' } },
+    publicDirectory: root,
+    preview: { page: '/', functions: [], actors: { reader: {} } },
+  })
+  t.after(gateway.close)
+
+  assert.equal((await fetch(gateway.origin + '/main.css')).status, 200)
+  assert.equal((await fetch(gateway.origin + '/source-guide.css')).status, 200)
+  assert.equal((await fetch(gateway.origin + '/source/v1/registry')).status, 404)
+  assert.equal(checks, 0)
+  assert.equal((await fetch(gateway.origin + '/')).status, 401)
+  assert.equal(checks, 1)
 })
 
 test('built pages expose only the accepted generation through the protected reload route', async t => {

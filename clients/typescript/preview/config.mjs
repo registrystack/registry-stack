@@ -227,7 +227,11 @@ function checkSession(artifact, run) {
   const { session, authorizationFile, actors, reviewDoor, people, functionHost } = run.preview
   const entries = plainObject(session) ? Object.entries(session) : []
   const keys = entries.map(([name]) => name)
-  const allowedKeys = ['publicOrigin', 'checkOrigin', 'passCheckOrigin', 'actorProfiles', 'products', 'serviceProducts']
+  const allowedKeys = [
+    'publicOrigin', 'checkOrigin', 'passCheckOrigin', 'reviewCheckOrigin',
+    'actorProfiles', 'products', 'serviceProducts', 'reviewRelay', 'functionDoor',
+    'moduleRoutes', 'pagePrefixes', 'callerActors',
+  ]
   const aliases = artifact.preview.actors === undefined
     ? [artifact.preview.actor].filter(alias => typeof alias === 'string')
     : Object.keys(artifact.preview.actors)
@@ -242,10 +246,32 @@ function checkSession(artifact, run) {
       return undefined
     }
   }
-  const origins = ['publicOrigin', 'checkOrigin', 'passCheckOrigin']
+  const origins = ['publicOrigin', 'checkOrigin', 'passCheckOrigin', 'reviewCheckOrigin']
     .filter(name => session?.[name] !== undefined).map(name => sessionOrigin(session[name]))
   const needsPass = artifact.preview.functions.length > 0
-  const reserved = new Set([run.origin, run.breg.baseUrl, functionHost && `http://127.0.0.1:${functionHost.port}`].filter(Boolean))
+  const review = session?.reviewRelay
+  const functionDoor = session?.functionDoor
+  const reviewOrigin = plainObject(review) && Number.isInteger(review.port)
+    ? `http://127.0.0.1:${review.port}` : undefined
+  const functionDoorOrigin = plainObject(functionDoor) && Number.isInteger(functionDoor.port)
+    ? `http://127.0.0.1:${functionDoor.port}` : undefined
+  const reserved = new Set([
+    run.origin, run.breg.baseUrl, functionHost && `http://127.0.0.1:${functionHost.port}`,
+    reviewOrigin, functionDoorOrigin,
+  ].filter(Boolean))
+  const reviewConfigured = session?.reviewCheckOrigin !== undefined || review !== undefined
+  const validReview = !reviewConfigured || (typeof session.reviewCheckOrigin === 'string'
+    && plainObject(review) && Object.keys(review).length === 1
+    && Number.isInteger(review.port) && review.port >= 1 && review.port <= 65535
+    && reviewOrigin !== run.origin && reviewOrigin !== run.breg.baseUrl
+    && !origins.includes(reviewOrigin)
+    && (artifact.routeProducts ?? []).some(product => product.kind === 'casework'))
+  const validFunctionDoor = functionDoor === undefined
+    ? !(reviewConfigured && needsPass)
+    : reviewConfigured && needsPass && plainObject(functionDoor) && Object.keys(functionDoor).length === 1
+      && Number.isInteger(functionDoor.port) && functionDoor.port >= 1 && functionDoor.port <= 65535
+      && functionDoorOrigin !== run.origin && functionDoorOrigin !== run.breg.baseUrl
+      && functionDoorOrigin !== reviewOrigin && !origins.includes(functionDoorOrigin)
   const validProducts = products.length > 0 && products.every(([id, product]) => {
     const productProfiles = plainObject(product?.actorProfiles) ? Object.entries(product.actorProfiles) : []
     const origin = sessionOrigin(product?.origin)
@@ -254,14 +280,28 @@ function checkSession(artifact, run) {
         && (profile === null || (typeof profile === 'string' && localId.test(profile))))
   })
   const primary = plainObject(session?.products?.[artifact.product.id]) ? session.products[artifact.product.id] : undefined
+  const pathPrefix = value => typeof value === 'string' && value.length <= 256
+    && /^\/(?:[A-Za-z0-9][A-Za-z0-9._~-]*(?:\/[A-Za-z0-9][A-Za-z0-9._~-]*)*\/?)?$/u.test(value)
+  const validRoutes = session?.moduleRoutes === undefined && session?.pagePrefixes === undefined && session?.callerActors === undefined
+    || Array.isArray(session?.moduleRoutes) && Array.isArray(session?.pagePrefixes)
+      && session.moduleRoutes.every(route => plainObject(route) && Object.hasOwn(session.products ?? {}, route.product)
+        && pathPrefix(route.prefix) && (route.rewrite === null || pathPrefix(route.rewrite))
+        && (route.signIns === null
+          || (Array.isArray(route.signIns) && route.signIns.every(kind => typeof kind === 'string' && localId.test(kind)))))
+      && session.pagePrefixes.every(pathPrefix)
+      && Array.isArray(session?.callerActors) && session.callerActors.every(entry => Array.isArray(entry) && entry.length === 4
+        && entry.slice(0, 3).every(field => typeof field === 'string' && field.length > 0)
+        && aliases.includes(entry[3]))
   if (!plainObject(session) || keys.some(name => !allowedKeys.includes(name))
     || typeof session.publicOrigin !== 'string' || typeof session.checkOrigin !== 'string'
     || (session.passCheckOrigin !== undefined && typeof session.passCheckOrigin !== 'string')
+    || (session.reviewCheckOrigin !== undefined && typeof session.reviewCheckOrigin !== 'string')
     || (needsPass && session.passCheckOrigin === undefined)
     || origins.includes(undefined) || new Set(origins).size !== origins.length || origins.some(origin => reserved.has(origin))
+    || !validReview || !validFunctionDoor
     || aliases.length < 1 || profiles.length !== aliases.length || profiles.some(([alias]) => !aliases.includes(alias))
     || profiles.some(([, profile]) => profile !== null && (typeof profile !== 'string' || !localId.test(profile)))
-    || !validProducts || primary?.origin !== run.breg.baseUrl || !isDeepStrictEqual(primary?.actorProfiles, session.actorProfiles)
+    || !validProducts || !validRoutes || primary?.origin !== run.breg.baseUrl || !isDeepStrictEqual(primary?.actorProfiles, session.actorProfiles)
     || aliases.some(alias => Object.keys(artifact.preview.actors?.[alias] ?? { breg: artifact.preview.breg }).some(kind =>
       !products.some(([id, product]) => inventory.get(id) === kind && Object.hasOwn(product.actorProfiles, alias))))
     || authorizationFile !== undefined || actors !== undefined || reviewDoor !== undefined || people !== undefined) {

@@ -30,6 +30,10 @@ const machineFunctionPrefix = '/api/machine/functions'
 export const isApiPath = path => ['/api', '/registry', '/_rstack'].some(prefix => path === prefix || path.startsWith(prefix + '/'))
 const csrfMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
+function holdsPrefix(prefix, path) {
+  return path === prefix || path.startsWith(prefix.endsWith('/') ? prefix : prefix + '/')
+}
+
 // Envoy compares the original host and port without normalizing them. An
 // absent or empty Origin falls back to Referer. An opaque Origin refuses.
 function csrfSourceAuthority({ origin, referer }) {
@@ -552,6 +556,8 @@ export async function startPreviewGateway({
   breg,
   products: declaredProducts,
   sessionProducts,
+  sessionRoutes,
+  sessionPages = [],
   actor = null,
   application,
   authorization,
@@ -592,6 +598,14 @@ export async function startPreviewGateway({
   // plan's one actor.
   const signedIn = actor ?? preview.actor ?? null
   const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts, sessionProducts })
+  const moduleRoutes = sessionRoutes?.slice().sort((first, second) => second.prefix.length - first.prefix.length)
+  function moduleRoute(path) {
+    const module = moduleRoutes?.find(route => holdsPrefix(route.prefix, path))
+    if (module === undefined || sessionPages.some(prefix => prefix.length > module.prefix.length && holdsPrefix(prefix, path))) {
+      return undefined
+    }
+    return module
+  }
   const policy = previewPolicy(preview)
   // A page caller waits at most 60 seconds. Longer calls are for machine callers, which reach the host directly.
   if ([...policy.functions].some(name => initialTimeoutFor(name) > maxPageFunctionTimeoutSeconds * 1000)) {
@@ -665,6 +679,7 @@ export async function startPreviewGateway({
     const trace = upstream.headers.get('traceparent')
     if (trace !== null && answerTraceContext.test(trace)) result.traceparent = trace
     response.writeHead(upstream.status, result).end(answer)
+    return upstream.status
   }
 
   // Relays one function call to the function host. The gateway mints a pass
@@ -924,20 +939,29 @@ export async function startPreviewGateway({
       await sendFetchResponse(response, await session.public({ ...sessionRequest(), body }))
       return
     }
+    // Casework reaches the current-source relay on its run-private listener.
+    // The browser origin neither authenticates nor discloses that namespace.
+    if (rawPath === '/source' || rawPath.startsWith('/source/')) {
+      throw new RequestError(404, 'Unknown preview route')
+    }
     const active = generations?.current()
     const files = active?.staticFiles ?? initialFiles
     const built = !devUi && active?.staticFiles !== undefined
     const eventsRequest = built && rawPath === eventsPath
-    const [, prefix, id, ...rest] = rawPath.split('/')
-    const product = prefix !== 'registry' ? undefined
-      : session === undefined ? products.get(id) : browserProduct(products, id, productId)
+    const authoredModule = moduleRoute(rawPath)
+    const [, prefix, legacyId, ...rest] = rawPath.split('/')
+    const id = moduleRoutes === undefined ? legacyId : authoredModule?.product
+    const legacyProduct = prefix !== 'registry' ? undefined
+      : session === undefined ? products.get(legacyId) : browserProduct(products, legacyId, productId)
+    const product = moduleRoutes === undefined ? legacyProduct : products.get(id)
     const readablePageRequest = headers['registry-client'] === 'page'
       && (headers.origin === undefined || headers.origin === origin)
       && (headers['sec-fetch-site'] === undefined || headers['sec-fetch-site'] === 'same-origin')
-    if ((eventsRequest || (session !== undefined && rawPath.startsWith('/registry/'))) && !readablePageRequest) {
+    if ((eventsRequest || authoredModule !== undefined || (session !== undefined && rawPath.startsWith('/registry/'))) && !readablePageRequest) {
       throw new RequestError(403, 'Open the service page to make this request')
     }
-    if (session !== undefined && prefix === 'registry' && products.has(id) && product === undefined) {
+    if (session !== undefined && moduleRoutes === undefined && prefix === 'registry'
+      && products.has(id) && product === undefined) {
       throw new RequestError(404, 'Unknown preview route')
     }
     if (session !== undefined && rawTarget === '/_rstack/actor') {
@@ -981,7 +1005,12 @@ export async function startPreviewGateway({
       if (sourceHeaders.some(name => Object.hasOwn(headers, name))) {
         throw new RequestError(403, 'A page cannot send a source credential')
       }
-      const selected = await session.actor(sessionRequest(), new Set(policy.actors.keys()), { deadline: pageDeadline })
+      const actorRequest = sessionRequest()
+      const declaredActors = new Set(policy.actors.keys())
+      const actorOptions = { deadline: pageDeadline }
+      const selected = moduleRoutes === undefined
+        ? await session.actor(actorRequest, declaredActors, actorOptions)
+        : await session.actor(actorRequest, declaredActors, moduleRoutes, actorOptions)
       if (selected.kind === 'expired') {
         sendAdmissionTimeout()
         return
@@ -999,7 +1028,9 @@ export async function startPreviewGateway({
         return
       }
     }
-    const publicAsset = !devUi && method === 'GET' && rawPath !== '/' && !isApiPath(rawPath)
+    const isApi = isApiPath(rawPath) || authoredModule !== undefined
+    const publicAsset = !devUi && method === 'GET' && rawPath !== '/' && !isApi
+      && !sessionPages.some(prefix => holdsPrefix(prefix, rawPath))
       && files?.get(rawPath)?.type !== 'text/html; charset=utf-8' && files?.has(rawPath)
     const sessionChecked = session === undefined || publicAsset
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')
@@ -1031,7 +1062,6 @@ export async function startPreviewGateway({
       response.writeHead(200, { ...responseSecurity, 'content-type': 'text/javascript; charset=utf-8' }).end(reloadScript)
       return
     }
-    const isApi = isApiPath(rawPath)
     if (devUi && !isApi && ['GET', 'HEAD'].includes(method)) {
       if (devUiRequestPath(rawTarget) === undefined) throw new RequestError(404, 'Unknown preview route')
       await devUi.page(request, response, origin)
@@ -1159,7 +1189,8 @@ export async function startPreviewGateway({
       // refuses the others before it mints a pass.
       const selectedActor = session === undefined ? signedIn : selectedFunctionActor
       const admitted = dispatchPolicy.functionActors.get(name)
-      if (admitted !== undefined && !admitted.has(selectedActor)) {
+      if ((moduleRoutes !== undefined && session.callActor(checkedHeaders) !== selectedActor)
+        || (admitted !== undefined && !admitted.has(selectedActor))) {
         if (session !== undefined) await session.release(checkedHeaders.get(functionCallHeaders.pass), 403)
         sendSessionProblem(response, 403)
         return
@@ -1182,14 +1213,16 @@ export async function startPreviewGateway({
         undefined, undefined, checkedHeaders, pageDeadline)
       return
     }
-    if (product && rest.length) {
-      const productPath = '/' + rest.join('/')
+    const productPath = authoredModule?.rewrite != null
+      ? authoredModule.rewrite + rawPath.slice(authoredModule.prefix.length)
+      : authoredModule !== undefined ? rawPath : '/' + rest.join('/')
+    if (product && productPath.startsWith('/v1/')) {
       let allows = product.allows
       let selectedProfile = product.profile
       let authorization = product.authorization
       if (session !== undefined) {
         authorization = checkedHeaders?.get('authorization')
-        if (typeof authorization !== 'string') {
+        if (authoredModule === undefined && typeof authorization !== 'string') {
           sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
           return
         }
@@ -1214,7 +1247,16 @@ export async function startPreviewGateway({
             url.searchParams.set('accessProfile', selectedProfile)
           }
         }
-        await relay(request, response, product.origin + productPath + url.search, authorization)
+        if (authoredModule === undefined) {
+          await relay(request, response, product.origin + productPath + url.search, authorization)
+        } else {
+          // Keep the authority fixed before assigning a checked local route.
+          const target = new URL(product.origin)
+          target.pathname = productPath
+          target.search = url.search
+          const status = await relay(request, response, target, authorization)
+          if (status === 401 || status === 403) log('eSignet preview refused at product call.')
+        }
         return
       }
     }
@@ -1239,7 +1281,7 @@ export async function startPreviewGateway({
         const path = devUiRequestPath(request.url)
         if (!ownHost(request) || request.headersDistinct.origin?.length !== 1 || request.headers.origin !== origin
           || request.method !== 'GET' || request.headers.upgrade?.toLowerCase() !== 'websocket'
-          || path === undefined || isApiPath(path)) {
+          || path === undefined || isApiPath(path) || moduleRoute(path) !== undefined) {
           rejectUpgrade(socket, 403)
           return
         }

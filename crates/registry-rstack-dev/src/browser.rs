@@ -11,6 +11,12 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use registry_platform_crypto::{
+    jws::{parse_compact_jws, JwsLimits},
+    parse_json_strict, PublicJwk,
+};
+use registry_platform_httputil::validate_requested_scopes;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -29,7 +35,7 @@ use zeroize::Zeroizing;
 use super::{
     bindings::{issue_session_service_token, SessionServiceClient},
     clock,
-    issuer::{Issuer, BROWSER_TOKEN_LIFETIME_SECONDS},
+    issuer::{EsignetIssuer, Issuer, BROWSER_TOKEN_LIFETIME_SECONDS},
     plan::{self, Plan, Product},
     RunInput,
 };
@@ -38,8 +44,16 @@ const FORM_LIMIT: usize = 16 * 1024;
 const MAXIMUM_PENDING: usize = 256;
 const MAXIMUM_REFRESH_GRANTS: usize = 256;
 const REQUEST_LIFETIME: u64 = 300;
+const ASSERTION_LIMIT: usize = 12 * 1024;
+const ASSERTION_LIFETIME_SECONDS: u64 = 300;
+const CLOCK_LEEWAY_SECONDS: u64 = 5;
+const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
+const TOKEN_EXCHANGE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
+const ID_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:id_token";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
+#[derive(Clone)]
 pub(super) struct BrowserClient {
     pub(super) id: String,
     pub(super) secret: Zeroizing<String>,
@@ -67,6 +81,25 @@ impl BrowserClient {
     }
 }
 
+pub(super) struct EsignetClient {
+    pub(super) id: String,
+    pub(super) public_key: PublicJwk,
+    pub(super) redirect_uri: String,
+}
+
+pub(super) struct EsignetExchangeClient {
+    pub(super) kind: String,
+    pub(super) provider_issuer: String,
+    pub(super) provider_client_id: String,
+    pub(super) provider_key: PublicJwk,
+    pub(super) client_id: String,
+    pub(super) public_key: PublicJwk,
+    pub(super) scopes: BTreeSet<String>,
+    pub(super) product_keys: BTreeSet<String>,
+    /// Pairwise provider subject to the synthetic alias it was derived from.
+    pub(super) subjects: BTreeMap<String, String>,
+}
+
 struct Session {
     person: String,
     expires: u64,
@@ -84,8 +117,29 @@ struct Code {
 }
 
 #[derive(Clone)]
+struct EsignetAuthorization {
+    redirect: Url,
+    state: String,
+    nonce: String,
+    challenge: String,
+    scopes: Vec<String>,
+}
+
+struct EsignetPending {
+    authorization: EsignetAuthorization,
+    expires: u64,
+}
+
+struct EsignetCode {
+    authorization: EsignetAuthorization,
+    person: String,
+    expires: u64,
+}
+
+#[derive(Clone)]
 struct RefreshGrant {
     person: String,
+    client_id: String,
     resource: BrowserResource,
     scopes: Vec<String>,
 }
@@ -166,7 +220,7 @@ struct BrowserState {
     issuer: Weak<Issuer>,
     origin: String,
     cookie_name: String,
-    client: BrowserClient,
+    clients: BTreeMap<String, BrowserClient>,
     session_service_clients: Vec<SessionServiceClient>,
     audiences: BTreeMap<String, BrowserResource>,
     allowed_actors: Option<BTreeSet<String>>,
@@ -175,8 +229,24 @@ struct BrowserState {
     sessions: Mutex<BTreeMap<String, Session>>,
     pending: Mutex<BTreeMap<String, Pending>>,
     codes: Mutex<BTreeMap<String, Code>>,
-    // The store belongs to this run's one authenticated client.
+    // Every grant retains its authenticated client, so a second registered
+    // Session kind cannot rotate or revoke another client's refresh token.
     refresh: Mutex<RefreshStore>,
+    esignet_exchanges: BTreeMap<String, EsignetExchangeClient>,
+    exchange_assertions: Mutex<BTreeMap<(String, String), u64>>,
+}
+
+struct EsignetState {
+    input: Arc<RunInput>,
+    issuer: Weak<EsignetIssuer>,
+    origin: String,
+    client: EsignetClient,
+    allowed_actors: BTreeSet<String>,
+    jwks: Value,
+    expires: Arc<AtomicU64>,
+    pending: Mutex<BTreeMap<String, EsignetPending>>,
+    codes: Mutex<BTreeMap<String, EsignetCode>>,
+    assertions: Mutex<BTreeMap<String, u64>>,
 }
 
 pub(super) struct BrowserServer {
@@ -185,7 +255,8 @@ pub(super) struct BrowserServer {
     expires: Arc<AtomicU64>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
-    _issuer: Arc<Issuer>,
+    _issuer: Option<Arc<Issuer>>,
+    _esignet_issuer: Option<Arc<EsignetIssuer>>,
 }
 
 struct MarkStopped(Arc<AtomicBool>);
@@ -290,6 +361,106 @@ impl BrowserServer {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_preview_with_clients_and_esignet_exchanges(
+        listener: TcpListener,
+        input: Arc<RunInput>,
+        issuer: Arc<Issuer>,
+        clients: Vec<BrowserClient>,
+        allowed_actors: BTreeSet<String>,
+        product_keys: BTreeSet<String>,
+        exchanges: Vec<EsignetExchangeClient>,
+        session_service_clients: Vec<SessionServiceClient>,
+    ) -> Result<Self> {
+        ensure!(
+            !allowed_actors.is_empty(),
+            "preview browser actors cannot be empty"
+        );
+        ensure!(
+            !product_keys.is_empty(),
+            "preview browser products cannot be empty"
+        );
+        check_preview_subjects(&input.plan, allowed_actors.iter().map(String::as_str))?;
+        for key in &product_keys {
+            ensure!(
+                input.plan.entry(key).is_some(),
+                "preview browser product {key} is not in the run plan"
+            );
+        }
+        Self::start_with_clients(
+            listener,
+            input,
+            issuer,
+            clients,
+            Some(allowed_actors),
+            Some(product_keys),
+            exchanges,
+            session_service_clients,
+        )
+    }
+
+    pub(super) fn start_esignet(
+        listener: TcpListener,
+        input: Arc<RunInput>,
+        issuer: Arc<EsignetIssuer>,
+        client: EsignetClient,
+        allowed_actors: BTreeSet<String>,
+    ) -> Result<Self> {
+        listener.set_nonblocking(true)?;
+        ensure!(
+            listener.local_addr()?.ip().is_loopback() && listener.local_addr()?.is_ipv4(),
+            "eSignet stand-in must bind IPv4 loopback"
+        );
+        ensure!(
+            input.run_id.len() == 32 && input.run_id.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "invalid development run ID"
+        );
+        validate_esignet_client(&client)?;
+        ensure!(
+            allowed_actors.iter().any(|alias| {
+                input
+                    .plan
+                    .people
+                    .get(alias)
+                    .is_some_and(|person| input.plan.browser_eligible(alias, person))
+            }),
+            "eSignet stand-in actors contain no browser person"
+        );
+        let origin = format!("http://{}", listener.local_addr()?);
+        let expires = Arc::new(AtomicU64::new(0));
+        let state = Arc::new(EsignetState {
+            input,
+            issuer: Arc::downgrade(&issuer),
+            origin: origin.clone(),
+            client,
+            allowed_actors,
+            jwks: issuer.public_jwks(),
+            expires: expires.clone(),
+            pending: Mutex::new(BTreeMap::new()),
+            codes: Mutex::new(BTreeMap::new()),
+            assertions: Mutex::new(BTreeMap::new()),
+        });
+        let app = Router::new()
+            .route("/jwks", get(esignet_jwks))
+            .route(
+                "/authorize",
+                get(esignet_authorize).post(esignet_select_person),
+            )
+            .route("/token", axum::routing::post(esignet_token))
+            .layer(DefaultBodyLimit::max(FORM_LIMIT))
+            .with_state(state);
+        Self::spawn(
+            listener,
+            origin,
+            expires,
+            app,
+            "rstack-dev-esignet-provider",
+            "eSignet stand-in",
+            None,
+            Some(issuer),
+        )
+    }
+
     fn start_with(
         listener: TcpListener,
         input: Arc<RunInput>,
@@ -297,6 +468,29 @@ impl BrowserServer {
         client: BrowserClient,
         allowed_actors: Option<BTreeSet<String>>,
         preview_product_keys: Option<BTreeSet<String>>,
+        session_service_clients: Vec<SessionServiceClient>,
+    ) -> Result<Self> {
+        Self::start_with_clients(
+            listener,
+            input,
+            issuer,
+            vec![client],
+            allowed_actors,
+            preview_product_keys,
+            Vec::new(),
+            session_service_clients,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_with_clients(
+        listener: TcpListener,
+        input: Arc<RunInput>,
+        issuer: Arc<Issuer>,
+        clients: Vec<BrowserClient>,
+        allowed_actors: Option<BTreeSet<String>>,
+        preview_product_keys: Option<BTreeSet<String>>,
+        exchanges: Vec<EsignetExchangeClient>,
         session_service_clients: Vec<SessionServiceClient>,
     ) -> Result<Self> {
         listener.set_nonblocking(true)?;
@@ -313,7 +507,20 @@ impl BrowserServer {
             input.run_id.len() == 32 && input.run_id.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "invalid development run ID"
         );
-        validate_client(&client)?;
+        ensure!(
+            !clients.is_empty() || !exchanges.is_empty(),
+            "browser issuer needs a native or product-exchange client"
+        );
+        let mut clients_by_id = BTreeMap::new();
+        for client in clients {
+            validate_client(&client)?;
+            ensure!(
+                clients_by_id.insert(client.id.clone(), client).is_none(),
+                "duplicate browser client ID"
+            );
+        }
+        let esignet_exchanges =
+            validate_esignet_exchanges(&input, allowed_actors.as_ref(), exchanges)?;
         // Each authorization resource retains the exact preview plan key. The
         // code and refresh grants can therefore never fall back to another
         // project of the same product kind.
@@ -351,7 +558,7 @@ impl BrowserServer {
             input,
             issuer: Arc::downgrade(&issuer),
             origin: origin.clone(),
-            client,
+            clients: clients_by_id,
             session_service_clients,
             audiences,
             allowed_actors,
@@ -361,6 +568,8 @@ impl BrowserServer {
             pending: Mutex::new(BTreeMap::new()),
             codes: Mutex::new(BTreeMap::new()),
             refresh: Mutex::new(RefreshStore::default()),
+            esignet_exchanges,
+            exchange_assertions: Mutex::new(BTreeMap::new()),
         });
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
@@ -371,12 +580,35 @@ impl BrowserServer {
             .route("/logout", get(logout))
             .layer(DefaultBodyLimit::max(FORM_LIMIT))
             .with_state(state);
+        Self::spawn(
+            listener,
+            origin,
+            expires,
+            app,
+            "rstack-dev-browser-issuer",
+            "browser issuer",
+            Some(issuer),
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn(
+        listener: TcpListener,
+        origin: String,
+        expires: Arc<AtomicU64>,
+        app: Router,
+        thread_name: &'static str,
+        description: &'static str,
+        issuer: Option<Arc<Issuer>>,
+        esignet_issuer: Option<Arc<EsignetIssuer>>,
+    ) -> Result<Self> {
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let alive = Arc::new(AtomicBool::new(true));
         let thread_alive = alive.clone();
         let thread = thread::Builder::new()
-            .name("rstack-dev-browser-issuer".to_owned())
+            .name(thread_name.to_owned())
             .spawn(move || {
                 let _stopped = MarkStopped(thread_alive);
                 let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -408,7 +640,7 @@ impl BrowserServer {
                             })
                             .await
                         {
-                            eprintln!("development browser issuer stopped: {error}");
+                            eprintln!("development {description} stopped: {error}");
                         }
                     };
                     tokio::pin!(server);
@@ -425,12 +657,12 @@ impl BrowserServer {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 let _ = thread.join();
-                anyhow::bail!("cannot start development browser issuer: {error}");
+                anyhow::bail!("cannot start development {description}: {error}");
             }
             Err(error) => {
                 let _ = shutdown_tx.send(());
                 let _ = thread.join();
-                anyhow::bail!("development browser issuer did not initialize: {error}");
+                anyhow::bail!("development {description} did not initialize: {error}");
             }
         }
         Ok(Self {
@@ -440,6 +672,7 @@ impl BrowserServer {
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
             _issuer: issuer,
+            _esignet_issuer: esignet_issuer,
         })
     }
 }
@@ -462,6 +695,139 @@ fn validate_client(client: &BrowserClient) -> Result<()> {
     Ok(())
 }
 
+fn validate_esignet_exchanges(
+    input: &RunInput,
+    allowed_actors: Option<&BTreeSet<String>>,
+    exchanges: Vec<EsignetExchangeClient>,
+) -> Result<BTreeMap<String, EsignetExchangeClient>> {
+    let mut registered = BTreeMap::new();
+    let mut kinds = BTreeSet::new();
+    for exchange in exchanges {
+        ensure!(
+            kinds.insert(exchange.kind.clone()),
+            "duplicate eSignet exchange kind {}",
+            exchange.kind
+        );
+        ensure!(
+            (1..=256).contains(&exchange.client_id.len())
+                && !exchange.client_id.chars().any(char::is_whitespace)
+                && !exchange.client_id.chars().any(char::is_control)
+                && exchange.client_id != exchange.provider_client_id,
+            "invalid or non-distinct eSignet product-token client for {}",
+            exchange.kind
+        );
+        ensure!(
+            (1..=256).contains(&exchange.provider_client_id.len())
+                && !exchange.provider_client_id.chars().any(char::is_whitespace)
+                && !exchange.provider_client_id.chars().any(char::is_control),
+            "invalid eSignet provider client for {}",
+            exchange.kind
+        );
+        let provider = Url::parse(&exchange.provider_issuer)?;
+        ensure!(
+            provider.scheme() == "http"
+                && provider.host_str() == Some("127.0.0.1")
+                && provider.port().is_some()
+                && provider.username().is_empty()
+                && provider.password().is_none()
+                && provider.path() == "/"
+                && provider.query().is_none()
+                && provider.fragment().is_none(),
+            "eSignet provider issuer for {} must be an exact loopback origin",
+            exchange.kind
+        );
+        ensure!(
+            matches!(
+                exchange.provider_key.algorithm(),
+                Ok(registry_platform_crypto::SigningAlgorithm::Rs256)
+            ) && exchange
+                .provider_key
+                .kid
+                .as_deref()
+                .is_some_and(|kid| !kid.is_empty() && kid.len() <= 256),
+            "invalid eSignet provider key for {}",
+            exchange.kind
+        );
+        ensure!(
+            exchange.public_key.algorithm().is_ok()
+                && exchange
+                    .public_key
+                    .kid
+                    .as_deref()
+                    .is_some_and(|kid| !kid.is_empty() && kid.len() <= 256)
+                && !same_public_key(&exchange.public_key, &exchange.provider_key),
+            "invalid or reused eSignet product-token key for {}",
+            exchange.kind
+        );
+        let scopes = exchange.scopes.iter().cloned().collect::<Vec<_>>();
+        if !scopes.is_empty() {
+            validate_requested_scopes(&scopes).map_err(|error| {
+                anyhow::anyhow!("invalid eSignet product-token scopes: {error}")
+            })?;
+        }
+        ensure!(
+            !exchange.product_keys.is_empty()
+                && exchange
+                    .product_keys
+                    .iter()
+                    .all(|key| input.plan.entry(key).is_some()),
+            "eSignet exchange kind {} names an unplanned product",
+            exchange.kind
+        );
+        ensure!(
+            !exchange.subjects.is_empty()
+                && exchange.subjects.iter().all(|(subject, alias)| {
+                    !subject.is_empty()
+                        && subject.len() <= 256
+                        && !subject.chars().any(char::is_control)
+                        && allowed_actors.is_none_or(|actors| actors.contains(alias))
+                        && input
+                            .plan
+                            .people
+                            .get(alias)
+                            .is_some_and(|person| input.plan.browser_eligible(alias, person))
+                }),
+            "eSignet exchange kind {} has an invalid synthetic subject binding",
+            exchange.kind
+        );
+        ensure!(
+            registered
+                .insert(exchange.client_id.clone(), exchange)
+                .is_none(),
+            "duplicate eSignet product-token client"
+        );
+    }
+    Ok(registered)
+}
+
+fn same_public_key(left: &PublicJwk, right: &PublicJwk) -> bool {
+    left.kty == right.kty
+        && left.crv == right.crv
+        && left.x == right.x
+        && left.y == right.y
+        && left.n == right.n
+        && left.e == right.e
+}
+
+fn validate_esignet_client(client: &EsignetClient) -> Result<()> {
+    ensure!(
+        (1..=256).contains(&client.id.len())
+            && !client.id.chars().any(char::is_whitespace)
+            && !client.id.chars().any(char::is_control),
+        "invalid eSignet client ID"
+    );
+    ensure!(
+        client
+            .public_key
+            .kid
+            .as_deref()
+            .is_some_and(|kid| !kid.is_empty() && kid.len() <= 256)
+            && client.public_key.algorithm().is_ok(),
+        "invalid eSignet client assertion key"
+    );
+    validate_redirect_uri(&client.redirect_uri, "eSignet callback")
+}
+
 fn validate_redirect_uri(uri: &str, purpose: &str) -> Result<()> {
     let redirect = Url::parse(uri)?;
     ensure!(
@@ -477,6 +843,521 @@ fn validate_redirect_uri(uri: &str, purpose: &str) -> Result<()> {
         "browser {purpose} must be an exact loopback URI"
     );
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct EsignetAssertionClaims {
+    iss: String,
+    sub: String,
+    aud: String,
+    iat: u64,
+    exp: u64,
+    jti: String,
+}
+
+async fn esignet_jwks(State(state): State<Arc<EsignetState>>) -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(state.jwks.clone()),
+    )
+}
+
+async fn esignet_authorize(
+    State(state): State<Arc<EsignetState>>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    let Some(query) = query else {
+        return esignet_refusal(
+            "authorization request",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    };
+    let Ok(authorization) =
+        parse_esignet_authorization(&query, &state.client.id, &state.client.redirect_uri)
+    else {
+        return esignet_refusal(
+            "authorization request",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    };
+    let Ok(now) = clock() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    if now >= state.expires.load(Ordering::Acquire) {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    }
+    let choices = state
+        .input
+        .plan
+        .people
+        .iter()
+        .filter(|(alias, person)| {
+            state.allowed_actors.contains(*alias)
+                && state.input.plan.browser_eligible(alias, person)
+        })
+        .map(|(alias, person)| {
+            format!(
+                "<label><input type=\"radio\" name=\"identity\" value=\"{}\" required> {}</label><br>",
+                escape_html(alias),
+                escape_html(person.display_name.as_deref().unwrap_or(alias)),
+            )
+        })
+        .collect::<String>();
+    if choices.is_empty() {
+        return esignet_refusal("person selection", StatusCode::BAD_REQUEST, "access_denied");
+    }
+    let Ok(transaction) = random_id() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let Ok(mut pending) = state.pending.lock() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    pending.retain(|_, item| item.expires > now);
+    if pending.len() >= MAXIMUM_PENDING {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    }
+    pending.insert(
+        transaction.clone(),
+        EsignetPending {
+            authorization: authorization.clone(),
+            expires: now + REQUEST_LIFETIME,
+        },
+    );
+    drop(pending);
+    let page = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Choose a test person</title><h1>Choose a test person</h1><p>Local eSignet stand-in. Synthetic development identities only.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"transaction\" value=\"{}\">{}<button type=\"submit\">Sign in</button></form></html>",
+        escape_html(&transaction),
+        choices,
+    );
+    let callback_origin = authorization.redirect.origin().ascii_serialization();
+    let content_security_policy = format!(
+        "default-src 'none'; form-action 'self' {callback_origin}; base-uri 'none'; frame-ancestors 'none'"
+    );
+    (
+        [
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::CONTENT_SECURITY_POLICY, content_security_policy),
+            (header::REFERRER_POLICY, "no-referrer".to_owned()),
+        ],
+        Html(page),
+    )
+        .into_response()
+}
+
+async fn esignet_select_person(
+    State(state): State<Arc<EsignetState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_form(&headers) {
+        return esignet_refusal(
+            "person selection",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    }
+    let Ok(text) = std::str::from_utf8(&body) else {
+        return esignet_refusal(
+            "person selection",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    };
+    let Ok(form) = parse_form(text) else {
+        return esignet_refusal(
+            "person selection",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    };
+    if form.len() != 2 {
+        return esignet_refusal(
+            "person selection",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    }
+    let (Some(transaction), Some(alias)) = (form.get("transaction"), form.get("identity")) else {
+        return esignet_refusal(
+            "person selection",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    };
+    let Ok(now) = clock() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let pending = match state.pending.lock() {
+        Ok(mut pending) => pending.remove(transaction),
+        Err(_) => return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
+    };
+    let Some(pending) = pending
+        .filter(|pending| pending.expires > now && state.expires.load(Ordering::Acquire) > now)
+    else {
+        return esignet_refusal(
+            "person selection",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    };
+    let eligible = state.allowed_actors.contains(alias)
+        && state
+            .input
+            .plan
+            .people
+            .get(alias)
+            .is_some_and(|person| state.input.plan.browser_eligible(alias, person));
+    if !eligible {
+        return esignet_refusal("person selection", StatusCode::FORBIDDEN, "access_denied");
+    }
+    let Ok(code) = random_id() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let mut redirect = pending.authorization.redirect.clone();
+    redirect
+        .query_pairs_mut()
+        .append_pair("code", &code)
+        .append_pair("state", &pending.authorization.state)
+        .append_pair("iss", &state.origin);
+    let Ok(mut codes) = state.codes.lock() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    codes.retain(|_, item| item.expires > now);
+    if codes.len() >= MAXIMUM_PENDING {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    }
+    codes.insert(
+        code,
+        EsignetCode {
+            authorization: pending.authorization,
+            person: alias.clone(),
+            expires: now + REQUEST_LIFETIME,
+        },
+    );
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (header::LOCATION, redirect.to_string()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+    )
+        .into_response()
+}
+
+async fn esignet_token(
+    State(state): State<Arc<EsignetState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_form(&headers) {
+        return esignet_refusal(
+            "client authentication",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    }
+    let Ok(text) = std::str::from_utf8(&body) else {
+        return esignet_refusal(
+            "client authentication",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    };
+    let Ok(form) = parse_form(text) else {
+        return esignet_refusal(
+            "client authentication",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    };
+    for required in [
+        "grant_type",
+        "client_id",
+        "code",
+        "redirect_uri",
+        "code_verifier",
+    ] {
+        if !form.contains_key(required) {
+            return esignet_refusal(
+                "client authentication",
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            );
+        }
+    }
+    if form["grant_type"] != "authorization_code" {
+        return esignet_refusal(
+            "client authentication",
+            StatusCode::BAD_REQUEST,
+            "unsupported_grant_type",
+        );
+    }
+    let signed_keys = [
+        "grant_type",
+        "client_id",
+        "client_assertion_type",
+        "client_assertion",
+        "code",
+        "redirect_uri",
+        "code_verifier",
+    ];
+    if form["client_id"] != state.client.id
+        || form.get("client_assertion_type").map(String::as_str) != Some(CLIENT_ASSERTION_TYPE)
+        || form.len() != signed_keys.len()
+        || !form.keys().all(|key| signed_keys.contains(&key.as_str()))
+    {
+        return esignet_refusal(
+            "client authentication",
+            StatusCode::UNAUTHORIZED,
+            "invalid_client",
+        );
+    }
+    let Ok(now) = clock() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let Some(assertion) = form.get("client_assertion").and_then(|assertion| {
+        verify_signed_client_assertion(
+            assertion,
+            &state.client.id,
+            &state.client.public_key,
+            &state.origin,
+            now,
+        )
+    }) else {
+        return esignet_refusal(
+            "client authentication",
+            StatusCode::UNAUTHORIZED,
+            "invalid_client",
+        );
+    };
+    let assertion_fresh = match state.assertions.lock() {
+        Ok(mut assertions) => {
+            assertions.retain(|_, expiry| *expiry > now);
+            assertions.insert(assertion.jti, assertion.exp).is_none()
+        }
+        Err(_) => return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
+    };
+    if !assertion_fresh {
+        return esignet_refusal(
+            "client authentication",
+            StatusCode::UNAUTHORIZED,
+            "invalid_client",
+        );
+    }
+    let issued = match state.codes.lock() {
+        Ok(mut codes) => codes.remove(&form["code"]),
+        Err(_) => return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
+    };
+    let expires = state.expires.load(Ordering::Acquire);
+    let Some(issued) = issued.filter(|issued| issued.expires > now && expires > now) else {
+        return esignet_refusal(
+            "authorization code validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+        );
+    };
+    if form["redirect_uri"] != issued.authorization.redirect.as_str()
+        || !verify_pkce(&form["code_verifier"], &issued.authorization.challenge)
+    {
+        return esignet_refusal(
+            "authorization code validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+        );
+    }
+    let Some(person) = state.input.plan.people.get(&issued.person) else {
+        return esignet_refusal(
+            "authorization code validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+        );
+    };
+    let Some(issuer) = state.issuer.upgrade() else {
+        return esignet_refusal(
+            "ID token issuance",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+        );
+    };
+    let subject = issuer.pairwise_subject(&state.client.id, &person.subject);
+    let Ok(access_token) = issuer
+        .sign_access_token(
+            &state.origin,
+            &state.client.id,
+            &subject,
+            &issued.authorization.scopes,
+            expires,
+        )
+        .await
+    else {
+        return esignet_refusal(
+            "ID token issuance",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+        );
+    };
+    let Ok(id_token) = issuer
+        .sign_id_token(
+            &state.origin,
+            &state.client.id,
+            &subject,
+            &issued.authorization.nonce,
+            &access_token,
+            expires,
+        )
+        .await
+    else {
+        return esignet_refusal(
+            "ID token issuance",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+        );
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::PRAGMA, "no-cache"),
+        ],
+        Json(json!({
+            "access_token": &*access_token,
+            "token_type": "Bearer",
+            "expires_in": expires.saturating_sub(now).min(BROWSER_TOKEN_LIFETIME_SECONDS),
+            "id_token": &*id_token,
+        })),
+    )
+        .into_response()
+}
+
+fn verify_signed_client_assertion(
+    assertion: &str,
+    client_id: &str,
+    public_key: &PublicJwk,
+    expected_audience: &str,
+    now: u64,
+) -> Option<EsignetAssertionClaims> {
+    if assertion.len() > ASSERTION_LIMIT {
+        return None;
+    }
+    let limits = JwsLimits {
+        max_compact_bytes: ASSERTION_LIMIT,
+        max_header_bytes: 1024,
+        max_payload_bytes: 2048,
+    };
+    let parsed = parse_compact_jws(assertion, &limits).ok()?;
+    let kid = parsed.header().get("kid").and_then(Value::as_str)?;
+    let algorithm = public_key.algorithm().ok()?;
+    if public_key.kid.as_deref() != Some(kid)
+        || parsed.header().len() != 3
+        || !matches!(
+            parsed.header().get("typ").and_then(Value::as_str),
+            Some("client-authentication+jwt" | "JWT")
+        )
+        || parsed.header().get("alg").and_then(Value::as_str) != Some(algorithm.jwa_name())
+    {
+        return None;
+    }
+    let payload = parsed.verify(public_key, &[algorithm]).ok()?;
+    let payload = parse_json_strict(payload).ok()?;
+    let claims = serde_json::from_value::<EsignetAssertionClaims>(payload).ok()?;
+    if claims.iss != client_id
+        || claims.sub != client_id
+        || claims.aud != expected_audience
+        || claims.jti.is_empty()
+        || claims.jti.len() > 128
+        || claims
+            .jti
+            .chars()
+            .any(|value| value.is_control() || value.is_whitespace())
+        || claims.iat > now.saturating_add(CLOCK_LEEWAY_SECONDS)
+        || claims.exp <= now
+        || !(1..=ASSERTION_LIFETIME_SECONDS).contains(&claims.exp.saturating_sub(claims.iat))
+    {
+        return None;
+    }
+    Some(claims)
+}
+
+fn parse_esignet_authorization(
+    query: &str,
+    client_id: &str,
+    redirect_uri: &str,
+) -> Result<EsignetAuthorization> {
+    let values = parse_form(query)?;
+    let required = |key: &str| -> Result<&str> {
+        values
+            .get(key)
+            .map(String::as_str)
+            .context("missing authorization parameter")
+    };
+    ensure!(values.len() == 8, "unsupported authorization parameter");
+    ensure!(required("client_id")? == client_id, "unregistered client");
+    ensure!(
+        required("redirect_uri")? == redirect_uri,
+        "unregistered redirect URI"
+    );
+    ensure!(
+        required("response_type")? == "code",
+        "unsupported response type"
+    );
+    ensure!(
+        required("code_challenge_method")? == "S256",
+        "PKCE S256 is required"
+    );
+    let challenge = required("code_challenge")?;
+    ensure!(
+        challenge.len() == 43
+            && challenge
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'),
+        "invalid PKCE challenge"
+    );
+    let state = required("state")?;
+    let nonce = required("nonce")?;
+    ensure!(
+        (1..=512).contains(&state.len()) && (1..=512).contains(&nonce.len()),
+        "invalid state or nonce"
+    );
+    let scopes: Vec<_> = required("scope")?.split_whitespace().collect();
+    ensure!(
+        (1..=32).contains(&scopes.len()) && scopes.contains(&"openid"),
+        "openid scope is required"
+    );
+    ensure!(
+        scopes
+            .iter()
+            .all(|scope| scope.len() <= 256 && !scope.chars().any(char::is_whitespace)),
+        "invalid scope"
+    );
+    ensure!(
+        scopes.iter().collect::<BTreeSet<_>>().len() == scopes.len(),
+        "duplicate scope"
+    );
+    for key in values.keys() {
+        ensure!(
+            matches!(
+                key.as_str(),
+                "client_id"
+                    | "redirect_uri"
+                    | "response_type"
+                    | "code_challenge"
+                    | "code_challenge_method"
+                    | "state"
+                    | "nonce"
+                    | "scope"
+            ),
+            "unsupported authorization parameter"
+        );
+    }
+    Ok(EsignetAuthorization {
+        redirect: Url::parse(redirect_uri)?,
+        state: state.to_owned(),
+        nonce: nonce.to_owned(),
+        challenge: challenge.to_owned(),
+        scopes: scopes.into_iter().map(str::to_owned).collect(),
+    })
 }
 
 async fn discovery(State(state): State<Arc<BrowserState>>) -> impl IntoResponse {
@@ -517,12 +1398,7 @@ async fn authorize(
     let Some(query) = query else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    let Ok(authorization) = parse_authorization(
-        &query,
-        &state.client.id,
-        &state.client.redirect_uri,
-        &state.audiences,
-    ) else {
+    let Ok(authorization) = parse_authorization(&query, &state.clients, &state.audiences) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
     let Ok(now) = clock() else {
@@ -763,11 +1639,12 @@ fn authenticate_browser_client(
     state: &BrowserState,
     form: &BTreeMap<String, String>,
 ) -> Result<(), (StatusCode, &'static str)> {
-    if form.get("client_id") != Some(&state.client.id)
-        || !form.get("client_secret").is_some_and(|secret| {
-            constant_time_equal(secret.as_bytes(), state.client.secret.as_bytes())
-        })
-    {
+    let client = form.get("client_id").and_then(|id| state.clients.get(id));
+    if client.is_none_or(|client| {
+        !form
+            .get("client_secret")
+            .is_some_and(|secret| constant_time_equal(secret.as_bytes(), client.secret.as_bytes()))
+    }) {
         return Err((StatusCode::UNAUTHORIZED, "invalid_client"));
     }
     Ok(())
@@ -803,6 +1680,9 @@ async fn token(
             Err(_) => oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
         };
     }
+    if grant_type == Some(TOKEN_EXCHANGE_GRANT_TYPE) && !state.esignet_exchanges.is_empty() {
+        return exchange_esignet_identity(&state, &form).await;
+    }
     if let Err((status, code)) = authenticate_browser_client(&state, &form) {
         return oauth_error(status, code);
     }
@@ -811,6 +1691,290 @@ async fn token(
         Some("refresh_token") => refresh(&state, &form).await,
         _ => oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type"),
     }
+}
+
+struct VerifiedEsignetIdentity {
+    alias: String,
+    subject: String,
+    expires: u64,
+    claims: serde_json::Map<String, Value>,
+}
+
+fn verify_esignet_identity(
+    token: &str,
+    client: &EsignetExchangeClient,
+    now: u64,
+) -> Option<VerifiedEsignetIdentity> {
+    if token.len() > ASSERTION_LIMIT {
+        return None;
+    }
+    let parsed = parse_compact_jws(
+        token,
+        &JwsLimits {
+            max_compact_bytes: ASSERTION_LIMIT,
+            max_header_bytes: 1024,
+            max_payload_bytes: 4096,
+        },
+    )
+    .ok()?;
+    if parsed.header().len() != 2
+        || parsed.header().get("alg").and_then(Value::as_str) != Some("RS256")
+        || parsed.header().get("kid").and_then(Value::as_str) != client.provider_key.kid.as_deref()
+    {
+        return None;
+    }
+    let payload = parsed
+        .verify(
+            &client.provider_key,
+            &[registry_platform_crypto::SigningAlgorithm::Rs256],
+        )
+        .ok()?;
+    let Value::Object(claims) = parse_json_strict(payload).ok()? else {
+        return None;
+    };
+    let expected_claims = BTreeSet::from([
+        "iss",
+        "sub",
+        "aud",
+        "exp",
+        "iat",
+        "auth_time",
+        "nonce",
+        "acr",
+        "at_hash",
+        "registry_posture",
+    ]);
+    if claims.keys().map(String::as_str).collect::<BTreeSet<_>>() != expected_claims
+        || claims.get("iss").and_then(Value::as_str) != Some(&client.provider_issuer)
+        || claims.get("aud").and_then(Value::as_str) != Some(&client.provider_client_id)
+        || claims.get("registry_posture").and_then(Value::as_str)
+            != Some(registry_platform_config::DEVELOPMENT)
+        || !["nonce", "acr", "at_hash"].iter().all(|name| {
+            claims
+                .get(*name)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty())
+        })
+    {
+        return None;
+    }
+    let subject = claims.get("sub")?.as_str()?;
+    let issued = claims.get("iat")?.as_u64()?;
+    let authenticated = claims.get("auth_time")?.as_u64()?;
+    let expires = claims.get("exp")?.as_u64()?;
+    if subject.is_empty()
+        || subject.len() > 256
+        || subject.chars().any(char::is_control)
+        || issued > now.saturating_add(CLOCK_LEEWAY_SECONDS)
+        || authenticated > now.saturating_add(CLOCK_LEEWAY_SECONDS)
+        || authenticated > issued.saturating_add(CLOCK_LEEWAY_SECONDS)
+        || !(1..=BROWSER_TOKEN_LIFETIME_SECONDS).contains(&expires.saturating_sub(issued))
+        || expires <= now
+    {
+        return None;
+    }
+    let alias = client.subjects.get(subject)?.clone();
+    Some(VerifiedEsignetIdentity {
+        alias,
+        subject: subject.to_owned(),
+        expires,
+        claims,
+    })
+}
+
+fn esignet_exchange_scopes(
+    raw: Option<&String>,
+    configured: &BTreeSet<String>,
+) -> Option<Vec<String>> {
+    if configured.is_empty() {
+        return raw.is_none().then(Vec::new);
+    }
+    let scopes = raw?
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    validate_requested_scopes(&scopes).ok()?;
+    let requested = scopes.iter().collect::<BTreeSet<_>>();
+    (requested.len() == scopes.len() && scopes.iter().all(|scope| configured.contains(scope)))
+        .then(|| requested.into_iter().cloned().collect())
+}
+
+async fn exchange_esignet_identity(
+    state: &BrowserState,
+    form: &BTreeMap<String, String>,
+) -> Response {
+    let Some(client) = form
+        .get("client_id")
+        .and_then(|client_id| state.esignet_exchanges.get(client_id))
+    else {
+        return esignet_exchange_refusal(
+            "client authentication",
+            StatusCode::UNAUTHORIZED,
+            "invalid_client",
+        );
+    };
+    let mut exact_keys = BTreeSet::from([
+        "grant_type",
+        "client_id",
+        "client_assertion_type",
+        "client_assertion",
+        "subject_token",
+        "subject_token_type",
+        "requested_token_type",
+        "resource",
+    ]);
+    if !client.scopes.is_empty() {
+        exact_keys.insert("scope");
+    }
+    if form.keys().map(String::as_str).collect::<BTreeSet<_>>() != exact_keys
+        || form.get("client_assertion_type").map(String::as_str) != Some(CLIENT_ASSERTION_TYPE)
+        || form.get("subject_token_type").map(String::as_str) != Some(ID_TOKEN_TYPE)
+        || form.get("requested_token_type").map(String::as_str) != Some(ACCESS_TOKEN_TYPE)
+    {
+        return esignet_exchange_refusal(
+            "request validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        );
+    }
+    let Ok(now) = clock() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let Some(assertion) = verify_signed_client_assertion(
+        &form["client_assertion"],
+        &client.client_id,
+        &client.public_key,
+        &state.origin,
+        now,
+    ) else {
+        return esignet_exchange_refusal(
+            "client authentication",
+            StatusCode::UNAUTHORIZED,
+            "invalid_client",
+        );
+    };
+    let fresh = match state.exchange_assertions.lock() {
+        Ok(mut assertions) => {
+            assertions.retain(|_, expiry| *expiry > now);
+            assertions
+                .insert((client.client_id.clone(), assertion.jti), assertion.exp)
+                .is_none()
+        }
+        Err(_) => return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable"),
+    };
+    if !fresh {
+        return esignet_exchange_refusal(
+            "client authentication",
+            StatusCode::UNAUTHORIZED,
+            "invalid_client",
+        );
+    }
+    let Some(identity) = verify_esignet_identity(&form["subject_token"], client, now) else {
+        return esignet_exchange_refusal(
+            "ID token validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+        );
+    };
+    let Some(resource) = state.audiences.get(&form["resource"]) else {
+        return esignet_exchange_refusal(
+            "request validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+        );
+    };
+    let Some(product_key) = resource
+        .preview_key()
+        .filter(|key| client.product_keys.contains(*key))
+    else {
+        return esignet_exchange_refusal(
+            "request validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+        );
+    };
+    let Some(scopes) = esignet_exchange_scopes(form.get("scope"), &client.scopes) else {
+        return esignet_exchange_refusal(
+            "request validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+        );
+    };
+    let Some(entry) = resource.entry(&state.input) else {
+        return esignet_exchange_refusal(
+            "request validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+        );
+    };
+    let granted = state
+        .input
+        .plan
+        .people
+        .get(&identity.alias)
+        .and_then(|person| person.grant_for(entry));
+    if granted.is_none_or(|grant| {
+        scopes
+            .iter()
+            .any(|scope| !grant.scopes.iter().any(|granted| granted == scope))
+    }) {
+        return esignet_exchange_refusal(
+            "request validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_scope",
+        );
+    }
+    let run_expires = state.expires.load(Ordering::Acquire);
+    let expires = run_expires
+        .min(identity.expires)
+        .min(now.saturating_add(BROWSER_TOKEN_LIFETIME_SECONDS));
+    if expires <= now {
+        return esignet_exchange_refusal(
+            "ID token validation",
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+        );
+    }
+    let Some(issuer) = state.issuer.upgrade() else {
+        return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+    };
+    let Ok(access_token) = issuer
+        .sign_esignet_exchange(
+            &state.input,
+            product_key,
+            &identity.alias,
+            &identity.subject,
+            &identity.claims,
+            &client.client_id,
+            &scopes,
+            expires,
+        )
+        .await
+    else {
+        return esignet_exchange_refusal(
+            "token issuance",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+        );
+    };
+    let mut response = json!({
+        "access_token": &*access_token,
+        "issued_token_type": ACCESS_TOKEN_TYPE,
+        "token_type": "Bearer",
+        "expires_in": expires.saturating_sub(now),
+    });
+    if !scopes.is_empty() {
+        response["scope"] = json!(scopes.join(" "));
+    }
+    (
+        StatusCode::OK,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::PRAGMA, "no-cache"),
+        ],
+        Json(response),
+    )
+        .into_response()
 }
 
 async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) -> Response {
@@ -828,7 +1992,9 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
     let Some(issued) = issued.filter(|issued| issued.expires > now && expires > now) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
     };
-    if form.get("redirect_uri").map(String::as_str) != Some(issued.authorization.redirect.as_str())
+    if form.get("client_id") != Some(&issued.authorization.client_id)
+        || form.get("redirect_uri").map(String::as_str)
+            != Some(issued.authorization.redirect.as_str())
         || !form
             .get("code_verifier")
             .is_some_and(|verifier| verify_pkce(verifier, &issued.authorization.challenge))
@@ -853,6 +2019,7 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
     let Some(issuer) = state.issuer.upgrade() else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
+    let client_id = issued.authorization.client_id.clone();
     let access = if let Some(key) = resource.preview_key() {
         issuer
             .sign_preview_browser_access(&state.input, &issued.person, key, &scopes, expires)
@@ -863,7 +2030,7 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
                 &state.input,
                 &issued.person,
                 resource.product(),
-                &state.client.id,
+                &client_id,
                 &scopes,
                 expires,
             )
@@ -873,7 +2040,7 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
         issuer
             .sign_preview_id_token(
                 &state.origin,
-                &state.client.id,
+                &client_id,
                 &person.subject,
                 &issued.authorization.nonce,
                 &issued.person,
@@ -884,7 +2051,7 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
         issuer
             .sign_id_token(
                 &state.origin,
-                &state.client.id,
+                &client_id,
                 &person.subject,
                 &issued.authorization.nonce,
                 expires,
@@ -896,6 +2063,7 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
     };
     let grant = RefreshGrant {
         person: issued.person,
+        client_id,
         resource,
         scopes,
     };
@@ -949,12 +2117,14 @@ async fn refresh(state: &BrowserState, form: &BTreeMap<String, String>) -> Respo
     let Some(grant) = grant else {
         return invalid_grant();
     };
-    if form.get("resource").is_some_and(|requested| {
-        grant
-            .resource
-            .entry(&state.input)
-            .is_none_or(|entry| requested != &entry.audience)
-    }) {
+    if form.get("client_id") != Some(&grant.client_id)
+        || form.get("resource").is_some_and(|requested| {
+            grant
+                .resource
+                .entry(&state.input)
+                .is_none_or(|entry| requested != &entry.audience)
+        })
+    {
         return invalid_grant();
     }
     let Some(mut scopes) = granted_scopes(state, &grant.person, &grant.resource, &grant.scopes)
@@ -984,7 +2154,7 @@ async fn refresh(state: &BrowserState, form: &BTreeMap<String, String>) -> Respo
                 &state.input,
                 &grant.person,
                 grant.resource.product(),
-                &state.client.id,
+                &grant.client_id,
                 &scopes,
                 expires,
             )
@@ -1059,7 +2229,12 @@ async fn revoke(
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
     let digest: RefreshDigest = Sha256::digest(token.as_bytes()).into();
-    tokens.remove(&digest);
+    if tokens
+        .get(&digest)
+        .is_some_and(|grant| form.get("client_id") == Some(&grant.client_id))
+    {
+        tokens.remove(&digest);
+    }
     (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")]).into_response()
 }
 
@@ -1101,15 +2276,20 @@ async fn logout(
     let Ok(values) = parse_form(query.as_deref().unwrap_or_default()) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
+    let Some(client) = values
+        .get("client_id")
+        .and_then(|client_id| state.clients.get(client_id))
+    else {
+        return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
+    };
     let Some(return_uri) = values
         .get("post_logout_redirect_uri")
-        .filter(|uri| state.client.post_logout_redirect_uris.contains(uri))
+        .filter(|uri| client.post_logout_redirect_uris.contains(uri))
     else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
     };
     let state_value = values.get("state");
     if values.len() != 2 + usize::from(state_value.is_some())
-        || values.get("client_id") != Some(&state.client.id)
         || state_value.is_some_and(|value| {
             !(1..=512).contains(&value.len()) || value.chars().any(char::is_control)
         })
@@ -1152,6 +2332,22 @@ fn oauth_error(status: StatusCode, code: &'static str) -> Response {
         Json(json!({"error": code})),
     )
         .into_response()
+}
+
+/// Emit only a fixed protocol phase. The supervisor's owner-only log can then
+/// distinguish a local provider refusal without receiving request material.
+fn esignet_refusal(phase: &'static str, status: StatusCode, code: &'static str) -> Response {
+    eprintln!("development eSignet stand-in refusal: {phase}");
+    oauth_error(status, code)
+}
+
+fn esignet_exchange_refusal(
+    phase: &'static str,
+    status: StatusCode,
+    code: &'static str,
+) -> Response {
+    eprintln!("development eSignet product exchange refusal: {phase}");
+    oauth_error(status, code)
 }
 
 fn is_form(headers: &HeaderMap) -> bool {
@@ -1224,6 +2420,7 @@ fn escape_html(value: &str) -> String {
 
 #[derive(Clone)]
 struct Authorization {
+    client_id: String,
     redirect: Url,
     resource: BrowserResource,
     scopes: Vec<String>,
@@ -1248,8 +2445,7 @@ fn parse_form(raw: &str) -> Result<BTreeMap<String, String>> {
 
 fn parse_authorization(
     query: &str,
-    client_id: &str,
-    redirect_uri: &str,
+    clients: &BTreeMap<String, BrowserClient>,
     audiences: &BTreeMap<String, BrowserResource>,
 ) -> Result<Authorization> {
     let values = parse_form(query)?;
@@ -1259,9 +2455,10 @@ fn parse_authorization(
             .map(String::as_str)
             .context("missing authorization parameter")
     };
-    ensure!(required("client_id")? == client_id, "unregistered client");
+    let client_id = required("client_id")?;
+    let client = clients.get(client_id).context("unregistered client")?;
     ensure!(
-        required("redirect_uri")? == redirect_uri,
+        required("redirect_uri")? == client.redirect_uri,
         "unregistered redirect URI"
     );
     ensure!(
@@ -1336,7 +2533,8 @@ fn parse_authorization(
         );
     }
     Ok(Authorization {
-        redirect: Url::parse(redirect_uri)?,
+        client_id: client_id.to_owned(),
+        redirect: Url::parse(&client.redirect_uri)?,
         resource,
         scopes: scopes
             .into_iter()
@@ -1436,30 +2634,23 @@ mod tests {
         )]
         .into_iter()
         .collect();
+        let clients = BTreeMap::from([(
+            "app".to_owned(),
+            BrowserClient::for_callback(
+                "app".to_owned(),
+                Zeroizing::new("s".repeat(32)),
+                "http://127.0.0.1:4000",
+                "/callback",
+            ),
+        )]);
+        assert!(parse_authorization(valid, &clients, &audiences).is_ok());
+        assert!(parse_authorization(&valid.replace("4000", "4001"), &clients, &audiences).is_err());
         assert!(
-            parse_authorization(valid, "app", "http://127.0.0.1:4000/callback", &audiences).is_ok()
+            parse_authorization(&valid.replace("S256", "plain"), &clients, &audiences).is_err()
         );
-        assert!(parse_authorization(
-            &valid.replace("4000", "4001"),
-            "app",
-            "http://127.0.0.1:4000/callback",
-            &audiences
-        )
-        .is_err());
-        assert!(parse_authorization(
-            &valid.replace("S256", "plain"),
-            "app",
-            "http://127.0.0.1:4000/callback",
-            &audiences
-        )
-        .is_err());
-        assert!(parse_authorization(
-            &format!("{valid}&state=duplicate"),
-            "app",
-            "http://127.0.0.1:4000/callback",
-            &audiences
-        )
-        .is_err());
+        assert!(
+            parse_authorization(&format!("{valid}&state=duplicate"), &clients, &audiences).is_err()
+        );
     }
 
     #[test]
@@ -1561,6 +2752,188 @@ mod tests {
             assert!(tokens["id_token"].as_str().is_some());
             assert!(tokens["refresh_token"].as_str().is_some());
             assert!(tokens["expires_in"].as_u64().is_some_and(|seconds| (1795..=1800).contains(&seconds)));
+        });
+    }
+
+    #[test]
+    fn native_clients_bind_codes_refresh_tokens_and_logout_returns_to_their_registration() {
+        let scratch = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let input: RunInput = serde_json::from_value(json!({
+            "run_id": "0123456789abcdef0123456789abcdef", "project": "/project",
+            "ttl_seconds": 1800,
+            "plan": {"issuer": origin, "personAudience": "urn:test:people",
+                "products": [{"id": "businesses", "product": "breg", "project": ".",
+                    "audience": "urn:test:people"}],
+                "people": {"person": {"subject": "subject-1", "client": "cli-client",
+                    "displayName": "Test Person",
+                    "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
+                        "claims": {"registry_actor_kind": "human", "role": "viewer"}}}}},
+                "journeyFile": "dev-journeys.yaml"},
+            "schema_people": [],
+            "breg_authority": {"principal": "registry_principal", "purpose": false,
+                "requires_postgis": false, "encrypts_fields": false, "named_clients": []},
+            "casework_principals": {}, "binaries": {}
+        }))
+        .unwrap();
+        let issuer = Arc::new(Issuer::create(scratch.path()).unwrap());
+        let first_secret = "first-native-client-secret-longer-than-32";
+        let second_secret = "second-native-client-secret-longer-than-32";
+        let clients = vec![
+            BrowserClient::for_callback(
+                "native-one".to_owned(),
+                Zeroizing::new(first_secret.to_owned()),
+                "http://127.0.0.1:4000",
+                "/callback",
+            ),
+            BrowserClient::for_callback(
+                "native-two".to_owned(),
+                Zeroizing::new(second_secret.to_owned()),
+                "http://127.0.0.1:4001",
+                "/callback",
+            ),
+        ];
+        let server = BrowserServer::start_preview_with_clients_and_esignet_exchanges(
+            listener,
+            Arc::new(input),
+            issuer,
+            clients,
+            BTreeSet::from(["person".to_owned()]),
+            BTreeSet::from(["businesses".to_owned()]),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let http = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            server.activate(clock().unwrap() + 1800);
+            let verifier = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+            let authorize = |state: &str| format!(
+                "{}/authorize?client_id=native-one&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&response_type=code&code_challenge={}&code_challenge_method=S256&state={state}&nonce=nonce-{state}&scope=openid%20registry.read&resource=urn%3Atest%3Apeople",
+                server.origin,
+                pkce_challenge(verifier)
+            );
+            let page = http.get(authorize("cross")).send().await.unwrap();
+            let page = page.text().await.unwrap();
+            let transaction = page
+                .split("name=\"transaction\" value=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let selected = http
+                .post(format!("{}/authorize", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("transaction={transaction}&identity=person"))
+                .send()
+                .await
+                .unwrap();
+            let callback = Url::parse(
+                selected
+                    .headers()
+                    .get(header::LOCATION)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            let cross_code = callback
+                .query_pairs()
+                .find(|(name, _)| name == "code")
+                .unwrap()
+                .1
+                .to_string();
+            let crossed = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("grant_type=authorization_code&client_id=native-two&client_secret={second_secret}&code={cross_code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&code_verifier={verifier}&resource=urn%3Atest%3Apeople"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(crossed.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(crossed.json::<Value>().await.unwrap()["error"], "invalid_grant");
+
+            let page = http.get(authorize("own")).send().await.unwrap();
+            let page = page.text().await.unwrap();
+            let transaction = page
+                .split("name=\"transaction\" value=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let selected = http
+                .post(format!("{}/authorize", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("transaction={transaction}&identity=person"))
+                .send()
+                .await
+                .unwrap();
+            let callback = Url::parse(
+                selected
+                    .headers()
+                    .get(header::LOCATION)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            let code = callback
+                .query_pairs()
+                .find(|(name, _)| name == "code")
+                .unwrap()
+                .1
+                .to_string();
+            let exchanged = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("grant_type=authorization_code&client_id=native-one&client_secret={first_secret}&code={code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&code_verifier={verifier}&resource=urn%3Atest%3Apeople"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(exchanged.status(), StatusCode::OK);
+            let tokens: Value = exchanged.json().await.unwrap();
+            let refresh = tokens["refresh_token"].as_str().unwrap();
+            let crossed = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("grant_type=refresh_token&client_id=native-two&client_secret={second_secret}&refresh_token={refresh}&resource=urn%3Atest%3Apeople"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(crossed.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(crossed.json::<Value>().await.unwrap()["error"], "invalid_grant");
+            let refreshed = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("grant_type=refresh_token&client_id=native-one&client_secret={first_secret}&refresh_token={refresh}&resource=urn%3Atest%3Apeople"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(refreshed.status(), StatusCode::OK);
+
+            let wrong_logout = http
+                .get(format!("{}/logout?client_id=native-two&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A4000", server.origin))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(wrong_logout.status(), StatusCode::BAD_REQUEST);
+            let own_logout = http
+                .get(format!("{}/logout?client_id=native-one&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A4000", server.origin))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(own_logout.status(), StatusCode::SEE_OTHER);
         });
     }
 
@@ -2454,5 +3827,567 @@ mod tests {
             assert!(response.is_err(), "stopped issuer must refuse old clients");
         });
         drop(runtime);
+    }
+
+    #[test]
+    fn esignet_provider_reproduces_exact_code_and_private_key_jwt_flow() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let input: RunInput = serde_json::from_value(json!({
+            "run_id": "0123456789abcdef0123456789abcdef", "project": "/project",
+            "ttl_seconds": 1800,
+            "plan": {"issuer": "http://127.0.0.1:45678",
+                "products": [{"product": "breg", "project": ".", "audience": "registry-service"}],
+                "people": {
+                    "person": {"subject": "synthetic-person", "client": "person-client",
+                        "displayName": "External Person",
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"]}}},
+                    "machine": {"subject": "synthetic-machine", "client": "machine-client",
+                        "client_credentials": true,
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"]}}}
+                }, "journeyFile": "dev-journeys.yaml"},
+            "schema_people": [],
+            "breg_authority": {"principal": "sub", "purpose": false,
+                "requires_postgis": false, "encrypts_fields": false, "named_clients": []},
+            "casework_principals": {}, "binaries": {}
+        }))
+        .unwrap();
+        let client_key = registry_platform_crypto::generate_private_jwk(
+            registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+        )
+        .unwrap();
+        let provider = Arc::new(super::super::issuer::EsignetIssuer::create(&[4; 32]).unwrap());
+        let server = BrowserServer::start_esignet(
+            listener,
+            Arc::new(input),
+            provider.clone(),
+            EsignetClient {
+                id: "journey-app".to_owned(),
+                public_key: client_key.public(),
+                redirect_uri: "http://127.0.0.1:4000/session/callback".to_owned(),
+            },
+            BTreeSet::from(["person".to_owned(), "machine".to_owned()]),
+        )
+        .unwrap();
+        server.activate(clock().unwrap() + 1800);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let http = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            let verifier = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+            let authorize = format!(
+                "{}/authorize?client_id=journey-app&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fsession%2Fcallback&response_type=code&code_challenge={}&code_challenge_method=S256&state=state-1&nonce=nonce-1&scope=openid%20resident-id",
+                server.origin,
+                pkce_challenge(verifier),
+            );
+            for absent in ["/.well-known/openid-configuration", "/userinfo", "/logout"] {
+                assert_eq!(
+                    http.get(format!("{}{absent}", server.origin))
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    StatusCode::NOT_FOUND,
+                );
+            }
+            let foreign_redirect = http
+                .get(authorize.replace(
+                    "redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fsession%2Fcallback",
+                    "redirect_uri=http%3A%2F%2F127.0.0.1%3A4001%2Fsession%2Fcallback",
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(foreign_redirect.status(), StatusCode::BAD_REQUEST);
+            let weak = http
+                .get(authorize.replace("code_challenge_method=S256", "code_challenge_method=plain"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(weak.status(), StatusCode::BAD_REQUEST);
+            let page = http.get(&authorize).send().await.unwrap();
+            assert_eq!(page.status(), StatusCode::OK);
+            assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+            let page = page.text().await.unwrap();
+            assert!(page.contains("Local eSignet stand-in"));
+            assert!(page.contains("External Person"));
+            assert!(!page.contains("value=\"machine\""));
+            let transaction = page
+                .split("name=\"transaction\" value=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let machine = http
+                .post(format!("{}/authorize", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("transaction={transaction}&identity=machine"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(machine.status(), StatusCode::FORBIDDEN);
+            assert_eq!(machine.json::<Value>().await.unwrap()["error"], "access_denied");
+            let page = http.get(&authorize).send().await.unwrap().text().await.unwrap();
+            let transaction = page
+                .split("name=\"transaction\" value=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let selected = http
+                .post(format!("{}/authorize", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("transaction={transaction}&identity=person"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(selected.status(), StatusCode::SEE_OTHER);
+            let callback = Url::parse(selected.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+            assert_eq!(callback.query_pairs().count(), 3);
+            assert_eq!(
+                callback.query_pairs().find(|(name, _)| name == "state").unwrap().1,
+                "state-1"
+            );
+            assert_eq!(
+                callback.query_pairs().find(|(name, _)| name == "iss").unwrap().1,
+                server.origin
+            );
+            let code = callback
+                .query_pairs()
+                .find(|(name, _)| name == "code")
+                .unwrap()
+                .1
+                .into_owned();
+
+            let secret_form = form_urlencoded::Serializer::new(String::new())
+                .append_pair("grant_type", "authorization_code")
+                .append_pair("client_id", "journey-app")
+                .append_pair("client_secret", "not-supported")
+                .append_pair("code", &code)
+                .append_pair("redirect_uri", "http://127.0.0.1:4000/session/callback")
+                .append_pair("code_verifier", verifier)
+                .finish();
+            let secret = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(secret_form)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(secret.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(secret.json::<Value>().await.unwrap()["error"], "invalid_client");
+
+            let now = clock().unwrap();
+            let assertion_claims = serde_json::to_vec(&json!({
+                "iss": "journey-app", "sub": "journey-app", "aud": server.origin,
+                "iat": now, "exp": now + 60, "jti": "one-client-assertion"
+            }))
+            .unwrap();
+            let assertion = registry_platform_crypto::jws::sign_compact_jws(
+                serde_json::Map::from_iter([(
+                    "typ".to_owned(),
+                    json!("client-authentication+jwt"),
+                )]),
+                &assertion_claims,
+                &registry_platform_crypto::LocalJwkSigner::new(client_key).unwrap(),
+            )
+            .await
+            .unwrap();
+            let token_form = form_urlencoded::Serializer::new(String::new())
+                .append_pair("grant_type", "authorization_code")
+                .append_pair("client_id", "journey-app")
+                .append_pair(
+                    "client_assertion_type",
+                    "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                )
+                .append_pair("client_assertion", &assertion)
+                .append_pair("code", &code)
+                .append_pair("redirect_uri", "http://127.0.0.1:4000/session/callback")
+                .append_pair("code_verifier", verifier)
+                .finish();
+            let exchanged = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(token_form.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(exchanged.status(), StatusCode::OK);
+            let tokens: Value = exchanged.json().await.unwrap();
+            assert_eq!(tokens["token_type"], "Bearer");
+            let access = tokens["access_token"].as_str().unwrap();
+            let access_claims: Value = serde_json::from_slice(
+                &URL_SAFE_NO_PAD
+                    .decode(access.split('.').nth(1).unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(access_claims["registry_posture"], "development");
+            assert_eq!(access_claims["scope"], "openid resident-id");
+            let identity = tokens["id_token"].as_str().unwrap();
+            let claims: Value = serde_json::from_slice(
+                &URL_SAFE_NO_PAD.decode(identity.split('.').nth(1).unwrap()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(claims["aud"], "journey-app");
+            assert_eq!(claims["nonce"], "nonce-1");
+            assert_eq!(
+                claims["sub"],
+                provider.pairwise_subject("journey-app", "synthetic-person")
+            );
+            assert!(claims.get("name").is_none());
+
+            let replay = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(token_form)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(replay.json::<Value>().await.unwrap()["error"], "invalid_client");
+        });
+    }
+
+    #[test]
+    fn esignet_product_exchange_binds_each_provider_and_downstream_client() {
+        let scratch = tempfile::tempdir().unwrap();
+        let run_root = scratch.path().join("run");
+        std::fs::create_dir(&run_root).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let input: RunInput = serde_json::from_value(json!({
+            "run_id": "0123456789abcdef0123456789abcdef", "project": "/project",
+            "ttl_seconds": 1800,
+            "plan": {"issuer": origin,
+                "products": [{"id": "businesses", "product": "breg", "project": ".",
+                    "audience": "registry-service"}],
+                "people": {
+                    "resident": {"subject": "resident-subject", "client": "resident-cli",
+                        "displayName": "Resident",
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
+                            "claims": {"registry_actor_kind": "human"}}}},
+                    "registrar": {"subject": "registrar-subject", "client": "registrar-cli",
+                        "displayName": "Registrar",
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
+                            "claims": {"registry_actor_kind": "human"}}}}
+                }, "journeyFile": "dev-journeys.yaml"},
+            "schema_people": [],
+            "breg_projects": {"businesses": {"principal": "sub", "purpose": false,
+                "requires_postgis": false, "encrypts_fields": false, "named_clients": []}},
+            "casework_principals": {}, "binaries": {}
+        }))
+        .unwrap();
+        let mut input = input;
+        input.breg_authority = None;
+        let project = registry_platform_yaml::LocalId::new("businesses").unwrap();
+        for person in input.plan.people.values_mut() {
+            let grant = person.grants.remove(&Product::Breg).unwrap();
+            person.project_grants.insert(project.clone(), grant);
+        }
+        let first_provider =
+            Arc::new(super::super::issuer::EsignetIssuer::create(&[5; 32]).unwrap());
+        let second_provider =
+            Arc::new(super::super::issuer::EsignetIssuer::create(&[6; 32]).unwrap());
+        let first_client_key = registry_platform_crypto::generate_private_jwk(
+            registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+        )
+        .unwrap();
+        let second_client_key = registry_platform_crypto::generate_private_jwk(
+            registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+        )
+        .unwrap();
+        let exchanges = vec![
+            EsignetExchangeClient {
+                kind: "resident".to_owned(),
+                provider_issuer: "http://127.0.0.1:41001".to_owned(),
+                provider_client_id: "resident-login".to_owned(),
+                provider_key: first_provider.public_key(),
+                client_id: "resident-product".to_owned(),
+                public_key: first_client_key.public(),
+                scopes: BTreeSet::from(["registry.read".to_owned()]),
+                product_keys: BTreeSet::from(["businesses".to_owned()]),
+                subjects: first_provider
+                    .subject_bindings(
+                        &input,
+                        "resident-login",
+                        &BTreeSet::from(["resident".to_owned()]),
+                    )
+                    .unwrap(),
+            },
+            EsignetExchangeClient {
+                kind: "registrar".to_owned(),
+                provider_issuer: "http://127.0.0.1:41002".to_owned(),
+                provider_client_id: "registrar-login".to_owned(),
+                provider_key: second_provider.public_key(),
+                client_id: "registrar-product".to_owned(),
+                public_key: second_client_key.public(),
+                scopes: BTreeSet::new(),
+                product_keys: BTreeSet::from(["businesses".to_owned()]),
+                subjects: second_provider
+                    .subject_bindings(
+                        &input,
+                        "registrar-login",
+                        &BTreeSet::from(["registrar".to_owned()]),
+                    )
+                    .unwrap(),
+            },
+        ];
+        let server = BrowserServer::start_preview_with_clients_and_esignet_exchanges(
+            listener,
+            Arc::new(input),
+            Arc::new(Issuer::create(&run_root).unwrap()),
+            Vec::new(),
+            BTreeSet::from(["resident".to_owned(), "registrar".to_owned()]),
+            BTreeSet::from(["businesses".to_owned()]),
+            exchanges,
+            Vec::new(),
+        )
+        .unwrap();
+        server.activate(clock().unwrap() + 1800);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let now = clock().unwrap();
+            let first_identity = first_provider
+                .sign_id_token(
+                    "http://127.0.0.1:41001",
+                    "resident-login",
+                    &first_provider.pairwise_subject("resident-login", "resident-subject"),
+                    "resident-nonce",
+                    "resident-access",
+                    now + 1800,
+                )
+                .await
+                .unwrap();
+            let second_identity = second_provider
+                .sign_id_token(
+                    "http://127.0.0.1:41002",
+                    "registrar-login",
+                    &second_provider.pairwise_subject("registrar-login", "registrar-subject"),
+                    "registrar-nonce",
+                    "registrar-access",
+                    now + 1800,
+                )
+                .await
+                .unwrap();
+            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let assertion = |key: registry_platform_crypto::PrivateJwk,
+                             client: &'static str,
+                             jti: &'static str| {
+                let audience = server.origin.clone();
+                async move {
+                    registry_platform_crypto::jws::sign_compact_jws(
+                        serde_json::Map::from_iter([(
+                            "typ".to_owned(),
+                            json!("client-authentication+jwt"),
+                        )]),
+                        &serde_json::to_vec(&json!({
+                            "iss": client, "sub": client, "aud": audience,
+                            "iat": now, "exp": now + 60, "jti": jti,
+                        }))
+                        .unwrap(),
+                        &registry_platform_crypto::LocalJwkSigner::new(key).unwrap(),
+                    )
+                    .await
+                    .unwrap()
+                }
+            };
+            let exchange = |client: &str, assertion: &str, identity: &str, scope: Option<&str>| {
+                let mut form = form_urlencoded::Serializer::new(String::new());
+                form.append_pair(
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:token-exchange",
+                )
+                .append_pair("client_id", client)
+                .append_pair("client_assertion_type", CLIENT_ASSERTION_TYPE)
+                .append_pair("client_assertion", assertion)
+                .append_pair("subject_token", identity)
+                .append_pair(
+                    "subject_token_type",
+                    "urn:ietf:params:oauth:token-type:id_token",
+                )
+                .append_pair(
+                    "requested_token_type",
+                    "urn:ietf:params:oauth:token-type:access_token",
+                )
+                .append_pair("resource", "registry-service");
+                if let Some(scope) = scope {
+                    form.append_pair("scope", scope);
+                }
+                form.finish()
+            };
+            let post = |body: String| {
+                http.post(format!("{}/token", server.origin))
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(body)
+            };
+
+            let crossed_assertion = assertion(
+                second_client_key.clone(),
+                "registrar-product",
+                "cross-provider",
+            )
+            .await;
+            let crossed = post(exchange(
+                "registrar-product",
+                &crossed_assertion,
+                &first_identity,
+                None,
+            ))
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(crossed.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                crossed.json::<Value>().await.unwrap()["error"],
+                "invalid_grant"
+            );
+
+            let wrong_key_assertion = assertion(
+                second_client_key.clone(),
+                "resident-product",
+                "wrong-downstream-key",
+            )
+            .await;
+            let wrong_key = post(exchange(
+                "resident-product",
+                &wrong_key_assertion,
+                &first_identity,
+                Some("registry.read"),
+            ))
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(wrong_key.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                wrong_key.json::<Value>().await.unwrap()["error"],
+                "invalid_client"
+            );
+
+            let wrong_audience_identity = first_provider
+                .sign_id_token(
+                    "http://127.0.0.1:41001",
+                    "another-login",
+                    &first_provider.pairwise_subject("resident-login", "resident-subject"),
+                    "wrong-audience-nonce",
+                    "wrong-audience-access",
+                    now + 1800,
+                )
+                .await
+                .unwrap();
+            let wrong_audience_assertion = assertion(
+                first_client_key.clone(),
+                "resident-product",
+                "wrong-provider-audience",
+            )
+            .await;
+            let wrong_audience = post(exchange(
+                "resident-product",
+                &wrong_audience_assertion,
+                &wrong_audience_identity,
+                Some("registry.read"),
+            ))
+            .send()
+            .await
+            .unwrap();
+            assert_eq!(wrong_audience.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                wrong_audience.json::<Value>().await.unwrap()["error"],
+                "invalid_grant"
+            );
+
+            let wrong_scope_assertion = assertion(
+                first_client_key.clone(),
+                "resident-product",
+                "wrong-product-scope",
+            )
+            .await;
+            let wrong_scope_form = exchange(
+                "resident-product",
+                &wrong_scope_assertion,
+                &first_identity,
+                Some("registry.write"),
+            );
+            let wrong_scope = post(wrong_scope_form).send().await.unwrap();
+            assert_eq!(wrong_scope.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                wrong_scope.json::<Value>().await.unwrap()["error"],
+                "invalid_scope"
+            );
+
+            for (
+                client,
+                key,
+                identity,
+                requested_scope,
+                expected_scope,
+                expected_actor,
+                expected_subject,
+                jti,
+            ) in [
+                (
+                    "resident-product",
+                    first_client_key,
+                    first_identity.as_str(),
+                    Some("registry.read"),
+                    "registry.read",
+                    "resident",
+                    first_provider.pairwise_subject("resident-login", "resident-subject"),
+                    "resident-exchange",
+                ),
+                (
+                    "registrar-product",
+                    second_client_key,
+                    second_identity.as_str(),
+                    None,
+                    "",
+                    "registrar",
+                    second_provider.pairwise_subject("registrar-login", "registrar-subject"),
+                    "registrar-exchange",
+                ),
+            ] {
+                let signed = assertion(key, client, jti).await;
+                let answer = post(exchange(client, &signed, identity, requested_scope))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(answer.status(), StatusCode::OK);
+                let answer: Value = answer.json().await.unwrap();
+                assert_eq!(
+                    answer["issued_token_type"],
+                    "urn:ietf:params:oauth:token-type:access_token"
+                );
+                if expected_scope.is_empty() {
+                    assert!(answer.get("scope").is_none());
+                } else {
+                    assert_eq!(answer["scope"], expected_scope);
+                }
+                let encoded = answer["access_token"]
+                    .as_str()
+                    .unwrap()
+                    .split('.')
+                    .nth(1)
+                    .unwrap();
+                let claims: Value =
+                    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap();
+                assert_eq!(claims["aud"], "registry-service");
+                assert_eq!(claims["sub"], expected_subject);
+                assert_eq!(claims["client_id"], client);
+                assert_eq!(claims["scope"], expected_scope);
+                assert_eq!(claims["rstack_dev_actor"], expected_actor);
+                assert_eq!(claims["registry_actor_kind"], "human");
+                assert_eq!(claims["registry_posture"], "development");
+            }
+        });
     }
 }

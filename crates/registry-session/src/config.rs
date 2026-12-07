@@ -1228,7 +1228,7 @@ impl RuntimeConfig {
     }
 
     pub(crate) fn preview_root(&self) -> bool {
-        self.cookie_namespace().is_some() && self.gateway.is_none()
+        self.cookie_namespace().is_some()
     }
 
     /// The `:authority` the gateway matches signed-in routes on: the
@@ -3021,6 +3021,35 @@ audit:
         ));
         for path in [
             "/session",
+            "/session/me",
+            "/api/functions/unknown",
+            "/api/machine/functions/unknown",
+            "/registry-call-pass",
+        ] {
+            assert!(config.route(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_development_preview_root_keeps_service_routes_with_a_review_gateway() {
+        let text = include_str!("../tests/gateway/runtime-review.yaml")
+            .replace("10.0.0.5:8120", "127.0.0.1:8120")
+            .replace("10.0.0.5:8121", "127.0.0.1:8121")
+            .replace(
+                "operator-controlled-upstream",
+                "development-loopback",
+            )
+            .replace("https://app.example", "http://127.0.0.1:8120")
+            .replace(
+                "publicOrigin: http://127.0.0.1:8120",
+                "publicOrigin: http://127.0.0.1:8120\ncookieNamespace: \"00000000000040008000000000000123\"",
+            )
+            .replace("prefix: /apply/", "prefix: /");
+        let config = load(&text).expect("review preview can serve its root page");
+        assert!(
+            matches!(config.route("/assets/page.js"), Some(Route::Page(page)) if page.prefix == "/")
+        );
+        for path in [
             "/session/me",
             "/api/functions/unknown",
             "/api/machine/functions/unknown",

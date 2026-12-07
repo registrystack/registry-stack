@@ -35,6 +35,7 @@ async function gateway(t, handler, options = {}) {
     session: createSessionGateway({
       checkOrigin: peer.origin,
       passCheckOrigin: peer.origin,
+      reviewCheckOrigin: peer.origin,
       publicOrigin: peer.origin,
       sessionCookieNames: sessionCookies,
       timeoutMilliseconds: 200,
@@ -42,6 +43,63 @@ async function gateway(t, handler, options = {}) {
     }),
   }
 }
+
+test('the review check preserves the source target and sends only the Casework bearer', async t => {
+  const { session, peer } = await gateway(t, (_request, response) => {
+    response.writeHead(200, {
+      authorization: 'Bearer checked-breg-source',
+      'x-envoy-auth-headers-to-remove': 'cookie',
+      'registry-call-id': 'not-for-review',
+    }).end()
+  })
+  const target = '/source/v1/proposals/p-1/review-context?accessProfile=reviewer&include=answers'
+  const decision = await session.reviewCheck(request(target, {
+    method: 'HEAD',
+    headers: {
+      authorization: 'Bearer checked-casework',
+      cookie: 'application=forged',
+      origin: 'http://attacker.invalid',
+      'registry-source-authorization': 'Bearer forged-source',
+      'registry-source-profile': 'administrator',
+      'registry-call-pass': 'forged-pass',
+      'x-private': 'forged-private',
+    },
+  }))
+
+  assert.deepEqual(peer.calls.map(call => [call.method, call.url]), [
+    ['HEAD', '/review' + target],
+  ])
+  assert.deepEqual(Object.fromEntries(Object.entries(peer.calls[0].headers)
+    .filter(([name]) => !['connection', 'host'].includes(name))), {
+    authorization: 'Bearer checked-casework',
+  })
+  assert.equal(decision.kind, 'allow')
+  assert.equal(decision.headers.get('authorization'), 'Bearer checked-breg-source')
+  assert.equal(decision.headers.get('cookie'), null)
+  assert.equal(decision.headers.get('registry-source-authorization'), null)
+  assert.equal(decision.headers.get('registry-source-profile'), null)
+  assert.equal(decision.headers.get('registry-call-id'), null)
+  assert.equal(decision.headers.get('registry-call-pass'), null)
+  assert.equal(decision.headers.get('x-private'), null)
+})
+
+test('the review check fails closed when its listener or success answer is unusable', async t => {
+  const { session } = await gateway(t, (_request, response) => {
+    response.writeHead(200, { authorization: 'Bearer source-without-removal-contract' }).end()
+  })
+  const malformed = await session.reviewCheck(request('/source/v1/registry?accessProfile=reviewer', {
+    headers: { authorization: 'Bearer checked-casework' },
+  }))
+  assert.equal(malformed.kind, 'answer')
+  assert.equal(malformed.response.status, 503)
+
+  const { createSessionGateway } = await subject()
+  assert.throws(() => createSessionGateway({
+    checkOrigin: 'http://127.0.0.1:41001',
+    reviewCheckOrigin: 'http://127.0.0.2:41002',
+    publicOrigin: 'http://127.0.0.1:41003',
+  }), /reviewCheckOrigin must be an exact IPv4 loopback HTTP origin/u)
+})
 
 function request(target, { method = 'GET', headers = {}, body } = {}) {
   return { method, target, headers: new Headers(headers), body }
@@ -284,6 +342,7 @@ test('a checked pass can be released only through the pinned private pass door',
 test('the pass check forwards the exact product target and only the pass-door headers', async t => {
   const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
   const traceparent = '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01'
+  const swapTraceparent = '00-' + '1'.repeat(32) + '-' + '4'.repeat(16) + '-01'
   const { session, peer } = await gateway(t, (request, response) => {
     if (request.url.startsWith('/check/')) {
       response.writeHead(200, {
@@ -298,7 +357,7 @@ test('the pass check forwards the exact product target and only the pass-door he
     }
     response.writeHead(200, {
       authorization: 'Bearer product-token',
-      traceparent: '00-' + '3'.repeat(32) + '-' + '4'.repeat(16) + '-01',
+      traceparent: swapTraceparent,
       'x-envoy-auth-headers-to-remove': 'cookie,registry-function-authority,registry-declaration-digest,registry-bundle-digest',
     }).end()
   })
@@ -338,7 +397,7 @@ test('the pass check forwards the exact product target and only the pass-door he
   assert.equal(decision.headers.get('registry-declaration-digest'), null)
   assert.equal(decision.headers.get('registry-bundle-digest'), null)
   assert.equal(decision.headers.get('registry-source-profile'), 'forbidden')
-  assert.equal(decision.headers.get('traceparent'), traceparent)
+  assert.equal(decision.headers.get('traceparent'), swapTraceparent)
   assert.equal(decision.headers.get('registry-call-id'), '1'.repeat(32))
   assert(Number(decision.headers.get('registry-call-timeout')) >= 1)
   assert(Number(decision.headers.get('registry-call-timeout')) <= 1000)

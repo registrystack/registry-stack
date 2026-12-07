@@ -45,7 +45,7 @@ rstack dev stop RUN_ID --clean
 
 Open the loopback application URL from `start`. The medical example renews one synthetic
 licence. The business example creates a synthetic Record in its own database.
-Choose the test person on the sign-in page, then select **Sign in** and **Continue**.
+Choose the test person on the sign-in page. Select **Sign in** to return to the service.
 Use a private window or a separate browser profile to sign in as another person at the same address.
 Use the run ID from the same output in `status` and `stop`.
 Use `rstack dev status ./medical-renewal` to list the project's live runs and their IDs.
@@ -122,8 +122,6 @@ listener. The listener returns 401 to an anonymous request for a selected functi
 
 To offer several people on the sign-in page, replace `actor` and `breg` with `actors`.
 Each actor names a declared person and lists the product paths that person may reach.
-For previews with live Casework context, the start report gives the actor addresses
-and explains the reason.
 Casework and the Coordinator are reachable only through `actors`, by their service product ID
 under `/registry/`. On a Session-backed preview, the Coordinator receives query parameters on
 the declared route and applies its own query rules. Direct page routes reach one
@@ -141,10 +139,48 @@ Preview sign-ins represent individual development people. Run `rstack service se
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs prepare_session_service_clients;
     clients/typescript/preview/gateway.mjs createSessionPassForwarder. */}
 
-Use `GET /session/me` to find the signed-in person. The response includes the
-allowed identity claims. Submit a same-origin form to `POST /session/sign-out`
-to end the session and return to the signed-out page.
-Previews that start with actor addresses still use `GET /_rstack/actor`.
+For a Session-backed preview, replace reads of `GET /_rstack/actor` with a
+same-origin `fetch('/session/me')`. The former route returns 404 on that preview.
+The browser sends its session cookie with the request. The generated native
+preview returns these JSON fields on 200.
+
+- `signIn` names the configured sign-in kind. The generated native preview uses `preview`.
+- `claims.sub` is the signed-in person's subject.
+- `claims.rstack_dev_actor` is the synthetic person alias in `dev.yaml`.
+
+A native preview can return this response.
+
+```json
+{
+  "signIn": "preview",
+  "claims": { "sub": "synthetic-person-17", "rstack_dev_actor": "reviewer" }
+}
+```
+
+After a successful `GET /session/me`, use the alias to pick a development view.
+
+```js
+const response = await fetch('/session/me')
+const identity = response.ok ? await response.json() : null
+const previewViews = new Map([['reviewer', 'review'], ['revoker', 'revoke']])
+const view = previewViews.get(identity?.claims.rstack_dev_actor) ?? 'home'
+```
+
+Use the alias for preview UI choices only. BReg checks ownership using the
+verified product token and its access profile.
+
+With an authored Session file, `me.claims` selects which verified claims the
+page receives. Use `claims.name` for display when the verified identity
+supplies it and the allowlist includes it.
+An eSignet stand-in can identify the person by `claims.sub` when the file
+allows it. The stand-in supplies a subject specific to the provider client.
+Treat `401 session.expired` as signed out and offer sign-in again.
+Submit a same-origin form to `POST /session/sign-out` to end the session.
+
+{/* Evidence: crates/registry-session/src/public.rs me;
+    crates/registry-rstack-dev/src/session_run.rs SessionRuntime;
+    crates/registry-rstack-dev/src/esignet_run.rs project;
+    products/platform/scripts/service-preview-session-probes.mjs browserSessionProbe. */}
 For a register with Proposals, give an actor a BReg Proposal start route and a profile that can start Proposals.
 The generated client takes its author profiles from the actors with those routes.
 The gateway still checks the actor's declared routes and pins that actor's BReg profile.
@@ -162,23 +198,19 @@ Give each human reviewer a Casework grant and exactly one BReg profile that gran
 `get-review-context` on the paired Action. All reviewers must share that profile.
 Run `rstack dev check` to see the actor, Action and selected profile.
 If the check finds zero or multiple qualifying profiles, adjust the actor's roles or the Action permissions.
-The runner configures Casework in session mode and starts a separate loopback review door for the run.
-Casework presents the actor's Casework credential at that door.
-The door checks the credential against the run and sends the read under the selected profile with that actor's BReg credential.
-BReg authorises the read.
-Other local processes can reach the loopback listener, which requires a run-issued bearer and returns a marked `401` for an unrecognised bearer.
-The development door makes three substitutions for a deployed Session review door.
-
-- It rereads the run's Casework credential file for each actor on each call, retaining credentials already used until they expire. Deployed Session checks its live session grants.
-- It requires a BReg credential for the matching actor and checks the read against the configured profile. Deployed Session also checks that the Casework module admits the sign-in kind and that the kind has a profile.
-- It records a development log line for each swap. Deployed Session waits for a journal entry and refuses the swap if that write fails.
-
-The gateway forwards page calls to Casework with the actor's Casework credential and pins the actor's Casework access profile.
+Sign in at the preview address. The gateway forwards page calls to Casework
+with the signed-in actor's Casework credential and pins their Casework access
+profile. Casework sends that credential to the private loopback review relay.
+Registry Session checks the live session, the permitted sign-in kind and the
+source profile. It records the swap in its audit journal before the relay
+forwards the read with the person's BReg credential. BReg authorises the read.
+Startup journeys that read current source data sign in as their declared
+reviewer through the same flow and sign out when the journey ends.
 A project that only uses submitted context needs no review door.
 
-{/* Evidence: crates/registry-rstack-dev/src/products.rs PreviewReviewSource, PreviewReviewDoor;
+{/* Evidence: crates/registry-rstack-dev/src/products.rs PreviewReviewSource, prepare_preview_session;
     crates/registry-rstack-dev/src/lib.rs write_check_report;
-    crates/registry-rstack-dev/src/bindings.rs render_preview_review;
+    crates/registry-rstack-dev/src/journey_session.rs JourneySessions;
     clients/typescript/preview/run.mjs;
     clients/typescript/preview/review-door.mjs;
     products/platform/scripts/service-preview-current-source.mjs currentSourceReview. */}
@@ -1634,7 +1666,12 @@ journeys:
 The file contains 1 to 16 uniquely named journeys, each with 1 to 32 steps, and no more than 64 steps in total.
 Each journey follows the step, expectation, and capture rules in [Journey steps](#journey-steps).
 Captures are available only to later steps in the same journey.
-`{{run.issuer}}` is the one run value available in strings; it resolves to the effective issuer URL after the runner binds its loopback port.
+`{{run.issuer}}` resolves to the effective issuer URL after the runner binds its loopback port.
+In a JSON request body, `{{run.signInSubject.KIND.PERSON}}` resolves to the
+local eSignet stand-in's subject for the named sign-in kind and preview person.
+Use it with `{{run.issuer}}` when a startup step seeds a product directory for
+that person. For example, a Casework directory bootstrap can set a staff
+member's `subject` to `{{run.signInSubject.esignet-reviewer.reviewer}}`.
 Other references must name an earlier capture.
 The runner reads and validates the file during `check` and `start`, then snapshots its content before execution, so edits after `start` do not alter that run.
 Journeys execute in file order and each gets fresh captures.
@@ -1752,7 +1789,8 @@ For services with functions, see [Preview function isolation](#preview-function-
 
 Use a second `dev.yaml` in a separate directory with the same product inventory and definitions.
 In this file, set `issuer: run`, declare `preview`, and omit `application`.
-Declare `ui` in the preview's `service.yaml` and omit `session`.
+Declare `ui` in the preview's `service.yaml`. Omit `session` to use the
+preview's generated sign-in.
 Start the preview with `rstack dev start PROJECT`.
 
 To call a function from the CLI, give it a service role under `callers.machine.roles`.
@@ -1771,6 +1809,41 @@ in front.
     crates/registry-rstack-dev/src/preview.rs, scoped_authorization_line;
     crates/registry-rstack-dev/src/function_host.rs, find_preview_under, invoke_preview;
     clients/typescript/generate-service.ts, makeClients. */}
+
+### Use an eSignet sign-in in a preview
+
+If `service.yaml` names a Session file with a sign-in kind that declares
+`identityProvider`, `rstack dev start` uses a local eSignet stand-in for that kind.
+Open the sign-in address in the start report and choose a synthetic person.
+The preview uses the authored Session pages, module routes, claim settings and
+client identifiers. It generates run keys and a private Session configuration
+that points to the local provider. The provider keeps the same subject for a
+person and provider client when you restart with kept data.
+
+Use `clientSigningKeyRef` for the eSignet client. Give the `productTokens`
+client its own signing key, and name that client in the product profile it
+should use. Each audience admitted by a sign-in kind receives the same
+`productTokens.scopes` list. Every exchange for that kind needs to allow that
+list. The product still decides which calls to admit.
+For local Casework, set the preview person's `client` in `dev.yaml` to that
+same `productTokens.clientId`. The runner uses the declared clients when it
+configures Casework's issuer.
+If a sign-in fails, run `rstack dev status RUN_ID` for the failed step and log.
+
+When a startup Casework journey reads live source data as a person, it signs
+in through a page whose sign-in kind the Casework module admits. The journey
+uses `/` if the module admits that page. Otherwise, it needs one admitted
+page. It signs out after the journey completes.
+
+The stand-in exercises how the project handles eSignet sign-in and product
+calls. Verify the real issuer, network trust, and registered key and redirect
+URI in a hosted run. For running with an external provider on your machine, see
+[Run the external sign-in locally](../session/#run-the-external-sign-in-locally).
+
+{/* Evidence: crates/registry-rstack-dev/src/esignet_run.rs, prepare_external_sign_ins and project;
+    crates/registry-rstack-dev/src/products.rs, prepare_preview_browser, preview_identity_report and shared_project_config;
+    crates/registry-rstack-dev/src/esignet_preview.rs, add_status and casework_journey;
+    crates/registry-rstack-dev/src/journey_session.rs, sign_out_all. */}
 
 ### Browser issuer
 

@@ -123,6 +123,8 @@ fn a_pending_session_declaration_keeps_the_live_plan_for_subsequent_edits() {
 fn malformed_session_declarations_have_a_safe_restart_notice() {
     let message = invalid_session_declaration_restart("synthetic-run");
     assert!(message.contains("service.yaml is invalid"));
+    assert!(message
+        .contains("Correct the syntax or restore the checked service.yaml before restarting"));
     assert!(message.contains("running preview still serves the previous declarations"));
     assert!(message.contains("rstack dev stop synthetic-run"));
     assert!(message.contains("rstack dev start"));

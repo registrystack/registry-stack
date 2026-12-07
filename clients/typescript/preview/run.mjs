@@ -12,7 +12,7 @@ import {
 import { createFunctionGenerations, functionGenerationDirectory } from './function-generation.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
 import { functionDiagnosticScrubber, singleLogLine } from './log.mjs'
-import { liveReviewSource, reviewAuthorization, startReviewDoor } from './review-door.mjs'
+import { startSessionReviewRelay } from './review-door.mjs'
 import { createSessionGateway } from './session-gateway.mjs'
 
 const sandboxRequirement = {
@@ -88,14 +88,11 @@ async function run() {
   const serviceTargets = Object.fromEntries(Object.entries(sessionConfig?.serviceProducts ?? {})
     .map(([reference, product]) => [reference, { origin: product.origin, kind: productKinds.get(product.runtimeId) }]))
   const sessionAliases = sessionProductAliases(artifact.routeProducts, sessionProducts)
-  const reviewDoor = config.preview.reviewDoor
-  const casework = artifact.routeProducts?.find(product => product.kind === 'casework')
+  const reviewRelay = sessionConfig?.reviewRelay
   const { coordinatorFunctions } = previewPolicy(artifact.preview)
   for (const file of session !== undefined ? [] : actors === undefined
     ? [config.preview.authorizationFile]
-    : actors.flatMap(actor => Object.entries(actor.products)
-      .filter(([id]) => id !== casework?.id || !Object.hasOwn(reviewDoor?.actors ?? {}, actor.name))
-      .map(([, product]) => product.authorizationFile))) {
+    : actors.flatMap(actor => Object.values(actor.products).map(product => product.authorizationFile))) {
     await readAuthorization(file)
   }
   const listeners = []
@@ -106,27 +103,15 @@ async function run() {
       preview: artifact.preview,
       session,
     }
-    const reviewCredentials = new Map()
-    if (reviewDoor) {
+    if (reviewRelay) {
       if (process.env.RSTACK_PREVIEW_REVIEW_FD !== '0') {
         throw new Error('The preview run did not supply a bound review listener.')
       }
-      const reviewActors = actors.filter(actor => Object.hasOwn(reviewDoor.actors, actor.name)).map(actor => {
-        const credential = reviewAuthorization(() => readAuthorization(actor.products[casework.id].authorizationFile))
-        reviewCredentials.set(actor.name, credential)
-        return {
-          name: actor.name,
-          casework: credential.has,
-          breg: reviewDoor.actors[actor.name] ? () => liveReviewSource(
-            () => readAuthorization(actor.products[artifact.product.id].authorizationFile)) : undefined,
-        }
-      })
-      listeners.push(await startReviewDoor({
-        port: reviewDoor.port,
+      listeners.push(await startSessionReviewRelay({
+        port: reviewRelay.port,
         fd: 0,
         source: config.breg.baseUrl,
-        profile: reviewDoor.profile,
-        actors: reviewActors,
+        session,
       }))
     }
     const host = config.preview.functionHost
@@ -135,7 +120,11 @@ async function run() {
     const foreign = session && createSessionPassForwarder({
       session, products: sessionProducts, aliases: sessionAliases, serviceProducts: serviceTargets,
     })
-    const internal = host && await startCallListener({ passes, foreign })
+    const internal = host && await startCallListener({
+      passes,
+      foreign,
+      port: sessionConfig?.functionDoor?.port,
+    })
     if (internal) listeners.push(internal)
     const pointer = join(dirname(configFile), 'functions-generation.json')
     const generations = createFunctionGenerations({
@@ -251,6 +240,8 @@ async function run() {
         productId: artifact.product.id,
         breg: config.breg.baseUrl,
         sessionProducts,
+        sessionRoutes: sessionConfig.moduleRoutes,
+        sessionPages: sessionConfig.pagePrefixes,
       }))
     } else if (actors === undefined) {
       listeners.push(await startPreviewGateway({
@@ -269,8 +260,6 @@ async function run() {
       // The run checks readiness on the first actor's origin, so that
       // gateway starts last, once every other actor's gateway listens.
       for (const options of actorGatewayOptions(artifact, actors).reverse()) {
-        const review = reviewCredentials.get(options.actor)
-        if (review) options.products[casework.id].authorization = review.read
         listeners.push(await startPreviewGateway({ ...shared, ...options, person: functionPerson(config.preview, options.actor) }))
       }
     }
