@@ -15,11 +15,11 @@ export async function editAfterBuild(project) {
   const invalidYaml = '\npreview edit: [\n'
   const helper = join(project, 'node_modules', '@registrystack', 'client', 'preview', 'cli.mjs')
   const source = await readFile(helper, 'utf8')
-  const buildLine = '    await buildPreview(await readJson(args[1]), args[2])'
-  const edited = source.replace(buildLine,
-    buildLine + '\n    await (await import("node:fs/promises")).appendFile('
+  const buildLine = /^    await buildPreview\([^\n]+\)$/mu
+  assert.ok(buildLine.test(source), 'The installed preview CLI has no build call for the native source probe.')
+  const edited = source.replace(buildLine, line =>
+    line + '\n    await (await import("node:fs/promises")).appendFile('
     + JSON.stringify(authorFile) + ', ' + JSON.stringify(invalidYaml) + ')')
-  assert.notEqual(source, edited)
   await writeFile(helper, edited)
   return async () => {
     assert.equal(await readFile(authorFile, 'utf8'), original + invalidYaml)
@@ -99,13 +99,14 @@ export async function failedStart({
   project, state, env, start, stop, docker, afterBreg, buildFailure,
 }) {
   const entry = join(project, ...functionDirectory, 'index.ts')
-  const source = await readFile(entry, 'utf8')
   const marker = join(project, 'observed-startup.json')
   if (afterBreg) {
-    // The real runtime loads this authored module after BReg is ready. Arm a
-    // loopback listener on the reserved application port and leave it owned
-    // by the failing process, so the parent can test socket cleanup directly.
-    await writeFile(join(dirname(entry), 'fail-startup.mjs'), `
+    // The launcher starts the installed preview runtime after BReg is ready.
+    // Replace the runtime in this fixture to exercise cleanup of the reserved
+    // application listener as well as BReg's listener.
+    const runtime = join(project, 'node_modules', '@registrystack', 'client', 'preview', 'run.mjs')
+    assert.ok((await stat(runtime)).isFile(), 'The installed preview runtime is missing.')
+    await writeFile(runtime, `
 import { createServer } from 'node:http'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 const config = JSON.parse(await readFile(process.env.RSTACK_PREVIEW_CONFIG, 'utf8'))
@@ -125,15 +126,13 @@ await new Promise((resolve, reject) => {
 })
 await writeFile(${JSON.stringify(marker)}, JSON.stringify({
   origin, breg: breg.baseUrl, runId, authorizationFile: preview.authorizationFile,
-}), { flag: 'wx' })
+}), { flag: 'wx', mode: 0o600 })
 await firstProbe
 server.unref()
 throw new Error('Synthetic preview initialization refusal.')
 `)
-    await writeFile(join(dirname(entry), 'fail-startup.d.mts'), 'export {}\n')
-    await writeFile(entry, "import './fail-startup.mjs'\n" + source)
   } else {
-    await buildFailure.edit(entry, source)
+    await buildFailure.edit(entry, await readFile(entry, 'utf8'))
   }
 
   const message = await refusedStart(start, stop, env, afterBreg
@@ -148,7 +147,7 @@ throw new Error('Synthetic preview initialization refusal.')
   const stage = afterBreg ? 'application-runtime' : 'application-preview-build'
   const detail = await readFile(join(logs, stage + '.log'), 'utf8')
   assert.ok((afterBreg
-    ? /Cannot initialize preview function register-business/
+    ? /Synthetic preview initialization refusal\./
     : buildFailure.diagnostic).test(detail),
   'The owner-only log did not contain the expected diagnostic.')
 
