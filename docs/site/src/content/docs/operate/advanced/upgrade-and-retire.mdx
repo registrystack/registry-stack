@@ -720,9 +720,8 @@ Rehearse the upgrade with the v0.54.0 binaries on a restored copy before switchi
 
 1. Run `bregctl verify --runtime-config FILE` against the retained BReg package and its digest pin.
    A restored-data rehearsal using a v0.53.0 seal hit `build-mismatch` in verification, diff,
-   successor schema testing and activation planning. Keep the existing deployment and backup if
-   the compatibility check fails. Follow the [retained BReg upgrade issue](https://github.com/registrystack/registry-stack/issues/3118)
-   for the supported transition.
+   successor schema testing and activation planning. Keep the v0.53.0 BReg deployment and backup
+   until v0.55.0 is available. Follow the [retained BReg upgrade issue](https://github.com/registrystack/registry-stack/issues/3118).
 2. Before starting Casework v0.54.0, use its `caseworkctl --format json plan --runtime-config FILE`
    to check `pendingSchemaVersions`. Run `caseworkctl --format json apply --runtime-config FILE`
    with the migration credential. If the plan lists migration `203` for Review request titles, confirm
