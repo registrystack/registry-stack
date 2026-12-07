@@ -674,16 +674,16 @@ export async function startPreviewGateway({
   // declares. The pass lives until its deadline or until the function host
   // releases it, so the gateway holds a bounded number and answers busy above
   // that, as the session service does.
-  async function relayFunction(request, response, name, callId, below, query, generation, machineCall, run, sessionCall) {
+  async function relayFunction(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline) {
     const releaseGeneration = generation && generations.hold(generation)
     try {
-      await relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall)
+      await relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline)
     } finally {
       releaseGeneration?.()
     }
   }
 
-  async function relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall) {
+  async function relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline) {
     generations?.warn()
     const limits = generation?.functionLimits ?? functionLimits
     const bodyLimit = Object.hasOwn(limits, name) ? limits[name].bodyBytes : defaultFunctionBodyBytes
@@ -694,7 +694,9 @@ export async function startPreviewGateway({
       sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
       return
     }
-    const timeout = Math.min(generation?.functionTimeouts[name] ?? initialTimeoutFor(name), run?.timeout ?? Infinity, checkedTimeout)
+    // A page call's time runs from its arrival at the gateway, Session admission included.
+    const timeout = Math.floor(Math.min(generation?.functionTimeouts[name] ?? initialTimeoutFor(name), run?.timeout ?? Infinity, checkedTimeout,
+      (pageDeadline ?? Infinity) - performance.now()))
     const deadline = performance.now() + timeout
     const verifiedCaller = sessionCall === undefined ? undefined : checkedPersonCaller(sessionCall.get(functionCallHeaders.caller))
     const pageCallerKey = machineCall ? undefined : sessionCall === undefined
@@ -702,6 +704,11 @@ export async function startPreviewGateway({
     if (!machineCall && pageCallerKey === undefined) {
       if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 503)
       sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
+      return
+    }
+    if (timeout < 1) {
+      if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 504)
+      sendFunctionProblem(response, 504, callId, functionTimeout, false)
       return
     }
     const signal = AbortSignal.timeout(timeout)
@@ -941,6 +948,11 @@ export async function startPreviewGateway({
     const generation = functionPrefix ? generations?.current() : undefined
     const functionPolicy = generation?.policy ?? policy
     const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
+    // A page function's deadline starts here, before Session admission.
+    const pageDeadline = functionPrefix === pageFunctionPrefix && functionPolicy.functions.has(name)
+      ? arrived + (generation?.functionTimeouts[name] ?? initialTimeoutFor(name)) : undefined
+    // Session's own deadline answer has no checked call ID yet, so it names a fresh one.
+    const sendAdmissionTimeout = () => sendFunctionProblem(response, 504, newCallId(), functionTimeout, false)
     const foreignOrigin = headers.origin !== undefined && headers.origin !== origin
     const pageFunctionWrite = csrfMethods.has(method)
       && (rawPath === pageFunctionPrefix || rawPath.startsWith(pageFunctionPrefix + '/'))
@@ -967,7 +979,11 @@ export async function startPreviewGateway({
       if (sourceHeaders.some(name => Object.hasOwn(headers, name))) {
         throw new RequestError(403, 'A page cannot send a source credential')
       }
-      const selected = await session.actor(sessionRequest(), new Set(policy.actors.keys()))
+      const selected = await session.actor(sessionRequest(), new Set(policy.actors.keys()), { deadline: pageDeadline })
+      if (selected.kind === 'expired') {
+        sendAdmissionTimeout()
+        return
+      }
       if (selected.kind === 'answer') {
         if (!selected.response.headers.has(functionCallHeaders.id)) response.setHeader(functionCallHeaders.id, newCallId())
         await sendFetchResponse(response, selected.response)
@@ -985,7 +1001,11 @@ export async function startPreviewGateway({
       && files?.get(rawPath)?.type !== 'text/html; charset=utf-8' && files?.has(rawPath)
     const sessionChecked = session === undefined || publicAsset
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')
-      ? undefined : await session.check(sessionRequest())
+      ? undefined : await session.check(sessionRequest(), { deadline: pageDeadline })
+    if (sessionChecked?.kind === 'expired') {
+      sendAdmissionTimeout()
+      return
+    }
     if (sessionChecked?.kind === 'answer') {
       if (functionPrefix === pageFunctionPrefix) {
         if (sessionChecked.pass !== undefined) await session.release(sessionChecked.pass, sessionChecked.response.status)
@@ -1157,7 +1177,7 @@ export async function startPreviewGateway({
         }
       }
       await relayFunction(request, response, name, callId, below.map(part => '/' + part).join(''), url.search, dispatchGeneration,
-        undefined, undefined, checkedHeaders)
+        undefined, undefined, checkedHeaders, pageDeadline)
       return
     }
     if (product && rest.length) {
