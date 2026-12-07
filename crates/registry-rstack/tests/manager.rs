@@ -184,6 +184,7 @@ impl Fixture {
             ("discovery", "discovery", Vec::<&str>::new(), platform),
             ("evidence", "evidencectl", Vec::<&str>::new(), platform),
             ("render", "registry-render", Vec::<&str>::new(), platform),
+            ("session", "registry-session", Vec::<&str>::new(), platform),
             (
                 "scheduling",
                 "schedulingctl",
@@ -446,6 +447,46 @@ fn install_accepts_plain_macos_discovery_archive() {
         .path()
         .join("components/discovery/discovery/discovery")
         .exists());
+}
+
+#[test]
+fn named_session_cli_install_and_uninstall_complete_the_asset_lifecycle() {
+    let fixture = Fixture::new();
+    fixture.bootstrap(&[]);
+    let run = |arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .arg("--install-root")
+            .arg(&fixture.install_root)
+            .arg("--bin-dir")
+            .arg(&fixture.bin_dir)
+            .arg("--asset-dir")
+            .arg(&fixture.assets)
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+
+    let installed = run(&["install", "session"]);
+    assert!(installed.status.success(), "{installed:?}");
+    let current = fixture.store().acquire_current().unwrap();
+    assert_eq!(
+        read_selection(current.path()).unwrap().components,
+        vec!["session"]
+    );
+    assert!(current
+        .path()
+        .join("components/session/registry-session/registry-session")
+        .exists());
+    drop(current);
+
+    let removed = run(&["uninstall", "session"]);
+    assert!(removed.status.success(), "{removed:?}");
+    let current = fixture.store().acquire_current().unwrap();
+    assert!(read_selection(current.path())
+        .unwrap()
+        .components
+        .is_empty());
+    assert!(!current.path().join("components/session").exists());
 }
 
 #[test]
