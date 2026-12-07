@@ -450,7 +450,9 @@ maintenance window for that transition. Stop the runtimes and producers before c
 database. Keep the existing sealed packages, digest pins and backup.
 
 1. Rehearse on restored copies. Run v0.55.0 `bregctl verify --runtime-config FILE` with the
-   runtime file for the retained package. If it verifies, keep that package and proceed to step 4.
+   runtime file for the retained package. If it verifies, you can serve it on v0.55.0 and proceed
+   to step 4. Before upgrading beyond v0.55, activate and serve a successor built with v0.55 by
+   following steps 2, 3, and 5. The successor records its compiler release for the next upgrade.
 2. Use the original sealed package as `--baseline-package` to v0.55.0 `bregctl test` and
    `bregctl package`. Seal the successor with the new test receipt. You can build it from the same
    registry model with the new tools.
