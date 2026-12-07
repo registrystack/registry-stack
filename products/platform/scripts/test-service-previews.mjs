@@ -993,8 +993,9 @@ async function exercise(browser, url, journey, report, actor) {
   const errors = []
   const requests = []
   page.on('pageerror', () => errors.push('uncaught page error'))
-  // An intentionally aborted request can lack the complete browser headers.
-  page.on('requestfinished', request => {
+  // Capture browser responses before navigation can discard completion events.
+  page.on('response', response => {
+    const request = response.request()
     const path = new URL(request.url()).pathname
     if (path.startsWith('/registry/') || path.startsWith('/api/functions/')) requests.push(request)
   })
@@ -1002,8 +1003,11 @@ async function exercise(browser, url, journey, report, actor) {
     await signInPreview(page, report, actor)
     const result = await journey(page, url)
     assert.deepEqual(errors, [])
-    assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/')))
-    assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/api/functions/')))
+    const name = journey.name || 'preview'
+    assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/')),
+      `The ${name} journey did not observe a browser Registry response.`)
+    assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/api/functions/')),
+      `The ${name} journey did not observe a browser function response.`)
     for (const request of requests) {
       const path = new URL(request.url()).pathname
       if (path.includes('/v1/actions/')) assert.ok(path.endsWith('/target-conditions'))
