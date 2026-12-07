@@ -345,7 +345,7 @@ fn execute_step(
     let person = step.person.as_ref().map(|alias| &input.plan.people[alias]);
     // Casework's review door matches the exact bearer issued to a preview actor.
     let review_authorization = preview_review_authorization(input, step, preview);
-    if matches!(step.product, Product::Breg | Product::Casework) {
+    if plan::uses_query_access_profile(step.product, url.path()) {
         if let Some(person) = person {
             let grant = &person.grants[&step.product];
             let profile = url
@@ -1021,7 +1021,7 @@ mod tests {
         }
     }
 
-    fn read_request(stream: &mut TcpStream) -> (bool, bool) {
+    fn read_request(stream: &mut TcpStream) -> (String, bool) {
         stream
             .set_read_timeout(Some(Duration::from_secs(1)))
             .unwrap();
@@ -1034,9 +1034,10 @@ mod tests {
             }
         }
         assert!(request.windows(4).any(|part| part == b"\r\n\r\n"));
-        // Return only fixed observations, never a header/token dump on failure.
+        // Keep the request line and whether a bearer was sent. Never return the bearer.
+        let request_line = request.split(|byte| *byte == b'\n').next().unwrap();
         (
-            request.starts_with(b"GET /v1/result?accessProfile=reader "),
+            String::from_utf8_lossy(request_line).trim_end().to_owned(),
             request
                 .windows(b"authorization: Bearer ".len())
                 .any(|part| part == b"authorization: Bearer "),
@@ -1297,6 +1298,69 @@ mod tests {
         assert_eq!(
             expanded,
             json!({"staff": [{"subject": "review-reader-subject"}], "revision": 7})
+        );
+    }
+
+    #[test]
+    fn breg_gis_journey_preserves_its_request_query_and_bearer() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let captured = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                requests.push(read_request(&mut stream));
+                assert!(write_to_client(
+                    &mut stream,
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                ));
+            }
+            requests
+        });
+        let root = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(root.path()).unwrap();
+        let input = polling_input(1000, 50);
+        let steps: Vec<_> = [
+            ("landing", "/v1/gis?f=json"),
+            (
+                "areas",
+                "/v1/gis/collections/area.reader/items?bbox=79,-11,80,-10&limit=20",
+            ),
+            ("records", "/v1/records/areas"),
+        ]
+        .into_iter()
+        .map(|(id, path)| {
+            json!({
+                "id": id, "product": "breg", "as": "reader", "method": "GET",
+                "path": path, "expect": {"status": 200}
+            })
+        })
+        .collect();
+        let journey = serde_json::from_value(json!({"id": "map", "steps": steps})).unwrap();
+        let urls = BTreeMap::from([(Product::Breg, format!("http://{address}/"))]);
+
+        let report = run(
+            &input,
+            &issuer,
+            &urls,
+            &journey,
+            PreviewContext::default(),
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(report.result, "passed");
+        let requests = captured.join().unwrap();
+        assert_eq!(
+            requests,
+            [
+                ("GET /v1/gis?f=json HTTP/1.1".into(), true),
+                (
+                    "GET /v1/gis/collections/area.reader/items?bbox=79,-11,80,-10&limit=20 HTTP/1.1"
+                        .into(),
+                    true,
+                ),
+                ("GET /v1/records/areas?accessProfile=reader HTTP/1.1".into(), true),
+            ]
         );
     }
 
