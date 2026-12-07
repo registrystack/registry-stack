@@ -956,6 +956,8 @@ test('an admitted Session pass is released when admission leaves no time to disp
   const callId = '9'.repeat(32)
   const pass = 'rsp1_foreign2_' + 'J'.repeat(43)
   const releases = []
+  const releaseStarted = Promise.withResolvers()
+  const finishRelease = Promise.withResolvers()
   const session = {
     actor: async () => ({ kind: 'actor', actor: 'applicant', profile: 'permit-applicant' }),
     // Session answers just after the call's deadline.
@@ -965,13 +967,19 @@ test('an admitted Session pass is released when admission leaves no time to disp
     },
     release: async (released, status) => {
       releases.push([released, status])
+      releaseStarted.resolve()
+      await finishRelease.promise
       return true
     },
   }
   const { host, call } = await deadlineGateway(t, session, 100)
 
-  const answer = await call()
+  const response = call()
+  await releaseStarted.promise
+  const answer = await Promise.race([response, pause(500).then(() => null)])
+  finishRelease.resolve()
 
+  assert.ok(answer, 'The timeout response cannot wait for Session to release the pass.')
   assert.equal(answer.status, 504)
   assert.equal(answer.headers.get('registry-call-id'), callId)
   assert.equal(answer.headers.get('registry-function-outcome'), null)

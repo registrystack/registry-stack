@@ -695,9 +695,10 @@ export async function startPreviewGateway({
       return
     }
     // A page call's time runs from its arrival at the gateway, Session admission included.
+    const now = performance.now()
     const timeout = Math.floor(Math.min(generation?.functionTimeouts[name] ?? initialTimeoutFor(name), run?.timeout ?? Infinity, checkedTimeout,
-      (pageDeadline ?? Infinity) - performance.now()))
-    const deadline = performance.now() + timeout
+      (pageDeadline ?? Infinity) - now))
+    const deadline = now + timeout
     const verifiedCaller = sessionCall === undefined ? undefined : checkedPersonCaller(sessionCall.get(functionCallHeaders.caller))
     const pageCallerKey = machineCall ? undefined : sessionCall === undefined
       ? callerKey : verifiedCaller && personCallerKey(verifiedCaller.person)
@@ -707,8 +708,8 @@ export async function startPreviewGateway({
       return
     }
     if (timeout < 1) {
-      if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 504)
       sendFunctionProblem(response, 504, callId, functionTimeout, false)
+      if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 504)
       return
     }
     const signal = AbortSignal.timeout(timeout)
