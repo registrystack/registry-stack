@@ -1691,7 +1691,8 @@ BReg and Casework journeys select `accessProfile` from the test person's roles o
 If the person holds several profiles, set `accessProfile` in the path to choose one of them.
 
 For BReg GIS queries, use a collection ID such as `service-area.area-map-reader` to select the profile.
-The runner sends the GIS path and query you provide and authenticates as the named person.
+The runner normalises the GIS path, keeps your query parameters and authenticates as the named person.
+If a capture appears in the BReg path before the query, the runner checks profile selection after resolving the capture.
 
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs, uses_query_access_profile;
     crates/registry-rstack-dev/src/journey.rs, execute_step;
