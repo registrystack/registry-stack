@@ -523,6 +523,9 @@ an existing output file and does not fetch refs, edit release metadata, or
 publish anything. Omit `--output` to print the draft. Review the linked changes
 and replace the draft's compatibility and migration placeholders when authoring
 `release/notes/v<version>.md`; titles and paths alone do not establish behavior.
+Link to the matching documentation archive at
+`https://docs.registrystack.org/v/<version>/`. Check the specific routes and
+section anchors in the candidate archive when adding links.
 Add one line for the release to the changelog index,
 `docs/site/src/content/docs/changelog.mdx`, in the same change. The docs tests
 require exactly one index line for every stack release note.
