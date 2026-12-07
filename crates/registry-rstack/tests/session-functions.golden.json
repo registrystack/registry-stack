@@ -1,7 +1,7 @@
 {
   "functions": {
     "serviceId": "permits",
-    "declarationDigest": "sha256:3e7382d4e911693288bb49e9ea11723dc605ff3af7cbc6f8c98657b10466ebef",
+    "declarationDigest": "sha256:55c203c25530de9ac204e126c39bba563d1cffb956e38b54b1da25903c42e4ab",
     "machineAudience": "urn:registry:service:permits:functions",
     "passes": {
       "perSession": 16,
@@ -16,7 +16,13 @@
       {
         "role": "reader",
         "clientId": "permits-functions-reader",
-        "signingKeyRef": "secret:file/reader-key"
+        "signingKeyRef": "secret:file/reader-key",
+        "requiredScopes": {
+          "permits": [
+            "permits:read",
+            "permits:renew"
+          ]
+        }
       }
     ],
     "entries": {

@@ -100,6 +100,15 @@ from the products' own configuration and one operator deployment file, and
 `rstack identity check FILE` checks that file or a product's identity facts
 offline. See [Generate ThunderID configuration](../../docs/site/src/content/docs/operate/advanced/generate-identity-configuration.mdx).
 
+For services with functions, `rstack service session-functions` generates the
+Session functions block from the service declaration, the Session modules, and
+the identity receipt. For each `asService` role and product, it checks that the
+receipt binds the generated machine client to the declared access profiles and
+the module's effective audience. The generator copies the receipt's product
+scopes into that role's `requiredScopes` and omits the product when the receipt
+affirms an empty scope set. Regenerate the identity receipt when it lacks
+service-role bindings or the deployment changes.
+
 ## Develop a composed project
 
 Run a project's BReg, Casework, Evidence and Messaging services, alone or
