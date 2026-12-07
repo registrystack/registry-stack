@@ -31,6 +31,7 @@ const legacySessionCookies = new Set([
 ])
 const namespacedSessionCookie = /^registry-(?:session|signin)-[0-9a-f]{32}$/u
 const browserIssuerCookie = /^rstack_dev_session_[0-9a-f]{32}$/u
+const callPass = /^rsp1_[a-z2-7]{8}_[A-Za-z0-9_-]{43}$/u
 const headerName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u
 const localId = /^[a-z][a-z0-9_-]{0,63}$/u
 
@@ -159,7 +160,7 @@ function refused() {
 
 function denial(method, upstream) {
   const carried = upstream.status === 424 ? upstream.headers.get(sessionStatusHeader) : null
-  const status = carried === '503' ? 503 : upstream.status
+  const status = carried === '503' || carried === '504' ? Number(carried) : upstream.status
   const headers = new Headers()
   for (const [name, value] of upstream.headers) if (deniedResponseHeaders.has(name)) headers.append(name, value)
   return { kind: 'answer', response: makeResponse(method, status, headers, upstream.body) }
@@ -175,7 +176,13 @@ function removals(headers) {
 
 function allowed(original, upstream, additions) {
   const remove = removals(upstream.headers)
-  if (remove === undefined) return unavailable()
+  if (remove === undefined) {
+    const trustedPass = additions.has('registry-call-pass') ? upstream.headers.get('registry-call-pass') : null
+    return {
+      ...unavailable(),
+      ...(typeof trustedPass === 'string' && callPass.test(trustedPass) ? { pass: trustedPass } : {}),
+    }
+  }
   const headers = new Headers(original)
   headers.delete(removalHeader)
   for (const [name] of headers) if (name.startsWith('registry-call-')) headers.delete(name)
@@ -315,6 +322,19 @@ export function createSessionGateway({
   return Object.freeze({
     check: request => door(request, checkEndpoint, '/check', checkRequestHeaders, checkAllowHeaders),
     passCheck: request => door(request, passEndpoint, '/pass', passRequestHeaders, passAllowHeaders),
+    async release(pass, status) {
+      if (typeof pass !== 'string' || !callPass.test(pass)
+        || !Number.isSafeInteger(status) || status < 100 || status > 599) return false
+      const result = await door({
+        method: 'DELETE',
+        target: '/registry-call-pass',
+        headers: new Headers({
+          authorization: 'Bearer ' + pass,
+          'registry-function-status': String(status),
+        }),
+      }, passEndpoint, '/pass', passRequestHeaders, passAllowHeaders)
+      return result.kind === 'answer' && result.response.status === 204
+    },
     public: publicRequest,
     async actor(request, declaredActors) {
       if (!(declaredActors instanceof Set) || [...declaredActors].some(actor => typeof actor !== 'string')) return refused()

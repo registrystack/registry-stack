@@ -303,6 +303,26 @@ fn session_declaration_restart(
     ))
 }
 
+struct SessionDeclarationForReload<'a> {
+    /// The declaration the live Session and gateway already enforce.
+    build: &'a Value,
+    restart: Option<String>,
+}
+
+fn session_declaration_for_reload<'a>(
+    live: &'a Value,
+    edited: &'a Value,
+    active_digest: &str,
+    edited_digest: &str,
+    run_id: &str,
+) -> SessionDeclarationForReload<'a> {
+    let restart = session_declaration_restart(live, edited, active_digest, edited_digest, run_id);
+    SessionDeclarationForReload {
+        build: if restart.is_some() { live } else { edited },
+        restart,
+    }
+}
+
 fn restart_needed(before: &Value, after: &Value, host: bool) -> Option<String> {
     let refusal = |name, field| Some(format!("restart needed: {name} {field} changed"));
     if without(before, &["functions"]) != without(after, &["functions"]) {
@@ -410,6 +430,13 @@ fn build_diagnostic(log: &str, files: &BTreeSet<PathBuf>) -> BuildDiagnostic {
         }
     }
     BuildDiagnostic::generic()
+}
+
+fn reload_input_changed(before: &Snapshot, after: &Snapshot) -> bool {
+    before.iter().chain(after).any(|(path, _)| {
+        !matches!(path.to_str(), Some("dev.yaml" | "service.yaml"))
+            && before.get(path) != after.get(path)
+    })
 }
 
 pub(super) struct Watcher {
@@ -610,10 +637,19 @@ impl Watcher {
         }
         // The build may add imports. Keep the pre-build snapshot of files
         // already watched so a save during the build is seen on the next poll.
+        let reload_input_changed = reload_input_changed(&self.snapshot, &snapshot);
+        let service_declaration_changed =
+            self.snapshot.get(Path::new("service.yaml")) != snapshot.get(Path::new("service.yaml"));
         let mut tracked = self.snapshot.keys().cloned().collect::<BTreeSet<_>>();
         tracked.extend(snapshot.keys().cloned());
         self.snapshot = snapshot;
-        let result = self.rebuild(input, products, run_deadline);
+        let result = self.rebuild(
+            input,
+            products,
+            run_deadline,
+            reload_input_changed,
+            service_declaration_changed,
+        );
         if let Err(error) = result {
             self.publish_failure(error)?;
         }
@@ -629,39 +665,59 @@ impl Watcher {
         input: &RunInput,
         products: &ProductRunner<'_>,
         run_deadline: Instant,
+        reload_input_changed: bool,
+        service_declaration_changed: bool,
     ) -> std::result::Result<(), BuildDiagnostic> {
         let (dev, _) = read_authored(&input.project, "dev.yaml")
             .map_err(|error| authored_failure("dev.yaml", &error))?;
         let (service, service_digest) = read_authored(&input.project, "service.yaml")
             .map_err(|error| authored_failure("service.yaml", &error))?;
-        let restart = if dev_wiring(&dev) != dev_wiring(&self.dev) {
+        let session_declaration = input
+            .session_binary
+            .as_ref()
+            .and(input.preview.as_ref())
+            .map(|preview| {
+                session_declaration_for_reload(
+                    &self.service,
+                    &service,
+                    &preview.plan.declaration_digest,
+                    &service_digest,
+                    &input.run_id,
+                )
+            });
+        let session_restart = session_declaration
+            .as_ref()
+            .and_then(|declaration| declaration.restart.clone());
+        let pinned_service = session_declaration
+            .as_ref()
+            .map(|declaration| declaration.build.clone())
+            .unwrap_or_else(|| service.clone());
+        let session_pending = session_restart.is_some();
+        let dev_restart = dev_wiring(&dev) != dev_wiring(&self.dev);
+        let restart = if dev_restart {
             Some("restart needed: development preview wiring changed".to_owned())
         } else {
-            input
-                .session_binary
-                .as_ref()
-                .and(input.preview.as_ref())
-                .and_then(|preview| {
-                    session_declaration_restart(
-                        &self.service,
-                        &service,
-                        &preview.plan.declaration_digest,
-                        &service_digest,
-                        &input.run_id,
-                    )
-                })
-                .or_else(|| restart_needed(&self.service, &service, self.host))
+            session_restart.or_else(|| restart_needed(&self.service, &service, self.host))
         };
         if let Some(message) = restart {
             eprintln!("{message}");
             self.state.restart_needed = Some(message);
             self.state.build_error = None;
             write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
-            return Ok(());
+            if dev_restart || !session_pending || !reload_input_changed {
+                return Ok(());
+            }
+        } else {
+            self.state.restart_needed = None;
+            if session_declaration.is_some() && service_declaration_changed && !reload_input_changed
+            {
+                self.state.build_error = None;
+                write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
+                return Ok(());
+            }
         }
         if !self.host && self.page.is_none() {
             // A forwarded page with no functions has nothing to rebuild.
-            self.state.restart_needed = None;
             self.state.build_error = None;
             write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
             return Ok(());
@@ -673,15 +729,32 @@ impl Watcher {
             })?;
         let refs = settings.secrets.as_ref();
         self.set_secret_paths(refs);
-        let build = settings
-            .build_plan_for_issuer(
-                &input.project,
-                &input.plan,
-                &plan::person_roles(&dev),
-                dev["issuer"].as_str().unwrap_or_default(),
+        let rebuilt = if session_pending {
+            None
+        } else {
+            Some(
+                settings
+                    .build_plan_for_issuer(
+                        &input.project,
+                        &input.plan,
+                        &plan::person_roles(&dev),
+                        dev["issuer"].as_str().unwrap_or_default(),
+                    )
+                    .map_err(|error| authored_failure("service.yaml", &error))?,
             )
-            .map_err(|error| authored_failure("service.yaml", &error))?;
-        if format!("sha256:{}", build.declaration_digest) != service_digest {
+        };
+        let build = if session_pending {
+            &input
+                .preview
+                .as_ref()
+                .expect("a pending Session declaration has a checked preview")
+                .plan
+        } else {
+            rebuilt
+                .as_ref()
+                .expect("a reload without a pending Session declaration has a rebuilt plan")
+        };
+        if !session_pending && format!("sha256:{}", build.declaration_digest) != service_digest {
             self.next_poll = Instant::now();
             self.snapshot.clear();
             return Ok(());
@@ -700,7 +773,7 @@ impl Watcher {
             });
         }
         if products
-            .build_generation(&build, &directory, generation, run_deadline)
+            .build_generation(build, &directory, generation, run_deadline, session_pending)
             .is_err()
         {
             let log = fs::File::open(products.generation_log(generation))
@@ -734,7 +807,7 @@ impl Watcher {
             .map_err(|_| BuildDiagnostic::generic())?;
         self.pending = Some((
             generation,
-            service,
+            pinned_service,
             Instant::now() + Duration::from_secs(30),
         ));
         Ok(())
@@ -757,7 +830,6 @@ impl Watcher {
         write_private(&self.root.join(POINTER), &serde_json::to_vec(&pointer)?)?;
         self.state.attempted = generation;
         self.state.build_error = error;
-        self.state.restart_needed = None;
         write_state(&self.root, &self.state)
     }
 }

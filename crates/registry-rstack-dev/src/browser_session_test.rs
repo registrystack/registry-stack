@@ -15,6 +15,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 const AUDIENCE: &str = "urn:test:people";
 const CLIENT: &str = "session-app";
+const PREVIEW_PERSON_CLIENT: &str = "cli-client";
 const SUBJECT: &str = "synthetic-directory-editor";
 const SCOPE: &str = "registry:directory:write";
 const RECORDS: &str = "/v1/records/contacts";
@@ -118,7 +119,12 @@ async fn relay_revoke(State(bridge): State<Arc<GrantBridge>>, body: Bytes) -> Re
     status.into_response()
 }
 
-fn verify_product_read(headers: &HeaderMap, jwk: &PublicJwk, origin: &str) -> Option<String> {
+fn verify_product_read(
+    headers: &HeaderMap,
+    jwk: &PublicJwk,
+    origin: &str,
+    preview: bool,
+) -> Option<String> {
     let bearer = headers
         .get(header::AUTHORIZATION)?
         .to_str()
@@ -130,6 +136,13 @@ fn verify_product_read(headers: &HeaderMap, jwk: &PublicJwk, origin: &str) -> Op
     (claims["iss"] == origin
         && claims["aud"] == AUDIENCE
         && claims["sub"] == SUBJECT
+        && claims["client_id"]
+            == if preview {
+                PREVIEW_PERSON_CLIENT
+            } else {
+                CLIENT
+            }
+        && (!preview || claims["rstack_dev_actor"] == "person")
         && claims["scope"] == SCOPE
         && claims["exp"].as_u64()? > clock().ok()?)
     .then(|| claims["jti"].as_str().map(str::to_owned))
@@ -143,6 +156,7 @@ async fn start_breg(
     origin: &str,
     jwks: &Value,
     http: &reqwest::Client,
+    preview: bool,
 ) -> Option<(ChildProcess, String)> {
     let template = std::env::var_os("FU54_BREG_RUNTIME_JSON")?;
     let binary =
@@ -152,7 +166,11 @@ async fn start_breg(
     let oidc = &mut config["authentication"]["oidc"]["issuers"]["main"];
     oidc["issuer"] = json!(origin);
     oidc["audience"] = json!(AUDIENCE);
-    oidc["allowedClients"] = json!([CLIENT]);
+    oidc["allowedClients"] = json!([if preview {
+        PREVIEW_PERSON_CLIENT
+    } else {
+        CLIENT
+    }]);
     let secret_root = config["secretProviders"]["file"]["root"].as_str().unwrap();
     // Write only to the fixture run's own secret directory. The old server
     // uses a different JWKS file and continues to own the isolated database.
@@ -204,8 +222,10 @@ async fn product_read(
     headers: &HeaderMap,
     jwk: &PublicJwk,
     origin: &str,
+    preview: bool,
 ) -> String {
-    let jti = verify_product_read(headers, jwk, origin).expect("product-shaped authenticated read");
+    let jti = verify_product_read(headers, jwk, origin, preview)
+        .expect("product-shaped authenticated read");
     if let Some(breg) = breg {
         let response = http
             .get(format!("{breg}{RECORDS}"))
@@ -238,6 +258,7 @@ fn preview_session_renews_after_access_expiry_and_revokes_on_sign_out() {
 }
 
 fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
+    let preview = namespace.is_some();
     let binary =
         std::env::var_os("REGISTRY_SESSION_BIN").expect("absolute path to registry-session");
     assert!(std::path::Path::new(&binary).is_absolute());
@@ -266,7 +287,7 @@ fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
         "plan": {"issuer": origin,
             "personAudience": AUDIENCE,
             "products": [{"product": "breg", "project": ".", "audience": AUDIENCE}],
-            "people": {"person": {"subject": SUBJECT, "client": "cli-client",
+            "people": {"person": {"subject": SUBJECT, "client": PREVIEW_PERSON_CLIENT,
                 "displayName": "Test Person",
                 "grants": {"breg": {"profile": "directory-editor", "scopes": [SCOPE],
                     "claims": {"registry_actor_kind": "human", "jurisdiction": "zone-a",
@@ -281,17 +302,25 @@ fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
     let issuer = Arc::new(Issuer::create(scratch.path()).unwrap());
     let jwks = issuer.public_jwks();
     let jwk: PublicJwk = serde_json::from_value(jwks["keys"][0].clone()).unwrap();
-    let server = BrowserServer::start(
-        issuer_listener,
-        Arc::new(input),
-        issuer,
-        BrowserClient::for_callback(
-            CLIENT.to_owned(),
-            secret.clone(),
-            &public,
-            "/session/callback",
-        ),
-    )
+    let client = BrowserClient::for_callback(
+        CLIENT.to_owned(),
+        secret.clone(),
+        &public,
+        "/session/callback",
+    );
+    let input = Arc::new(input);
+    let server = if preview {
+        BrowserServer::start_preview(
+            issuer_listener,
+            input,
+            issuer,
+            client,
+            ["person".to_owned()].into_iter().collect(),
+            ["breg".to_owned()].into_iter().collect(),
+        )
+    } else {
+        BrowserServer::start(issuer_listener, input, issuer, client)
+    }
     .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -390,7 +419,7 @@ audit:
             ),
         )
         .unwrap();
-        let breg = start_breg(scratch.path(), &origin, &jwks, &http).await;
+        let breg = start_breg(scratch.path(), &origin, &jwks, &http, preview).await;
         let product = breg.as_ref().map(|(_, origin)| origin.as_str());
         drop((public_listener, check_listener));
         let mut session = ChildProcess(
@@ -484,7 +513,8 @@ audit:
             StatusCode::OK,
             "Session admitted initial product read"
         );
-        let initial_jti = product_read(&http, product, initial.headers(), &jwk, &origin).await;
+        let initial_jti =
+            product_read(&http, product, initial.headers(), &jwk, &origin, preview).await;
         if namespace.is_some() {
             let missing = http
                 .get(format!("{check}/check/api/functions/missing"))
@@ -501,14 +531,15 @@ audit:
         // Session expires its access cache using monotonic time and the expires_in
         // value it received. Allow for the fractional second at issuance.
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(verify_product_read(initial.headers(), &jwk, &origin).is_none());
+        assert!(verify_product_read(initial.headers(), &jwk, &origin, preview).is_none());
         let refreshed = read().await.unwrap();
         assert_eq!(
             refreshed.status(),
             StatusCode::OK,
             "Session admitted read after access expiry"
         );
-        let renewed_jti = product_read(&http, product, refreshed.headers(), &jwk, &origin).await;
+        let renewed_jti =
+            product_read(&http, product, refreshed.headers(), &jwk, &origin, preview).await;
         assert_ne!(initial_jti, renewed_jti);
         let current_refresh = tokens
             .try_recv()
