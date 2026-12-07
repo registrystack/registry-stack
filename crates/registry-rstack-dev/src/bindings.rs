@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Run-local bindings between the products of one development run: BReg and
-//! Casework, and the Coordinator's Casework review producer and BReg client.
+//! Casework, the Coordinator's Casework review producer and BReg client, and
+//! the scoped product identities of functions served by the preview.
 //!
 //! The token endpoint exists only for one development run. It accepts the
 //! machine identities the plan explicitly binds, verifies their private-key
@@ -22,11 +23,11 @@ use registry_platform_crypto::{
     jws::{parse_compact_jws, JwsLimits},
     parse_json_strict, GeneratedKeyAlgorithm, PrivateJwk, PublicJwk, SigningAlgorithm,
 };
-use registry_platform_httputil::{validate_requested_scopes, TokenError};
+use registry_platform_httputil::{validate_requested_scopes, PrivateKeyJwtConfig, TokenError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet},
     net::{Ipv4Addr, TcpListener},
     path::Path,
     sync::{
@@ -753,6 +754,7 @@ pub(super) struct RuntimeBindings {
     evidence_key: Option<Zeroizing<Vec<u8>>>,
     clients_report: serde_json::Map<String, Value>,
     marked_expiry: Option<Arc<AtomicU64>>,
+    preview_services: PreviewServiceKeys,
     // Kept outside the server state so Issuer's Tokio runtime is dropped on
     // the supervisor thread, never from inside the token server's runtime.
     _issuer: Option<Arc<Issuer>>,
@@ -766,12 +768,15 @@ impl RuntimeBindings {
         origins: &BTreeMap<Product, String>,
     ) -> Result<Self> {
         let bindings = &input.plan.bindings;
+        let mut clients = Vec::new();
+        let preview_services = prepare_preview_service_clients(&input, &mut clients)?;
         if bindings.breg_review_authority.is_none()
             && bindings.casework_context_provider.is_none()
             && bindings.coordinator_review_producer.is_none()
             && bindings.coordinator_breg_client.is_none()
             && bindings.evidence_source.is_none()
             && !input.plan.has_marked_clients()
+            && preview_services.is_empty()
         {
             return Ok(Self::default());
         }
@@ -796,7 +801,6 @@ impl RuntimeBindings {
             "the Coordinator review producer binding requires reserved Coordinator and Casework origins"
         );
 
-        let mut clients = Vec::new();
         if let Some(binding) = &bindings.breg_review_authority {
             prepare_binding(
                 root,
@@ -918,8 +922,42 @@ impl RuntimeBindings {
             evidence_key,
             clients_report,
             marked_expiry,
+            preview_services,
             _issuer: Some(issuer),
         })
+    }
+
+    pub(super) fn preview_service_credential(
+        &self,
+        role: &str,
+        product: &str,
+        run_expires: u64,
+    ) -> Result<PrivateKeyJwtConfig> {
+        let credential = self
+            .preview_services
+            .get(role)
+            .and_then(|products| products.get(product))
+            .context("missing scoped preview service credential")?;
+        let input = self.input.as_ref().context("missing development plan")?;
+        let server = self.server.as_ref().context("missing run token endpoint")?;
+        let entry = input
+            .plan
+            .entry(&credential.project)
+            .context("missing preview service project")?;
+        let identity = &input.plan.function_identities[role];
+        let grant = identity
+            .grant_for(entry)
+            .context("missing preview service grant")?;
+        ensure!(run_expires > clock()?, "the development run has expired");
+        credential.expiry.store(run_expires, Ordering::Release);
+        Ok(PrivateKeyJwtConfig::new(
+            server.endpoint.parse()?,
+            &identity.client,
+            credential.key.clone(),
+        )
+        .with_audience(&input.plan.issuer)
+        .with_resource(&entry.audience)
+        .with_scopes(grant.scopes.iter().cloned()))
     }
 
     pub(super) fn report_client_credentials(&self, report: &mut Value, expires: u64) {
@@ -1306,6 +1344,70 @@ fn prepare_binding(
     Ok(())
 }
 
+type PreviewServiceKeys = BTreeMap<String, BTreeMap<String, PreviewServiceKey>>;
+
+struct PreviewServiceKey {
+    project: String,
+    key: PrivateJwk,
+    expiry: Arc<AtomicU64>,
+}
+
+fn prepare_preview_service_clients(
+    input: &RunInput,
+    clients: &mut Vec<MachineClient>,
+) -> Result<PreviewServiceKeys> {
+    let mut keys = PreviewServiceKeys::new();
+    let Some(preview) = &input.preview else {
+        return Ok(keys);
+    };
+    for service in preview.plan.function_service_products.values() {
+        let role = service.role.as_str();
+        let identity = input
+            .plan
+            .function_identities
+            .get(role)
+            .context("missing preview service identity")?;
+        for product in &service.products {
+            let entry = preview
+                .plan
+                .product_for_reference(product, &input.plan)
+                .context("missing preview service product")?;
+            let grant = identity
+                .grant_for(entry)
+                .context("missing preview service grant")?;
+            if grant.scopes.is_empty() {
+                continue;
+            }
+            if let Entry::Vacant(slot) = keys
+                .entry(role.to_owned())
+                .or_default()
+                .entry(product.as_str().to_owned())
+            {
+                // A role keeps its generated client ID. Its verified key
+                // selects one project even when BReg shares the audience.
+                let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256)?;
+                let project = entry.key().to_owned();
+                let expiry = Arc::new(AtomicU64::new(0));
+                clients.push(MachineClient {
+                    client_id: identity.client.clone(),
+                    person: role.to_owned(),
+                    public_key: key.public(),
+                    grant: MachineGrant::PreviewService {
+                        project: project.clone(),
+                        expiry: expiry.clone(),
+                    },
+                });
+                slot.insert(PreviewServiceKey {
+                    project,
+                    key,
+                    expiry,
+                });
+            }
+        }
+    }
+    Ok(keys)
+}
+
 fn machine_client(
     input: &RunInput,
     person_alias: &str,
@@ -1391,6 +1493,10 @@ enum MachineGrant {
         scope: String,
     },
     Marked(BTreeMap<String, BTreeSet<String>>),
+    PreviewService {
+        project: String,
+        expiry: Arc<AtomicU64>,
+    },
 }
 
 struct TokenState {
@@ -1646,7 +1752,10 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
         || (!form.contains_key("scope")
             && !state.clients.iter().any(|client| {
                 client.client_id == form["client_id"]
-                    && matches!(client.grant, MachineGrant::Marked(_))
+                    && matches!(
+                        client.grant,
+                        MachineGrant::Marked(_) | MachineGrant::PreviewService { .. }
+                    )
             }))
     {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_request");
@@ -1676,7 +1785,7 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
                                 scope: exact,
                                 ..
                             } => expected == resource && scope == Some(exact),
-                            MachineGrant::Marked(_) => true,
+                            MachineGrant::Marked(_) | MachineGrant::PreviewService { .. } => true,
                         }
                 })
                 .map(|candidate| {
@@ -1690,7 +1799,12 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
     else {
         return oauth_error(StatusCode::UNAUTHORIZED, "invalid_client");
     };
-    let Some(person) = state.input.plan.people.get(&client.person) else {
+    let identities = if matches!(client.grant, MachineGrant::PreviewService { .. }) {
+        &state.input.plan.function_identities
+    } else {
+        &state.input.plan.people
+    };
+    let Some(person) = identities.get(&client.person) else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
     let Some(issuer) = state.issuer.upgrade() else {
@@ -1740,6 +1854,43 @@ async fn issue_token(state: Arc<TokenState>, headers: HeaderMap, body: Bytes) ->
                         &scopes,
                         expires,
                         TOKEN_LIFETIME_SECONDS,
+                    )
+                    .await,
+                expires,
+            )
+        }
+        MachineGrant::PreviewService { project, expiry } => {
+            let Some(entry) = state
+                .input
+                .plan
+                .entry(project)
+                .filter(|entry| &entry.audience == resource)
+            else {
+                return oauth_error(StatusCode::BAD_REQUEST, "invalid_target");
+            };
+            let Some(grant) = person.grant_for(entry) else {
+                return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
+            };
+            let granted: BTreeSet<_> = grant.scopes.iter().cloned().collect();
+            let Some(scopes) = scope
+                .and_then(|scope| parse_requested_scopes(scope, &granted))
+                .filter(|scopes| scopes.len() == granted.len())
+            else {
+                return oauth_error(StatusCode::BAD_REQUEST, "invalid_scope");
+            };
+            let expires = super::issuer::token_expiry(expiry.load(Ordering::Acquire), now);
+            if expires <= now {
+                return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
+            }
+            (
+                issuer
+                    .sign_client_access(
+                        &state.input,
+                        person,
+                        entry,
+                        &scopes,
+                        expires,
+                        super::issuer::TOKEN_LIFETIME_SECONDS,
                     )
                     .await,
                 expires,
@@ -2288,10 +2439,12 @@ mod tests {
     use super::*;
     use crate::{
         plan::{Grant, ProductPlan},
+        preview::{Build, BuildPlan, FunctionServiceProducts, RouteProduct},
         BregAuthority,
     };
     use registry_platform_crypto::{jws::sign_compact_jws, LocalJwkSigner, PrivateJwk};
-    use registry_platform_httputil::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
+    use registry_platform_httputil::{OAuthErrorCode, PrivateKeyJwt, TokenProvider};
+    use registry_platform_yaml::LocalId;
     use serde_json::{Map, Value};
     use std::{collections::BTreeMap, path::PathBuf};
 
@@ -2416,6 +2569,200 @@ mod tests {
             strict: false,
             issuer_only: false,
         }
+    }
+
+    fn claim_preview(scopes: &[&str]) -> RunInput {
+        let mut plan = plan();
+        plan.bindings = Bindings::default();
+        let client = "registry-functions-claim-service";
+        let mut claim_grant = grant("business-claim-service", "registry:business:claim");
+        claim_grant.scopes = scopes.iter().map(|scope| (*scope).to_owned()).collect();
+        claim_grant
+            .claims
+            .insert("registry_actor_kind".to_owned(), json!("service"));
+        plan.function_identities.insert(
+            "claim-service".to_owned(),
+            TestPerson {
+                client_credentials: false,
+                subject: client.to_owned(),
+                client: client.to_owned(),
+                display_name: None,
+                grants: BTreeMap::from([(Product::Breg, claim_grant)]),
+                project_grants: BTreeMap::new(),
+            },
+        );
+        let mut run = input(plan);
+        let mut preview = BuildPlan::serving(&["claim"], &[]);
+        preview.function_service_products.insert(
+            LocalId::new("claim").unwrap(),
+            FunctionServiceProducts {
+                role: LocalId::new("claim-service").unwrap(),
+                products: vec![preview.product.id.clone()],
+            },
+        );
+        run.preview = Some(Build {
+            helper: PathBuf::new(),
+            plan: preview,
+        });
+        run
+    }
+
+    #[test]
+    fn preview_token_endpoint_only_starts_for_a_scoped_role() {
+        for (scopes, uses_oauth) in [
+            ([].as_slice(), false),
+            (["registry:business:claim"].as_slice(), true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let run = Arc::new(claim_preview(scopes));
+            let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+            let runtime =
+                RuntimeBindings::prepare(root.path(), run, issuer, &BTreeMap::new()).unwrap();
+            assert_eq!(runtime.server.is_some(), uses_oauth);
+            let mut report = json!({});
+            runtime.report_client_credentials(&mut report, clock().unwrap() + 300);
+            assert_eq!(report, json!({}));
+        }
+    }
+
+    #[test]
+    fn scoped_preview_token_requires_the_bound_scope_and_respects_the_run_expiry() {
+        let root = tempfile::tempdir().unwrap();
+        let run = Arc::new(claim_preview(&["registry:business:claim"]));
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let bindings =
+            RuntimeBindings::prepare(root.path(), run.clone(), issuer.clone(), &BTreeMap::new())
+                .unwrap();
+        let lifetime = clock().unwrap() + 1200;
+        let role = "claim-service";
+        let product = "registry";
+        let config = bindings
+            .preview_service_credential(role, product, lifetime)
+            .unwrap();
+        let provider = PrivateKeyJwt::new(config).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let issued = runtime.block_on(provider.bearer_token()).unwrap();
+        let header = issued.authorization_header_value();
+        let compact = header.to_str().unwrap().strip_prefix("Bearer ").unwrap();
+        let limits = JwsLimits {
+            max_compact_bytes: 4096,
+            max_header_bytes: 1024,
+            max_payload_bytes: 2048,
+        };
+        let token = parse_compact_jws(compact, &limits).unwrap();
+        let claims = parse_json_strict(
+            token
+                .verify(issuer.public_key(), &[SigningAlgorithm::Es256])
+                .unwrap(),
+        )
+        .unwrap();
+        let identity = &run.plan.function_identities[role];
+        let audience = &run.plan.product(Product::Breg).audience;
+        assert_eq!(claims["iss"], json!(run.plan.issuer));
+        assert_eq!(claims["aud"], json!(audience));
+        assert_eq!(claims["client_id"], json!(identity.client));
+        assert_eq!(claims["sub"], json!(identity.subject));
+        assert_eq!(claims["registry_actor_kind"], "service");
+        assert_eq!(claims["scope"], "registry:business:claim");
+        assert_eq!(claims["exp"], lifetime);
+
+        let config_without_scope = PrivateKeyJwtConfig::new(
+            bindings.server.as_ref().unwrap().endpoint.parse().unwrap(),
+            &identity.client,
+            bindings.preview_services[role][product].key.clone(),
+        )
+        .with_audience(&run.plan.issuer)
+        .with_resource(audience);
+        let provider_without_scope = PrivateKeyJwt::new(config_without_scope).unwrap();
+        let refusal = runtime
+            .block_on(provider_without_scope.bearer_token())
+            .unwrap_err();
+        assert_eq!(
+            refusal,
+            TokenError::Refused {
+                code: OAuthErrorCode::InvalidScope,
+            }
+        );
+    }
+
+    #[test]
+    fn scoped_preview_keys_keep_same_audience_registries_separate() {
+        let root = tempfile::tempdir().unwrap();
+        let mut run = claim_preview(&["registry:business:claim"]);
+        let primary = LocalId::new("primary").unwrap();
+        let branch = LocalId::new("branch").unwrap();
+        let member = LocalId::new("satellite").unwrap();
+        let audience = run.plan.products[0].audience.clone();
+        run.plan.person_audience = Some(audience.clone());
+        run.plan.products[0].id = Some(primary.clone());
+        run.plan.products.push(ProductPlan {
+            id: Some(branch.clone()),
+            product: Product::Breg,
+            project: PathBuf::from("branch"),
+            audience: audience.clone(),
+        });
+        let authority = serde_json::to_value(run.breg_authority.take().unwrap()).unwrap();
+        for project in [&primary, &branch] {
+            run.breg_projects.insert(
+                project.clone(),
+                serde_json::from_value(authority.clone()).unwrap(),
+            );
+        }
+        let identity = run
+            .plan
+            .function_identities
+            .get_mut("claim-service")
+            .unwrap();
+        let primary_grant = identity.grants.remove(&Product::Breg).unwrap();
+        identity.project_grants.insert(primary, primary_grant);
+        identity.project_grants.insert(
+            branch.clone(),
+            grant("branch-claim-service", "registry:branch:claim"),
+        );
+        let preview = &mut run.preview.as_mut().unwrap().plan;
+        preview.route_products.push(RouteProduct {
+            id: branch,
+            kind: "breg".to_owned(),
+            function_reference: Some(member.clone()),
+            audience,
+        });
+        preview
+            .function_service_products
+            .get_mut(&LocalId::new("claim").unwrap())
+            .unwrap()
+            .products
+            .push(member);
+
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let bindings =
+            RuntimeBindings::prepare(root.path(), Arc::new(run), issuer, &BTreeMap::new()).unwrap();
+        let expiry = clock().unwrap() + 1200;
+        let role = "claim-service";
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for product in ["registry", "satellite"] {
+            let config = bindings
+                .preview_service_credential(role, product, expiry)
+                .unwrap();
+            let provider = PrivateKeyJwt::new(config).unwrap();
+            runtime.block_on(provider.bearer_token()).unwrap();
+        }
+        let other_grant = bindings
+            .preview_service_credential(role, "registry", expiry)
+            .unwrap()
+            .with_scopes(["registry:branch:claim"]);
+        let provider = PrivateKeyJwt::new(other_grant).unwrap();
+        assert_eq!(
+            runtime.block_on(provider.bearer_token()).unwrap_err(),
+            TokenError::Refused {
+                code: OAuthErrorCode::InvalidScope,
+            }
+        );
     }
 
     #[test]
