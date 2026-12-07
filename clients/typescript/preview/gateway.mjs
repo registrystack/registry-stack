@@ -558,6 +558,7 @@ export async function startPreviewGateway({
   sessionProducts,
   sessionRoutes,
   sessionPages = [],
+  privateSourceRelay = false,
   actor = null,
   application,
   authorization,
@@ -939,9 +940,10 @@ export async function startPreviewGateway({
       await sendFetchResponse(response, await session.public({ ...sessionRequest(), body }))
       return
     }
-    // Casework reaches the current-source relay on its run-private listener.
-    // The browser origin neither authenticates nor discloses that namespace.
-    if (rawPath === '/source' || rawPath.startsWith('/source/')) {
+    // Casework reaches the current-source API on its run-private listener.
+    // Keep that handoff hidden without reserving ordinary authored pages and
+    // assets below /source on the public preview origin.
+    if (privateSourceRelay && (rawPath === '/source/v1' || rawPath.startsWith('/source/v1/'))) {
       throw new RequestError(404, 'Unknown preview route')
     }
     const active = generations?.current()
@@ -1030,7 +1032,7 @@ export async function startPreviewGateway({
     }
     const isApi = isApiPath(rawPath) || authoredModule !== undefined
     const publicAsset = !devUi && method === 'GET' && rawPath !== '/' && !isApi
-      && !sessionPages.some(prefix => holdsPrefix(prefix, rawPath))
+      && !sessionPages.some(prefix => prefix !== '/' && holdsPrefix(prefix, rawPath))
       && files?.get(rawPath)?.type !== 'text/html; charset=utf-8' && files?.has(rawPath)
     const sessionChecked = session === undefined || publicAsset
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')

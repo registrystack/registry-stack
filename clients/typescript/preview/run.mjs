@@ -242,6 +242,7 @@ async function run() {
         sessionProducts,
         sessionRoutes: sessionConfig.moduleRoutes,
         sessionPages: sessionConfig.pagePrefixes,
+        privateSourceRelay: reviewRelay !== undefined,
       }))
     } else if (actors === undefined) {
       listeners.push(await startPreviewGateway({

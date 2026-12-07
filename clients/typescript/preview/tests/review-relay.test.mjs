@@ -1,6 +1,8 @@
 import { strict as assert } from 'node:assert'
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer, request } from 'node:http'
+import { connect } from 'node:net'
 import { test } from 'node:test'
 
 import { startSessionReviewRelay } from '../review-door.mjs'
@@ -36,6 +38,35 @@ function send(origin, method, path, headers = {}) {
     })
     outgoing.once('error', reject)
     outgoing.end()
+  })
+}
+
+function sendDuplicateAuthorization(origin, path) {
+  const endpoint = new URL(origin)
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    const socket = connect(Number(endpoint.port), endpoint.hostname, () => socket.end([
+      'GET ' + path + ' HTTP/1.1',
+      'Host: ' + endpoint.host,
+      'Authorization: Bearer first',
+      'Authorization: Bearer second',
+      'Connection: close',
+      '',
+      '',
+    ].join('\r\n')))
+    socket.on('data', chunk => chunks.push(chunk))
+    socket.once('error', reject)
+    socket.once('end', () => {
+      const [head] = Buffer.concat(chunks).toString('utf8').split('\r\n\r\n')
+      const [statusLine, ...headerLines] = head.split('\r\n')
+      resolve({
+        status: Number(/^HTTP\/1\.1 ([0-9]{3})/u.exec(statusLine)?.[1]),
+        headers: Object.fromEntries(headerLines.map(line => {
+          const separator = line.indexOf(':')
+          return [line.slice(0, separator).toLowerCase(), line.slice(separator + 1).trim()]
+        })),
+      })
+    })
   })
 }
 
@@ -142,5 +173,82 @@ test('the private review relay fails closed on a malformed allow or transport fa
     assert.equal(answer.headers['registry-session-answer'], '1')
     assert.doesNotMatch(logs.join('\n'), /private transport detail/u)
   }
+  assert.equal(source.calls.length, 0)
+})
+
+test('the private review relay refuses duplicate Authorization before asking Session', async t => {
+  const source = await listener(t, (_request, response) => response.writeHead(200).end())
+  let checks = 0
+  const relay = await startSessionReviewRelay({
+    port: 0,
+    source: source.origin,
+    session: { reviewCheck: async () => { checks++; return assert.fail('Duplicate authorization reached Session') } },
+  })
+  t.after(() => relay.close())
+
+  const answer = await sendDuplicateAuthorization(relay.origin, '/source/v1/registry')
+  assert.equal(answer.status, 403)
+  assert.equal(answer.headers['registry-session-answer'], '1')
+  assert.equal(checks, 0)
+  assert.equal(source.calls.length, 0)
+})
+
+test('the private review relay adopts an already-bound loopback socket', async t => {
+  const reservation = createServer()
+  reservation.listen(0, '127.0.0.1')
+  await once(reservation, 'listening')
+  t.after(() => { if (reservation.listening) reservation.close() })
+  const { port } = reservation.address()
+  const script = `
+    import { startSessionReviewRelay } from ${JSON.stringify(new URL('../review-door.mjs', import.meta.url).href)}
+    const answer = new Response(null, { status: 401, headers: { 'registry-session-answer': '1' } })
+    const relay = await startSessionReviewRelay({
+      fd: 0, port: ${port}, source: 'http://127.0.0.1:1',
+      session: { reviewCheck: async () => ({ kind: 'answer', response: answer }) },
+    })
+    process.stdout.write(relay.origin + '\\n')
+  `
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+    stdio: [reservation._handle.fd, 'pipe', 'pipe'],
+  })
+  const closed = once(child, 'close')
+  t.after(async () => { child.kill(); await closed })
+  const errors = []
+  child.stderr.on('data', chunk => errors.push(chunk))
+  const ready = await Promise.race([
+    once(child.stdout, 'data', { signal: AbortSignal.timeout(5000) }).then(([chunk]) => String(chunk).trim()),
+    closed.then(() => Buffer.concat(errors).toString('utf8')),
+  ])
+  assert.equal(ready, 'http://127.0.0.1:' + port)
+  await new Promise(resolve => reservation.close(resolve))
+  const answer = await send(ready, 'GET', '/source/v1/registry', { authorization: 'Bearer fixture' })
+  assert.equal(answer.status, 401)
+  assert.equal(answer.headers['registry-session-answer'], '1')
+})
+
+test('the private review relay carries an ordinary CONNECT refusal', async t => {
+  const source = await listener(t, (_request, response) => response.writeHead(200).end())
+  const checks = []
+  const relay = await startSessionReviewRelay({
+    port: 0,
+    source: source.origin,
+    session: {
+      reviewCheck: async input => {
+        checks.push([input.method, input.target])
+        return { kind: 'answer', response: problem(403, 'refused', 'Forbidden') }
+      },
+    },
+  })
+  t.after(() => relay.close())
+
+  const status = await new Promise((resolve, reject) => {
+    const outgoing = request(relay.origin, { method: 'CONNECT', path: '/source/v1/registry' })
+    outgoing.once('response', response => { response.resume(); resolve(response.statusCode) })
+    outgoing.once('connect', response => resolve(response.statusCode))
+    outgoing.once('error', reject)
+    outgoing.end()
+  })
+  assert.equal(status, 403)
+  assert.deepEqual(checks, [['CONNECT', '/source/v1/registry']])
   assert.equal(source.calls.length, 0)
 })

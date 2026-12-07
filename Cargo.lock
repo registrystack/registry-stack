@@ -8416,6 +8416,7 @@ dependencies = [
  "registry-platform-crypto",
  "registry-platform-hooks",
  "registry-platform-httputil",
+ "registry-platform-oidc",
  "registry-platform-postgres",
  "registry-platform-provision",
  "registry-platform-yaml",

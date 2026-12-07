@@ -122,11 +122,11 @@ listener. The listener returns 401 to an anonymous request for a selected functi
 
 To offer several people on the sign-in page, replace `actor` and `breg` with `actors`.
 Each actor names a declared person and lists the product paths that person may reach.
-Casework and the Coordinator are reachable only through `actors`, by their service product ID
-under `/registry/`. On a Session-backed preview, the Coordinator receives query parameters on
-the declared route and applies its own query rules. Direct page routes reach one
-Casework project and one Coordinator project at most. Functions can reach several named Coordinator
-projects through their declared references.
+Casework and the Coordinator require `actors`. Generated Session routes use the service
+product ID under `/registry/`. With an authored Session file, use the declared module
+prefix. The Coordinator receives query parameters on the declared route and applies its
+own query rules. Direct page routes reach at most one Casework project and one Coordinator
+project. Functions can reach several named Coordinator projects through their declared references.
 An actor may call a function with a page caller when the actor's person holds one of its page
 `roles`. Every actor may call one that names no roles. A function uses the person's credentials
 for its `asCaller` products. For `asService` products, Session requests the configured scopes
@@ -1527,7 +1527,7 @@ bindings:
 
 Choose a `trustedProducers` entry that admits the authored policy and source namespace.
 Use that producer's exact issuer or set `issuer: run` with `runIssuerBinding` on `bregReviewAuthority`.
-Casework keeps the issuer on active reviews and staffing. With `issuer: run`, a restart that keeps its managed data reuses the saved issuer address and generates a new signing key. Sign in again at the new run's preview address, or request a new CLI token. If the start report gives actor addresses, open the one for your actor.
+Casework keeps the issuer on active reviews and staffing. With `issuer: run`, a restart that keeps its managed data reuses the saved issuer address and generates a new signing key. Sign in again at the new run's preview address, or request a new CLI token.
 If the saved port is in use, free it and start again. `rstack dev start PROJECT --clean` deletes kept data and chooses a new issuer address.
 For retained Casework staffing from a version that did not save the run issuer port, use `--clean` once after saving any data you need.
 Omit `externalJwksUri` with abbreviated review bindings so both products trust the key that signs the run's machine tokens.
@@ -1790,7 +1790,9 @@ For services with functions, see [Preview function isolation](#preview-function-
 Use a second `dev.yaml` in a separate directory with the same product inventory and definitions.
 In this file, set `issuer: run`, declare `preview`, and omit `application`.
 Declare `ui` in the preview's `service.yaml`. Omit `session` to use the
-preview's generated sign-in.
+preview's generated sign-in. A preview with an authored Session file requires
+at least one external `identityProvider` kind. Use generated sign-in for a
+preview with only native sign-in kinds.
 Start the preview with `rstack dev start PROJECT`.
 
 To call a function from the CLI, give it a service role under `callers.machine.roles`.
@@ -1814,6 +1816,7 @@ in front.
 
 If `service.yaml` names a Session file with a sign-in kind that declares
 `identityProvider`, `rstack dev start` uses a local eSignet stand-in for that kind.
+Each external kind needs a distinct provider issuer ID, different from the product issuer.
 Open the sign-in address in the start report and choose a synthetic person.
 The preview uses the authored Session pages, module routes, claim settings and
 client identifiers. It generates run keys and a private Session configuration
@@ -1830,19 +1833,29 @@ same `productTokens.clientId`. The runner uses the declared clients when it
 configures Casework's issuer.
 If a sign-in fails, run `rstack dev status RUN_ID` for the failed step and log.
 
+To preview live Casework context, give each module and page an `upstream`
+block. Use the `preview` cluster for pages and name the product clusters for
+modules. On the Casework module, add `sourceReads` with the BReg module's
+audience as `sourceAudience`, the reviewer kind and its BReg profile under
+`sourceProfiles`, and the BReg module's upstream cluster as `upstream`.
+
 When a startup Casework journey reads live source data as a person, it signs
 in through a page whose sign-in kind the Casework module admits. The journey
 uses `/` if the module admits that page. Otherwise, it needs one admitted
 page. It signs out after the journey completes.
 
-The stand-in exercises how the project handles eSignet sign-in and product
-calls. Verify the real issuer, network trust, and registered key and redirect
-URI in a hosted run. For running with an external provider on your machine, see
+The stand-in can exercise scoped Casework access in development. The hosted
+ThunderID 1.0.3 identity generator requires an empty `productTokens.scopes`
+list for eSignet exchange. Use a different sign-in kind for deployed Casework
+modules whose access profiles require scopes. Verify the real issuer, network
+trust, and registered key and redirect URI in a hosted run. For running with an
+external provider on your machine, see
 [Run the external sign-in locally](../session/#run-the-external-sign-in-locally).
 
 {/* Evidence: crates/registry-rstack-dev/src/esignet_run.rs, prepare_external_sign_ins and project;
     crates/registry-rstack-dev/src/products.rs, prepare_preview_browser, preview_identity_report and shared_project_config;
     crates/registry-rstack-dev/src/esignet_preview.rs, add_status and casework_journey;
+    crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs, project;
     crates/registry-rstack-dev/src/journey_session.rs, sign_out_all. */}
 
 ### Browser issuer

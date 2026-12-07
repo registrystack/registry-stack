@@ -432,28 +432,48 @@ test('a Session preview refuses its private source namespace without asking Sess
   await writeFile(join(root, 'index.html'), '<p>Page</p>')
   await writeFile(join(root, 'main.css'), 'body {}')
   await writeFile(join(root, 'source-guide.css'), 'body {}')
+  await mkdir(join(root, 'source'))
+  await writeFile(join(root, 'source', 'guide.html'), '<p>Source guide</p>')
+  await writeFile(join(root, 'source', 'guide.css'), 'body { color: green }')
+  await mkdir(join(root, 'source', 'v1'))
+  await writeFile(join(root, 'source', 'v1', 'docs.html'), '<p>Source API guide</p>')
   let checks = 0
   const session = {
-    check: async () => {
+    check: async request => {
       checks++
+      if (['/source/guide.html', '/source/v1/docs.html'].includes(request.target)) {
+        return { kind: 'allow', headers: new Headers() }
+      }
       return { kind: 'answer', response: new Response(null, { status: 401 }) }
     },
   }
-  const gateway = await startPreviewGateway({
+  const options = {
     port: 0,
     session,
     sessionProducts: { registry: { origin: 'http://127.0.0.1:8000', kind: 'breg' } },
     publicDirectory: root,
     preview: { page: '/', functions: [], actors: { reader: {} } },
-  })
+  }
+  const publicGateway = await startPreviewGateway(options)
+  t.after(publicGateway.close)
+  const docs = await fetch(publicGateway.origin + '/source/v1/docs.html')
+  assert.equal(docs.status, 200)
+  assert.equal(await docs.text(), '<p>Source API guide</p>')
+
+  const gateway = await startPreviewGateway({ ...options, privateSourceRelay: true })
   t.after(gateway.close)
 
   assert.equal((await fetch(gateway.origin + '/main.css')).status, 200)
   assert.equal((await fetch(gateway.origin + '/source-guide.css')).status, 200)
+  assert.equal((await fetch(gateway.origin + '/source/guide.css')).status, 200)
+  const guide = await fetch(gateway.origin + '/source/guide.html')
+  assert.equal(guide.status, 200)
+  assert.equal(await guide.text(), '<p>Source guide</p>')
   assert.equal((await fetch(gateway.origin + '/source/v1/registry')).status, 404)
-  assert.equal(checks, 0)
+  assert.equal((await fetch(gateway.origin + '/source/v1/docs.html')).status, 404)
+  assert.equal(checks, 2)
   assert.equal((await fetch(gateway.origin + '/')).status, 401)
-  assert.equal(checks, 1)
+  assert.equal(checks, 3)
 })
 
 test('built pages expose only the accepted generation through the protected reload route', async t => {

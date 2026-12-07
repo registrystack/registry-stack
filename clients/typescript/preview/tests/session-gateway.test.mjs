@@ -292,6 +292,30 @@ test('a page deadline bounds Session admission below its request cap', { timeout
   assert.equal(peer.calls.length, contacted)
 })
 
+test('an authored actor lookup keeps its deadline through the private module check', { timeout: 2000 }, async t => {
+  const { session, peer } = await gateway(t, async (request, response) => {
+    if (request.url === '/session/me') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ signIn: 'external', claims: {} }))
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 250))
+    const payload = Buffer.from(JSON.stringify({ rstack_dev_actor: 'applicant' })).toString('base64url')
+    response.writeHead(200, {
+      authorization: 'Bearer e30.' + payload + '.signature',
+      'x-envoy-auth-headers-to-remove': 'cookie',
+    }).end()
+  }, { timeoutMilliseconds: 1000 })
+  const selected = await session.actor(request('/api/functions/who', {
+    headers: { cookie: 'registry-session-' + runNamespace + '=opaque' },
+  }), new Set(['applicant']), [{ product: 'permits', prefix: '/service/records/', signIns: ['external'] }], {
+    deadline: performance.now() + 100,
+  })
+
+  assert.deepEqual(selected, { kind: 'expired' })
+  assert.deepEqual(peer.calls.map(call => call.url), ['/session/me', '/check/service/records/'])
+})
+
 test('a slow Session admission inside the page deadline holds its pass only until that deadline', { timeout: 2000 }, async t => {
   const pass = 'rsp1_abcdefgh_' + 'D'.repeat(43)
   const { session } = await gateway(t, async (request, response) => {
@@ -453,6 +477,27 @@ test('the actor gate accepts only the signed Session claim and forwards only the
     .filter(([name]) => !['connection', 'host'].includes(name))), {
     cookie: 'registry-session-' + runNamespace + '=opaque; application=ordinary',
   })
+})
+
+test('an authored service-only actor comes from the exact checked sign-in subject without a product module', async t => {
+  let subject = 'applicant-subject'
+  const { session, peer } = await gateway(t, (_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      signIn: 'external', claims: { sub: subject },
+    }))
+  }, {
+    callerActors: [['external', 'https://issuer.example', 'applicant-subject', 'applicant']],
+  })
+  const call = () => session.actor(request('/api/functions/who', {
+    headers: { cookie: 'registry-session-' + runNamespace + '=opaque' },
+  }), new Set(['applicant']), [])
+
+  assert.deepEqual(await call(), { kind: 'actor', actor: 'applicant' })
+  subject = 'another-subject'
+  const refused = await call()
+  assert.equal(refused.kind, 'answer')
+  assert.equal(refused.response.status, 403)
+  assert.deepEqual(peer.calls.map(entry => entry.url), ['/session/me', '/session/me'])
 })
 
 test('actor profiles come only from checked configuration and a trusted Session access token', async t => {

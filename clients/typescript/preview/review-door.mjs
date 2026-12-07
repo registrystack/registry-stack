@@ -139,6 +139,9 @@ export async function startSessionReviewRelay({ port, fd, source, session, log =
 
   async function review(request, response) {
     try {
+      if ((request.headersDistinct.authorization?.length ?? 0) > 1) {
+        return writeResponse(response, problem(403, 'refused', 'Forbidden'), request.method)
+      }
       const decision = await session.reviewCheck({
         method: request.method,
         target: request.url,

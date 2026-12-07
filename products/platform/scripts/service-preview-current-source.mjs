@@ -7,6 +7,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const products = fileURLToPath(new URL('../../', import.meta.url))
+const applicantProvider = 'https://applicant-id.example.invalid'
+const reviewerProvider = 'https://reviewer-id.example.invalid'
 
 // Compose the canonical product fixtures in scratch. The facility keeps its
 // registration seed and the Casework project keeps its current-source policy.
@@ -141,10 +143,10 @@ ${pageAsService ? `      asService:
     clientSigningKeyRef: secret:file/esignet-applicant-key
     scopes: []
     identityProvider:
-      id: https://identity.example.invalid
-      authorization: https://identity.example.invalid/authorize
-      token: https://identity.example.invalid/token
-      jwks: https://identity.example.invalid/jwks
+      id: ${applicantProvider}
+      authorization: ${applicantProvider}/authorize
+      token: ${applicantProvider}/token
+      jwks: ${applicantProvider}/jwks
     productTokens:
       clientId: author
       signingKeyRef: secret:file/applicant-exchange-key
@@ -154,10 +156,10 @@ ${pageAsService ? `      asService:
     clientSigningKeyRef: secret:file/esignet-sign-in-key
     scopes: []
     identityProvider:
-      id: https://identity.example.invalid
-      authorization: https://identity.example.invalid/authorize
-      token: https://identity.example.invalid/token
-      jwks: https://identity.example.invalid/jwks
+      id: ${reviewerProvider}
+      authorization: ${reviewerProvider}/authorize
+      token: ${reviewerProvider}/token
+      jwks: ${reviewerProvider}/jwks
     productTokens:
       clientId: reviewer
       signingKeyRef: secret:file/product-exchange-key
@@ -330,13 +332,12 @@ ${eSignet ? '' : `            - issuer: "{{run.issuer}}"
           json:
             /context/projection/display/currentAddressLine: 1 Example Road
 `)
-  const page = '<!doctype html><html lang="en"><title>Facility proposal review</title><script type="module" src="app.js"></script></html>\n'
+  const page = '<!doctype html><html lang="en"><title>Facility proposal review</title><script type="module" src="/app.js"></script></html>\n'
   await writeFile(join(project, 'web/public/index.html'), page)
   if (eSignet) {
-    await writeFile(join(project, 'web/public/review.html'),
-      '<!doctype html><html lang="en"><title>Facility proposal review</title></html>\n')
+    await writeFile(join(project, 'web/public/review.html'), page)
   }
-  await writeFile(join(project, 'web/src/page.ts'), 'export {}\n')
+  await writeFile(join(project, 'web/src/page.ts'), 'document.documentElement.dataset.previewLoaded = "true"\n')
 }
 
 async function exerciseCurrentSourceReview(browser, report, { external = false, pageAsService = false } = {}) {
@@ -346,16 +347,27 @@ async function exerciseCurrentSourceReview(browser, report, { external = false, 
     { id: 'read-context', status: 200, result: 'passed' },
   ])
   assert.ok(report.scenarios.every(journey => journey.result === 'passed'), 'The facility seed and review staffing must pass.')
+  const application = new URL(report.application)
+  const signInUrls = new Map()
   if (external) {
     assert.deepEqual(report.externalSignIns?.map(({ kind, replaces }) => ({ kind, replaces })), [
-      { kind: 'esignet-applicant', replaces: 'https://identity.example.invalid' },
-      { kind: 'esignet-reviewer', replaces: 'https://identity.example.invalid' },
+      { kind: 'esignet-applicant', replaces: applicantProvider },
+      { kind: 'esignet-reviewer', replaces: reviewerProvider },
     ])
+    for (const { kind, signIn } of report.externalSignIns) {
+      const address = new URL(signIn)
+      assert.equal(address.origin, application.origin)
+      assert.equal(address.pathname, '/session/sign-in')
+      signInUrls.set(kind, address)
+    }
+    assert.equal(signInUrls.get('esignet-applicant').searchParams.get('return'), '/',
+      'The reported applicant sign-in must return to the applicant page.')
+    assert.equal(signInUrls.get('esignet-reviewer').searchParams.get('return'), '/review.html',
+      'The reported reviewer sign-in must return to the reviewer page.')
   } else {
     assert.deepEqual(report.signInAs, ['author', 'function-reviewer', 'reviewer'])
   }
   assert.equal(report.previewActors, undefined)
-  const application = new URL(report.application)
   const audit = (await readFile(join(dirname(report.logs), 'session-audit.jsonl'), 'utf8'))
     .trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
     .filter(entry => entry.phase === 'response' && entry.record?.outcome === 'ok')
@@ -387,16 +399,18 @@ async function exerciseCurrentSourceReview(browser, report, { external = false, 
   const functionReviewer = external ? undefined : await browser.newPage()
   const author = await browser.newPage()
   try {
-    const signIn = async (page, actor, landing = application) => {
-      await page.goto(landing.href)
+    const signIn = async (page, actor, landing = application, start = landing) => {
+      await page.goto(start.href)
       await page.locator(`input[name="identity"][value="${actor}"]`).check()
       await Promise.all([
         page.waitForURL(landing.href),
         page.getByRole('button', { name: 'Sign in', exact: true }).click(),
       ])
     }
-    await signIn(reviewer, 'reviewer', external ? new URL('/review.html', application) : application)
+    await signIn(reviewer, 'reviewer', external ? new URL('/review.html', application) : application,
+      signInUrls.get('esignet-reviewer'))
     if (external) {
+      await reviewer.locator('html[data-preview-loaded="true"]').waitFor({ state: 'attached' })
       const identity = await reviewer.evaluate(async () => {
         const answer = await fetch('/session/me')
         return { status: answer.status, body: await answer.json() }
@@ -444,7 +458,7 @@ async function exerciseCurrentSourceReview(browser, report, { external = false, 
 
       // The author has only a BReg grant. This second sign-in succeeds on
       // the shared origin and cannot open the Casework module.
-      await signIn(author, 'author', new URL('/', application))
+      await signIn(author, 'author', new URL('/', application), signInUrls.get('esignet-applicant'))
       const applicant = await read(author, '/session/me')
       assert.equal(applicant.status, 200)
       assert.equal(applicant.body.signIn, 'esignet-applicant')

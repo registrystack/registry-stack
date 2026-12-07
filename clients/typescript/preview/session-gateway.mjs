@@ -292,6 +292,11 @@ export function createSessionGateway({
   }
   const profileByActor = new Map(profiles)
   const actorByCaller = new Map(callerActors.map(([kind, issuer, subject, actor]) => [JSON.stringify([kind, issuer, subject]), actor]))
+  const actorBySessionCaller = new Map()
+  for (const [kind, , subject, actor] of callerActors) {
+    const key = JSON.stringify([kind, subject])
+    actorBySessionCaller.set(key, actorBySessionCaller.has(key) && actorBySessionCaller.get(key) !== actor ? null : actor)
+  }
   const productsObject = typeof products === 'object' && products !== null && !Array.isArray(products)
   const productEntries = productsObject ? Object.entries(products) : []
   if (!productsObject || productEntries.some(([id, product]) => !localId.test(id) || typeof product !== 'object' || product === null
@@ -495,18 +500,25 @@ export function createSessionGateway({
         const value = await response.json()
         let actor = value?.claims?.rstack_dev_actor
         if (moduleRoutes !== undefined) {
-          // An authored who-am-I projection can omit the subject and the
-          // development actor. Ask the private check door for the bearer of
-          // a module that already admits this sign-in. Do not call the product.
           const kind = value?.signIn
-          const module = typeof kind === 'string' && moduleRoutes
-            .find(route => route.signIns == null || route.signIns.includes(kind))
-          if (!module) return refused()
-          meHeaders.set('registry-client', 'page')
-          const checked = await door({ method: 'GET', target: module.prefix, headers: meHeaders },
-            checkEndpoint, '/check', checkRequestHeaders, checkAllowHeaders)
-          if (checked.kind === 'answer') return checked
-          actor = accessActor(checked.headers, module.product)?.actor
+          const subject = value?.claims?.sub
+          if (typeof kind === 'string' && typeof subject === 'string') {
+            // The checked sign-in kind and pairwise subject bind service-only
+            // callers even when that kind reaches no product module.
+            actor = actorBySessionCaller.get(JSON.stringify([kind, subject]))
+          } else {
+            // An authored who-am-I projection can omit the subject and the
+            // development actor. Ask the private check door for the bearer of
+            // a module that already admits this sign-in. Do not call the product.
+            const module = typeof kind === 'string' && moduleRoutes
+              .find(route => route.signIns == null || route.signIns.includes(kind))
+            if (!module) return refused()
+            meHeaders.set('registry-client', 'page')
+            const checked = await door({ method: 'GET', target: module.prefix, headers: meHeaders },
+              checkEndpoint, '/check', checkRequestHeaders, checkAllowHeaders, deadline)
+            if (checked.kind === 'answer' || checked.kind === 'expired') return checked
+            actor = accessActor(checked.headers, module.product)?.actor
+          }
         }
         if (typeof actor === 'string' && /^[a-z][a-z0-9_-]{0,63}$/u.test(actor) && declaredActors.has(actor)) {
           const profile = profileByActor.get(actor)

@@ -629,6 +629,27 @@ pub(super) struct ProductRunner<'a> {
     dev_ui_url: Option<url::Url>,
 }
 
+fn sign_in_return_path(document: &Value, preview_path: &str, kind: &str) -> Option<String> {
+    let pages = document["pages"].as_array()?;
+    let winning = pages
+        .iter()
+        .filter_map(|page| page["prefix"].as_str().map(|prefix| (page, prefix)))
+        .filter(|(_, prefix)| {
+            preview_path.strip_prefix(prefix).is_some_and(|suffix| {
+                prefix.ends_with('/') || suffix.is_empty() || suffix.starts_with('/')
+            })
+        })
+        .max_by_key(|(_, prefix)| prefix.len());
+    if winning.is_some_and(|(page, _)| page["signIn"].as_str() == Some(kind)) {
+        return Some(preview_path.to_owned());
+    }
+    pages.iter().find_map(|page| {
+        (page["signIn"].as_str() == Some(kind))
+            .then(|| page["prefix"].as_str().map(str::to_owned))
+            .flatten()
+    })
+}
+
 impl<'a> ProductRunner<'a> {
     pub(super) fn new(
         input: Arc<RunInput>,
@@ -1404,30 +1425,10 @@ impl<'a> ProductRunner<'a> {
             .facts
             .iter()
             .map(|fact| {
-                let pages = document["pages"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|page| {
-                        (page["signIn"].as_str() == Some(&fact.kind))
-                            .then(|| page["prefix"].as_str())
-                            .flatten()
-                    })
-                    .collect::<Vec<_>>();
-                let return_path = pages
-                    .iter()
-                    .copied()
-                    .find(|prefix| {
-                        preview.path() == *prefix
-                            || preview.path().strip_prefix(prefix).is_some_and(|suffix| {
-                                prefix.ends_with('/') || suffix.starts_with('/')
-                            })
-                    })
-                    .map(|_| preview.path())
-                    .or_else(|| pages.first().copied());
+                let return_path = sign_in_return_path(&document, preview.path(), &fact.kind);
                 let address = return_path.map(|path| {
                     let mut address = origin.clone();
-                    address.query_pairs_mut().append_pair("return", path);
+                    address.query_pairs_mut().append_pair("return", &path);
                     address.to_string()
                 });
                 json!({"kind": fact.kind, "replaces": fact.replaced_provider_id, "signIn": address})
@@ -4807,11 +4808,7 @@ pub(super) fn inspect_with(
             breg_authority = Some(authority);
         }
     }
-    if let Some(declaration) = plan
-        .preview
-        .as_ref()
-        .filter(|_| preview_review_source.is_none() && preview.is_some())
-    {
+    if let Some(declaration) = plan.preview.as_ref().filter(|_| preview.is_some()) {
         super::browser::check_preview_subjects(plan, declaration.browser_actors(plan))?;
     }
     let casework_principals =
@@ -6844,6 +6841,22 @@ mod tests {
         os::unix::fs::PermissionsExt,
         sync::mpsc,
     };
+
+    #[test]
+    fn external_sign_in_report_uses_the_globally_selected_page_for_each_kind() {
+        let document = json!({"pages": [
+            {"prefix": "/", "signIn": "applicant"},
+            {"prefix": "/review.html", "signIn": "reviewer"}
+        ]});
+        assert_eq!(
+            sign_in_return_path(&document, "/review.html", "applicant").as_deref(),
+            Some("/")
+        );
+        assert_eq!(
+            sign_in_return_path(&document, "/review.html", "reviewer").as_deref(),
+            Some("/review.html")
+        );
+    }
 
     #[test]
     fn canonical_facility_schema_people_require_exact_scopes_and_assignments() {

@@ -264,8 +264,29 @@ pub(super) fn run(
         Ok(report)
     })();
     let sign_out = runtime.block_on(sessions.sign_out_all());
+    finish(journey_result, sign_out)
+}
+
+fn finish(journey_result: Result<JourneyReport>, sign_out: Result<()>) -> Result<JourneyReport> {
     match (journey_result, sign_out) {
         (Ok(report), Ok(())) => Ok(report),
+        (Ok(mut report), Err(sign_out)) if report.result == "failed" => {
+            if let Some(step) = report
+                .steps
+                .iter_mut()
+                .rev()
+                .find(|step| step.result == "failed")
+            {
+                let original = step
+                    .reason
+                    .take()
+                    .unwrap_or_else(|| "journey step failed".to_owned());
+                step.reason = Some(bounded_reason(&format!(
+                    "{original}. Journey Session sign-out also failed: {sign_out:#}"
+                )));
+            }
+            Ok(report)
+        }
         (Ok(_), Err(error)) | (Err(error), Ok(())) => Err(error),
         (Err(error), Err(sign_out)) => Err(error.context(format!(
             "journey Session sign-out also failed: {sign_out:#}"
@@ -882,6 +903,30 @@ mod tests {
     };
 
     static POLL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn failed_step_report_survives_a_later_session_sign_out_failure() {
+        let report = JourneyReport {
+            id: "startup".to_owned(),
+            result: "failed",
+            steps: vec![StepReport {
+                id: "seed".to_owned(),
+                status: 409,
+                expected_status: 201,
+                result: "failed",
+                reason: Some("the seed was refused".to_owned()),
+                problem: None,
+            }],
+        };
+        let report = finish(
+            Ok(report),
+            Err(anyhow::anyhow!("Registry Session sign-out was refused")),
+        )
+        .unwrap();
+        let reason = report.steps[0].reason.as_deref().unwrap();
+        assert!(reason.starts_with("the seed was refused"), "{reason}");
+        assert!(reason.contains("sign-out also failed"), "{reason}");
+    }
 
     fn no_capture(_: &str) -> Result<Value> {
         anyhow::bail!("unexpected capture")
