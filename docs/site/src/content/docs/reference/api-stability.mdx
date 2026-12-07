@@ -336,6 +336,12 @@ release, it is the previous release of its own line; a patch release promises no
 release before its line. Upgrade one release at a time, and complete each release's upgrade steps
 before you start the next.
 
+BReg v0.55.0 accepts sealed v0.54.0 packages as predecessors and accepts sealed v0.53.0 packages
+as a one-time exception. If a v0.53.0 deployment retains BReg state, use one maintenance window
+and move BReg directly to v0.55.0. Apply the other products' v0.54.0 and v0.55.0 steps in that
+window, then resume serving at v0.55.0. Follow
+[Retain BReg state when upgrading to v0.55.0](../../operate/advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550).
+
 `v0.40.0` does not upgrade state `v0.39.0` wrote in place. Rewrite the
 configuration you carry over, rebuild packages, and apply them to new databases as the
 [upgrade runbook](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order) describes.
@@ -448,7 +454,9 @@ The promise is machine-checked where a checker exists:
   predecessor's authority and audit, reads the retained authority history with the current
   binary, and verifies a fresh signed assertion and its appended disclosure audit. For Messaging,
   it uses disposable PostgreSQL and fails when views differ, retained tables lose rows, or either
-  continued audit stream has too few entries.
+  continued audit stream has too few entries. For BReg, it seals and activates a predecessor package
+  on disposable PostgreSQL, writes a Record, and applies a successor built against the sealed
+  predecessor. It checks the active successor digest and reads the retained Record after restart.
   It starts from the newest published release at or below the workspace version, so it rehearses
   the immediate predecessor. It refuses to start from a release before `v0.54.0`.
   `v0.43.0` continued the path from the `v0.42.0` Evidence, Messaging, and Scheduling baselines;
@@ -464,13 +472,12 @@ The promise is machine-checked where a checker exists:
   the same build; it does not demonstrate compatibility between releases. Once a release on the
   forward state path is published, the default run downloads eligible product binaries from it.
   Default omissions record the unsupported transition; a focused unsupported product request
-  refuses. BReg, Casework, Scheduling, and Coordinator state are not rehearsed. BReg and Casework
-  have separate current-schema operator checks.
+  refuses. Casework and Scheduling have separate current-schema operator checks.
 
 {/* Evidence: .github/workflows/release-upgrade-rehearsal.yml;
     release/scripts/rehearse-upgrade.py, main(), fetch_release(), rehearse_evidence(),
     evidence_snapshot(), evidence_history(), verify_evidence_audit(), verify_evidence_jws(),
-    rehearse_messaging(), view_differences(), row_count_losses(), audit_stream_losses(),
+    rehearse_messaging(), view_differences(), row_count_losses(), audit_stream_losses(), rehearse_breg(),
     select_from_tag(), check_forward_path(); products/evidence/CHANGELOG.md, Unreleased;
     products/messaging/CHANGELOG.md, 0.46.0 (`role` renamed to `actsAs`). */}
 

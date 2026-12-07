@@ -442,6 +442,39 @@ so a binary that cannot run leaves the installed toolset selected.
     release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (rehearses each product alone, not
     this composition). */}
 
+## Retain BReg state when upgrading to v0.55.0
+
+Use the sealed package currently active in BReg v0.54.0 as the predecessor. If you have retained
+BReg v0.53.0 state, move BReg directly to v0.55.0 using its active v0.53.0 seal. Use one
+maintenance window for that transition. Stop the runtimes and producers before changing any
+database. Keep the existing sealed packages, digest pins and backup.
+
+1. Rehearse on restored copies. Run v0.55.0 `bregctl verify --runtime-config FILE` with the
+   runtime file for the retained package. If it verifies, keep that package and proceed to step 4.
+2. Use the original sealed package as `--baseline-package` to v0.55.0 `bregctl test` and
+   `bregctl package`. Seal the successor with the new test receipt. You can build it from the same
+   registry model with the new tools.
+3. Run `bregctl verify --runtime-config FILE` with a copy of the runtime file that names the
+   successor and its digest. Run `bregctl plan` with the original runtime file still pinned to the
+   predecessor. Select the successor with `--package` and `--expected-digest`. Confirm the plan
+   names both expected digests and shows a pending activation, then use the same arguments with
+   `bregctl apply`. If the predecessor digest differs, find the seal for the active package
+   before applying. Follow [Plan and apply registry changes](../../breg-changes/). If the apply
+   leaves maintenance failed, follow [Recover a failed activation](../../breg-changes/#recover-a-failed-activation).
+4. If you began at v0.53.0, complete the other products' v0.54.0 upgrade steps in this window.
+   Apply Casework migration `203` at its v0.54.0 step. Complete the other products' v0.55.0 steps
+   and keep the runtimes stopped until the upgrades are complete.
+5. Start BReg v0.55.0 with the runtime file for the verified package. Check `/ready`, confirm its
+   active digest in `bregctl status`, and read a Record from before the upgrade under the same
+   access profile. Start the remaining v0.55.0 runtimes and check the application with matching
+   clients before reopening traffic.
+
+{/* Evidence: crates/registry-breg/src/package.rs load_predecessor_package();
+    crates/registry-bregctl/src/package_inspection.rs inspect_baseline_package();
+    crates/registry-bregctl/src/lib.rs PlanSuccessReport and StatusReport;
+    crates/registry-casework/migrations/0203_review_request_title.sql;
+    release/scripts/rehearse-upgrade.py rehearse_breg(). */}
+
 ## Read HTTP responses in v0.52.0
 
 Run the v0.52.0 BReg, Casework, and Evidence clients with matching runtimes.
