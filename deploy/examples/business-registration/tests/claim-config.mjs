@@ -137,6 +137,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
     registry.deleteIn(['recordTypes', 'business-claim-membership'])
     registry.deleteIn(['recordTypes', 'business', 'lookups'])
+    registry.setIn(['recordTypes', 'business', 'mutationMode'], 'create-only')
     const fields = registry.getIn(['recordTypes', 'business', 'fields'])
     fields.items = fields.items.filter(field => !['claimed', 'claim-proof'].includes(field.get('id')))
     await removeClaimAssets(preview)
