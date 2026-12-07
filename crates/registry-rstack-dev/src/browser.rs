@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 use super::{
     clock,
     issuer::{Issuer, BROWSER_TOKEN_LIFETIME_SECONDS},
-    plan::Product,
+    plan::{self, Plan, Product},
     RunInput,
 };
 
@@ -205,6 +205,35 @@ impl Drop for BrowserServer {
     }
 }
 
+pub(super) fn check_preview_subjects<'a>(
+    plan: &Plan,
+    actors: impl IntoIterator<Item = &'a str>,
+) -> plan::SemanticResult<()> {
+    let mut subjects = BTreeMap::new();
+    for alias in actors {
+        let Some(person) = plan
+            .people
+            .get(alias)
+            .filter(|person| plan.browser_eligible(alias, person))
+        else {
+            continue;
+        };
+        if let Some(first) = subjects.insert(person.subject.as_str(), alias) {
+            if first != alias {
+                return Err(plan::SemanticRefusal::new(
+                    format!(
+                        "/people/{}/subject",
+                        registry_platform_yaml::escape_pointer_segment(alias)
+                    ),
+                    format!("Browser preview aliases {first} and {alias} use the same subject."),
+                    "Give each browser-eligible preview actor a distinct subject.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl BrowserServer {
     pub(super) fn alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
@@ -240,6 +269,7 @@ impl BrowserServer {
             !product_keys.is_empty(),
             "preview browser products cannot be empty"
         );
+        check_preview_subjects(&input.plan, allowed_actors.iter().map(String::as_str))?;
         for key in &product_keys {
             ensure!(
                 input.plan.entry(key).is_some(),
@@ -1310,6 +1340,54 @@ mod session_test;
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, TcpListener};
+
+    fn preview_subject_plan() -> super::super::plan::Plan {
+        serde_json::from_value(json!({
+            "issuer": "run",
+            "products": [{"product": "breg", "project": ".", "audience": "registry-service"}],
+            "people": {
+                "reader": {"subject": "shared-subject", "client": "reader-client",
+                    "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
+                        "claims": {"registry_actor_kind": "human"}}}},
+                "writer": {"subject": "shared-subject", "client": "writer-client",
+                    "grants": {"breg": {"profile": "editor", "scopes": ["registry.read", "registry.write"],
+                        "claims": {"registry_actor_kind": "human"}}}},
+                "machine": {"subject": "shared-subject", "client": "machine-client",
+                    "client_credentials": true,
+                    "grants": {"breg": {"profile": "service", "scopes": ["registry.read"],
+                        "claims": {"registry_actor_kind": "service"}}}}
+            },
+            "journeyFile": "dev-journeys.yaml"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn preview_subject_check_rejects_different_route_actors_with_one_subject() {
+        let plan = preview_subject_plan();
+        let preview: super::super::preview::Preview = serde_json::from_value(json!({
+            "page": "index.html",
+            "actors": {
+                "reader": {"breg": {"get": ["/records"]}},
+                "writer": {"breg": {"post": ["/records"]}}
+            }
+        }))
+        .unwrap();
+
+        let error = check_preview_subjects(&plan, preview.browser_actors(&plan)).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "dev.yaml /people/writer/subject: Browser preview aliases reader and writer use the same subject. Next: Give each browser-eligible preview actor a distinct subject."
+        );
+    }
+
+    #[test]
+    fn preview_subject_check_ignores_machine_only_aliases() {
+        let plan = preview_subject_plan();
+
+        check_preview_subjects(&plan, ["reader", "machine"]).unwrap();
+    }
 
     #[test]
     fn authorization_rejects_foreign_redirect_and_weak_pkce() {

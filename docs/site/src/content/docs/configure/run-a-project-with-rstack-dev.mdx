@@ -54,6 +54,7 @@ The `--clean` flag permanently removes that example's managed development data.
 Write the inventory and its functions in `service.yaml`, and select the test actor, initial page
 and BReg routes in `dev.yaml` under `preview`. Key `audiences` by project ID and set
 `issuer: run`. The preview serves one UI with optional TypeScript functions.
+Set a distinct `people.<name>.subject` for each person who signs in to the preview.
 With the built-in page, Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
 Each `functions/<id>/index.ts` exports its handler through `defineFunction` from `generated/server.ts`.

@@ -4388,6 +4388,12 @@ pub(super) fn inspect_with(
             breg_authority = Some(authority);
         }
     }
+    if let Some(declaration) = plan.preview.as_ref().filter(|_| {
+        preview_review_source.is_none()
+            && preview.is_some_and(|build| build.page_service_function().is_none())
+    }) {
+        super::browser::check_preview_subjects(plan, declaration.browser_actors(plan))?;
+    }
     let casework_principals =
         casework_principals(root, plan, breg_authority.as_ref(), terminate, &tool)?;
     for (index, entry) in plan
