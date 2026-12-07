@@ -317,6 +317,27 @@ async function browserSessionProbe(browser, first, second, auditFile) {
       assert.equal(await successfulAdmissions(), admissionsBefore + 1, 'Session must record the admitted function call.')
     })
 
+    await step('ordinary page traffic can exceed the public Session burst', async () => {
+      const burst = await firstPage.evaluate(async () => {
+        const headers = { Accept: 'application/json', 'Registry-Client': 'page' }
+        async function repeat(path) {
+          const statuses = []
+          for (let index = 0; index < 35; index++) {
+            const response = await fetch(path, { headers, cache: 'no-store' })
+            statuses.push(response.status)
+            await response.arrayBuffer()
+          }
+          return statuses
+        }
+        return {
+          products: await repeat('/registry/businesses/v1/records/businesses'),
+          functions: await repeat('/api/functions/session-probe'),
+        }
+      })
+      assert.deepEqual(burst.products, Array(35).fill(200), 'The signed-in product reads should complete.')
+      assert.deepEqual(burst.functions, Array(35).fill(200), 'The signed-in function calls should complete.')
+    })
+
     await step('retired actor route', async () => {
       const retired = await firstPage.evaluate(async () => {
         const answer = await fetch('/_rstack/actor', { headers: { 'Registry-Client': 'page' } })

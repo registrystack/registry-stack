@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { startPreviewGateway } from '../gateway.mjs'
+import { browserProduct, startPreviewGateway } from '../gateway.mjs'
 import { createSessionPassForwarder } from '../gateway.mjs'
 import { createCallPasses, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
 import { createSessionGateway } from '../session-gateway.mjs'
@@ -13,6 +13,16 @@ import { createSessionGateway } from '../session-gateway.mjs'
 const runId = '00000000000040008000000000000123'
 const sessionCookie = 'registry-session-' + runId + '=opaque'
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
+
+test('direct browser product routing selects only the primary BReg register', () => {
+  const primary = { kind: 'breg' }
+  const secondary = { kind: 'breg' }
+  const review = { kind: 'casework' }
+  const products = new Map([['primary', primary], ['secondary', secondary], ['review', review]])
+  assert.equal(browserProduct(products, 'primary', 'primary'), primary)
+  assert.equal(browserProduct(products, 'review', 'primary'), review)
+  assert.equal(browserProduct(products, 'secondary', 'primary'), undefined)
+})
 
 async function listen(t, handler) {
   const calls = []
@@ -29,6 +39,7 @@ async function listen(t, handler) {
 }
 
 test('one Session-backed gateway forwards public routes and checks pages and authored BReg calls', async t => {
+  const checkedBearer = 'Bearer e30.' + Buffer.from(JSON.stringify({ rstack_dev_actor: 'applicant' })).toString('base64url') + '.signature'
   const sessionPeer = await listen(t, (request, response) => {
     if (request.url === '/session/sign-in') {
       response.writeHead(303, {
@@ -54,7 +65,7 @@ test('one Session-backed gateway forwards public routes and checks pages and aut
     }
     assert.ok(request.url.startsWith('/check/'), request.url)
     response.writeHead(200, {
-      ...(request.url.startsWith('/check/registry/') && { authorization: 'Bearer from-session' }),
+      ...(request.url.startsWith('/check/registry/') && { authorization: checkedBearer }),
       'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
     }).end()
   })
@@ -119,21 +130,21 @@ test('one Session-backed gateway forwards public routes and checks pages and aut
   })
   assert.equal(allowed.status, 200)
   assert.deepEqual(product.calls.map(call => [call.url, call.headers.authorization, call.headers.cookie]), [
-    ['/v1/records/permits?rstack_dev_actor=officer&accessProfile=permit-applicant', 'Bearer from-session', undefined],
+    ['/v1/records/permits?rstack_dev_actor=officer&accessProfile=permit-applicant', checkedBearer, undefined],
   ])
   const ungranted = await fetch(gateway.origin + '/registry/casework/v1/review-tasks?limit=5&accessProfile=officer', {
     headers: pageHeaders,
   })
   assert.equal(ungranted.status, 403)
   assert.deepEqual(casework.calls.map(call => [call.url, call.headers.authorization]), [
-    ['/v1/review-tasks?limit=5&accessProfile=officer', 'Bearer from-session'],
+    ['/v1/review-tasks?limit=5&accessProfile=officer', checkedBearer],
   ])
   assert.equal((await fetch(gateway.origin + '/registry/permits/v1/records/permits', {
     method: 'POST', headers: pageHeaders,
   })).status, 404)
   assert.ok(sessionPeer.calls.some(call => call.url === '/check/'))
   assert.ok(sessionPeer.calls.some(call => call.url.startsWith('/check/registry/permits/')))
-  assert.ok(sessionPeer.calls.some(call => call.url === '/session/me'))
+  assert.ok(sessionPeer.calls.every(call => call.url !== '/session/me'), 'Direct product calls use the checked product identity.')
 })
 
 test('a page function receives only the call pass and caller Session admitted', async t => {
@@ -507,8 +518,20 @@ test('an upload refusal releases the Session pass before the next admission', as
 test('foreign Session passes use the pass door while local machine service passes stay local', async t => {
   const actorPayload = Buffer.from(JSON.stringify({ rstack_dev_actor: 'applicant' })).toString('base64url')
   const access = 'Bearer e30.' + actorPayload + '.signature'
+  const foreign = 'rsp1_foreign2_' + 'A'.repeat(43)
   const passCalls = []
   const sessionPeer = await listen(t, (request, response, call) => {
+    if (request.url.startsWith('/check/')) {
+      response.writeHead(200, {
+        'registry-call-pass': foreign,
+        'registry-call-id': '1'.repeat(32),
+        'registry-call-timeout': '1000',
+        'registry-call-caller': 'eyJraW5kIjoicGVyc29uIn0',
+        traceparent: '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01',
+        'x-envoy-auth-headers-to-remove': 'cookie,authorization',
+      }).end()
+      return
+    }
     passCalls.push(call)
     response.writeHead(200, {
       authorization: access,
@@ -523,6 +546,9 @@ test('foreign Session passes use the pass door while local machine service passe
     products: { 'permit-runtime': { origin: product.origin, actorProfiles: { applicant: 'permit-applicant' } } },
     timeoutMilliseconds: 500,
   })
+  assert.equal((await session.check({
+    method: 'GET', target: '/api/functions/read', headers: new Headers(),
+  })).kind, 'allow')
   const passes = createCallPasses()
   const listener = await startCallListener({
     passes,
@@ -533,7 +559,6 @@ test('foreign Session passes use the pass door while local machine service passe
     }),
   })
   t.after(() => listener.close())
-  const foreign = 'rsp1_foreign2_' + 'A'.repeat(43)
   const headers = {
     authorization: 'Bearer ' + foreign,
     [functionDoorHeaders.authority]: 'caller',

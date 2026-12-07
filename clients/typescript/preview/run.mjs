@@ -6,7 +6,9 @@ import {
   artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionServiceProducts, generationSecrets, localId, manifestFunctionLimits,
   machineFunctions, readArtifact, readAuthorization, readFunctionConnections, readFunctionSecrets, readHostKey,
 } from './config.mjs'
-import { actorGatewayOptions, collectStaticFiles, createSessionPassForwarder, previewPolicy, startPreviewGateway } from './gateway.mjs'
+import {
+  actorGatewayOptions, collectStaticFiles, createSessionPassForwarder, previewPolicy, sessionProductAliases, startPreviewGateway,
+} from './gateway.mjs'
 import { createFunctionGenerations, functionGenerationDirectory } from './function-generation.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
 import { functionDiagnosticScrubber, singleLogLine } from './log.mjs'
@@ -83,8 +85,7 @@ async function run() {
   productKinds.set(artifact.product.id, 'breg')
   const sessionProducts = sessionConfig === undefined ? undefined : Object.fromEntries(Object.entries(sessionConfig.products)
     .map(([id, product]) => [id, { origin: product.origin, kind: productKinds.get(id) }]))
-  const sessionProductAliases = new Map((artifact.routeProducts ?? [])
-    .filter(product => product.functionReference !== undefined).map(product => [product.functionReference, product.id]))
+  const sessionAliases = sessionProductAliases(artifact.routeProducts, sessionProducts)
   const reviewDoor = config.preview.reviewDoor
   const casework = artifact.routeProducts?.find(product => product.kind === 'casework')
   const { coordinatorFunctions } = previewPolicy(artifact.preview)
@@ -129,7 +130,7 @@ async function run() {
     const host = config.preview.functionHost
     const passes = host && createCallPasses()
     // Functions reach their declared products through the run's private listener.
-    const foreign = session && createSessionPassForwarder({ session, products: sessionProducts, aliases: sessionProductAliases })
+    const foreign = session && createSessionPassForwarder({ session, products: sessionProducts, aliases: sessionAliases })
     const internal = host && await startCallListener({ passes, foreign })
     if (internal) listeners.push(internal)
     const pointer = join(dirname(configFile), 'functions-generation.json')
