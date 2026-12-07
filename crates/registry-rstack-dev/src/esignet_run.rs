@@ -19,7 +19,7 @@ use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use registry_platform_config::session_functions::{SessionFunctionsBlock, SESSION_RUNTIME_FORMAT};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PublicJwk};
-use registry_platform_yaml::{Expect, Reader, Severity};
+use registry_platform_yaml::{Expect, LocalId, Reader, Severity};
 use serde_json::{json, Map, Value};
 use url::Url;
 use zeroize::Zeroizing;
@@ -173,11 +173,7 @@ pub(super) fn prepare_external_sign_ins(
     let mut facts = Vec::new();
     for (kind, sign_in) in sign_ins {
         ensure!(
-            kind.len() <= 128
-                && !kind.is_empty()
-                && kind
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'),
+            LocalId::new(kind.as_str()).is_ok(),
             "sign-in kind is not a checked local identifier"
         );
         let sign_in = sign_in
@@ -1048,6 +1044,39 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         assert_eq!(
             projection["signIns"]["resident"]["identityProvider"]["id"],
             second.provider_bindings["resident"].issuer
+        );
+    }
+
+    #[test]
+    fn checked_local_id_with_underscore_prepares_external_sign_in_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let text = AUTHORED
+            .replace(
+                "  - {prefix: /, signIn: resident}\n",
+                "  - {prefix: /, signIn: citizen_portal}\n",
+            )
+            .replace("  resident:\n", "  citizen_portal:\n");
+        let authored = authored(root.path(), &text);
+        let bytes = std::fs::read(&authored).unwrap();
+        let prepared = prepare_external_sign_ins(
+            &authored,
+            &registry_platform_config::sha256_uri(&bytes),
+            &root.path().join("run"),
+            Some(&root.path().join("retained")),
+            "http://127.0.0.1:45100",
+            &BTreeMap::from([("alice".to_owned(), "person-alice".to_owned())]),
+            &BTreeMap::from([(
+                "citizen_portal".to_owned(),
+                BTreeMap::from([("records".to_owned(), "urn:registry:records".to_owned())]),
+            )]),
+        )
+        .expect("a checked local sign-in kind with an underscore is supported");
+
+        assert_eq!(prepared.providers[0].kind, "citizen_portal");
+        assert_eq!(prepared.exchanges[0].kind, "citizen_portal");
+        assert_eq!(
+            prepared.provider_bindings["citizen_portal"].issuer,
+            prepared.exchanges[0].provider_issuer
         );
     }
 
