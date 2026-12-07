@@ -450,7 +450,9 @@ maintenance window for that transition. Stop the runtimes and producers before c
 database. Keep the existing sealed packages, digest pins and backup.
 
 1. Rehearse on restored copies. Run v0.55.0 `bregctl verify --runtime-config FILE` with the
-   runtime file for the retained package. If it verifies, keep that package and proceed to step 4.
+   runtime file for the retained package. If it verifies, you can serve it on v0.55.0 and proceed
+   to step 4. Before upgrading beyond v0.55, activate and serve a successor built with v0.55 by
+   following steps 2, 3, and 5. The successor records its compiler release for the next upgrade.
 2. Use the original sealed package as `--baseline-package` to v0.55.0 `bregctl test` and
    `bregctl package`. Seal the successor with the new test receipt. You can build it from the same
    registry model with the new tools.
@@ -746,6 +748,42 @@ together:
     products/evidence/contracts/bundle.schema.yaml bounded-identifier;
     crates/registry-breg/src/evidence_source.rs, export_evidence_source() and
     forwardAccessAttribution. */}
+
+## Plan the v0.53.0 to v0.54.0 upgrade
+
+Rehearse the upgrade with the v0.54.0 binaries on a restored copy before switching the deployment.
+
+### BReg deployments with retained state
+
+Keep the v0.53.0 BReg deployment and backup until v0.55.0 is available. In a restored-data rehearsal,
+v0.54.0 `bregctl verify --runtime-config FILE` rejected the v0.53.0 seal with `build-mismatch`.
+Diff, successor schema testing and activation planning reached the same refusal. Follow the
+[retained BReg upgrade issue](https://github.com/registrystack/registry-stack/issues/3118).
+
+Casework requires the same release as its BReg review context provider. If Casework uses the
+retained BReg deployment for review context, keep Casework and `@registrystack/client` on v0.53.0
+with BReg until they can move together.
+
+### Casework deployments that can move to v0.54.0
+
+Complete these steps for deployments whose BReg context providers all run v0.54.0, and for deployments without a BReg context provider.
+
+1. Before starting Casework v0.54.0, use its `caseworkctl --format json plan --runtime-config FILE`
+   to check `pendingSchemaVersions`. Run `caseworkctl --format json apply --runtime-config FILE`
+   with the migration credential. If the plan lists migration `203` for Review request titles, confirm
+   that `schemaVersionsApplied` includes it, even when keeping the active package. Then check
+   `caseworkctl status --runtime-config FILE` and `/ready`. Follow [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
+2. Switch Casework and `@registrystack/client` together. The v0.54.0 TypeScript client requires
+   `heldByCaller` on each Review task. Casework v0.53.0 omits that field, so the v0.54.0 client rejects
+   the task response even when the Casework HTTP request succeeds. Read the queue with the matching
+   versions after the switch.
+
+{/* Evidence: crates/registry-bregctl/src/package_inspection.rs inspect_baseline_package();
+    crates/registry-casework-breg/src/lib.rs check_peer_version();
+    crates/registry-casework/migrations/0203_review_request_title.sql;
+    crates/registry-casework/src/activation.rs apply_in();
+    crates/registry-caseworkctl/src/project.rs schemaVersionsApplied;
+    clients/typescript/generated/casework.ts Schema_ReviewTask. */}
 
 ## Roll back
 
