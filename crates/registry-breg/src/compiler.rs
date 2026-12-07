@@ -8439,7 +8439,11 @@ fn compile_entities(
             .iter()
             .filter(|field| field.generate.is_some())
         {
-            let id = format!("generated:{}", field.id);
+            let id = format!(
+                "{}{}",
+                crate::model::GENERATED_IDENTIFIER_CONSTRAINT_PREFIX,
+                field.id
+            );
             let mut constraint_fields = field
                 .generate
                 .as_ref()
