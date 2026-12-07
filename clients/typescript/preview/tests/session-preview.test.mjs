@@ -883,3 +883,129 @@ test('Session checks an HMR WebSocket before the dev UI receives it', async t =>
   assert.equal(upgrades.length, 1)
   assert.equal(upgrades[0].headers.cookie, undefined)
 })
+
+async function deadlineGateway(t, session, timeoutMs) {
+  const host = await listen(t, (_request, response) => response.writeHead(204).end())
+  const root = await mkdtemp(join(tmpdir(), 'registry-session-deadline-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', publicDirectory: root,
+    application: host.origin, session,
+    preview: {
+      page: '/', functions: ['who'], actors: { applicant: { breg: {} } }, functionActors: { who: ['applicant'] },
+    },
+    functionProducts: { who: ['permits'] }, functionTimeouts: { who: timeoutMs },
+    declarationDigest: 'd'.repeat(64),
+  })
+  t.after(() => gateway.close())
+  const call = () => fetch(gateway.origin + '/api/functions/who', {
+    headers: { cookie: sessionCookie, origin: gateway.origin, 'registry-client': 'page' },
+  })
+  return { host, call }
+}
+
+function admittedPageCall(callId, pass) {
+  const caller = Buffer.from(JSON.stringify({
+    kind: 'person', via: 'page', person: {
+      subject: 'applicant-subject', issuer: 'https://issuer.example', signInKind: 'preview',
+      claims: { rstack_dev_actor: 'applicant' },
+    },
+  })).toString('base64url')
+  return { kind: 'allow', headers: new Headers({
+    'registry-call-pass': pass,
+    'registry-call-id': callId,
+    'registry-call-timeout': '9000',
+    'registry-call-caller': caller,
+    traceparent: '00-' + callId + '-' + '7'.repeat(16) + '-01',
+  }) }
+}
+
+const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
+
+test('a Session page function deadline starts when the gateway receives the call', { timeout: 3000 }, async t => {
+  const deadlines = []
+  const session = {
+    actor: async (_request, _actors, options) => {
+      deadlines.push(options?.deadline)
+      await pause(150)
+      return { kind: 'actor', actor: 'applicant', profile: 'permit-applicant' }
+    },
+    check: async (_request, options) => {
+      deadlines.push(options?.deadline)
+      await pause(150)
+      return admittedPageCall('8'.repeat(32), 'rsp1_foreign2_' + 'H'.repeat(43))
+    },
+    release: async () => assert.fail('An admitted call that dispatched keeps its pass for the host'),
+  }
+  const started = performance.now()
+  const { host, call } = await deadlineGateway(t, session, 1000)
+
+  const answer = await call()
+
+  assert.equal(answer.status, 204)
+  assert.equal(host.calls.length, 1)
+  const forwarded = Number(host.calls[0].headers['registry-call-timeout'])
+  assert(forwarded >= 1 && forwarded <= 700, String(forwarded))
+  assert.equal(deadlines.length, 2)
+  assert.equal(deadlines[0], deadlines[1])
+  assert(deadlines[0] > started && deadlines[0] <= performance.now() + 700, String(deadlines[0]))
+})
+
+test('an admitted Session pass is released when admission leaves no time to dispatch', { timeout: 3000 }, async t => {
+  const callId = '9'.repeat(32)
+  const pass = 'rsp1_foreign2_' + 'J'.repeat(43)
+  const releases = []
+  const session = {
+    actor: async () => ({ kind: 'actor', actor: 'applicant', profile: 'permit-applicant' }),
+    // Session answers just after the call's deadline.
+    check: async () => {
+      await pause(150)
+      return admittedPageCall(callId, pass)
+    },
+    release: async (released, status) => {
+      releases.push([released, status])
+      return true
+    },
+  }
+  const { host, call } = await deadlineGateway(t, session, 100)
+
+  const answer = await call()
+
+  assert.equal(answer.status, 504)
+  assert.equal(answer.headers.get('registry-call-id'), callId)
+  assert.equal(answer.headers.get('registry-function-outcome'), null)
+  const problem = await answer.json()
+  assert.equal(problem.code, 'function.timeout')
+  assert.equal(problem.outcomeUnknown, false)
+  assert.equal(host.calls.length, 0)
+  assert.deepEqual(releases, [[pass, 504]])
+})
+
+test('Session admission that outlasts the page deadline answers the function timeout before its request cap', { timeout: 2500 }, async t => {
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url === '/session/me') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ claims: { rstack_dev_actor: 'applicant' } }))
+    }
+    // The check never answers.
+  })
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin, passCheckOrigin: sessionPeer.origin,
+    actorProfiles: { applicant: 'permit-applicant' },
+    timeoutMilliseconds: 3000,
+  })
+  const { host, call } = await deadlineGateway(t, session, 200)
+  const started = performance.now()
+
+  const answer = await call()
+
+  assert(performance.now() - started < 1500)
+  assert.equal(answer.status, 504)
+  assert.match(answer.headers.get('registry-call-id'), /^[0-9a-f]{32}$/u)
+  const problem = await answer.json()
+  assert.equal(problem.code, 'function.timeout')
+  assert.equal(problem.outcomeUnknown, false)
+  assert.equal(host.calls.length, 0)
+  assert.deepEqual(sessionPeer.calls.map(entry => entry.url), ['/session/me', '/check/api/functions/who'])
+})

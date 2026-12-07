@@ -214,6 +214,57 @@ test('the check restores carried Session 503 and 504 answers and fails closed wh
   })
 })
 
+test('a page deadline bounds Session admission below its request cap', { timeout: 2000 }, async t => {
+  const { session, peer } = await gateway(t, () => {
+    // Session never answers, so only the caller's deadline ends the wait.
+  }, { timeoutMilliseconds: 3000 })
+  const pageCall = request('/api/functions/who', { headers: { cookie: 'registry-session-' + runNamespace + '=opaque' } })
+
+  let started = performance.now()
+  assert.deepEqual(await session.check(pageCall, { deadline: performance.now() + 100 }), { kind: 'expired' })
+  assert(performance.now() - started < 1000)
+  started = performance.now()
+  assert.deepEqual(await session.actor(pageCall, new Set(['applicant']), { deadline: performance.now() + 100 }),
+    { kind: 'expired' })
+  assert(performance.now() - started < 1000)
+  const contacted = peer.calls.length
+  assert.deepEqual(await session.check(pageCall, { deadline: performance.now() - 1 }), { kind: 'expired' })
+  assert.deepEqual(await session.actor(pageCall, new Set(['applicant']), { deadline: performance.now() - 1 }),
+    { kind: 'expired' })
+  assert.equal(peer.calls.length, contacted)
+})
+
+test('a slow Session admission inside the page deadline holds its pass only until that deadline', { timeout: 2000 }, async t => {
+  const pass = 'rsp1_abcdefgh_' + 'D'.repeat(43)
+  const { session } = await gateway(t, async (request, response) => {
+    if (request.url.startsWith('/check/')) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+      response.writeHead(200, {
+        'x-envoy-auth-headers-to-remove': 'cookie',
+        'registry-call-pass': pass,
+        'registry-call-id': '1'.repeat(32),
+        'registry-call-timeout': '9000',
+        traceparent: '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01',
+      }).end()
+      return
+    }
+    response.writeHead(200, { 'x-envoy-auth-headers-to-remove': 'authorization', authorization: 'Bearer product' }).end()
+  }, { timeoutMilliseconds: 3000 })
+  const deadline = performance.now() + 300
+  const admitted = await session.check(request('/api/functions/who'), { deadline })
+  assert.equal(admitted.kind, 'allow')
+  assert.equal(admitted.headers.get('registry-call-pass'), pass)
+
+  const product = () => session.passCheck(request('/products/render/v1', { headers: { authorization: 'Bearer ' + pass } }))
+  const swap = await product()
+  assert.equal(swap.kind, 'allow')
+  assert(Number(swap.headers.get('registry-call-timeout')) <= 250, swap.headers.get('registry-call-timeout'))
+  await new Promise(resolve => setTimeout(resolve, Math.ceil(deadline - performance.now()) + 5))
+  const late = await product()
+  assert.equal(late.kind, 'answer')
+  assert.equal(late.response.status, 503)
+})
+
 test('a checked pass can be released only through the pinned private pass door', async t => {
   const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
   const { session, peer } = await gateway(t, (_request, response) => response.writeHead(204).end())

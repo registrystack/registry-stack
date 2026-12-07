@@ -39,6 +39,8 @@ const maximumPassLifetimeMilliseconds = 60_000
 const headerName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u
 const localId = /^[a-z][a-z0-9_-]{0,63}$/u
 
+class SessionRequestTimeout extends Error {}
+
 function loopbackOrigin(value, label) {
   const url = typeof value === 'string' ? URL.parse(value) : null
   if (url?.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || url.origin !== value
@@ -140,7 +142,7 @@ function sendLocalRequest(endpoint, { method, target, headers, body }, timeoutMi
       }))
     })
     outgoing.once('error', error => finish(reject, error))
-    const timer = setTimeout(() => outgoing.destroy(new Error('Session request timed out.')), timeoutMilliseconds)
+    const timer = setTimeout(() => outgoing.destroy(new SessionRequestTimeout('Session request timed out.')), timeoutMilliseconds)
     if (body === undefined || body === null) outgoing.end()
     else outgoing.end(body)
   })
@@ -170,6 +172,11 @@ function unavailable() {
 
 function refused() {
   return { kind: 'answer', response: sessionProblem('refused', 'Forbidden', 403) }
+}
+
+// The caller's own deadline ended the Session request, or left it no time to start.
+function expired() {
+  return { kind: 'expired' }
 }
 
 function denial(method, upstream) {
@@ -300,7 +307,7 @@ export function createSessionGateway({
     clearTimeout(entry.timer)
   }
 
-  function rememberPass(headers) {
+  function rememberPass(headers, deadline = Infinity) {
     const pass = headers.get(callPassHeader)
     const callId = headers.get('registry-call-id')
     const rawTimeout = headers.get(callTimeoutHeader)
@@ -311,8 +318,9 @@ export function createSessionGateway({
       || !/^[0-9a-f]{32}$/u.test(callId ?? '')
       || !/^00-(?!0{32}-)[0-9a-f]{32}-(?!0{16}-)[0-9a-f]{16}-[0-9a-f]{2}$/u.test(traceparent ?? '')) return
     forgetPass(pass)
-    const entry = { deadline: performance.now() + remaining, callId, traceparent }
-    entry.timer = setTimeout(() => forgetPass(pass, entry), remaining)
+    const now = performance.now()
+    const entry = { deadline: Math.min(now + remaining, deadline), callId, traceparent }
+    entry.timer = setTimeout(() => forgetPass(pass, entry), Math.max(0, Math.ceil(entry.deadline - now)))
     entry.timer.unref()
     passDeadlines.set(pass, entry)
   }
@@ -328,24 +336,36 @@ export function createSessionGateway({
     }
   }
 
-  async function door(request, endpoint, prefix, sent, additions) {
+  // A request waits at most the fixed cap, and no longer than a caller's
+  // deadline (a performance.now() time) when that comes first.
+  function requestBudget(deadline) {
+    if (deadline === undefined) return { milliseconds: timeoutMilliseconds, bound: false }
+    if (typeof deadline !== 'number' || Number.isNaN(deadline)) throw new TypeError('A Session deadline must be a performance.now() time.')
+    const left = Math.ceil(deadline - performance.now())
+    return { milliseconds: Math.min(timeoutMilliseconds, left), bound: left <= timeoutMilliseconds }
+  }
+
+  async function door(request, endpoint, prefix, sent, additions, deadline) {
     let method
     let target
     let original
+    let budget
     try {
       if (endpoint === undefined) return unavailable()
       method = methodToken(request?.method)
       target = rawTarget(request?.target)
       original = inputHeaders(request)
+      budget = requestBudget(deadline)
+      if (budget.milliseconds < 1) return expired()
       const upstream = await localRequest(endpoint, {
         method,
         target: prefix + target,
         headers: selectedHeaders(original, sent),
-      }, timeoutMilliseconds, maximumResponseBytes)
+      }, budget.milliseconds, maximumResponseBytes)
       if (upstream.status === 200) return allowed(original, upstream, additions)
       return denial(method, upstream)
-    } catch {
-      return unavailable()
+    } catch (error) {
+      return error instanceof SessionRequestTimeout && budget?.bound ? expired() : unavailable()
     }
   }
 
@@ -366,29 +386,39 @@ export function createSessionGateway({
     return profiles?.has(client) ? { profile: profiles.get(client) } : undefined
   }
 
-  async function publicRequest(request) {
+  // Answers a Response, or expired() when the caller's deadline ended the request.
+  async function publicAnswer(request, deadline) {
     let method
+    let budget
     try {
       method = methodToken(request?.method)
       const target = rawTarget(request?.target)
       const headers = inputHeaders(request)
+      budget = requestBudget(deadline)
+      if (budget.milliseconds < 1) return expired()
       const upstream = await localRequest(publicEndpoint, {
         method,
         target,
         headers: selectedHeaders(headers, publicRequestHeaders),
         body: request.body,
-      }, timeoutMilliseconds, maximumResponseBytes)
+      }, budget.milliseconds, maximumResponseBytes)
       upstream.headers.delete(sessionStatusHeader)
       upstream.headers.delete(removalHeader)
       return makeResponse(method, upstream.status, upstream.headers, upstream.body)
-    } catch {
-      return unavailable().response
+    } catch (error) {
+      return error instanceof SessionRequestTimeout && budget?.bound ? expired() : unavailable().response
     }
   }
 
-  async function check(request) {
-    const result = await door(request, checkEndpoint, '/check', checkRequestHeaders, checkAllowHeaders)
-    if (result.kind === 'allow') rememberPass(result.headers)
+  function publicRequest(request) {
+    return publicAnswer(request)
+  }
+
+  // A page function call passes its deadline: Session admission waits no
+  // longer than it, and the admitted pass lives no longer than it.
+  async function check(request, { deadline } = {}) {
+    const result = await door(request, checkEndpoint, '/check', checkRequestHeaders, checkAllowHeaders, deadline)
+    if (result.kind === 'allow') rememberPass(result.headers, deadline)
     return result
   }
 
@@ -431,7 +461,7 @@ export function createSessionGateway({
       return released
     },
     public: publicRequest,
-    async actor(request, declaredActors) {
+    async actor(request, declaredActors, { deadline } = {}) {
       if (!(declaredActors instanceof Set) || [...declaredActors].some(actor => typeof actor !== 'string')) return refused()
       let headers
       try {
@@ -442,7 +472,8 @@ export function createSessionGateway({
       const meHeaders = new Headers()
       const cookie = headers.get('cookie')
       if (cookie !== null) meHeaders.set('cookie', cookie)
-      const response = await publicRequest({ method: 'GET', target: '/session/me', headers: meHeaders })
+      const response = await publicAnswer({ method: 'GET', target: '/session/me', headers: meHeaders }, deadline)
+      if (response.kind === 'expired') return response
       if (response.status !== 200) return { kind: 'answer', response }
       try {
         const value = await response.json()
