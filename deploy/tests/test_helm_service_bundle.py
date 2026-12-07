@@ -67,7 +67,10 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.service.write_bytes(REFERENCE.read_bytes())
         self.identity.write_text('{"privateFixture": "private-fixture-value"}', encoding="utf-8")
         self.declaration_digest = sha256(self.service.read_bytes())
-        self.products = [{"id": "businesses", "product": "breg", "project": "/opaque/project"}]
+        self.products = [
+            {"id": "businesses", "product": "breg", "project": "/opaque/project"},
+            {"id": "review", "product": "casework", "project": "/opaque/review"},
+        ]
         self.write_plan()
         self.values = {
             "breg": {"package": {"expectedDigest": PACKAGE, "existingClaim": "breg-package"}},
@@ -171,12 +174,16 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.assertTrue(any(tool == "rstack" and "session-functions" in args and "--check" in args
                             for tool, args, _ in calls))
         jobs = [v for tool, args, v in calls if tool == "helm" and "--show-only" in args]
-        self.assertEqual([v["breg"]["operation"]["kind"] for v in jobs], ["plan", "apply-initial"])
+        self.assertEqual([v["breg"]["operation"]["kind"] for v in jobs], ["plan", "apply-initial", "status", "doctor"])
         for job in jobs:
             self.assertFalse(job["breg"]["serve"])
             self.assertFalse(job["session"]["serve"])
             self.assertFalse(job["application"]["serve"])
             self.assertEqual(job["breg"]["package"]["expectedDigest"], PACKAGE)
+        self.assertEqual([job["breg"]["operation"]["expectedDatabaseId"] for job in jobs[:2]],
+                         ["businesses", "businesses"])
+        self.assertTrue((self.output / "workloads-without-front.yaml").is_file())
+        self.assertTrue((self.output / "workloads-stopped.yaml").is_file())
 
     def assert_rejected(self, message, **kwargs):
         result = self.generate(**kwargs)
@@ -196,6 +203,11 @@ class HelmServiceBundleTest(unittest.TestCase):
 
     def test_refuses_a_session_that_does_not_match_the_service_and_identity(self):
         self.assert_rejected("Session functions", refuse="session")
+
+    def test_refuses_an_enabled_product_absent_from_the_service(self):
+        self.products.pop()
+        self.write_plan()
+        self.assert_rejected("casework is not declared in service.yaml")
 
     def test_refuses_an_unsupported_product_instead_of_omitting_it(self):
         self.products.append({"id": "scheduling", "product": "scheduling", "project": "/opaque/other"})
@@ -254,6 +266,19 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("file hashes differ", result.stderr)
         self.assertNotIn("Lease", result.stderr)
+
+    def test_operator_refuses_operations_the_bundle_does_not_review(self):
+        operator = self.operator()[:-1]
+        for action in (
+            ["upgrade", "--backup-receipt", "receipt.json"],
+            ["adopt-restored", "--confirm-original-fenced", "--backup-receipt", "receipt.json"],
+        ):
+            with self.subTest(action=action[0]):
+                command = operator + action
+                result = subprocess.run(command, capture_output=True, text=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("use the ordinary operator path", result.stderr)
+                self.assertNotIn("Lease", result.stderr)
 
     def test_operator_uses_the_reviewed_target(self):
         result = subprocess.run(self.operator(), capture_output=True, text=True, check=False)
@@ -327,7 +352,7 @@ class HelmServiceBundleTest(unittest.TestCase):
         """), encoding="utf-8")
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("chart refuses the serving values", result.stderr)
+        self.assertIn("Helm refused the reviewed inputs for workloads.yaml", result.stderr)
         self.assertFalse((self.scratch / "staged.json").exists())
 
 

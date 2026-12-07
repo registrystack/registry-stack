@@ -242,6 +242,7 @@
             "enabled": {"type": "boolean"},
             "name": {"type": "string", "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 30},
             "kind": {"enum": ["verify", "doctor", "status", "plan", "apply-initial", "apply-successor", "claim-status", "claim-adopt", "reconcile"]},
+            "expectedDatabaseId": {"type": "string", "minLength": 1},
             "operatorReference": {"type": "string", "maxLength": 256},
             "candidate": {
               "type": "object", "additionalProperties": false, "required": ["existingClaim", "expectedDigest"],

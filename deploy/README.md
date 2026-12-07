@@ -512,6 +512,7 @@ Prepare the deployment inputs on your build workstation.
 - Export the built application with `rstack --format json dev export-preview`. Save its JSON report and its output directory.
 - Generate an identity receipt and prepare the Session runtime file for that identity. [Generate Session's functions block](../docs/site/src/content/docs/configure/run-a-project-with-rstack-dev.mdx#generate-sessions-functions-block)
 - Write the Helm values in JSON using the [chart input contract](helm/registry-stack/README.md#ownership-boundary). Give the staged BReg package's claim and digest. Supply verified OCI image digests and existing Secret and volume names.
+- Declare every served product in `service.yaml`. The generator refuses deployment settings that enable an undeclared product.
 - Supply every IPv4 Pod and Service range in `application.networkPolicy.clusterCidrs` so the function egress proxy denies requests to those ranges.
 - Set `application.publicOrigin` and `session.upstreams`. Map each Session product route to its declared product and each page route to `pages`. Use `session.ingress` for public ingress. If the gateway terminates TLS, stage `app.crt` and `app.key` in the named gateway TLS Secret.
 
@@ -524,15 +525,16 @@ python3 -B deploy/helm_service_bundle.py \
   --session-runtime ./session.yaml \
   --identity-receipt ./identity/identity-receipt.json \
   --preview-bundle ./preview-bundle --preview-report ./export.json \
-  --namespace directory --release directory --database-id directory \
+  --namespace directory --release directory --database-id directory-db \
   --output ./helm-bundle
 ```
 
-Review `bundle.json` for the target, service digest and file hashes. Review the
-serving manifest in `workloads.yaml` and the checked files under `config/`.
-The manifests under `operations/` show the BReg plan and initial activation
-Jobs with review names.
-Record the printed bundle manifest SHA-256 with your review.
+Use the BReg runtime file's `identity.databaseId` for `--database-id`. Review
+`bundle.json` for the namespace, release, database ID, service digest and file
+hashes. Review the serving manifest in `workloads.yaml`, both stopped stages,
+the checked files under `config/`, and the BReg plan, initial activation,
+status and doctor manifests under `operations/`. Record the printed bundle
+manifest SHA-256 with your review.
 
 Stage the sealed product packages and runtime ConfigMaps. Prepare the audit
 volumes and Secrets using the installation procedure. Stage `application/` in
@@ -551,8 +553,9 @@ python3 -B deploy/stack_operator.py --kube-context "$KUBE_CONTEXT" \
   install --operator-reference "$CHANGE_REFERENCE"
 ```
 
-[Upgrade an existing installation](OPERATIONS.md#upgrade-a-release) using its
-upgrade and backup procedure.
+Use the same bundle for `status`, `stop`, and `install` to reopen the exact
+release. Use the ordinary operator path and its backup procedure for
+[an upgrade or restore](OPERATIONS.md#upgrade-a-release).
 
 ## Use a Restricted namespace
 

@@ -237,6 +237,62 @@ class InstallReferenceTest(unittest.TestCase):
         installation.stop.assert_not_called()
         self.assertEqual([call.args[0] for call in installation.job.call_args_list], ["plan"])
 
+    def test_bundle_plan_must_prove_the_database_before_staging_or_activation(self):
+        for observed in (None, "another-database"):
+            with self.subTest(observed=observed):
+                installation = self.installation(None, None, reference="CHANGE-42")
+                installation.args.bundle_review = installation.args.values.parent
+                plan, digest = installation.job.side_effect("plan", DIGEST)
+                plan["databaseId"] = observed
+                installation.job.side_effect = None
+                installation.job.return_value = (plan, digest)
+                installation.verify_ready = Mock(return_value=self.status)
+                with self.assertRaisesRegex(OperationError, "reviewed BReg database ID"):
+                    installation.apply()
+                installation.stage_bundle_configmaps.assert_not_called()
+                installation.apply_release.assert_not_called()
+                installation.stop.assert_not_called()
+                installation.job.assert_called_once_with("plan", DIGEST)
+
+    def test_bundle_helm_apply_only_templates_the_reviewed_workload_file(self):
+        installation = self.installation(None, None)
+        review = installation.args.values.parent
+        installation.args.bundle_review = review
+        chart = review / "chart"
+        chart.mkdir()
+        installation.chart = chart
+        (chart / "Chart.yaml").write_text("apiVersion: v2\nname: example\nversion: 1.0.0\n")
+        (chart / "templates").mkdir()
+        (chart / "templates" / "renamed.yaml").write_text("an unreviewed resource")
+        reviewed = "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: reviewed}\n"
+        (review / "workloads.yaml").write_text(reviewed)
+
+        def helm(command, label, data, timeout):
+            self.assertEqual(command[5:8], ["upgrade", "--install", "directory"])
+            submitted = Path(command[8])
+            self.assertEqual((submitted / "reviewed.yaml").read_text(), reviewed)
+            self.assertEqual(list((submitted / "templates").iterdir()), [submitted / "templates/reviewed.yaml"])
+            self.assertEqual((submitted / "templates/reviewed.yaml").read_text(), '{{ .Files.Get "reviewed.yaml" }}\n')
+            self.assertEqual(json.loads(data), release_values(self.target, serve=True))
+            return ""
+
+        with patch("stack_operator.command_output", side_effect=helm):
+            installation.apply_values(release_values(self.target, serve=True), "apply")
+        with self.assertRaisesRegex(OperationError, "no reviewed workload manifest"):
+            installation.apply_values({"breg": {}}, "apply")
+
+    def test_bundle_refuses_a_serving_render_that_differs_from_review(self):
+        installation = self.installation(None, None, reference="CHANGE-42")
+        installation.args.bundle_review = installation.args.values.parent
+        (installation.args.bundle_review / "workloads.yaml").write_text("reviewed manifest\n")
+        installation.check_serving_render = Installation.check_serving_render.__get__(installation)
+        with patch("stack_operator.command_output", return_value="different render\n"):
+            with self.assertRaisesRegex(OperationError, "differs from the reviewed"):
+                installation.apply()
+        installation.job.assert_not_called()
+        installation.stage_bundle_configmaps.assert_not_called()
+        installation.apply_release.assert_not_called()
+
     def test_initial_activation_with_a_reference_proceeds(self):
         installation = self.installation(None, None, reference="CHANGE-42")
         installation.stage_bundle_configmaps.side_effect = lambda: (
@@ -661,6 +717,47 @@ class RenderJobTest(unittest.TestCase):
             installation.render_job(kind, overrides)
         command = helm.call_args.args[0]
         return command, json.loads(helm.call_args.kwargs["data"])
+
+    def test_bundle_submits_reviewed_jobs_with_only_the_name_and_reference_filled(self):
+        self.args.bundle_review = self.args.values.parent
+        operations = self.args.bundle_review / "operations"
+        operations.mkdir()
+        original_name = "directory-breg-review-apply-initial"
+        labels = {"registry.stack/operation": "apply-initial", "registrystack.org/operation-id": "review-apply-initial"}
+        job = {
+            "kind": "Job",
+            "metadata": {**self.job["metadata"], "name": original_name, "labels": labels},
+            "spec": {"template": {
+                "metadata": {"labels": labels},
+                "spec": {"containers": [{
+                    "name": "bregctl", "image": "pinned-image",
+                    "args": ["apply", "--initial", "--expected-database-id", "reviewed-database",
+                             "--operator-reference", "reviewed-change-reference"],
+                }]},
+            }},
+        }
+        policy = {
+            "kind": "NetworkPolicy", "metadata": {"name": original_name, "labels": labels},
+            "spec": {"podSelector": {"matchLabels": labels}, "ingress": []},
+        }
+        documents = json.dumps({"kind": "List", "items": [job, policy]})
+        (operations / "breg-apply-initial.yaml").write_text(documents)
+        installation = Installation(self.args)
+        installation.kubectl = Mock(return_value=documents)
+        with patch("stack_operator.command_output") as helm:
+            actual_job, actual_policy, digest = installation.render_job("apply-initial")
+            with self.assertRaisesRegex(OperationError, "use the ordinary operator path"):
+                installation.render_job("apply-successor")
+        helm.assert_not_called()
+        installation.kubectl.assert_called_once_with("create", "--dry-run=client", "-f", "-", "-o", "json", data=documents)
+        operation_id = actual_job["metadata"]["labels"]["registrystack.org/operation-id"]
+        self.assertRegex(operation_id, r"^apply-initia-[0-9a-f]{8}$")
+        new_name = f"directory-breg-{operation_id}"
+        for resource in (job, policy):
+            resource["metadata"]["name"] = new_name
+        labels["registrystack.org/operation-id"] = operation_id
+        job["spec"]["template"]["spec"]["containers"][0]["args"][-1] = self.args.operator_reference
+        self.assertEqual((actual_job, actual_policy, digest), (job, policy, DIGEST))
 
     def test_operation_jobs_render_with_breg_serving_disabled(self):
         for kind in ("status", "doctor", "plan", "claim-status", "claim-adopt", "apply-initial"):
@@ -1427,20 +1524,6 @@ class UpgradeRetryTest(unittest.TestCase):
         self.assertEqual(self.helm_inputs, [])
         self.assertEqual(len(self.status["ledger"]), 1)
 
-    def test_stages_bundle_maps_after_backup_and_plan_before_the_upgrade_checkpoint(self):
-        self.fail_helm = False
-        installation = self.installation()
-
-        def stage():
-            self.assertEqual([call.args[0] for call in installation.job.call_args_list], ["status", "plan"])
-            self.assertIsNone(self.record)
-            installation.stop.assert_not_called()
-            self.assertEqual(len(self.status["ledger"]), 1)
-
-        installation.stage_bundle_configmaps.side_effect = stage
-        installation.apply()
-        installation.stage_bundle_configmaps.assert_called_once_with()
-
     def test_upgrade_that_keeps_the_package_needs_no_reference(self):
         self.args.operator_reference = None
         self.fail_helm = False
@@ -1767,11 +1850,10 @@ class CommandLineTest(unittest.TestCase):
         return {**envelope, "ok": matches, "command": "doctor", "diagnostics": [] if matches else [{"code": "startup.instance-claim"}]}
 
     def test_adopt_restored_claims_verifies_and_serves_the_restored_copy(self):
-        with patch.object(Installation, "stage_bundle_configmaps", side_effect=lambda: self.events.append("configmaps")):
-            code, stdout, stderr = self.adopt_restored()
+        code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual(self.events, [
-            "lease acquire", "helm template serving", "job claim-status", "helm list", "job status", "configmaps",
+            "lease acquire", "helm template serving", "job claim-status", "helm list", "job status",
             "job claim-adopt", "job status", "job doctor",
             "helm upgrade", "lease release",
         ])

@@ -482,13 +482,15 @@ PY
 
 # Asserts the plan `bregctl plan` reports before an apply changes anything.
 assert_plan() {
-  python3 - "$1" "$2" "$3" "$4" <<'PY'
+  python3 - "$1" "$2" "$3" "$4" "$5" <<'PY'
 import json
 import sys
 plan = json.load(open(sys.argv[1], encoding="utf-8"))
-activation, digest, resumes = sys.argv[2:]
+activation, digest, resumes, database_id = sys.argv[2:]
 if plan.get("pending") is not True or plan.get("activation") != activation or plan.get("packageDigest") != digest:
     raise SystemExit(f"plan did not report a pending {activation} activation of the package")
+if plan.get("databaseId") != database_id:
+    raise SystemExit("plan did not report the runtime database identity it checked")
 if (plan.get("resumesActivationId") is not None) != (resumes == "resumes"):
     raise SystemExit("plan did not report whether it resumes a failed activation")
 PY
@@ -672,14 +674,16 @@ if [[ "$(psql "$adopter_production_admin_url" -Atqc "SELECT to_regclass('registr
   exit 1
 fi
 
-run_json "$temporary_root/plan-v1.json" plan --runtime-config "$temporary_root/runtime-operator-v1.yaml" --package "$temporary_root/build-v1/package"
+run_json "$temporary_root/plan-v1.json" plan --runtime-config "$temporary_root/runtime-operator-v1.yaml" --package "$temporary_root/build-v1/package" \
+  --expected-database-id asset-site-placement-adopter-db
 assert_json_ok "$temporary_root/plan-v1.json" plan
-assert_plan "$temporary_root/plan-v1.json" initial "$package_digest_v1" fresh
+assert_plan "$temporary_root/plan-v1.json" initial "$package_digest_v1" fresh asset-site-placement-adopter-db
 if [[ "$(psql "$adopter_production_admin_url" -Atqc "SELECT to_regclass('registry_internal.registry_state') IS NULL")" != "t" ]]; then
   printf '%s\n' 'plan changed the production database state.' >&2
   exit 1
 fi
-run_json "$temporary_root/apply-v1.json" apply --runtime-config "$temporary_root/runtime-operator-v1.yaml" --package "$temporary_root/build-v1/package" --initial
+run_json "$temporary_root/apply-v1.json" apply --runtime-config "$temporary_root/runtime-operator-v1.yaml" --package "$temporary_root/build-v1/package" --initial \
+  --expected-database-id asset-site-placement-adopter-db
 assert_json_ok "$temporary_root/apply-v1.json" apply
 run_json "$temporary_root/status-v1.json" status --runtime-config "$temporary_root/runtime-operator-v1.yaml"
 assert_json_ok "$temporary_root/status-v1.json" status
@@ -779,7 +783,7 @@ assert_json_ok "$temporary_root/package-v2.json" package
 package_digest_v2=$(json_field "$temporary_root/package-v2.json" packageDigest)
 run_json "$temporary_root/plan-v2.json" plan --runtime-config "$temporary_root/runtime-operator-v1.yaml" --package "$temporary_root/build-v2/package"
 assert_json_ok "$temporary_root/plan-v2.json" plan
-assert_plan "$temporary_root/plan-v2.json" successor "$package_digest_v2" fresh
+assert_plan "$temporary_root/plan-v2.json" successor "$package_digest_v2" fresh asset-site-placement-adopter-db
 
 render_runtime_config "$temporary_root/runtime-operator-v2-fast-timeout.yaml" "$temporary_root/build-v1/package" 1000 \
   "secret:file/production-runtime-url" "secret:file/production-migration-url" "127.0.0.1:0"
@@ -962,7 +966,7 @@ chmod 0700 "$temporary_root/audit-read-only"
 run_json "$temporary_root/plan-v2-resume.json" plan --runtime-config "$temporary_root/runtime-operator-v1.yaml" --package "$temporary_root/build-v2/package" \
   --expected-digest "$package_digest_v2"
 assert_json_ok "$temporary_root/plan-v2-resume.json" plan
-assert_plan "$temporary_root/plan-v2-resume.json" successor "$package_digest_v2" resumes
+assert_plan "$temporary_root/plan-v2-resume.json" successor "$package_digest_v2" resumes asset-site-placement-adopter-db
 
 # An apply bound to another reviewed digest refuses before any database
 # contact and leaves the pinned target as it was; the digest the plan
@@ -1122,7 +1126,7 @@ assert_json_ok "$temporary_root/package-v3.json" package
 package_digest_v3=$(json_field "$temporary_root/package-v3.json" packageDigest)
 run_json "$temporary_root/plan-v3.json" plan --runtime-config "$temporary_root/runtime-server-v2.yaml" --package "$temporary_root/build-v3/package"
 assert_json_ok "$temporary_root/plan-v3.json" plan
-assert_plan "$temporary_root/plan-v3.json" successor "$package_digest_v3" fresh
+assert_plan "$temporary_root/plan-v3.json" successor "$package_digest_v3" fresh asset-site-placement-adopter-db
 if ! run_json "$temporary_root/apply-v3.json" apply --runtime-config "$temporary_root/runtime-server-v2.yaml" --package "$temporary_root/build-v3/package"; then
   # Compare catalog metadata only. Never print runtime URLs or stored records.
   measure_admin_url=$(derive_admin_database_url "$adopter_schema_test_v3_database")
