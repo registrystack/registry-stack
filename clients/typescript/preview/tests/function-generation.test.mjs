@@ -6,7 +6,17 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createFunctionGenerations } from '../function-generation.mjs'
 
-test('function generations isolate custody, drain calls and retain the last good child', async t => {
+for (const sandboxed of [true, false]) {
+  test('function generations drain calls and retain the last good child (' + (sandboxed ? 'Bubblewrap' : 'portable') + ')',
+    t => exerciseGenerations(t, sandboxed))
+}
+
+async function exerciseGenerations(t, sandboxed) {
+  if (!sandboxed) {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+    t.after(() => Object.defineProperty(process, 'platform', platform))
+  }
   const root = await mkdtemp(join(tmpdir(), 'preview-generation-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const files = ['host-key', 'actor-token', 'other-function-secret'].map(name => join(root, name))
@@ -27,13 +37,15 @@ test('function generations isolate custody, drain calls and retain the last good
       notStarted() {},
       async handle(request, host) {
         if (request.url.endsWith('/deadline')) return new Promise(() => {})
-        const denied = await Promise.all(${JSON.stringify(files)}.map(async file => {
+        const denied = ${sandboxed} ? await Promise.all(${JSON.stringify(files)}.map(async file => {
           try { await readFile(file); return false }
           catch (error) { return ['ENOENT', 'EACCES', 'ERR_ACCESS_DENIED'].includes(error.code) }
-        }))
+        })) : null
         host.log({ level: 'info', callId: 'fixture', message: 'entered ${label}' })
         const answer = { label: '${label}', denied, secret: host.secrets.own,
-          connection: host.connections.own.port, certificate: await readFile(${JSON.stringify(certificate)}, 'utf8'),
+          connection: host.connections.own.port,
+          secrets: Object.keys(host.secrets), connections: Object.keys(host.connections),
+          argv: process.execArgv, certificate: await readFile(${JSON.stringify(certificate)}, 'utf8'),
           environment: process.env.RSTACK_FIXTURE,
           auth: request.headers.has('authorization'), method: request.method, input: await request.text() }
         return new Response(new ReadableStream({
@@ -51,12 +63,19 @@ test('function generations isolate custody, drain calls and retain the last good
     [2, await build(2, moduleSource('new'))],
     [3, await build(3, 'export default {')],
     [4, await build(4, moduleSource('replacement'))],
+    // This valid module fails initialization only inside the sandbox. A retry in
+    // a plain child would accept it and incorrectly replace the last good child.
+    [5, await build(5, 'if (process.permission) throw new Error("sandboxed fixture");\n' + moduleSource('retry'))],
   ])
   const { promise: entered, resolve: onEntered } = Promise.withResolvers()
   const diagnostics = []
   const generations = createFunctionGenerations({
     childEntry: fileURLToPath(new URL('../function-child.mjs', import.meta.url)),
     pointer: join(root, 'functions-generation.json'),
+    async onSandbox(availability) {
+      if (sandboxed && availability !== 'bubblewrap') throw new Error('test sandbox unavailable: ' + availability)
+      assert.equal(availability, sandboxed ? 'bubblewrap' : 'requires-linux')
+    },
     async load(generation) {
       return {
         functions: [{
@@ -78,7 +97,15 @@ test('function generations isolate custody, drain calls and retain the last good
   const saved = process.env.RSTACK_FIXTURE
   process.env.RSTACK_FIXTURE = 'retained environment'
   try {
-    await generations.start()
+    try {
+      await generations.start()
+    } catch (error) {
+      if (sandboxed && error.message.startsWith('test sandbox unavailable:')) {
+        t.skip(error.message)
+        return
+      }
+      throw error
+    }
     const call = (path = '') => generations.current().handlers.get('draft').handle(
       new Request('http://127.0.0.1/api/functions/draft' + path, { method: 'PUT', body: 'probe' }), 2000, 4096)
     const old = call('/long')
@@ -87,7 +114,10 @@ test('function generations isolate custody, drain calls and retain the last good
     const next = await call()
     assert.equal(next.status, 201)
     assert.deepEqual(next.headers.getSetCookie(), ['a=1', 'b=2'])
-    const expected = { denied: [true, true, true], secret: 'local fixture', connection: 4321, certificate: 'disposable CA',
+    const expected = { denied: sandboxed ? [true, true, true] : null,
+      secrets: ['own'], connections: ['own'],
+      argv: sandboxed ? ['--permission', '--allow-fs-read=/child.mjs', '--allow-fs-read=/function.mjs',
+        '--allow-fs-read=' + certificate] : [], secret: 'local fixture', connection: 4321, certificate: 'disposable CA',
       auth: false, method: 'PUT', input: 'probe' }
     assert.deepEqual(await next.json(), { label: 'new', ...expected })
     assert.deepEqual(await (await old).json(), { label: 'old', ...expected })
@@ -101,8 +131,14 @@ test('function generations isolate custody, drain calls and retain the last good
     await publish(4)
     assert.deepEqual(await (await call()).json(), { label: 'replacement', ...expected })
     await timedOut
+    if (sandboxed) {
+      await publish(5)
+      assert.equal(generations.current().id, 4)
+      assert.match(diagnostics.join('\n'), /generation 5.*Cannot initialize preview function draft/u)
+      assert.deepEqual(await (await call()).json(), { label: 'replacement', ...expected })
+    }
   } finally {
     if (saved === undefined) delete process.env.RSTACK_FIXTURE
     else process.env.RSTACK_FIXTURE = saved
   }
-})
+}
