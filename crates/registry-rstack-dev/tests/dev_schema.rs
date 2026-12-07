@@ -73,6 +73,32 @@ fn service_schema_accepts_only_an_argument_list_for_dev_ui() {
 }
 
 #[test]
+fn service_schema_uses_the_shared_absolute_url_for_dev_ui() {
+    let documents = documents().unwrap();
+    let text = &documents["service.v1alpha1.schema.json"];
+    let value: Value = serde_json::from_str(text).unwrap();
+    let url = &value["$defs"]["UiDev"]["properties"]["url"];
+    assert_eq!(url["$ref"], "#/$defs/Url");
+    assert!(url["description"]
+        .as_str()
+        .unwrap()
+        .contains("HTTP URL on loopback"));
+
+    let schema = compile(text);
+    let mut service =
+        example("products/platform/examples/service-previews/business-registration/service.yaml");
+    for (url, accepted) in [
+        ("http://localhost:5173/staff/", true),
+        ("/staff/", false),
+        ("http://localhost:5173/staff pages", false),
+        ("http://user@localhost:5173/staff/", false),
+    ] {
+        service["ui"]["dev"] = json!({"command": ["node", "server.mjs"], "url": url});
+        assert_eq!(schema.is_valid(&service), accepted, "{url}");
+    }
+}
+
+#[test]
 fn dev_schema_checks_tcp_connection_names_and_addresses() {
     let documents = documents().unwrap();
     let schema = compile(&documents["dev.v1alpha1.schema.json"]);

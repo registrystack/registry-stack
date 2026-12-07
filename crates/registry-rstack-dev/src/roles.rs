@@ -10,7 +10,7 @@ use registry_platform_config::{
     identity_facts::{IdentityFacts, ACTOR_KIND_CLAIM},
     service_roles::{assign_roles, decode_role_document, derive_roles_with_purposes, ServiceRoles},
 };
-use registry_platform_yaml::{escape_pointer_segment, Document, Report, Severity};
+use registry_platform_yaml::{escape_pointer_segment, Document, Report, Severity, UniqueList};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -586,17 +586,23 @@ fn resolve_person(
             None if authority.purposes.is_empty() => None,
             None => return Err("Choose one purpose supplied by the assigned profiles.".to_owned()),
         };
-        let breg_role = (product == Product::Breg).then(|| super::plan::BregRole {
-            kind: assignment.actor_kind,
-            scope_free_profiles: facts
+        let breg_role = if product == Product::Breg {
+            let profiles = facts
                 .access_profiles
                 .iter()
                 .filter(|profile| {
                     profile.scopes.is_empty() && authority.profiles.contains(&profile.id)
                 })
                 .map(|profile| profile.id.clone())
-                .collect(),
-        });
+                .collect();
+            Some(super::plan::BregRole {
+                kind: assignment.actor_kind,
+                scope_free_profiles: UniqueList::new(profiles)
+                    .map_err(|error| error.to_string())?,
+            })
+        } else {
+            None
+        };
         let fixture = person.token_fixtures.remove(&product);
         if let Some(fixture) = fixture {
             if entry.id.is_some() {

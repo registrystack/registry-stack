@@ -507,8 +507,8 @@ pub struct UiDev {
     /// Executable followed by its arguments, run from the UI project.
     #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
     pub command: Vec<String>,
-    /// HTTP URL on loopback. Its path may name the frontend's base path.
-    pub url: String,
+    /// HTTP URL on loopback without credentials, a query or a fragment. A port, if specified, must be nonzero. Its path may name the frontend's base path.
+    pub url: Url,
 }
 
 fn valid_ui_command(command: &[String]) -> bool {
@@ -520,15 +520,10 @@ fn valid_ui_command(command: &[String]) -> bool {
 
 impl UiDev {
     pub fn loopback_url(&self) -> Option<url::Url> {
-        if self.url.contains(['?', '#', '@', '\\'])
-            || self
-                .url
-                .chars()
-                .any(|character| character.is_whitespace() || character.is_control())
-        {
+        if self.url.as_str().contains(['?', '#', '@']) {
             return None;
         }
-        let url = url::Url::parse(&self.url).ok()?;
+        let url = self.url.to_url();
         let local = match url.host()? {
             url::Host::Domain(host) => host == "localhost",
             url::Host::Ipv4(address) => address.is_loopback(),
@@ -796,6 +791,7 @@ pub fn development_ui(
     let url = dev.loopback_url().expect("validated development UI");
     let written_path = dev
         .url
+        .as_str()
         .split_once("://")
         .and_then(|(_, host_and_path)| host_and_path.split_once('/'))
         .map(|(_, path)| path);
