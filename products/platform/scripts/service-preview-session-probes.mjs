@@ -283,15 +283,23 @@ async function browserPageAsServiceProbe(browser, report) {
     assert.ok(answer.body?.serviceRecords >= 1, 'The page function did not complete its asService BReg read.')
 
     const journal = join(dirname(runtimeFile), 'session-audit.jsonl')
-    const audit = (await readFile(journal, 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line))
-    const accepted = audit.filter(entry => entry.phase === 'response' && entry.record?.outcome === 'ok')
-      .map(entry => entry.record)
+    const serviceToken = record => record.action === 'service-token' && record.serviceRole === 'automation'
+      && record.audience === 'urn:example:business-register' && record.expiresAt
+    // Session appends the token acquisition audit separately from the checked swap.
+    const deadline = performance.now() + 3_000
+    let accepted
+    do {
+      const audit = (await readFile(journal, 'utf8')).split('\n').slice(0, -1).map(line => JSON.parse(line))
+      accepted = audit.filter(entry => entry.phase === 'response' && entry.record?.outcome === 'ok')
+        .map(entry => entry.record)
+      if (accepted.some(serviceToken)) break
+      await wait(100)
+    } while (performance.now() < deadline)
     const admission = accepted.find(record => record.action === 'function-admit'
       && record.function === 'session-probe' && record.door === 'cookie'
       && record.callerKind === 'person' && record.via === 'page')
     assert.ok(admission?.callId, 'Session did not audit the admitted page call.')
-    assert.ok(accepted.some(record => record.action === 'service-token' && record.serviceRole === 'automation'
-      && record.audience === 'urn:example:business-register' && record.expiresAt),
+    assert.ok(accepted.some(serviceToken),
       'Session did not audit the automation token for the business registry.')
     const swaps = accepted.filter(record => record.action === 'function-swap' && record.callId === admission.callId
       && record.module === 'businesses' && record.product === 'breg' && record.methodClass === 'read')
