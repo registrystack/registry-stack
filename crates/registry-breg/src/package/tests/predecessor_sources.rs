@@ -289,7 +289,22 @@ fn predecessor_sources_rehearse_a_historical_proposing_hook_profile() {
 }
 
 #[test]
-fn predecessor_sources_rehearse_a_v052_notification_with_an_undeclared_hook_profile() {
+fn predecessor_refuses_the_v052_authoring_envelope_with_release_guidance() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v0.52.0-notification-predecessor/package");
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let refusal = load_predecessor_package(&root, &context)
+        .err()
+        .expect("a package sealed before v0.53.0 is outside the compatibility window");
+    let message = refusal.to_string();
+    assert!(message.contains("v0.52"), "{message}");
+    assert!(message.contains("predecessor"), "{message}");
+}
+
+#[test]
+fn archived_v052_notification_projects_an_undeclared_hook_profile() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v0.52.0-notification-predecessor/package");
     let context = PackageLoadContext {
@@ -318,15 +333,16 @@ fn predecessor_sources_rehearse_a_v052_notification_with_an_undeclared_hook_prof
         Some(PackageError::Derivation)
     );
 
-    let verified = load_predecessor_package(&root, &context)
-        .expect("the v0.52.0 notification package is eligible for predecessor planning");
-    let (predecessor, reconstructed) = load_predecessor_rehearsal_baseline(&root, &context)
-        .expect("the verified v0.52.0 notification package reconstructs for rehearsal");
-    assert_eq!(predecessor.package_digest(), verified.package_digest());
     assert_eq!(
-        predecessor.schema_fingerprint(),
-        verified.schema_fingerprint()
+        load_predecessor_rehearsal_baseline(&root, &context).err(),
+        Some(PackageError::PredecessorAlphaFormat)
     );
+    let shared = verify_shared_package(&root).expect("the historical package seal verifies");
+    let (manifest, loaded) = load_verified_closure(&root, &shared, true).unwrap();
+    let governed = package_predecessor_governed_model(&manifest, &loaded).unwrap();
+    let baseline =
+        governed.migration_baseline(shared.digest(), manifest.engine_features.clone(), None);
+    let reconstructed = project_rehearsal_baseline(&manifest, &loaded, &baseline).unwrap();
 
     let events: CompiledEventDeliveryInventory =
         parse_canonical(&fs::read(root.join("inventories/events.json")).unwrap()).unwrap();

@@ -26,7 +26,11 @@ use registry_breg::startup::{
     rehearse_schema_fingerprint_with_connection_config_for_test, StartupError,
 };
 use registry_breg::CompiledRegistry;
+use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::package::{write_sum_file, PackageLimits};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::fs;
 use std::path::Path;
 
 const ENVIRONMENT: &str = "production";
@@ -99,7 +103,7 @@ async fn rehearsal_rolls_back_and_matches_committed_schema_test_preparation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn successor_rehearses_over_a_v051_writable_reference() {
+async fn successor_rehearses_over_an_archived_writable_reference() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/v0.51.0-reference-predecessor/package");
     let context = PackageLoadContext {
@@ -128,8 +132,47 @@ async fn successor_rehearses_over_a_v051_writable_reference() {
         Some(PackageError::Derivation)
     );
 
-    let (prior, predecessor) = load_predecessor_rehearsal_baseline(&root, &context)
-        .expect("the verified v0.51.0 package can be reconstructed for rehearsal");
+    assert_eq!(
+        load_predecessor_rehearsal_baseline(&root, &context).err(),
+        Some(PackageError::PredecessorAlphaFormat)
+    );
+    // Keep the historical writable reference model to exercise its changed
+    // authorization rules behind a v1 envelope eligible for rehearsal.
+    let fixture = tempfile::tempdir().unwrap();
+    let mut envelope: Value =
+        serde_json::from_slice(&fs::read(root.join("package.json")).unwrap()).unwrap();
+    for file in envelope["manifest"]["files"].as_array_mut().unwrap() {
+        let relative = file["path"].as_str().unwrap();
+        let destination = fixture.path().join(relative);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        if relative == "source/registry.yaml" {
+            fs::write(destination, &ungranted_source).unwrap();
+            file["sha256"] = json!(format!("sha256:{:x}", Sha256::digest(&ungranted_source)));
+            file["size"] = json!(ungranted_source.len());
+        } else {
+            fs::copy(root.join(relative), destination).unwrap();
+        }
+    }
+    fs::write(
+        fixture.path().join("package.json"),
+        canonicalize_json(&envelope).unwrap(),
+    )
+    .unwrap();
+    write_sum_file(
+        fixture.path(),
+        None,
+        &PackageLimits {
+            max_files: 1024,
+            max_file_bytes: 16 * 1024 * 1024,
+            max_total_bytes: 64 * 1024 * 1024,
+            max_depth: 16,
+            max_path_bytes: 512,
+        },
+        "test package",
+    )
+    .unwrap();
+    let (prior, predecessor) = load_predecessor_rehearsal_baseline(fixture.path(), &context)
+        .expect("the verified writable reference package projects its archived model");
 
     successor["package"]["sourceRevision"] = json!(SOURCE_REVISION);
     successor["accessProfiles"]["editor"]["permissions"]["records"]

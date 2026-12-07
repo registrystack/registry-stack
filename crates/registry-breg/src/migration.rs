@@ -34,7 +34,8 @@ use crate::postgres::{
     MigrationArtifactBinding, MigrationKind, MigrationLedgerEntry, MigrationLedgerStep,
     MigrationLedgerStepKind, PackageDdlStatement, PostgresFailure, PostgresKernelError,
     RegistryLockKey, ReviewedExecutionOutcome, ReviewedFieldEncryptionContext,
-    ReviewedPackageExecutionRequest, RoleMode, SqlIdentifier, VerifiedPackageApplyConnection,
+    ReviewedPackageExecutionRequest, RoleMode, SqlIdentifier, SuccessorCatalogCheck,
+    VerifiedPackageApplyConnection,
 };
 use crate::timer_activation_preview::{
     timer_activation_preview_definitions, TimerActivationPreview,
@@ -273,8 +274,7 @@ pub enum MigrationError {
 
 pub type Result<T> = std::result::Result<T, MigrationError>;
 
-/// Allows an otherwise empty plan to reach locked catalog verification when
-/// the sealed predecessor makes it a candidate for the v0.51 upgrade.
+/// A compiler release transition can carry no statements or model changes.
 pub fn successor_plan_is_empty_with_predecessor(
     package: &VerifiedPackage,
     predecessor: &VerifiedPredecessorPackage,
@@ -312,7 +312,11 @@ fn successor_plan_content(
     if let Some(archive) = predecessor
         .filter(|archive| plan.changes.is_empty() && archive.matches_engine_only_successor(package))
     {
-        return if archive.schema_fingerprint() != package.manifest().schema_fingerprint {
+        return if archive.crosses_compiler_release(package) {
+            // The ordinary successor installer reconciles engine-owned schema
+            // and verifies the exact target, including the v0.54 Proposal index.
+            SuccessorPlanContent::MetadataOnly
+        } else if archive.schema_fingerprint() != package.manifest().schema_fingerprint {
             SuccessorPlanContent::V051ProposalStoreUpgrade
         } else {
             SuccessorPlanContent::Empty
@@ -1693,6 +1697,30 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         migration_role: request.roles.migration,
         runtime_role: request.roles.runtime,
     };
+    let predecessor_catalog = request
+        .verified_predecessor
+        .filter(|archive| !role_change && archive.crosses_compiler_release(request.package))
+        .map(|archive| {
+            ExpectedManagedCatalog::compiled(
+                &request
+                    .package
+                    .registry()
+                    .with_migration_baseline_schema(archive.migration_baseline()),
+            )
+        });
+    let successor_catalog_check = || {
+        if upgrades_proposal_store {
+            Some(SuccessorCatalogCheck::V051ProposalStore(transition()))
+        } else {
+            predecessor_catalog
+                .as_ref()
+                .map(|catalog| SuccessorCatalogCheck::RetainedRelease {
+                    catalog,
+                    migration_role: request.roles.migration,
+                    runtime_role: request.roles.runtime,
+                })
+        }
+    };
     // A fresh initial activation rehearses its begin, DDL, and grants in a
     // transaction that rolls back and measures the catalog they install, so
     // a package that declares another schema fingerprint, as one built by
@@ -1732,7 +1760,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             current,
             &target,
             &ledger,
-            upgrades_proposal_store.then(transition),
+            successor_catalog_check(),
         )
         .await;
         rehearsed?;
@@ -1838,7 +1866,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                 &target,
                 &ledger,
                 request.event_destination_compatibility_inventory,
-                upgrades_proposal_store.then(transition),
+                successor_catalog_check(),
             )
             .await
     } else {
@@ -2088,7 +2116,7 @@ async fn rehearse_begin(
     current: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
     ledger: &MigrationLedgerEntry,
-    proposal_store_upgrade: Option<MaintenanceTransition<'_>>,
+    catalog_check: Option<SuccessorCatalogCheck<'_>>,
 ) -> Result<()> {
     let role_change = matches!(request.precondition, ApplyPrecondition::RoleChange { .. });
     let Some(current) = current else {
@@ -2117,7 +2145,7 @@ async fn rehearse_begin(
             target,
             ledger,
             request.event_destination_compatibility_inventory,
-            proposal_store_upgrade,
+            catalog_check,
         )
         .await
         .map_err(activation_begin_refusal)

@@ -6569,8 +6569,10 @@ const MODULE_API_VERSIONS: [ApiVersion<'static>; 1] = [ApiVersion::current(MODUL
 const PROJECT_API_VERSIONS: [ApiVersion<'static>; 1] =
     [ApiVersion::current(crate::compiler::AUTHORING_API_VERSION)];
 
-const ALPHA_PROJECT_API_VERSION: &str = "id.registrystack.org/formats/breg/project/v1alpha1";
-const ALPHA_MODULE_API_VERSION: &str = "id.registrystack.org/formats/breg/module/v1alpha1";
+pub(crate) const ALPHA_PROJECT_API_VERSION: &str =
+    "id.registrystack.org/formats/breg/project/v1alpha1";
+pub(crate) const ALPHA_MODULE_API_VERSION: &str =
+    "id.registrystack.org/formats/breg/module/v1alpha1";
 const RETIRED_REGISTRY_PROJECT_HEADER: RetiredApiVersion<'static> = RetiredApiVersion {
     api_version: "registry.registrystack.org/v1alpha1",
     replacement: "Write apiVersion id.registrystack.org/formats/breg/project/v1 and kind BRegProject, and rename the top-level registry block to project.",

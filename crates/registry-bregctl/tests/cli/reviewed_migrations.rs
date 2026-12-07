@@ -287,27 +287,65 @@ impl ReviewFixture {
 }
 
 #[test]
-fn apply_reports_an_unchanged_successor_as_nothing_to_apply() {
-    let baseline = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
-    let inspected = registry_breg::package::inspect_package_integrity(&baseline.package).unwrap();
-    let module_bytes = package_module_bytes();
-    let module = parse_module_json(&module_bytes).unwrap();
-    let project_bytes = package_project_bytes(&module_digest(&module));
-    let project = TestProject::from_registry_source(&project_bytes);
-    let predecessor = load_predecessor_package(
-        &baseline.package,
-        &PackageLoadContext {
-            posture: registry_platform_config::Posture::Production,
-        },
+fn release_only_successor_can_reach_database_checks() {
+    let active = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
+    let archived = active.directory.path().join("release-package");
+    copy_package(&active.package, &archived);
+    rewrite_package_manifest(&archived, |manifest| {
+        manifest["compiler"]
+            .as_object_mut()
+            .unwrap()
+            .remove("release");
+    });
+    let config = active.variant(
+        "historical-compiler",
+        &format!("  root: {}", path(&active.package)),
+        &format!("  root: {}", path(&archived)),
+    );
+    let posture = registry_platform_config::Posture::Production;
+    let (predecessor, rehearsal) = registry_breg::package::load_predecessor_rehearsal_baseline(
+        &archived,
+        &PackageLoadContext { posture },
     )
     .unwrap();
+    assert_eq!(rehearsal.module_closure().len(), 1);
+    let package = unchanged_successor(&active, &predecessor);
+    let candidate =
+        registry_breg::package::load_package(&package, &PackageLoadContext { posture }).unwrap();
+    assert!(
+        !registry_breg::migration::successor_plan_is_empty_with_predecessor(
+            &candidate,
+            &predecessor
+        )
+    );
+    let output = bregctl(&[
+        "--format",
+        "json",
+        "apply",
+        "--runtime-config",
+        path(&config),
+        "--package",
+        path(&package),
+    ]);
+    assert_eq!(
+        json_stdout(&output)["diagnostics"][0]["code"],
+        "apply.database-configuration.refused"
+    );
+}
+
+fn unchanged_successor(
+    fixture: &RuntimePackageFixture,
+    predecessor: &registry_breg::package::VerifiedPredecessorPackage,
+) -> PathBuf {
+    let module_bytes = package_module_bytes();
+    let module = parse_module_json(&module_bytes).unwrap();
     let prepared = prepare_package(PackageBuildRequest {
-        from_package_digest: Some(inspected.package_digest().into()),
+        from_package_digest: Some(predecessor.package_digest().into()),
         compiler_source_revision: PACKAGE_SOURCE_REVISION.into(),
-        schema_fingerprint: inspected.schema_fingerprint().into(),
+        schema_fingerprint: predecessor.schema_fingerprint().into(),
         project: PackageSourceFile {
             path: "source/registry.yaml".into(),
-            bytes: project_bytes,
+            bytes: package_project_bytes(&module_digest(&module)),
         },
         modules: vec![PackageModuleSource {
             id: "core".into(),
@@ -324,9 +362,23 @@ fn apply_reports_an_unchanged_successor_as_nothing_to_apply() {
         },
     })
     .unwrap();
-    let package = project.path().join("successor-package");
+    let package = fixture.directory.path().join("unchanged-successor");
     prepared.publish_to_directory(&package).unwrap();
-    let package_digest = prepared.package_digest().unwrap();
+    package
+}
+
+#[test]
+fn apply_reports_an_unchanged_successor_as_nothing_to_apply() {
+    let baseline = RuntimePackageFixture::production("127.0.0.1:1".parse().unwrap());
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let predecessor = load_predecessor_package(&baseline.package, &context).unwrap();
+    let package = unchanged_successor(&baseline, &predecessor);
+    let package_digest = registry_breg::package::verify_shared_package(&package)
+        .unwrap()
+        .digest()
+        .to_owned();
 
     // The refusal precedes any connection, so the migration URL names a
     // closed port.

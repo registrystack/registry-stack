@@ -480,7 +480,7 @@ fn a_package_whose_access_profile_carries_an_anonymous_member_is_refused() {
         assert!(
             matches!(
                 load_predecessor_package(package.path(), &context),
-                Err(PackageError::Derivation)
+                Err(PackageError::PredecessorUnreadable)
             ),
             "anonymous: {anonymous}"
         );
@@ -770,7 +770,7 @@ fn a_package_sealed_with_the_shorter_field_bound_names_is_refused() {
         assert!(
             matches!(
                 load_predecessor_package(package.path(), &context),
-                Err(PackageError::Derivation)
+                Err(PackageError::PredecessorUnreadable)
             ),
             "{path}"
         );
