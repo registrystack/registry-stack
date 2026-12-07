@@ -1498,6 +1498,16 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
 
     project = work / "project"
     shutil.copytree(BREG_EXAMPLE, project)
+    project_path = project / "registry.yaml"
+    model = load_yaml(project_path)
+    model["recordTypes"]["contact"]["fields"].append({
+        "id": "code", "type": "string", "required": True, "minimumLength": 12,
+        "maximumLength": 12, "classification": "internal",
+        "generate": {"type": "random", "prefix": "REF-", "length": 8},
+    })
+    editor = model["accessProfiles"]["directory-editor"]
+    editor["permissions"]["records"][0]["readableFields"].append("code")
+    dump_yaml(project_path, model)
     journey_path = project / "tests/journeys.yaml"
     journeys = load_yaml(journey_path)
     journey = journeys["journeys"][0]
@@ -1567,7 +1577,10 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
                          body={"data": create["request"]["data"]})
         contact = f"{contacts}/{created['recordId']}"
         before = record("GET", contact, 200, headers=headers)
-        if before != created or before["domainData"] != read["expect"]["fields"]:
+        code = before["domainData"].get("code")
+        if not isinstance(code, str) or not code.startswith("REF-") or len(code) != 12:
+            raise RehearsalError("BReg did not generate the predecessor Record code")
+        if before != created or before["domainData"] != {**read["expect"]["fields"], "code": code}:
             raise RehearsalError("BReg did not read back the Record the predecessor created")
     finally:
         service.stop()
