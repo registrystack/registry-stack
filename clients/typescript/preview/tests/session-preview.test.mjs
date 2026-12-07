@@ -148,6 +148,113 @@ test('one Session-backed gateway forwards public routes and checks pages and aut
   assert.ok(sessionPeer.calls.every(call => call.url !== '/session/me'), 'Direct product calls use the checked product identity.')
 })
 
+test('an authored product prefix uses the checked bearer without exposing an actor in who-am-I', async t => {
+  const payload = Buffer.from(JSON.stringify({ rstack_dev_actor: 'applicant' })).toString('base64url')
+  const bearer = 'Bearer e30.' + payload + '.signature'
+  let authorized = true
+  const sessionPeer = await listen(t, (request, response) => {
+    assert.equal(request.url, '/check/service/records/permits?limit=5')
+    response.writeHead(200, {
+      ...(authorized && { authorization: bearer }),
+      'x-envoy-auth-headers-to-remove': 'cookie',
+    }).end()
+  })
+  const product = await listen(t, (_request, response) => response.writeHead(204).end())
+  const root = await mkdtemp(join(tmpdir(), 'registry-authored-session-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Signed page</p>')
+  const actorProfiles = { applicant: 'permit-applicant' }
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin,
+    actorProfiles, products: { permits: { origin: product.origin, actorProfiles } },
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: product.origin, publicDirectory: root, session,
+    sessionProducts: { permits: { origin: product.origin, kind: 'breg' } },
+    sessionRoutes: [{ product: 'permits', prefix: '/service/records/', rewrite: '/v1/records/' }],
+    sessionPages: ['/'],
+    preview: { page: '/', functions: [], actors: {
+      applicant: { breg: { get: ['/v1/records/permits'] } },
+    } },
+  })
+  t.after(() => gateway.close())
+  const url = gateway.origin + '/service/records/permits?limit=5'
+  const headers = { cookie: sessionCookie, 'registry-client': 'page', authorization: bearer }
+  assert.equal((await fetch(url, { headers })).status, 204)
+  assert.deepEqual(product.calls.map(call => [call.url, call.headers.authorization, call.headers.cookie]), [
+    ['/v1/records/permits?limit=5&accessProfile=permit-applicant', bearer, undefined],
+  ])
+  authorized = false
+  assert.equal((await fetch(url, { headers })).status, 403)
+  assert.equal(product.calls.length, 1)
+})
+
+test('an authored sign-in checks the function role before admission without exposing its actor', async t => {
+  const callId = '1'.repeat(32)
+  const pass = 'rsp1_foreign2_' + 'A'.repeat(43)
+  const actorProfiles = { applicant: 'permit-applicant', clerk: 'permit-clerk' }
+  let actor = 'clerk'
+  let admitted = 0
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url === '/session/me') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ signIn: 'external', claims: {} }))
+      return
+    }
+    if (request.url === '/check/service/records/') {
+      assert.equal(request.method, 'GET')
+      const payload = Buffer.from(JSON.stringify({ rstack_dev_actor: actor })).toString('base64url')
+      response.writeHead(200, {
+        authorization: 'Bearer e30.' + payload + '.signature',
+        'x-envoy-auth-headers-to-remove': 'cookie',
+      }).end()
+      return
+    }
+    assert.equal(request.url, '/check/api/functions/who')
+    admitted++
+    const caller = Buffer.from(JSON.stringify({
+      kind: 'person', via: 'page',
+      person: { signInKind: 'external', issuer: 'http://issuer.example', subject: actor + '-subject', claims: {} },
+    })).toString('base64url')
+    response.writeHead(200, {
+      'registry-call-pass': pass,
+      'registry-call-id': callId,
+      'registry-call-timeout': '9000',
+      'registry-call-caller': caller,
+      traceparent: '00-' + callId + '-' + '2'.repeat(16) + '-01',
+      'x-envoy-auth-headers-to-remove': 'authorization',
+    }).end()
+  })
+  const host = await listen(t, (_request, response) => response.writeHead(204).end())
+  const root = await mkdtemp(join(tmpdir(), 'registry-authored-session-function-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Signed page</p>')
+  const products = { permits: { origin: host.origin, actorProfiles } }
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin, actorProfiles, products,
+    callerActors: Object.keys(actorProfiles).map(actor => ['external', 'http://issuer.example', actor + '-subject', actor]),
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: host.origin, publicDirectory: root, session,
+    application: host.origin, sessionProducts: { permits: { origin: host.origin, kind: 'breg' } },
+    sessionRoutes: [{ product: 'permits', prefix: '/service/records/', rewrite: '/v1/records/', signIns: ['external'] }],
+    sessionPages: ['/'],
+    preview: { page: '/', functions: ['who'], functionActors: { who: ['applicant'] }, actors: {
+      applicant: { breg: { get: ['/v1/records/permits'] } },
+      clerk: { breg: { get: ['/v1/records/permits'] } },
+    } },
+  })
+  t.after(() => gateway.close())
+  const url = gateway.origin + '/api/functions/who'
+  const headers = { cookie: sessionCookie, 'registry-client': 'page' }
+  assert.equal((await fetch(url, { headers })).status, 403)
+  assert.equal(admitted, 0)
+  actor = 'applicant'
+  assert.equal((await fetch(url, { headers })).status, 204)
+  assert.equal(admitted, 1)
+  assert.equal(host.calls[0].headers.authorization, undefined)
+})
+
 test('a page function receives only the call pass and caller Session admitted', async t => {
   await checkPageCaller(t, false)
 })

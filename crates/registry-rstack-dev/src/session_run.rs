@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 pub(super) const SIGN_IN: &str = "preview";
 pub(super) const CLIENT: &str = "rstack-preview";
 pub(super) const CALLBACK_PATH: &str = "/session/callback";
+pub(super) const SIGN_IN_PATH: &str = "/session/sign-in";
 pub(super) const CLIENT_SECRET: &str = "session-client-secret";
 pub(super) const AUDIT_KEY: &str = "session-audit-key";
 pub(super) const RUNTIME_FILE: &str = "session-runtime.json";
@@ -42,6 +43,19 @@ pub(super) struct SessionModule<'a> {
     pub product: &'a str,
     pub audience: &'a str,
     pub admits_people: bool,
+}
+
+pub(super) struct SessionReview<'a> {
+    pub check: SocketAddr,
+    pub relay: SocketAddr,
+    pub source_module: &'a str,
+    pub source_audience: &'a str,
+    pub profile: &'a str,
+}
+
+pub(super) struct SessionFunctionGateway {
+    pub door: SocketAddr,
+    pub host: SocketAddr,
 }
 
 pub(super) fn check_audiences(modules: &[SessionModule<'_>]) -> Result<()> {
@@ -74,6 +88,8 @@ pub(super) struct SessionRuntime<'a> {
     pub modules: &'a [SessionModule<'a>],
     pub scopes: &'a [String],
     pub functions: Option<&'a SessionFunctionsBlock>,
+    pub review: Option<SessionReview<'a>>,
+    pub function_gateway: Option<SessionFunctionGateway>,
 }
 
 impl SessionRuntime<'_> {
@@ -83,16 +99,30 @@ impl SessionRuntime<'_> {
             .modules
             .iter()
             .map(|module| {
-                let mut document = json!({
+                let mut configured = json!({
                     "id": module.id,
                     "product": module.product,
                     "prefix": format!("/registry/{}/", module.id),
                     "audience": module.audience,
                 });
                 if !module.admits_people {
-                    document["signIns"] = json!([]);
+                    configured["signIns"] = json!([]);
                 }
-                document
+                if let Some(review) = &self.review {
+                    configured["upstream"] = json!({
+                        "cluster": module.id,
+                        "prefixRewrite": "/",
+                    });
+                    if module.product == "casework" && module.admits_people {
+                        configured["signIns"] = json!([SIGN_IN]);
+                        configured["sourceReads"] = json!({
+                            "sourceAudience": review.source_audience,
+                            "sourceProfiles": {(SIGN_IN): review.profile},
+                            "upstream": review.source_module,
+                        });
+                    }
+                }
+                configured
             })
             .collect();
         let mut document = json!({
@@ -141,6 +171,33 @@ impl SessionRuntime<'_> {
         if let Some(pass) = self.pass {
             document["passCheckListener"] = json!(pass);
         }
+        if let Some(review) = &self.review {
+            document["reviewCheckListener"] = json!(review.check);
+            document["pages"][0]["upstream"] = json!({
+                "cluster": "preview",
+                "prefixRewrite": "/",
+            });
+            let mut service = json!({
+                "host": "127.0.0.1",
+                "publicPort": self.public.port(),
+                "checkPort": self.check.port(),
+                "reviewCheckPort": review.check.port(),
+            });
+            if let Some(pass) = self.pass {
+                service["passCheckPort"] = json!(pass.port());
+            }
+            let mut doors = json!({"review": review.relay});
+            let mut gateway = json!({
+                "service": service,
+                "internalDoors": doors,
+            });
+            if let Some(functions) = &self.function_gateway {
+                doors["functions"] = json!(functions.door);
+                gateway["internalDoors"] = doors;
+                gateway["functionHost"] = json!({"address": functions.host});
+            }
+            document["gateway"] = gateway;
+        }
         document
     }
 }
@@ -148,6 +205,74 @@ impl SessionRuntime<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_casework_review_runtime_names_the_real_session_and_gateway_topology() {
+        let modules = [
+            SessionModule {
+                id: "registry",
+                product: "breg",
+                audience: "urn:registry",
+                admits_people: true,
+            },
+            SessionModule {
+                id: "reviews",
+                product: "casework",
+                audience: "urn:casework",
+                admits_people: true,
+            },
+        ];
+        let runtime = SessionRuntime {
+            run_id: "00000000000040008000000000000123",
+            application_origin: "http://127.0.0.1:41000",
+            issuer: "http://127.0.0.1:41001",
+            public: "127.0.0.1:41002".parse().unwrap(),
+            check: "127.0.0.1:41003".parse().unwrap(),
+            pass: None,
+            person_audience: "urn:registry",
+            modules: &modules,
+            scopes: &[],
+            functions: None,
+            review: Some(SessionReview {
+                check: "127.0.0.1:41004".parse().unwrap(),
+                relay: "127.0.0.1:41005".parse().unwrap(),
+                source_module: "registry",
+                source_audience: "urn:registry",
+                profile: "reviewer",
+            }),
+            function_gateway: None,
+        };
+
+        let document = runtime.document(Path::new("/private/run"));
+        assert_eq!(document["reviewCheckListener"], "127.0.0.1:41004");
+        assert_eq!(
+            document["gateway"]["service"],
+            json!({
+                "host": "127.0.0.1",
+                "publicPort": 41002,
+                "checkPort": 41003,
+                "reviewCheckPort": 41004,
+            })
+        );
+        assert_eq!(
+            document["gateway"]["internalDoors"]["review"],
+            "127.0.0.1:41005"
+        );
+        assert_eq!(
+            document["modules"][0]["upstream"],
+            json!({"cluster": "registry", "prefixRewrite": "/"})
+        );
+        assert_eq!(document["modules"][1]["signIns"], json!([SIGN_IN]));
+        assert_eq!(
+            document["modules"][1]["sourceReads"],
+            json!({
+                "sourceAudience": "urn:registry",
+                "sourceProfiles": {(SIGN_IN): "reviewer"},
+                "upstream": "registry",
+            })
+        );
+        assert_eq!(document["pages"][0]["upstream"]["cluster"], "preview");
+    }
 
     #[test]
     fn a_fifth_preview_audience_is_refused_with_the_product_names() {
@@ -191,6 +316,8 @@ mod tests {
             modules: &[],
             scopes: &[],
             functions: Some(&functions),
+            review: None,
+            function_gateway: None,
         };
         let document = runtime.document(Path::new("/run"));
         assert_eq!(

@@ -334,7 +334,7 @@ fn service_for_reload<'a>(
 
 fn invalid_session_declaration_restart(run_id: &str) -> String {
     format!(
-        "Restart needed because service.yaml is invalid. The running preview still serves the previous declarations. Run `rstack dev stop {run_id}` and repeat your `rstack dev start` command."
+        "Restart needed because service.yaml is invalid. Correct the syntax or restore the checked service.yaml before restarting. The running preview still serves the previous declarations. Run `rstack dev stop {run_id}` and repeat your `rstack dev start` command."
     )
 }
 

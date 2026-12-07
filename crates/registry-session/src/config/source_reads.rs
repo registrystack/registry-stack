@@ -215,7 +215,7 @@ fn listener_findings(
     if let Some(door) = door.filter(|_| !defers(DOOR)) {
         let bind = door.socket_addr();
         let loopback = bind.is_some_and(|bind| bind.ip().to_canonical().is_loopback());
-        if loopback {
+        if loopback && !config.preview_root() {
             findings.push(Finding::new(
                 "platform.session-runtime.review-door-loopback",
                 DOOR,
@@ -272,6 +272,17 @@ fn listener_findings(
 mod tests {
     use crate::config::tests::findings_of;
 
+    fn development_preview(text: &str) -> String {
+        text.replace("bind: 10.0.0.5:8120", "bind: 127.0.0.1:8120")
+            .replace("checkListener: 10.0.0.5:8121", "checkListener: 127.0.0.1:8121")
+            .replace("operator-controlled-upstream", "development-loopback")
+            .replace(
+                "publicOrigin: https://app.example",
+                "publicOrigin: http://127.0.0.1:8120\ncookieNamespace: \"00000000000040008000000000000123\"",
+            )
+            .replace("https://id.example", "http://127.0.0.1:9000")
+    }
+
     #[test]
     fn a_review_door_cannot_share_the_review_checks_loopback_network() {
         let valid = include_str!("../../tests/gateway/runtime-review.yaml");
@@ -289,6 +300,41 @@ mod tests {
                 "{address}: {findings:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_preview_run_may_reserve_a_numeric_loopback_review_door() {
+        let valid = include_str!("../../tests/gateway/runtime-review.yaml");
+        let loopback = valid.replace(
+            "review: unix:/run/registry/doors/review.sock",
+            "review: 127.0.0.1:8131",
+        );
+        let preview = development_preview(&loopback);
+        let findings = findings_of(&preview);
+        assert!(
+            !findings.iter().any(|(code, pointer)| {
+                code.ends_with("review-door-loopback") && pointer == "/gateway/internalDoors/review"
+            }),
+            "{findings:?}"
+        );
+
+        let without_namespace = preview.replace(
+            "cookieNamespace: \"00000000000040008000000000000123\"\n",
+            "",
+        );
+        let findings = findings_of(&without_namespace);
+        assert!(
+            findings.iter().any(|(code, pointer)| {
+                code.ends_with("review-door-loopback") && pointer == "/gateway/internalDoors/review"
+            }),
+            "{findings:?}"
+        );
+
+        let (_directory, path) = crate::config::tests::written(&preview);
+        assert!(
+            crate::config::RuntimeConfig::load(&path, crate::config::tests::TEST_PRODUCTION)
+                .is_err()
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,17 +10,31 @@ const products = fileURLToPath(new URL('../../', import.meta.url))
 
 // Compose the canonical product fixtures in scratch. The facility keeps its
 // registration seed and the Casework project keeps its current-source policy.
-export async function stageCurrentSourcePreview(project) {
+export async function stageCurrentSourcePreview(project, { eSignet = false, pageAsService = false } = {}) {
   await cp(join(products, 'breg/examples/facility'), join(project, 'facility'), { recursive: true })
   await cp(join(products, 'casework/examples/canonical-review'), join(project, 'review'), { recursive: true })
   const policy = join(project, 'review/casework.yaml')
-  await writeFile(policy, (await readFile(policy, 'utf8'))
-    .replace('deploymentRef: facility-registry', 'deploymentRef: facility-proposal-context'))
+  let casework = (await readFile(policy, 'utf8'))
+    .replace('deploymentRef: facility-registry', 'deploymentRef: facility-proposal-context')
+  if (eSignet) {
+    casework = casework.replace('requiredScopes: [casework:staff]', 'requiredScopes: [registry:proposal:review]')
+  }
+  await writeFile(policy, casework)
   const facilityPlan = await readFile(join(project, 'facility/dev.yaml'), 'utf8')
   const facilityService = await readFile(join(project, 'facility/service.yaml'), 'utf8')
+  if (pageAsService) {
+    const registryFile = join(project, 'facility/registry.yaml')
+    const registry = await readFile(registryFile, 'utf8')
+    const compatible = registry.replace(
+      'requesterClients: [casework-service]',
+      'requesterClients: [casework-service, review-facility-functions-context-status]',
+    )
+    assert.notEqual(compatible, registry, 'The page service client insertion no longer matches.')
+    await writeFile(registryFile, compatible)
+  }
   const roles = facilityService.slice(facilityService.indexOf('\nroles:'))
   await writeFile(join(project, 'manifest.yaml'), 'public_services:\n  - id: review-facility\n    title: Review a facility proposal\n')
-  await writeFile(join(project, 'service.yaml'), `apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+  const service = `apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
 service:
   manifest: manifest.yaml
@@ -34,10 +49,13 @@ products:
 ui:
   project: web
   output: dist
-functions:
+${eSignet ? 'session: session.yaml\n' : ''}functions:
   review-context:
     asCaller: [casework]
-    callers:
+${pageAsService ? `    asService:
+      role: context-status
+      products: [breg]
+` : ''}    callers:
       page:
         roles: [staff]
 ` + roles + `  staff:
@@ -56,7 +74,98 @@ functions:
     actorKind: service
     accessProfiles:
       breg: [casework-review-status]
+`
+  await writeFile(join(project, 'service.yaml'), service)
+  if (eSignet) {
+    await writeFile(join(project, 'session.yaml'), `apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1
+kind: PlatformSessionRuntimeConfig
+personAudience: urn:example:facility-registry
+modules:
+  - id: breg
+    product: breg
+    prefix: /registry/breg/
+    audience: urn:example:facility-registry
+    signIns: [esignet-applicant, esignet-reviewer]
+    upstream:
+      cluster: breg
+      prefixRewrite: /
+  - id: casework
+    product: casework
+    prefix: /registry/casework/
+    audience: urn:example:facility-review
+    signIns: [esignet-reviewer]
+    upstream:
+      cluster: casework
+      prefixRewrite: /
+    sourceReads:
+      sourceAudience: urn:example:facility-registry
+      sourceProfiles:
+        esignet-reviewer: proposal-reviewer
+      upstream: breg
+pages:
+  - prefix: /
+    signIn: esignet-applicant
+    upstream:
+      cluster: preview
+      prefixRewrite: /
+  - prefix: /review.html
+    signIn: esignet-reviewer
+    upstream:
+      cluster: preview
+functions:
+  serviceId: review-facility
+  declarationDigest: "sha256:${createHash('sha256').update(service).digest('hex')}"
+  entries:
+    review-context:
+      prefix: /api/functions/review-context
+      callers:
+        page:
+          signIns: [esignet-reviewer]
+      asCaller:
+        - product: casework
+          module: casework
+${pageAsService ? `      asService:
+        role: context-status
+        products:
+          - product: breg
+            module: breg
+  serviceIdentities:
+    - role: context-status
+      clientId: review-facility-functions-context-status
+      signingKeyRef: secret:file/authored-function-key
+      requiredScopes:
+        breg: [registry:proposal:review-status]
+` : ''}signIns:
+  esignet-applicant:
+    clientId: facility-applicant-pages
+    clientSigningKeyRef: secret:file/esignet-applicant-key
+    scopes: []
+    identityProvider:
+      id: https://identity.example.invalid
+      authorization: https://identity.example.invalid/authorize
+      token: https://identity.example.invalid/token
+      jwks: https://identity.example.invalid/jwks
+    productTokens:
+      clientId: author
+      signingKeyRef: secret:file/applicant-exchange-key
+      scopes: [registry:facility:correction:submit]
+  esignet-reviewer:
+    clientId: facility-review-pages
+    clientSigningKeyRef: secret:file/esignet-sign-in-key
+    scopes: []
+    identityProvider:
+      id: https://identity.example.invalid
+      authorization: https://identity.example.invalid/authorize
+      token: https://identity.example.invalid/token
+      jwks: https://identity.example.invalid/jwks
+    productTokens:
+      clientId: reviewer
+      signingKeyRef: secret:file/product-exchange-key
+      scopes: [registry:proposal:review]
+me:
+  claims: [sub]
 `)
+  }
   await writeFile(join(project, 'dev.yaml'), facilityPlan
     .replace('issuer: https://identity.facility.example.test\nproducts:\n  breg:\n    projects:\n      breg:\n        path: .', 'issuer: run')
     .replace('  breg: "urn:example:facility-registry"\n', '  breg: "urn:example:facility-registry"\n  casework: "urn:example:facility-review"\n')
@@ -103,9 +212,16 @@ bindings:
     identity: context-status
     action: correct-address
 preview:
-  page: /
+  page: ${eSignet ? '/review.html' : '/'}
   actors:
-    author:
+${eSignet ? `    author:
+      breg:
+        get: ["/v1/proposals/{recordId}"]
+        post: [/v1/actions/correct-address/proposals]
+    reviewer:
+      casework:
+        get: [/v1/review-tasks, "/v1/review-tasks/{taskId}/context"]
+` : `    author:
       breg:
         get: ["/v1/proposals/{recordId}"]
         post: [/v1/actions/correct-address/proposals]
@@ -114,18 +230,23 @@ preview:
         get: [/v1/review-tasks, "/v1/review-tasks/{taskId}/context"]
         post: ["/v1/review-tasks/{taskId}/claim", "/v1/review-tasks/{taskId}/decisions"]
     function-reviewer: {}
+`}
 `)
   const functionRoot = join(project, 'functions/review-context')
   await mkdir(functionRoot)
   await writeFile(join(functionRoot, 'index.ts'), `import { defineFunction } from '../../generated/server.js'
 
 export default defineFunction('review-context', async (request, ctx) => {
-  const { taskId } = await request.json() as { taskId: string }
+  const { taskId${pageAsService ? ', proposalId' : ''} } = await request.json() as { taskId: string${pageAsService ? ', proposalId: string' : ''} }
   const answer = await ctx.asCaller.casework.call('getReviewTaskContext', {
     path: { taskId },
     query: { accessProfile: 'staff' },
   })
-  return Response.json(answer.data)
+${pageAsService ? `  const status = await ctx.asService.breg.call('proposals.get-review-status', {
+    path: { proposal_id: proposalId },
+    query: { accessProfile: 'casework-review-status' },
+  })
+  return Response.json({ ...answer.data, serviceProposalId: status.data.id })` : '  return Response.json(answer.data)'}
 })
 `)
   const seed = await readFile(join(project, 'facility/dev-journeys.yaml'), 'utf8')
@@ -176,10 +297,10 @@ export default defineFunction('review-context', async (request, ctx) => {
           teamId: facility-reviewers
           staff:
             - issuer: "{{run.issuer}}"
-              subject: synthetic-reviewer
-            - issuer: "{{run.issuer}}"
+              subject: ${eSignet ? "'{{run.signInSubject.esignet-reviewer.reviewer}}'" : 'synthetic-reviewer'}
+${eSignet ? '' : `            - issuer: "{{run.issuer}}"
               subject: synthetic-function-reviewer
-          supervisors: []
+`}          supervisors: []
           queueId: facility-addresses
         expect:
           status: 200
@@ -209,27 +330,51 @@ export default defineFunction('review-context', async (request, ctx) => {
           json:
             /context/projection/display/currentAddressLine: 1 Example Road
 `)
-  await writeFile(join(project, 'web/public/index.html'),
-    '<!doctype html><html lang="en"><title>Facility proposal review</title><script type="module" src="app.js"></script></html>\n')
+  const page = '<!doctype html><html lang="en"><title>Facility proposal review</title><script type="module" src="app.js"></script></html>\n'
+  await writeFile(join(project, 'web/public/index.html'), page)
+  if (eSignet) {
+    await writeFile(join(project, 'web/public/review.html'),
+      '<!doctype html><html lang="en"><title>Facility proposal review</title></html>\n')
+  }
   await writeFile(join(project, 'web/src/page.ts'), 'export {}\n')
 }
 
-export async function currentSourceReview(browser, _url, _journey, report) {
+async function exerciseCurrentSourceReview(browser, report, { external = false, pageAsService = false } = {}) {
   const nativeReview = report.scenarios.find(journey => journey.id === 'read-current-source')
   assert.deepEqual(nativeReview?.steps.map(({ id, status, result }) => ({ id, status, result })), [
     { id: 'wait-for-task', status: 200, result: 'passed' },
     { id: 'read-context', status: 200, result: 'passed' },
   ])
   assert.ok(report.scenarios.every(journey => journey.result === 'passed'), 'The facility seed and review staffing must pass.')
-  const reviewer = new URL(report.previewActors.reviewer)
-  const author = new URL(report.previewActors.author)
+  if (external) {
+    assert.deepEqual(report.externalSignIns?.map(({ kind, replaces }) => ({ kind, replaces })), [
+      { kind: 'esignet-applicant', replaces: 'https://identity.example.invalid' },
+      { kind: 'esignet-reviewer', replaces: 'https://identity.example.invalid' },
+    ])
+  } else {
+    assert.deepEqual(report.signInAs, ['author', 'function-reviewer', 'reviewer'])
+  }
+  assert.equal(report.previewActors, undefined)
+  const application = new URL(report.application)
+  const audit = (await readFile(join(dirname(report.logs), 'session-audit.jsonl'), 'utf8'))
+    .trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    .filter(entry => entry.phase === 'response' && entry.record?.outcome === 'ok')
+  const signedIn = audit.filter(entry => entry.record.action === 'sign-in')
+  const signedOut = audit.filter(entry => entry.record.action === 'sign-out')
+  const sourceReads = audit.filter(entry => entry.record.action === 'source-swap')
+  assert.equal(signedIn.length, 1, 'The current-source startup journey must establish only its declared reviewer session.')
+  assert.equal(signedOut.length, 1, 'The current-source startup journey must sign out its reviewer session.')
+  assert.ok(sourceReads.length > 0, 'The current-source startup journey must exercise the checked source relay.')
+  assert.equal(signedOut[0].record.principalPseudonym, signedIn[0].record.principalPseudonym)
+  assert.ok(sourceReads.every(entry => entry.record.principalPseudonym === signedIn[0].record.principalPseudonym))
+  assert.ok(audit.indexOf(signedOut[0]) > audit.indexOf(sourceReads.at(-1)))
   const runtime = await readFile(join(dirname(report.logs), 'casework-runtime.yaml'), 'utf8')
   const readUrl = runtime.match(/readUrl: ['"]?(http:\/\/127\.0\.0\.1:\d+\/source\/)/u)?.[1]
   assert.ok(readUrl, 'Casework must use the run-private source listener.')
   assert.match(runtime, /humanSourceReads:\n(?: {6,}[^\n]*\n)* {6,}mode: session/u)
-  assert.notEqual(new URL(readUrl).origin, reviewer.origin)
-  const publicSource = await fetch(new URL('/source/v1/registry?accessProfile=proposal-reviewer', reviewer), {
-    headers: { origin: reviewer.origin, 'registry-client': 'page' },
+  assert.notEqual(new URL(readUrl).origin, application.origin)
+  const publicSource = await fetch(new URL('/source/v1/registry?accessProfile=proposal-reviewer', application), {
+    headers: { origin: application.origin, 'registry-client': 'page' },
   })
   assert.equal(publicSource.status, 404)
   await publicSource.body?.cancel()
@@ -238,10 +383,30 @@ export async function currentSourceReview(browser, _url, _journey, report) {
   })
   assert.equal(privateSource.status, 401)
   assert.equal((await privateSource.json()).code, 'session.expired')
-  const page = await browser.newPage()
+  const reviewer = await browser.newPage()
+  const functionReviewer = external ? undefined : await browser.newPage()
+  const author = await browser.newPage()
   try {
-    await page.goto(reviewer.href)
-    const read = (path, method = 'GET', options = {}) => page.evaluate(async ({ path, method, options }) => {
+    const signIn = async (page, actor, landing = application) => {
+      await page.goto(landing.href)
+      await page.locator(`input[name="identity"][value="${actor}"]`).check()
+      await Promise.all([
+        page.waitForURL(landing.href),
+        page.getByRole('button', { name: 'Sign in', exact: true }).click(),
+      ])
+    }
+    await signIn(reviewer, 'reviewer', external ? new URL('/review.html', application) : application)
+    if (external) {
+      const identity = await reviewer.evaluate(async () => {
+        const answer = await fetch('/session/me')
+        return { status: answer.status, body: await answer.json() }
+      })
+      assert.equal(identity.status, 200)
+      assert.equal(identity.body.signIn, 'esignet-reviewer')
+      assert.deepEqual(Object.keys(identity.body.claims), ['sub'])
+      assert.match(identity.body.claims.sub, /^[A-Za-z0-9_-]{43}$/u)
+    }
+    const read = (page, path, method = 'GET', options = {}) => page.evaluate(async ({ path, method, options }) => {
       const headers = new Headers({ 'registry-client': 'page', accept: 'application/json' })
       if (options.body !== undefined) headers.set('content-type', 'application/json')
       if (options.revision !== undefined) {
@@ -251,10 +416,10 @@ export async function currentSourceReview(browser, _url, _journey, report) {
       const answer = await fetch(path, { method, headers, body: JSON.stringify(options.body) })
       return { status: answer.status, body: await answer.json().catch(() => null) }
     }, { path, method, options })
-    const poll = async (path, select) => {
+    const poll = async (page, path, select) => {
       const deadline = performance.now() + 30_000
       do {
-        const answer = await read(path)
+        const answer = await read(page, path)
         assert.equal(answer.status, 200, path)
         const result = select(answer.body)
         if (result) return result
@@ -263,35 +428,79 @@ export async function currentSourceReview(browser, _url, _journey, report) {
       assert.fail('Timed out waiting for ' + path)
     }
     const tasks = '/registry/casework/v1/review-tasks'
-    const task = await poll(tasks + '?queue=facility-addresses', value => value.items[0])
+    const task = await poll(reviewer, tasks + '?queue=facility-addresses', value => value.items[0])
     const taskPath = tasks + '/' + task.taskId
-    const functionReviewer = report.previewActors['function-reviewer']
-    assert.ok(functionReviewer, 'The run needs an actor who reaches Casework only through a function.')
-    await page.goto(functionReviewer)
-    assert.equal((await read(taskPath + '/context')).status, 404)
-    const functionContext = await read('/api/functions/review-context', 'POST', { body: { taskId: task.taskId } })
+    if (external) {
+      const context = await read(reviewer, taskPath + '/context')
+      assert.equal(context.status, 200)
+      assert.equal(context.body.context.projection.display.currentAddressLine, '1 Example Road')
+      const functionContext = await read(
+        reviewer, '/api/functions/review-context', 'POST', {
+          body: pageAsService ? { taskId: task.taskId, proposalId: task.subject.id } : { taskId: task.taskId },
+        })
+      assert.equal(functionContext.status, 200)
+      assert.equal(functionContext.body.context.projection.display.currentAddressLine, '1 Example Road')
+      if (pageAsService) assert.equal(functionContext.body.serviceProposalId, task.subject.id)
+
+      // The author has only a BReg grant. This second sign-in succeeds on
+      // the shared origin and cannot open the Casework module.
+      await signIn(author, 'author', new URL('/', application))
+      const applicant = await read(author, '/session/me')
+      assert.equal(applicant.status, 200)
+      assert.equal(applicant.body.signIn, 'esignet-applicant')
+      assert.deepEqual(Object.keys(applicant.body.claims), ['sub'])
+      assert.match(applicant.body.claims.sub, /^[A-Za-z0-9_-]{43}$/u)
+      const casework = await read(author, tasks)
+      assert.equal(casework.status, 403)
+      assert.equal(casework.body.code, 'session.refused')
+      return {
+        context: 'current-source', functionContext: 'current-source', applicant: 'breg-only',
+        ...(pageAsService ? { pageAsService: 'session' } : {}),
+        privateListener: new URL(readUrl).origin,
+      }
+    }
+    await signIn(functionReviewer, 'function-reviewer')
+    await signIn(author, 'author')
+    assert.equal((await read(functionReviewer, taskPath + '/context')).status, 404)
+    const functionContext = await read(
+      functionReviewer, '/api/functions/review-context', 'POST', {
+        body: pageAsService ? { taskId: task.taskId, proposalId: task.subject.id } : { taskId: task.taskId },
+      })
     assert.equal(functionContext.status, 200)
     assert.equal(functionContext.body.context.projection.display.currentAddressLine, '1 Example Road')
-    await page.goto(reviewer.href)
-    const context = await read(taskPath + '/context')
+    if (pageAsService) assert.equal(functionContext.body.serviceProposalId, task.subject.id)
+    const context = await read(reviewer, taskPath + '/context')
     assert.equal(context.status, 200)
     assert.equal(context.body.context.projection.display.currentAddressLine, '1 Example Road')
-    const claimed = await read(taskPath + '/claim', 'POST', { revision: task.revision })
+    const claimed = await read(reviewer, taskPath + '/claim', 'POST', { revision: task.revision })
     assert.equal(claimed.status, 200)
-    const decided = await read(taskPath + '/decisions', 'POST', {
+    const decided = await read(reviewer, taskPath + '/decisions', 'POST', {
       revision: claimed.body.revision,
       body: { decision: { type: 'approve', outcome: 'approved' } },
     })
     assert.equal(decided.status, 204)
-    await page.goto(author.href)
-    await poll('/registry/breg/v1/proposals/' + task.subject.id, value => value.decision?.status === 'approved')
-    const reviewLog = await readFile(join(report.logs, 'application-runtime.log'), 'utf8')
-    assert.match(reviewLog, /Preview review source-swap for reviewer \/v1\/proposals\/\{id\}\/review-context\./u)
-    assert.match(reviewLog, /Preview review source-swap for function-reviewer \/v1\/proposals\/\{id\}\/review-context\./u)
-    return { context: 'current-source', functionContext: 'current-source', decision: 'approved', privateListener: new URL(readUrl).origin }
+    await poll(author, '/registry/breg/v1/proposals/' + task.subject.id,
+      value => value.decision?.status === 'approved')
+    return {
+      context: 'current-source', functionContext: 'current-source', decision: 'approved',
+      ...(pageAsService ? { pageAsService: 'session' } : {}),
+      privateListener: new URL(readUrl).origin,
+    }
   } finally {
-    await page.close()
+    await Promise.all([reviewer, functionReviewer, author].filter(Boolean).map(page => page.close()))
   }
+}
+
+export async function currentSourceReview(browser, _url, _journey, report) {
+  return exerciseCurrentSourceReview(browser, report)
+}
+
+export async function currentSourceEsignetReview(browser, _url, _journey, report) {
+  return exerciseCurrentSourceReview(browser, report, { external: true, pageAsService: true })
+}
+
+export async function currentSourcePageAsService(browser, _url, _journey, report) {
+  return exerciseCurrentSourceReview(browser, report, { pageAsService: true })
 }
 
 // Keep both authored profiles on both reviewers while changing only their
@@ -317,7 +526,11 @@ export async function checkCurrentSourceProfiles(project, check) {
     await assert.rejects(check(), error => {
       assert.equal(error.code, 1)
       const report = JSON.parse(error.stdout)
-      const message = report.diagnostics.map(diagnostic => diagnostic.message).join('\n')
+      const diagnostics = report.diagnostics ?? report.error?.diagnostics
+      const message = Array.isArray(diagnostics)
+        ? diagnostics.map(diagnostic => diagnostic.message).join('\n')
+        : report.error?.message
+      assert.equal(typeof message, 'string', 'The failed check has no diagnostic message.')
       assert.match(message, refusal)
       for (const name of ['function-reviewer', 'correct-address', alternate, 'proposal-reviewer']) {
         assert.ok(message.includes(name), message)

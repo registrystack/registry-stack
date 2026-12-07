@@ -18,12 +18,15 @@ mod connections;
 mod database;
 mod dev_facts;
 mod docker;
+mod esignet_preview;
+mod esignet_run;
 mod explain;
 mod external_breg;
 mod function_host;
 pub(crate) mod guard;
 mod issuer;
 mod journey;
+mod journey_session;
 mod owner_report;
 pub(crate) mod plan;
 mod preview;
@@ -1122,6 +1125,30 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
         let names = people.iter().filter_map(Value::as_str).collect::<Vec<_>>();
         writeln!(output, "  Sign in as {}", names.join(", "))?;
     }
+    for sign_in in report["externalSignIns"].as_array().into_iter().flatten() {
+        let kind = sign_in["kind"].as_str().expect("external sign-in kind");
+        let replaces = sign_in["replaces"].as_str().expect("original provider ID");
+        let address = sign_in["signIn"]
+            .as_str()
+            .unwrap_or("no page declares this kind");
+        writeln!(
+            output,
+            "  Sign in as {kind} at {address} (local eSignet stand-in for {replaces})"
+        )?;
+    }
+    for failure in report["externalSignInFailures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let phase = failure["phase"].as_str().expect("sign-in failure phase");
+        let log = failure["log"].as_str().expect("sign-in failure log");
+        if let Some(message) = failure["message"].as_str() {
+            writeln!(output, "  Sign-in failure at {phase}: {message} ({log})")?;
+        } else {
+            writeln!(output, "  Sign-in failure at {phase} ({log})")?;
+        }
+    }
     if let Some(notice) = report["previewSignInNotice"].as_str() {
         writeln!(output, "  {notice}")?;
     }
@@ -1505,7 +1532,6 @@ fn start(
         .collect::<Result<_>>()?;
     let session_binary = preview
         .as_ref()
-        .filter(|_| inspection.preview_review_source.is_none())
         .map(|preview| {
             session_run::check_audiences(&preview.plan.session_modules(&plan)?)?;
             session_run::binary()
@@ -2230,28 +2256,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             let listener = issuer_listener
                 .take()
                 .context("missing preview issuer reservation")?;
-            let plan = &input.plan;
-            let preview = plan.preview.as_ref().context("missing preview people")?;
-            let build = &input
-                .preview
-                .as_ref()
-                .context("missing preview build")?
-                .plan;
-            let product_keys = build
-                .session_products(plan)
-                .into_iter()
-                .map(|(_, entry)| entry.key().to_owned())
-                .collect();
-            let (client, service_clients) = products.prepare_preview_browser(issuer.clone())?;
-            browser = Some(BrowserServer::start_preview(
-                listener,
-                input.clone(),
-                issuer.clone(),
-                client,
-                preview.browser_actors(plan).map(str::to_owned).collect(),
-                product_keys,
-                service_clients,
-            )?);
+            browser = Some(products.prepare_preview_browser(listener, issuer.clone())?);
         }
         let urls = products.start(
             connected.map(|connected| &mut *database.insert(connected)),
@@ -2260,15 +2265,31 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         )?;
         let early_preview = if let Some(artifact) = preview_artifact
             .as_deref()
-            .filter(|_| products.has_review_door())
+            .filter(|_| input.session_binary.is_some() && products.has_review_door())
         {
             let authorization =
                 products.preview_authorization(&issuer, clock()? + input.ttl_seconds)?;
-            let running = products.start_preview_application(&urls, artifact, &authorization)?;
+            let prepared = products.prepare_application(&urls, Some((artifact, &authorization)))?;
+            products.start_session(
+                prepared
+                    .session
+                    .context("missing prepared Registry Session")?,
+            )?;
+            let running = products::RunningPreview {
+                origin: products.start_application(prepared.launch)?,
+                actors: prepared.actors,
+            };
             Some((authorization, running))
         } else {
             None
         };
+        if early_preview.is_some() {
+            let expires_at = clock()? + input.ttl_seconds;
+            if let Some(browser) = &browser {
+                browser.activate(expires_at);
+            }
+            products.activate_preview_identity(expires_at);
+        }
         let scenario_state = project_state
             .as_ref()
             .map(|state| state.join("scenarios.json"));
@@ -2293,7 +2314,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                         &issuer,
                         &urls,
                         journey,
-                        early_preview.as_ref().map(|(auth, _)| auth),
+                        early_preview
+                            .as_ref()
+                            .map(|(authorization, _)| authorization),
+                        early_preview
+                            .as_ref()
+                            .map(|(_, running)| running.origin.as_str()),
                     )
                     .context("cannot run the journey")?,
             )?;
@@ -2379,6 +2405,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         if let Some(browser) = &browser {
             browser.activate(expires_at);
         }
+        products.activate_preview_identity(expires_at);
         expiry = Some(expires_at);
         let mut report = json!({
             "schema_version": SCHEMA, "run_id": input.run_id, "status": "ready",
@@ -2420,6 +2447,11 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         }
         report["scenarios"] = json!(journey_reports);
         report["scenarioDigest"] = json!(input.scenario_digest);
+        if let Some(url) = &application_url {
+            if let Some(sign_ins) = products.preview_identity_report(url)? {
+                report["externalSignIns"] = sign_ins;
+            }
+        }
         let application = application_url.map(|url| {
             let issuer = browser
                 .as_ref()
@@ -2495,6 +2527,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                     if browser
                         .as_ref()
                         .is_some_and(|server: &BrowserServer| !server.alive())
+                        || !products.preview_identity_alive()
                     {
                         break;
                     }
@@ -2521,6 +2554,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     }
     let stopped = simple_report(&input.run_id, "stopping");
     drop(browser.take());
+    products.stop_preview_identity();
     let mark_stopping = write_private(&root.join(REPORT), &serde_json::to_vec(&stopped)?);
     // Keep the exact ownership list until both the supervised processes and
     // their database resources have been released. Drop the run-scoped
@@ -2753,6 +2787,7 @@ fn status(run_id: &str) -> Result<Value> {
     let root = run_dir(run_id)?;
     let mut report = status_at(&root, run_id)?;
     reload::add_status(&root, &mut report)?;
+    esignet_preview::add_status(&root, &mut report)?;
     Ok(report)
 }
 

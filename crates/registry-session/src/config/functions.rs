@@ -299,12 +299,14 @@ fn internal_door_findings(
         return;
     };
     if socket.ip().to_canonical().is_loopback() {
-        findings.push(Finding::new(
-            "platform.session-runtime.internal-door-loopback",
-            POINTER,
-            "a loopback functions door puts the function host in the pass check's network namespace",
-            "Use a Unix socket or a private address the function host reaches from its own network namespace.",
-        ));
+        if !config.preview_root() {
+            findings.push(Finding::new(
+                "platform.session-runtime.internal-door-loopback",
+                POINTER,
+                "a loopback functions door puts the function host in the pass check's network namespace",
+                "Use a Unix socket or a private address the function host reaches from its own network namespace.",
+            ));
+        }
     } else if !config.private_door_socket(socket) {
         findings.push(Finding::new(
             "platform.session-runtime.internal-door-public-bind",
@@ -1529,6 +1531,17 @@ pub(crate) mod tests {
             .collect()
     }
 
+    fn development_preview(text: &str) -> String {
+        text.replace("bind: 10.0.0.5:8120", "bind: 127.0.0.1:8120")
+            .replace("checkListener: 10.0.0.5:8121", "checkListener: 127.0.0.1:8121")
+            .replace("operator-controlled-upstream", "development-loopback")
+            .replace(
+                "publicOrigin: https://app.example",
+                "publicOrigin: http://127.0.0.1:8120\ncookieNamespace: \"00000000000040008000000000000123\"",
+            )
+            .replace("https://id.example", "http://127.0.0.1:9000")
+    }
+
     /// [`GATEWAY_FUNCTIONS`] without its functions block or the pass check
     /// listener.
     fn without_functions() -> String {
@@ -1628,6 +1641,39 @@ pub(crate) mod tests {
             ),
             "config.unknown-key",
             "/gateway/internalListener",
+        );
+    }
+
+    #[test]
+    fn a_preview_run_may_reserve_a_numeric_loopback_function_door() {
+        let loopback = GATEWAY_FUNCTIONS.replace(DOOR, "    functions: 127.0.0.1:8130\n");
+        let preview = development_preview(&loopback);
+        let findings = graded(&preview);
+        assert!(
+            !findings.iter().any(|(code, pointer, _)| {
+                code.ends_with("internal-door-loopback")
+                    && pointer == "/gateway/internalDoors/functions"
+            }),
+            "{findings:?}"
+        );
+
+        let without_namespace = preview.replace(
+            "cookieNamespace: \"00000000000040008000000000000123\"\n",
+            "",
+        );
+        let findings = graded(&without_namespace);
+        assert!(
+            findings.iter().any(|(code, pointer, _)| {
+                code.ends_with("internal-door-loopback")
+                    && pointer == "/gateway/internalDoors/functions"
+            }),
+            "{findings:?}"
+        );
+
+        let (_directory, path) = crate::config::tests::written(&preview);
+        assert!(
+            crate::config::RuntimeConfig::load(&path, crate::config::tests::TEST_PRODUCTION)
+                .is_err()
         );
     }
 

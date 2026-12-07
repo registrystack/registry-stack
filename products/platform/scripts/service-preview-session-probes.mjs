@@ -402,12 +402,24 @@ async function browserSessionProbe(browser, first, second, auditFile) {
       assert.deepEqual(burst.functions, Array(35).fill(200), 'The signed-in function calls should complete.')
     })
 
-    await step('retired actor route', async () => {
-      const retired = await firstPage.evaluate(async () => {
-        const answer = await fetch('/_rstack/actor', { headers: { 'Registry-Client': 'page' } })
-        return answer.status
+    await step('page reads the signed-in person from Session', async () => {
+      const identity = await firstPage.evaluate(async () => {
+        const retired = await fetch('/_rstack/actor', { headers: { 'Registry-Client': 'page' } })
+        const me = await fetch('/session/me')
+        const body = await me.json()
+        const views = new Map([['registrar', 'register'], ['officer', 'review']])
+        const view = views.get(body.claims?.rstack_dev_actor) ?? 'home'
+        return { actorStatus: retired.status, status: me.status, body, view }
       })
-      assert.equal(retired, 404)
+      assert.deepEqual(identity, {
+        actorStatus: 404,
+        status: 200,
+        view: 'register',
+        body: {
+          signIn: 'preview',
+          claims: { sub: people.registrar, rstack_dev_actor: 'registrar' },
+        },
+      })
     })
 
     await step('first run sign-out', async () => {
@@ -422,7 +434,9 @@ async function browserSessionProbe(browser, first, second, auditFile) {
         }),
       ])
     })
-    assert.equal((await requestJson(primary, first, '/session/me')).status, 401)
+    const signedOut = await requestJson(primary, first, '/session/me')
+    assert.equal(signedOut.status, 401)
+    assert.equal(signedOut.body?.code, 'session.expired')
     assert.equal((await requestJson(primary, second, '/session/me')).body?.claims?.rstack_dev_actor, 'clerk')
     await openPicker(firstPage, first)
 
