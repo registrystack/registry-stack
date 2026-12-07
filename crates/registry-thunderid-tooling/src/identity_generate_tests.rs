@@ -484,6 +484,7 @@ fn machine_function_deployment_generates_a_default_caller() {
             let grants = |id: &str| grants_for(&documents, &receipt["clients"][id]["sub"]);
             let functions = "urn:registry:service:permits:functions";
             assert_eq!(receipt["functionBindings"]["machineAudience"], functions);
+            assert!(receipt["functionBindings"].get("serviceRoles").is_none());
             assert_eq!(receipt["clients"]["case-portal"]["roles"], json!(["clients-1"]));
 
             assert_eq!(
@@ -789,6 +790,19 @@ fn two_functions_share_one_service_role_key_with_only_the_product_scope() {
         },
         |output, receipt| {
             let id = &receipt["clients"]["permits-functions-requester"];
+            assert_eq!(
+                receipt["functionBindings"]["serviceRoles"],
+                json!({"requester": {
+                    "clientId": "permits-functions-requester",
+                    "products": {"permits": {
+                        "kind": "breg",
+                        "project": "permits",
+                        "accessProfiles": ["case-read"],
+                        "audience": "urn:breg:example",
+                        "scopes": ["records:get", "records:search"]
+                    }}
+                }})
+            );
             assert_eq!(id["kind"], "machine");
             let key_name = id["signingKeyRef"]
                 .as_str()
@@ -806,6 +820,123 @@ fn two_functions_share_one_service_role_key_with_only_the_product_scope() {
         },
     )
     .unwrap();
+}
+
+#[test]
+fn service_role_receipts_keep_product_scopes_when_the_issuer_combines_the_grants() {
+    machine_service_deployment(
+        |deployment, service, fixture| {
+            deployment["personAudience"] = json!("urn:breg:example");
+            service["products"] = json!({
+                "breg": {"projects": {"permit-register": {"path": "registry"}}},
+                "documents": {"path": "documents"}
+            });
+            service["roles"]["requester"] = json!({"actorKind": "service", "accessProfiles": {
+                "breg": ["permit-search", "permit-action"], "documents": ["read"]
+            }});
+            service["functions"]["draft-notice"]["asService"] =
+                json!({"role": "requester", "products": ["permit-register", "documents"]});
+            fixture.facts[0].1.push_str(
+                r#"  - id: permit-search
+    scopes: [permits:search, permits:read]
+    actorKind: service
+    requesterClients: [permits-functions-requester]
+  - id: permit-action
+    scopes: [permits:read, permits:act]
+    actorKind: service
+    requesterClients: [permits-functions-requester]
+"#,
+            );
+            fixture.facts.push((
+                "documents".to_owned(),
+                person_facts("documents", "documents:get")
+                    .replace("urn:person:example", "urn:breg:example")
+                    .replace("citizen-pages", "permits-functions-requester"),
+            ));
+        },
+        |output, receipt| {
+            let role = &receipt["functionBindings"]["serviceRoles"]["requester"];
+            assert_eq!(
+                role,
+                &json!({
+                    "clientId": "permits-functions-requester",
+                    "products": {
+                        "permit-register": {
+                            "kind": "breg",
+                            "project": "permit-register",
+                            "accessProfiles": ["permit-action", "permit-search"],
+                            "audience": "urn:breg:example",
+                            "scopes": ["permits:act", "permits:read", "permits:search"]
+                        },
+                        "documents": {
+                            "kind": "documents",
+                            "accessProfiles": ["read"],
+                            "audience": "urn:breg:example",
+                            "scopes": ["documents:get"]
+                        }
+                    }
+                })
+            );
+            let documents = deployment_resources(output);
+            let subject = &receipt["clients"]["permits-functions-requester"]["sub"];
+            assert_eq!(
+                grants_for(&documents, subject),
+                BTreeMap::from([(
+                    "urn:breg:example",
+                    json!([
+                        "documents:get",
+                        "permits:act",
+                        "permits:read",
+                        "permits:search"
+                    ])
+                )])
+            );
+            let bytes = fs::read(output.join(RECEIPT_FILE)).unwrap();
+            session_receipt::read(RECEIPT_FILE, &bytes).unwrap();
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn service_role_generation_requires_owning_facts_and_admission() {
+    for (profile, admits_generated_client, code) in [
+        (
+            "omitted-scope-free",
+            true,
+            "identity.deployment.unknown-profile",
+        ),
+        (
+            "case-read",
+            false,
+            "identity.deployment.client-not-admitted",
+        ),
+    ] {
+        let refusal = machine_service_deployment(
+            |_, service, fixture| {
+                service["products"] =
+                    json!({"breg": {"projects": {"permits": {"path": "registry"}}}});
+                service["roles"]["requester"] =
+                    json!({"actorKind": "service", "accessProfiles": {"breg": [profile]}});
+                service["functions"]["draft-notice"]["asService"] =
+                    json!({"role": "requester", "products": ["permits"]});
+                if !admits_generated_client {
+                    fixture.facts[0].1 = fixture.facts[0].1.replace(
+                        "    purposes: [eligibility]\n",
+                        "    purposes: [eligibility]\n    requesterClients: [case-portal, staff-portal]\n",
+                    );
+                }
+            },
+            |_, _| panic!("the generated client cannot reach the requested profile"),
+        )
+        .unwrap_err();
+        assert!(refusal
+            .report()
+            .unwrap()
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == code));
+    }
 }
 
 #[test]

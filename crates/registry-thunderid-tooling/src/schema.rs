@@ -127,6 +127,8 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         ("/properties/sessionApps", "ExternalId"),
         ("/$defs/ReceiptInputs/properties/facts", "LocalId"),
         ("/$defs/ReceiptInputs/properties/publicJwks", "ExternalId"),
+        ("/$defs/FunctionBindings/properties/serviceRoles", "LocalId"),
+        ("/$defs/ServiceRoleBinding/properties/products", "LocalId"),
     ] {
         install_bounds(
             &mut receipt,
@@ -136,6 +138,11 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
             }),
         );
     }
+    install_bounds(
+        &mut receipt,
+        "/$defs/FunctionBindings/properties/serviceRoles",
+        json!({"default": {}}),
+    );
     Ok([
         (
             IDENTITY_RECEIPT_SCHEMA_FILE,
@@ -526,6 +533,52 @@ mod tests {
             session_receipt::read("identity-receipt.json", document.to_string().as_bytes())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn the_identity_receipt_distinguishes_legacy_absence_from_an_affirmed_empty_scope_set() {
+        use crate::identity_generate::session_receipt;
+        let schema =
+            serde_json::from_str(&schema_documents().unwrap()[IDENTITY_RECEIPT_SCHEMA_FILE])
+                .unwrap();
+        let validator = jsonschema::JSONSchema::compile(&schema).unwrap();
+        let mut document: Value = serde_json::from_slice(include_bytes!(
+            "../fixtures/identity/expected/identity-receipt.json"
+        ))
+        .unwrap();
+        let accepts = |document: &Value, accepted| {
+            assert_eq!(validator.is_valid(document), accepted);
+            let bytes = serde_json::to_vec(document).unwrap();
+            assert_eq!(
+                session_receipt::read("identity-receipt.json", &bytes).is_ok(),
+                accepted
+            );
+        };
+        document["functionBindings"] = json!({"machineAudience": "urn:functions"});
+        accepts(&document, true);
+        document["functionBindings"]["serviceRoles"] = json!({
+            "requester": {
+                "clientId": "permits-functions-requester",
+                "products": {"documents": {
+                    "kind": "documents",
+                    "audience": "urn:documents",
+                    "accessProfiles": ["read"],
+                    "scopes": []
+                }}
+            }
+        });
+        accepts(&document, true);
+
+        let mut duplicate_scope = document.clone();
+        duplicate_scope["functionBindings"]["serviceRoles"]["requester"]["products"]["documents"]
+            ["scopes"] = json!(["documents:get", "documents:get"]);
+        accepts(&duplicate_scope, false);
+
+        document["functionBindings"]["serviceRoles"]["requester"]["products"]["documents"]
+            .as_object_mut()
+            .unwrap()
+            .remove("scopes");
+        accepts(&document, false);
     }
 
     #[test]

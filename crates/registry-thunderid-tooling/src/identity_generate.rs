@@ -1388,6 +1388,7 @@ fn generate_with_function_keys(
     // For each session application, what a session service reads from the
     // receipt: its products and the audiences it fetches tokens for.
     let mut session_receipts: BTreeMap<String, Value> = BTreeMap::new();
+    let mut service_role_receipts = BTreeMap::new();
 
     let interactive: Vec<(String, &str)> = deployment
         .browser_apps
@@ -1418,7 +1419,7 @@ fn generate_with_function_keys(
             roles: function_bindings
                 .roles
                 .get(id)
-                .map(|(role, _)| vec![role.clone()])
+                .map(|role| vec![role.id.as_str().to_owned()])
                 .unwrap_or_default(),
             claims: BTreeMap::new(),
         });
@@ -1435,17 +1436,16 @@ fn generate_with_function_keys(
             "/clients".to_owned()
         };
         let is_default = function_bindings.caller.as_ref() == Some(&client.id);
+        let function_role = function_bindings.roles.get(&client.id);
         let reaching = |_: &str| vec![client.id.clone()];
         let found_before = findings.found.len();
         let mut assignment = (!client.roles.is_empty())
             .then(|| assign(&mut findings, &pointer, &client.roles))
             .flatten();
-        if let (Some(assignment), Some((_, targets))) =
-            (&mut assignment, function_bindings.roles.get(&client.id))
-        {
+        if let (Some(assignment), Some(role)) = (&mut assignment, function_role) {
             assignment
                 .profiles
-                .retain(|product, _| targets.contains(*product));
+                .retain(|product, _| role.products.contains_key(*product));
             if assignment
                 .profiles
                 .keys()
@@ -1633,13 +1633,13 @@ fn generate_with_function_keys(
             identity_exchange_only: false,
         });
         let mut identity = json!({"kind": "machine", "sub": agent_id});
-        if has_functions && !is_default && !function_bindings.roles.contains_key(&client.id) {
+        if has_functions && !is_default && function_role.is_none() {
             identity["roles"] = json!(client.roles);
         }
         if let Some(project) = &client.coordinator_project {
             identity["coordinatorProject"] = json!(project);
         }
-        if is_default || function_bindings.roles.contains_key(&client.id) {
+        if is_default || function_role.is_some() {
             identity["publicJwksFile"] = json!(client.public_jwks_file);
             if let Some((_, keys)) = key_output {
                 identity["signingKeyRef"] = json!(keys.references[&client.id]);
@@ -1651,6 +1651,10 @@ fn generate_with_function_keys(
             identity["side"] = json!("registry");
         }
         identities.insert(client.id.clone(), identity);
+        if let Some(role) = function_role.filter(|_| findings.found.len() == found_before) {
+            service_role_receipts
+                .insert(role.id.clone(), role.receipt(&client.id, &facts, &granted));
+        }
     }
 
     for user_type in &deployment.user_types {
@@ -2267,11 +2271,10 @@ fn generate_with_function_keys(
         receipt["sessionApps"] = json!(session_receipts);
     }
     if has_functions {
-        let mut bindings = json!({});
-        if let Some(audience) = &function_bindings.audience {
-            bindings["machineAudience"] = json!(audience);
-        }
-        receipt["functionBindings"] = bindings;
+        receipt["functionBindings"] = json!(session_receipt::FunctionBindings {
+            machine_audience: function_bindings.audience.clone(),
+            service_roles: service_role_receipts,
+        });
     }
     let mut receipt_text =
         serde_json::to_string_pretty(&receipt).map_err(|_| ToolingError::InvalidRender {

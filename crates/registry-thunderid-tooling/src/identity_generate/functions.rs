@@ -2,10 +2,11 @@
 //! Identity bindings projected from the service declaration. The service
 //! compiler owns the rest of the declaration and the build it describes.
 
+use super::session_receipt::{ServiceProductBinding, ServiceRoleBinding};
 use super::*;
 use crate::function_caller;
 use registry_platform_config::service_roles::{ServiceRoles, FORMAT};
-use registry_platform_yaml::{Expect, LocalId, Reader, UniqueList};
+use registry_platform_yaml::{Expect, ExternalId, LocalId, Reader, UniqueList};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -68,7 +69,61 @@ pub(super) struct FunctionBindings {
     pub(super) caller: Option<String>,
     pub(super) clients: BTreeMap<String, BTreeSet<String>>,
     pub(super) exchange_keys: BTreeMap<String, registry_platform_config::SecretReference>,
-    pub(super) roles: BTreeMap<String, (String, BTreeSet<String>)>,
+    pub(super) roles: BTreeMap<String, ServiceRole>,
+}
+
+pub(super) struct ServiceRole {
+    pub(super) id: LocalId,
+    /// One target per kind, matching the hosted facts input for the kind.
+    pub(super) products: BTreeMap<String, ProductTarget>,
+}
+
+pub(super) struct ProductTarget {
+    name: LocalId,
+    project: Option<LocalId>,
+}
+
+impl ServiceRole {
+    /// Keep the resolved product grants before permissions are grouped by audience.
+    pub(super) fn receipt(
+        &self,
+        client_id: &str,
+        facts: &MergedFacts,
+        granted: &Granted<'_>,
+    ) -> ServiceRoleBinding {
+        let products = self
+            .products
+            .iter()
+            .map(|(kind, target)| {
+                let mut access_profiles = Vec::new();
+                let mut scopes = BTreeSet::new();
+                for (_, profile) in granted
+                    .iter()
+                    .filter(|(product, _)| *product == kind.as_str())
+                {
+                    access_profiles
+                        .push(LocalId::new(profile.id.as_str()).expect("validated profile id"));
+                    scopes.extend(profile.scopes.iter().cloned());
+                }
+                (
+                    target.name.clone(),
+                    ServiceProductBinding {
+                        kind: LocalId::new(kind.as_str()).expect("matched product kind"),
+                        project: target.project.clone(),
+                        audience: facts.products[kind].audience.clone(),
+                        access_profiles: UniqueList::new(access_profiles)
+                            .expect("one entry per resolved profile"),
+                        scopes: UniqueList::new(scopes.into_iter().collect())
+                            .expect("distinct scopes on the product"),
+                    },
+                )
+            })
+            .collect();
+        ServiceRoleBinding {
+            client_id: ExternalId::new(client_id).expect("validated generated client id"),
+            products,
+        }
+    }
 }
 
 impl FunctionBindings {
@@ -299,10 +354,13 @@ pub(super) fn bind(
                     "Name a service role defined in service.yaml.",
                 );
             }
-            let (_, products) = bindings
+            let role = bindings
                 .roles
                 .entry(format!("{id}-functions-{}", identity.role))
-                .or_insert_with(|| (identity.role.as_str().to_owned(), BTreeSet::new()));
+                .or_insert_with(|| ServiceRole {
+                    id: identity.role.clone(),
+                    products: BTreeMap::new(),
+                });
             for (index, product) in identity.products.iter().enumerate() {
                 let at = format!("{pointer}/asService/products/{index}");
                 let matching: Vec<_> = inventory
@@ -348,7 +406,19 @@ pub(super) fn bind(
                         "Give the role an access profile for the addressed product.",
                     );
                 }
-                products.insert((*kind).clone());
+                let project = match kind.as_str() {
+                    "breg" | "coordinator" | "evidence" => projects(kind)
+                        .and_then(|projects| projects.keys().next())
+                        .cloned(),
+                    _ => None,
+                };
+                role.products.insert(
+                    (*kind).clone(),
+                    ProductTarget {
+                        name: product.clone(),
+                        project,
+                    },
+                );
             }
         }
     }
