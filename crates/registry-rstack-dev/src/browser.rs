@@ -85,8 +85,36 @@ struct Code {
 #[derive(Clone)]
 struct RefreshGrant {
     person: String,
-    product: Product,
+    resource: BrowserResource,
     scopes: Vec<String>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum BrowserResource {
+    Application(Product),
+    Preview { key: String, product: Product },
+}
+
+impl BrowserResource {
+    fn product(&self) -> Product {
+        match self {
+            Self::Application(product) | Self::Preview { product, .. } => *product,
+        }
+    }
+
+    fn entry<'a>(&self, input: &'a RunInput) -> Option<&'a super::plan::ProductPlan> {
+        match self {
+            Self::Application(product) => Some(input.plan.product(*product)),
+            Self::Preview { key, .. } => input.plan.entry(key),
+        }
+    }
+
+    fn preview_key(&self) -> Option<&str> {
+        match self {
+            Self::Application(_) => None,
+            Self::Preview { key, .. } => Some(key),
+        }
+    }
 }
 
 type RefreshDigest = [u8; 32];
@@ -138,7 +166,8 @@ struct BrowserState {
     origin: String,
     cookie_name: String,
     client: BrowserClient,
-    audiences: BTreeMap<String, Product>,
+    audiences: BTreeMap<String, BrowserResource>,
+    allowed_actors: Option<BTreeSet<String>>,
     jwks: Value,
     expires: Arc<AtomicU64>,
     sessions: Mutex<BTreeMap<String, Session>>,
@@ -192,6 +221,49 @@ impl BrowserServer {
         issuer: Arc<Issuer>,
         client: BrowserClient,
     ) -> Result<Self> {
+        Self::start_with(listener, input, issuer, client, None, None)
+    }
+
+    pub(super) fn start_preview(
+        listener: TcpListener,
+        input: Arc<RunInput>,
+        issuer: Arc<Issuer>,
+        client: BrowserClient,
+        allowed_actors: BTreeSet<String>,
+        product_keys: BTreeSet<String>,
+    ) -> Result<Self> {
+        ensure!(
+            !allowed_actors.is_empty(),
+            "preview browser actors cannot be empty"
+        );
+        ensure!(
+            !product_keys.is_empty(),
+            "preview browser products cannot be empty"
+        );
+        for key in &product_keys {
+            ensure!(
+                input.plan.entry(key).is_some(),
+                "preview browser product {key} is not in the run plan"
+            );
+        }
+        Self::start_with(
+            listener,
+            input,
+            issuer,
+            client,
+            Some(allowed_actors),
+            Some(product_keys),
+        )
+    }
+
+    fn start_with(
+        listener: TcpListener,
+        input: Arc<RunInput>,
+        issuer: Arc<Issuer>,
+        client: BrowserClient,
+        allowed_actors: Option<BTreeSet<String>>,
+        preview_product_keys: Option<BTreeSet<String>>,
+    ) -> Result<Self> {
         listener.set_nonblocking(true)?;
         ensure!(
             listener.local_addr()?.ip().is_loopback() && listener.local_addr()?.is_ipv4(),
@@ -207,15 +279,34 @@ impl BrowserServer {
             "invalid development run ID"
         );
         validate_client(&client)?;
-        // Each audience maps to one product. A person audience shared by several
-        // products would need this map to hold all of them, with the sign-in
-        // choosing among them. Only BReg can be a member today, so one suffices.
+        // Each authorization resource retains the exact preview plan key. The
+        // code and refresh grants can therefore never fall back to another
+        // project of the same product kind.
         let mut audiences = BTreeMap::new();
-        for entry in &input.plan.products {
+        let product_entries: Vec<_> = if let Some(keys) = preview_product_keys.as_ref() {
+            keys.iter()
+                .map(|key| {
+                    let entry = input.plan.entry(key).expect("validated preview product");
+                    (
+                        entry,
+                        BrowserResource::Preview {
+                            key: key.clone(),
+                            product: entry.product,
+                        },
+                    )
+                })
+                .collect()
+        } else {
+            input
+                .plan
+                .products
+                .iter()
+                .map(|entry| (entry, BrowserResource::Application(entry.product)))
+                .collect()
+        };
+        for (entry, resource) in product_entries {
             ensure!(
-                audiences
-                    .insert(entry.audience.clone(), entry.product)
-                    .is_none(),
+                audiences.insert(entry.audience.clone(), resource).is_none(),
                 "one audience maps to two products"
             );
         }
@@ -227,6 +318,7 @@ impl BrowserServer {
             origin: origin.clone(),
             client,
             audiences,
+            allowed_actors,
             jwks: issuer.public_jwks(),
             expires: expires.clone(),
             sessions: Mutex::new(BTreeMap::new()),
@@ -527,28 +619,45 @@ async fn select_person(
 }
 
 fn person_can_use(state: &BrowserState, alias: &str, authorization: &Authorization) -> bool {
-    granted_scopes(state, alias, authorization.product, &authorization.scopes).is_some()
+    granted_scopes(state, alias, &authorization.resource, &authorization.scopes).is_some()
 }
 
 fn granted_scopes(
     state: &BrowserState,
     alias: &str,
-    product: Product,
+    resource: &BrowserResource,
     requested: &[String],
 ) -> Option<Vec<String>> {
     let plan = &state.input.plan;
-    plan.people
+    let person = plan
+        .people
         .get(alias)
-        .filter(|person| plan.browser_eligible(alias, person))
-        .and_then(|person| person.grants.get(&product))
-        .and_then(|grant| {
-            let scopes: Vec<_> = requested
-                .iter()
-                .filter(|scope| grant.scopes.contains(scope))
-                .cloned()
-                .collect();
-            (requested.is_empty() || !scopes.is_empty()).then_some(scopes)
+        .filter(|_| {
+            state
+                .allowed_actors
+                .as_ref()
+                .is_none_or(|actors| actors.contains(alias))
         })
+        .filter(|person| plan.browser_eligible(alias, person))?;
+    let entry = resource.entry(&state.input)?;
+    let grant = person.grant_for(entry);
+    if matches!(resource, BrowserResource::Preview { .. }) && grant.is_none() {
+        return Some(Vec::new());
+    }
+    let grant = grant?;
+    let scopes: Vec<_> = requested
+        .iter()
+        .filter(|scope| grant.scopes.contains(scope))
+        .cloned()
+        .collect();
+    if matches!(resource, BrowserResource::Preview { .. })
+        || requested.is_empty()
+        || !scopes.is_empty()
+    {
+        Some(scopes)
+    } else {
+        None
+    }
 }
 
 fn issue_code(
@@ -659,7 +768,7 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
             .get("code_verifier")
             .is_some_and(|verifier| verify_pkce(verifier, &issued.authorization.challenge))
         || !form.get("resource").is_some_and(|resource| {
-            state.audiences.get(resource) == Some(&issued.authorization.product)
+            state.audiences.get(resource) == Some(&issued.authorization.resource)
         })
     {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
@@ -667,39 +776,69 @@ async fn exchange_code(state: &BrowserState, form: &BTreeMap<String, String>) ->
     let Some(person) = state.input.plan.people.get(&issued.person) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
     };
-    let product = issued.authorization.product;
-    let Some(scopes) = granted_scopes(state, &issued.person, product, &issued.authorization.scopes)
-    else {
+    let resource = issued.authorization.resource.clone();
+    let Some(scopes) = granted_scopes(
+        state,
+        &issued.person,
+        &resource,
+        &issued.authorization.scopes,
+    ) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant");
     };
     let Some(issuer) = state.issuer.upgrade() else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
-    let access = issuer
-        .sign_browser_access(
-            &state.input,
-            &issued.person,
-            product,
-            &state.client.id,
-            &scopes,
-            expires,
-        )
-        .await;
-    let identity = issuer
-        .sign_id_token(
-            &state.origin,
-            &state.client.id,
-            &person.subject,
-            &issued.authorization.nonce,
-            expires,
-        )
-        .await;
+    let access = if let Some(key) = resource.preview_key() {
+        issuer
+            .sign_preview_browser_access(
+                &state.input,
+                &issued.person,
+                key,
+                &state.client.id,
+                &scopes,
+                expires,
+            )
+            .await
+    } else {
+        issuer
+            .sign_browser_access(
+                &state.input,
+                &issued.person,
+                resource.product(),
+                &state.client.id,
+                &scopes,
+                expires,
+            )
+            .await
+    };
+    let identity = if resource.preview_key().is_some() {
+        issuer
+            .sign_preview_id_token(
+                &state.origin,
+                &state.client.id,
+                &person.subject,
+                &issued.authorization.nonce,
+                &issued.person,
+                expires,
+            )
+            .await
+    } else {
+        issuer
+            .sign_id_token(
+                &state.origin,
+                &state.client.id,
+                &person.subject,
+                &issued.authorization.nonce,
+                expires,
+            )
+            .await
+    };
     let (Ok(access), Ok(identity)) = (access, identity) else {
         return oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable");
     };
     let grant = RefreshGrant {
         person: issued.person,
-        product,
+        resource,
         scopes,
     };
     let scopes = format_scope(&grant.scopes);
@@ -752,13 +891,15 @@ async fn refresh(state: &BrowserState, form: &BTreeMap<String, String>) -> Respo
     let Some(grant) = grant else {
         return invalid_grant();
     };
-    if form
-        .get("resource")
-        .is_some_and(|resource| resource != &state.input.plan.product(grant.product).audience)
-    {
+    if form.get("resource").is_some_and(|requested| {
+        grant
+            .resource
+            .entry(&state.input)
+            .is_none_or(|entry| requested != &entry.audience)
+    }) {
         return invalid_grant();
     }
-    let Some(mut scopes) = granted_scopes(state, &grant.person, grant.product, &grant.scopes)
+    let Some(mut scopes) = granted_scopes(state, &grant.person, &grant.resource, &grant.scopes)
     else {
         return invalid_grant();
     };
@@ -775,17 +916,30 @@ async fn refresh(state: &BrowserState, form: &BTreeMap<String, String>) -> Respo
     let Some(issuer) = state.issuer.upgrade() else {
         return unavailable();
     };
-    let Ok(access) = issuer
-        .sign_browser_access(
-            &state.input,
-            &grant.person,
-            grant.product,
-            &state.client.id,
-            &scopes,
-            expires,
-        )
-        .await
-    else {
+    let access = if let Some(key) = grant.resource.preview_key() {
+        issuer
+            .sign_preview_browser_access(
+                &state.input,
+                &grant.person,
+                key,
+                &state.client.id,
+                &scopes,
+                expires,
+            )
+            .await
+    } else {
+        issuer
+            .sign_browser_access(
+                &state.input,
+                &grant.person,
+                grant.resource.product(),
+                &state.client.id,
+                &scopes,
+                expires,
+            )
+            .await
+    };
+    let Ok(access) = access else {
         return unavailable();
     };
     let refresh_token = match store_refresh(state, Some(digest), grant) {
@@ -1017,7 +1171,7 @@ fn escape_html(value: &str) -> String {
 #[derive(Clone)]
 struct Authorization {
     redirect: Url,
-    product: Product,
+    resource: BrowserResource,
     scopes: Vec<String>,
     state: String,
     nonce: String,
@@ -1042,7 +1196,7 @@ fn parse_authorization(
     query: &str,
     client_id: &str,
     redirect_uri: &str,
-    audiences: &BTreeMap<String, Product>,
+    audiences: &BTreeMap<String, BrowserResource>,
 ) -> Result<Authorization> {
     let values = parse_form(query)?;
     let required = |key: &str| -> Result<&str> {
@@ -1079,7 +1233,7 @@ fn parse_authorization(
         "invalid state or nonce"
     );
     let resource = required("resource")?;
-    let product = *audiences.get(resource).context("unknown resource")?;
+    let resource = audiences.get(resource).context("unknown resource")?.clone();
     let scopes: Vec<_> = required("scope")?
         .split_whitespace()
         .map(str::to_owned)
@@ -1129,7 +1283,7 @@ fn parse_authorization(
     }
     Ok(Authorization {
         redirect: Url::parse(redirect_uri)?,
-        product,
+        resource,
         scopes: scopes
             .into_iter()
             .filter(|scope| scope != "openid" && scope != "profile")
@@ -1176,7 +1330,7 @@ mod tests {
         let valid = "client_id=app&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&response_type=code&code_challenge=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&code_challenge_method=S256&state=state-1&nonce=nonce-1&scope=openid%20registry.read&resource=registry-service";
         let audiences = [(
             "registry-service".to_owned(),
-            super::super::plan::Product::Breg,
+            BrowserResource::Application(super::super::plan::Product::Breg),
         )]
         .into_iter()
         .collect();
@@ -1305,6 +1459,344 @@ mod tests {
             assert!(tokens["id_token"].as_str().is_some());
             assert!(tokens["refresh_token"].as_str().is_some());
             assert!(tokens["expires_in"].as_u64().is_some_and(|seconds| (1795..=1800).contains(&seconds)));
+        });
+    }
+
+    #[test]
+    fn preview_browser_only_offers_explicit_eligible_actors() {
+        let scratch = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut input: RunInput = serde_json::from_value(json!({
+            "run_id": "0123456789abcdef0123456789abcdef", "project": "/project",
+            "ttl_seconds": 1800,
+            "plan": {"issuer": origin,
+                "products": [{"id": "businesses", "product": "breg", "project": ".",
+                    "audience": "registry-service"}],
+                "people": {
+                    "allowed": {"subject": "subject-1", "client": "allowed-client",
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
+                            "claims": {"registry_actor_kind": "human"}}}},
+                    "excluded": {"subject": "subject-2", "client": "excluded-client",
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
+                            "claims": {"registry_actor_kind": "human"}}}},
+                    "machine": {"subject": "subject-3", "client": "machine-client",
+                        "client_credentials": true,
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
+                            "claims": {"registry_actor_kind": "service"}}}}
+                }, "journeyFile": "dev-journeys.yaml"},
+            "schema_people": [],
+            "breg_projects": {"businesses": {"principal": "sub", "purpose": false,
+                "requires_postgis": false, "encrypts_fields": false, "named_clients": []}},
+            "casework_principals": {}, "binaries": {}
+        }))
+        .unwrap();
+        input.breg_authority = None;
+        let project = registry_platform_yaml::LocalId::new("businesses").unwrap();
+        for person in input.plan.people.values_mut() {
+            let grant = person.grants.remove(&Product::Breg).unwrap();
+            person.project_grants.insert(project.clone(), grant);
+        }
+        let issuer = Arc::new(Issuer::create(scratch.path()).unwrap());
+        let server = BrowserServer::start_preview(
+            listener,
+            Arc::new(input),
+            issuer,
+            BrowserClient {
+                id: "app".to_owned(),
+                secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
+                redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+                post_logout_redirect_uris: vec!["http://127.0.0.1:4000".to_owned()],
+            },
+            BTreeSet::from(["allowed".to_owned(), "machine".to_owned()]),
+            BTreeSet::from(["businesses".to_owned()]),
+        )
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            server.activate(clock().unwrap() + 1800);
+            let http = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            let verifier = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+            let auth_url = format!("{}/authorize?client_id=app&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&response_type=code&code_challenge={}&code_challenge_method=S256&state=state-1&nonce=nonce-1&scope=openid%20registry.read&resource=registry-service", server.origin, pkce_challenge(verifier));
+            for refused_actor in ["excluded", "machine"] {
+                let page = http.get(&auth_url).send().await.unwrap();
+                assert_eq!(page.status(), StatusCode::OK);
+                let page = page.text().await.unwrap();
+                assert!(page.contains("value=\"allowed\""));
+                assert!(!page.contains(&format!("value=\"{refused_actor}\"")));
+                let transaction = page
+                    .split("name=\"transaction\" value=\"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap();
+                let refused = http
+                    .post(format!("{}/authorize", server.origin))
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(format!("transaction={transaction}&identity={refused_actor}"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+                assert_eq!(refused.json::<Value>().await.unwrap()["error"], "access_denied");
+            }
+        });
+    }
+
+    #[test]
+    fn preview_browser_uses_exact_products_and_keeps_no_grant_sign_in() {
+        let scratch = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut input: RunInput = serde_json::from_value(json!({
+            "run_id": "0123456789abcdef0123456789abcdef", "project": "/project",
+            "ttl_seconds": 1800,
+            "plan": {"issuer": origin,
+                "products": [
+                    {"id": "businesses", "product": "breg", "project": ".",
+                        "audience": "registry-service"},
+                    {"id": "permit-flow", "product": "coordinator", "project": "coordinator",
+                        "audience": "coordinator-service"}
+                ],
+                "people": {
+                    "breg-only": {"subject": "subject-1", "client": "breg-authored-client",
+                        "displayName": "BReg Person",
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"],
+                            "claims": {"registry_actor_kind": "human", "office": "central"}}}},
+                    "coordinator": {"subject": "subject-2", "client": "coordinator-authored-client",
+                        "displayName": "Coordinator Person",
+                        "grants": {"coordinator": {"profile": "producer", "scopes": ["coordinator.run"],
+                            "claims": {"registry_actor_kind": "human", "workflow_role": "producer"}}}},
+                    "excluded": {"subject": "subject-3", "client": "excluded-client",
+                        "grants": {"breg": {"profile": "viewer", "scopes": ["registry.read"]}}},
+                    "machine": {"subject": "subject-4", "client": "machine-client",
+                        "client_credentials": true,
+                        "grants": {"coordinator": {"profile": "producer", "scopes": ["coordinator.run"]}}}
+                }, "journeyFile": "dev-journeys.yaml"},
+            "schema_people": [],
+            "breg_projects": {"businesses": {"principal": "sub", "purpose": false,
+                "requires_postgis": false, "encrypts_fields": false, "named_clients": []}},
+            "casework_principals": {}, "binaries": {}
+        }))
+        .unwrap();
+        input.breg_authority = None;
+        for (alias, product, key) in [
+            ("breg-only", Product::Breg, "businesses"),
+            ("coordinator", Product::Coordinator, "permit-flow"),
+            ("excluded", Product::Breg, "businesses"),
+            ("machine", Product::Coordinator, "permit-flow"),
+        ] {
+            let grant = input
+                .plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .remove(&product)
+                .unwrap();
+            input
+                .plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .project_grants
+                .insert(registry_platform_yaml::LocalId::new(key).unwrap(), grant);
+        }
+        let server = BrowserServer::start_preview(
+            listener,
+            Arc::new(input),
+            Arc::new(Issuer::create(scratch.path()).unwrap()),
+            BrowserClient {
+                id: "app".to_owned(),
+                secret: Zeroizing::new("a-secret-longer-than-thirty-two-bytes".to_owned()),
+                redirect_uri: "http://127.0.0.1:4000/callback".to_owned(),
+                post_logout_redirect_uris: vec!["http://127.0.0.1:4000".to_owned()],
+            },
+            BTreeSet::from([
+                "breg-only".to_owned(),
+                "coordinator".to_owned(),
+                "machine".to_owned(),
+            ]),
+            BTreeSet::from(["businesses".to_owned(), "permit-flow".to_owned()]),
+        )
+        .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            server.activate(clock().unwrap() + 1800);
+            let http = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            let verifier = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+            let authorize = |state: &str, resource: &str, scope: &str, prompt: bool| format!(
+                "{}/authorize?client_id=app&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&response_type=code&code_challenge={}&code_challenge_method=S256&state={state}&nonce=nonce-{state}&scope=openid%20{scope}&resource={resource}{}",
+                server.origin,
+                pkce_challenge(verifier),
+                if prompt { "&prompt=login" } else { "" },
+            );
+            let code_from = |response: &reqwest::Response| {
+                Url::parse(response.headers()[header::LOCATION].to_str().unwrap())
+                    .unwrap()
+                    .query_pairs()
+                    .find(|(name, _)| name == "code")
+                    .unwrap()
+                    .1
+                    .into_owned()
+            };
+            let exchange = |code: &str, resource: &str| format!(
+                "grant_type=authorization_code&client_id=app&client_secret=a-secret-longer-than-thirty-two-bytes&code={code}&redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Fcallback&code_verifier={verifier}&resource={resource}"
+            );
+            let claims = |token: &str| {
+                let encoded = token.split('.').nth(1).unwrap();
+                serde_json::from_slice::<Value>(&URL_SAFE_NO_PAD.decode(encoded).unwrap()).unwrap()
+            };
+
+            let page = http
+                .get(authorize("breg", "registry-service", "registry.read", true))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(page.status(), StatusCode::OK);
+            let page = page.text().await.unwrap();
+            assert!(page.contains("BReg Person"));
+            assert!(page.contains("Coordinator Person"));
+            assert!(!page.contains("value=\"excluded\""));
+            assert!(!page.contains("value=\"machine\""));
+            let transaction = page
+                .split("name=\"transaction\" value=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let selected = http
+                .post(format!("{}/authorize", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("transaction={transaction}&identity=breg-only"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(selected.status(), StatusCode::SEE_OTHER);
+            let cookie = selected.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned();
+            let breg: Value = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(exchange(&code_from(&selected), "registry-service"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let breg_access = claims(breg["access_token"].as_str().unwrap());
+            assert_eq!(breg["scope"], "openid registry.read");
+            assert_eq!(breg_access["client_id"], "breg-authored-client");
+            assert_eq!(breg_access["office"], "central");
+            assert_eq!(breg_access["rstack_dev_actor"], "breg-only");
+
+            let sso = http
+                .get(authorize("coordinator", "coordinator-service", "coordinator.run", false))
+                .header(header::COOKIE, &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(sso.status(), StatusCode::SEE_OTHER, "the existing person session skips the picker");
+            let empty: Value = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(exchange(&code_from(&sso), "coordinator-service"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(empty["scope"], "openid");
+            let empty_access = claims(empty["access_token"].as_str().unwrap());
+            assert_eq!(empty_access["aud"], "coordinator-service");
+            assert_eq!(empty_access["client_id"], "app");
+            assert_eq!(empty_access["sub"], "subject-1");
+            assert_eq!(empty_access["rstack_dev_actor"], "breg-only");
+            assert_eq!(empty_access["scope"], "");
+            assert!(empty_access.get("office").is_none());
+            assert!(empty_access.get("registry_actor_kind").is_none());
+
+            let refreshed: Value = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!(
+                    "client_id=app&client_secret=a-secret-longer-than-thirty-two-bytes&grant_type=refresh_token&refresh_token={}&resource=coordinator-service",
+                    empty["refresh_token"].as_str().unwrap(),
+                ))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(refreshed["scope"], "openid");
+            let refreshed_access = claims(refreshed["access_token"].as_str().unwrap());
+            assert_eq!(refreshed_access["client_id"], "app");
+            assert_eq!(refreshed_access["scope"], "");
+            assert_eq!(refreshed_access["rstack_dev_actor"], "breg-only");
+
+            let picker = http
+                .get(authorize("fresh", "coordinator-service", "coordinator.run", true))
+                .header(header::COOKIE, &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(picker.status(), StatusCode::OK);
+            let picker = picker.text().await.unwrap();
+            assert!(picker.contains("BReg Person"));
+            assert!(picker.contains("Coordinator Person"));
+            let transaction = picker
+                .split("name=\"transaction\" value=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let selected = http
+                .post(format!("{}/authorize", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("transaction={transaction}&identity=coordinator"))
+                .send()
+                .await
+                .unwrap();
+            let coordinator: Value = http
+                .post(format!("{}/token", server.origin))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(exchange(&code_from(&selected), "coordinator-service"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let coordinator_access = claims(coordinator["access_token"].as_str().unwrap());
+            assert_eq!(coordinator["scope"], "openid coordinator.run");
+            assert_eq!(coordinator_access["client_id"], "coordinator-authored-client");
+            assert_eq!(coordinator_access["workflow_role"], "producer");
+            assert_eq!(coordinator_access["rstack_dev_actor"], "coordinator");
         });
     }
 

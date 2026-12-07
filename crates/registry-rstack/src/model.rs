@@ -9,9 +9,10 @@ const RELEASE_SCHEMAS: [&str; 2] = [
     "registry-stack.release-candidate.v3",
 ];
 const PLATFORMS: [&str; 3] = ["linux-amd64", "linux-arm64", "macos-arm64"];
-// Binaries published as standalone release assets that rstack never installs.
+// Binaries published as standalone release assets.
 // Mirrors DISTRIBUTION_ONLY_BINARIES in release/scripts/rstack_components.py.
-const DISTRIBUTION_ONLY_BINARIES: [&str; 2] = ["registry-language-server", "registry-session"];
+const DISTRIBUTION_ONLY_BINARIES: [&str; 1] = ["registry-language-server"];
+const SESSION_COMPONENT_FIRST_RELEASE: (u64, u64, u64) = (0, 55, 0);
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -95,19 +96,11 @@ impl ComponentManifest {
                 self.schema_version
             ));
         }
-        let version = self
-            .release
-            .strip_prefix('v')
-            .ok_or("release must use a v-prefixed tag")?;
-        if version.split('.').count() != 3
-            || version.split('.').any(|part| {
-                part.is_empty()
-                    || (part.len() > 1 && part.starts_with('0'))
-                    || part.parse::<u64>().is_err()
-            })
-        {
-            return Err("release must use a canonical semantic version tag".into());
+        if !self.release.starts_with('v') {
+            return Err("release must use a v-prefixed tag".into());
         }
+        parse_release_version(&self.release)
+            .map_err(|_| "release must use a canonical semantic version tag")?;
         for (platform, asset) in &self.launcher {
             if !PLATFORMS.contains(&platform.as_str()) {
                 return Err(format!("unsupported launcher platform {platform}"));
@@ -294,10 +287,16 @@ impl ReleaseManifest {
                 ));
             }
         }
+        let standalone_session =
+            parse_release_version(&manifest.release.tag)? < SESSION_COMPONENT_FIRST_RELEASE;
         for payload in &manifest.payloads {
             if payload.kind == "binary"
                 && !covered.contains(&payload.name)
-                && !distribution_only_binary(&payload.name, &manifest.release.tag)
+                && !distribution_only_binary(
+                    &payload.name,
+                    &manifest.release.tag,
+                    standalone_session,
+                )
             {
                 return Err(format!(
                     "binary payload {} is not classified by components",
@@ -353,10 +352,44 @@ fn asset_name(binary: &str, release: &str, platform: &str) -> String {
     format!("{binary}-{release}-{platform}{suffix}")
 }
 
-fn distribution_only_binary(name: &str, release: &str) -> bool {
-    DISTRIBUTION_ONLY_BINARIES.iter().any(|binary| {
-        PLATFORMS
-            .iter()
-            .any(|platform| name == asset_name(binary, release, platform))
-    })
+fn distribution_only_binary(name: &str, release: &str, standalone_session: bool) -> bool {
+    DISTRIBUTION_ONLY_BINARIES
+        .into_iter()
+        .chain(standalone_session.then_some("registry-session"))
+        .any(|binary| {
+            PLATFORMS
+                .iter()
+                .any(|platform| name == asset_name(binary, release, platform))
+        })
+}
+
+pub(crate) fn parse_release_version(release: &str) -> Result<(u64, u64, u64), String> {
+    let version = release
+        .strip_prefix('v')
+        .ok_or("release must start with v")?;
+    let mut parts = version.split('.');
+    let major = parse_version_part(parts.next(), release)?;
+    let minor = parse_version_part(parts.next(), release)?;
+    let patch = parse_version_part(parts.next(), release)?;
+    if parts.next().is_some() {
+        return Err(format!(
+            "release {release} must be an exact canonical vX.Y.Z tag"
+        ));
+    }
+    Ok((major, minor, patch))
+}
+
+fn parse_version_part(part: Option<&str>, release: &str) -> Result<u64, String> {
+    let part =
+        part.ok_or_else(|| format!("release {release} must be an exact canonical vX.Y.Z tag"))?;
+    if part.is_empty()
+        || (part.len() > 1 && part.starts_with('0'))
+        || !part.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(format!(
+            "release {release} must be an exact canonical vX.Y.Z tag"
+        ));
+    }
+    part.parse()
+        .map_err(|_| format!("release {release} must be an exact canonical vX.Y.Z tag"))
 }

@@ -95,8 +95,37 @@ function registryUrl(origin, id, type, profile, recordId = '') {
   return url
 }
 
-async function registryGet(url) {
-  const response = await fetch(url, {
+async function signInPreview(page, report, actor = report?.signInAs?.[0]) {
+  if (!actor) return
+  await page.goto(report.application)
+  await page.locator(`input[name="identity"][value="${actor}"]`).check()
+  await Promise.all([
+    page.waitForURL(new URL(report.application).href),
+    page.getByRole('button', { name: 'Sign in', exact: true }).click(),
+  ])
+}
+
+function browserFetch(page) {
+  return async (url, init = {}) => {
+    const cookies = await page.context().cookies(String(url))
+    const headers = new Headers(init.headers)
+    if (cookies.length) headers.set('Cookie', cookies.map(({ name, value }) => name + '=' + value).join('; '))
+    return fetch(url, { ...init, headers })
+  }
+}
+
+async function withPreviewFetch(browser, report, operation) {
+  const page = await browser.newPage()
+  try {
+    await signInPreview(page, report)
+    return await operation(browserFetch(page))
+  } finally {
+    await page.close()
+  }
+}
+
+async function registryGet(url, get = fetch) {
+  const response = await get(url, {
     headers: { Accept: 'application/json', 'Registry-Client': 'page' },
     signal: AbortSignal.timeout(8_000),
     redirect: 'error',
@@ -160,7 +189,7 @@ async function renewal(page, url) {
   await reviewRenewalAsNew(page, url)
   const listUrl = registryUrl(url, 'licences', 'licences', 'licence-holder')
   async function licence() {
-    const { items } = await registryGet(listUrl)
+    const { items } = await registryGet(listUrl, browserFetch(page))
     assert.equal(items.length, 1)
     assert.match(items[0].recordId, uuid)
     return items[0]
@@ -278,7 +307,7 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
   const registrationNumber = 'BR-BROWSER-2026-001'
   const listUrl = registryUrl(url, 'businesses', 'businesses', 'business-registrar')
   const matching = async () => {
-    const { items } = await registryGet(listUrl)
+    const { items } = await registryGet(listUrl, browserFetch(page))
     assert.ok(items.some(record => record.domainData.registrationNumber === 'BR-STARTUP-2026-001'))
     return items.filter(record => record.domainData.registrationNumber === registrationNumber)
   }
@@ -287,7 +316,7 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
     method: 'POST',
     headers: { 'Idempotency-Key': randomUUID(), 'content-type': 'application/json' },
     body: JSON.stringify({ legalName, registrationNumber: 'BR-STARTUP-2026-001' }),
-  })
+  }, browserFetch(page))
   assert.ok([409, 422].includes(duplicate.status), 'BReg must refuse the duplicate registration.')
   assert.equal(duplicate.outcomeMarker, 'not-written')
   assert.deepEqual([duplicate.body?.code, duplicate.body?.outcomeUnknown], ['function.product-refused', false])
@@ -338,7 +367,7 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
   const recordId = (await page.locator('#record-id').textContent())?.trim()
   assert.match(recordId ?? '', uuid)
   const recordUrl = registryUrl(url, 'businesses', 'businesses', 'business-registrar', recordId)
-  const { data: record } = await registryGet(recordUrl)
+  const { data: record } = await registryGet(recordUrl, browserFetch(page))
   assert.equal(record.recordId, recordId)
   assert.equal(record.revisionId, '1')
   assert.deepEqual(record.domainData, { legalName: expectedName, registrationNumber, registeringOffice: 'central', status: 'registered' })
@@ -348,9 +377,10 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
   return { matchingRecords: records.length, revision: Number(record.revisionId) }
 }
 
-async function functionFreeBusiness(browser, url) {
+async function functionFreeBusiness(browser, url, _journey, report) {
   const page = await browser.newPage()
   try {
+    await signInPreview(page, report)
     await page.goto(url.href)
     assert.equal(await page.title(), 'Function-free registration')
     const result = await page.evaluate(async () => {
@@ -378,8 +408,8 @@ async function functionFreeBusiness(browser, url) {
 }
 
 // Same-origin gateway call as that actor's page would make it.
-async function actorCall(origin, path, init = {}) {
-  const response = await fetch(new URL(path, origin), {
+async function actorCall(origin, path, init = {}, get = fetch) {
+  const response = await get(new URL(path, origin), {
     ...init,
     headers: { Accept: 'application/json', 'Registry-Client': 'page', Origin: origin.origin, ...init.headers },
     signal: AbortSignal.timeout(8_000),
@@ -489,49 +519,81 @@ async function permitRetry(page, applicantUrl) {
 // the run record the assessment and the decision in BReg. A second run whose
 // start the browser tampers with reviews and decides only the record the
 // Coordinator read.
-async function permitReview(browser, url, report, coordinatorOnly) {
-  const actors = report.previewActors
-  assert.deepEqual(Object.keys(actors ?? {}), ['applicant', 'neighbour', 'officer'])
-  const [applicantUrl, neighbourUrl, officerUrl] = ['applicant', 'neighbour', 'officer'].map(name => loopback(actors[name]))
-  assert.equal(applicantUrl.href, url.href)
-  assert.equal(new Set([applicantUrl.origin, neighbourUrl.origin, officerUrl.origin]).size, 3)
-  assert.ok(report.substitutions.includes('per-actor gateway origin (development)'))
+async function permitSession(browser, url, report, run) {
+  assert.deepEqual(report.signInAs, ['applicant', 'neighbour', 'officer'])
+  assert.equal(report.previewActors, undefined)
+  assert.equal(url.href, report.application)
+  assert.equal(
+    (await actorCall(url, '/registry/permits/v1/records/permit-applications')).status,
+    401,
+  )
+  const applicant = await browser.newPage()
+  const neighbour = await browser.newPage()
+  const officer = await browser.newPage()
+  try {
+    await signInPreview(applicant, report, 'applicant')
+    await signInPreview(neighbour, report, 'neighbour')
+    await signInPreview(officer, report, 'officer')
+    const read = (page, path) => actorCall(url, path, {}, browserFetch(page))
+    assert.equal((await read(applicant, '/session/me')).body?.claims?.sub, 'applicant')
+    assert.equal((await read(officer, '/session/me')).body?.claims?.sub, 'officer')
+    const registry = await read(officer, '/registry/permits/v1/records/permit-applications')
+    assert.equal(registry.status, 200, 'The officer could not read BReg after signing in.')
+    assert.ok(registry.body?.items.length > 0, 'The officer did not see the seeded BReg record.')
+    const review = await read(officer, '/registry/casework/v1/review-tasks')
+    assert.equal(review.status, 200, 'The officer could not read Casework after signing in.')
+    const flow = '/registry/permit-flow/v1/workflows/permit-flow'
+    assert.equal((await read(applicant, flow)).status, 200, 'The applicant could not read Coordinator after signing in.')
+    const refused = await browserFetch(officer)(new URL(flow, url), {
+      headers: { 'Registry-Client': 'page' }, redirect: 'error',
+    })
+    assert.equal(refused.status, 403, 'Coordinator must refuse the signed-in officer without Coordinator authority.')
+    assert.equal(refused.headers.get('registry-session-answer'), null, 'The refusal must come from Coordinator.')
+    assert.equal((await refused.json()).code, 'operation.not-authorized')
+    return await run({ applicant, neighbour, officer })
+  } finally {
+    await applicant.close()
+    await neighbour.close()
+    await officer.close()
+  }
+}
+
+async function permitReview(browser, url, report, coordinatorOnly, peers) {
+  const call = (actor, path, init) => actorCall(url, path, init, browserFetch(peers[actor]))
   if (coordinatorOnly) {
-    const refused = await actorCall(applicantUrl, '/api/functions/digest-application', {
+    const refused = await call('applicant', '/api/functions/digest-application', {
       method: 'POST', headers: { 'X-Registry-Preview-Caller-Kind': 'coordinator' },
     })
     assert.equal(refused.status, 404, 'The applicant cannot call a Coordinator-only function.')
     assert.equal(refused.body?.code, 'session.not-found')
     // The page function service.yaml opens to officers names the officer from
     // the run's own records, and refuses the actors without that role.
-    const officerCall = await actorCall(officerUrl, '/api/functions/whoami', { method: 'POST' })
+    const officerCall = await call('officer', '/api/functions/whoami', { method: 'POST' })
     assert.equal(officerCall.status, 200)
-    assert.deepEqual(officerCall.body, {
-      caller: {
-        kind: 'person', via: 'page', person: { subject: 'officer', issuer: report.issuer, signInKind: 'officer', claims: {} },
-      },
-    })
-    for (const origin of [applicantUrl, neighbourUrl]) {
-      const other = await actorCall(origin, '/api/functions/whoami', { method: 'POST' })
+    const { kind, via, person } = officerCall.body.caller
+    assert.deepEqual([kind, via, person.subject, person.issuer], ['person', 'page', 'officer', report.issuer])
+    assert.equal(person.claims.rstack_dev_actor, 'officer')
+    for (const actor of ['applicant', 'neighbour']) {
+      const other = await call(actor, '/api/functions/whoami', { method: 'POST' })
       assert.equal(other.status, 403, 'Only an officer may call the officer page function.')
     }
   }
   for (const path of ['/', '/app.js', '/service.css']) {
-    const bodies = await Promise.all([applicantUrl, neighbourUrl, officerUrl].map(async origin => {
-      const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(8_000), redirect: 'error' })
+    const bodies = await Promise.all(Object.values(peers).map(async page => {
+      const response = await browserFetch(page)(new URL(path, url), { signal: AbortSignal.timeout(8_000), redirect: 'error' })
       assert.equal(response.status, 200, path)
       return Buffer.from(await response.arrayBuffer())
     }))
-    assert.ok(bodies.every(body => body.equals(bodies[0])), `The actor origins served different bytes for ${path}.`)
+    assert.ok(bodies.every(body => body.equals(bodies[0])), `The preview served different bytes to signed-in people for ${path}.`)
   }
   // The neighbour's application, seeded by the startup journey.
-  const listed = await actorCall(officerUrl, '/registry/permits/v1/records/permit-applications')
+  const listed = await call('officer', '/registry/permits/v1/records/permit-applications')
   assert.equal(listed.status, 200)
   const neighbourApplication = listed.body.items.find(record => record.domainData.activity === 'Daytime survey')
   assert.equal(neighbourApplication?.domainData.status, 'submitted')
 
   const errors = []
-  const open = async () => {
+  const open = async actor => {
     const requests = []
     const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
     const page = await context.newPage()
@@ -539,8 +601,9 @@ async function permitReview(browser, url, report, coordinatorOnly) {
     page.on('pageerror', () => errors.push('uncaught page error'))
     page.on('request', request => {
       const path = new URL(request.url()).pathname
-      if (path.startsWith('/registry/') || path.startsWith('/_rstack/actor')) requests.push(request)
+      if (path.startsWith('/registry/') || path === '/session/me') requests.push(request)
     })
+    await signInPreview(page, report, actor)
     return { context, page, requests }
   }
   async function checkHeaders(requests) {
@@ -550,21 +613,21 @@ async function permitReview(browser, url, report, coordinatorOnly) {
       assert.equal(headers['registry-client'], 'page')
     }
   }
-  const retry = await open()
+  const retry = await open('applicant')
   try {
-    await permitRetry(retry.page, applicantUrl)
-    assert.ok(retry.requests.some(request => new URL(request.url()).pathname === '/_rstack/actor'))
+    await permitRetry(retry.page, url)
+    assert.ok(retry.requests.some(request => new URL(request.url()).pathname === '/session/me'))
     assert.ok(retry.requests.some(request => new URL(request.url()).pathname.startsWith('/registry/permit-flow/')))
     // Playwright needs the owning context to read full request headers.
     await checkHeaders(retry.requests)
   } finally {
     await retry.context.close()
   }
-  const applicant = await open()
-  const officer = await open()
+  const applicant = await open('applicant')
+  const officer = await open('officer')
   const submit = async (activity, site) => {
     const page = applicant.page
-    await page.goto(applicantUrl.href)
+    await page.goto(url.href)
     await page.locator('#actor').getByText('applicant', { exact: true }).waitFor()
     await page.getByLabel('Activity').fill(activity)
     await page.getByLabel('Site').fill(site)
@@ -593,7 +656,7 @@ async function permitReview(browser, url, report, coordinatorOnly) {
     assert.equal(await item.getAttribute('data-decided'), '204')
   }
   const registered = async applicationId => {
-    const read = await actorCall(officerUrl, '/registry/permits/v1/records/permit-applications/' + applicationId)
+    const read = await call('officer', '/registry/permits/v1/records/permit-applications/' + applicationId)
     assert.equal(read.status, 200)
     return read.body.data.domainData
   }
@@ -630,14 +693,14 @@ async function permitReview(browser, url, report, coordinatorOnly) {
 
     // The applicant follows its own run, and another applicant cannot: the
     // Coordinator itself answers that the run is not visible.
-    assert.equal((await actorCall(applicantUrl, '/registry/permit-flow/v1/runs/' + first.runId)).status, 200)
-    const foreign = await actorCall(neighbourUrl, '/registry/permit-flow/v1/runs/' + first.runId)
+    assert.equal((await call('applicant', '/registry/permit-flow/v1/runs/' + first.runId)).status, 200)
+    const foreign = await call('neighbour', '/registry/permit-flow/v1/runs/' + first.runId)
     assert.equal(foreign.status, 404, 'Another applicant could read the run.')
     assert.equal(foreign.body?.code, 'run.not-visible')
 
     // The run input names only the application, so content is refused.
-    const workflow = await actorCall(applicantUrl, '/registry/permit-flow/v1/workflows/permit-flow')
-    const withContent = await actorCall(applicantUrl, '/registry/permit-flow/v1/runs', {
+    const workflow = await call('applicant', '/registry/permit-flow/v1/workflows/permit-flow')
+    const withContent = await call('applicant', '/registry/permit-flow/v1/runs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
       body: JSON.stringify({
@@ -648,7 +711,7 @@ async function permitReview(browser, url, report, coordinatorOnly) {
     assert.equal(withContent.status, 400, `A start carrying content answered ${withContent.status}.`)
     assert.equal(withContent.body?.code, 'input.invalid')
 
-    await officer.page.goto(officerUrl.href)
+    await officer.page.goto(url.href)
     await officer.page.locator('#actor').getByText('officer', { exact: true }).waitFor()
     const firstTask = await task(first.applicationId)
     await firstTask.getByText('Night resurfacing', { exact: true }).waitFor()
@@ -661,7 +724,7 @@ async function permitReview(browser, url, report, coordinatorOnly) {
     await page.getByRole('button', { name: 'Approve', exact: true }).click()
     await page.getByText('Casework refused the decision (403).').waitFor()
     assert.equal(await page.locator('#run-step').textContent(), 'await-review')
-    assert.equal((await actorCall(applicantUrl, '/registry/permit-flow/v1/runs/' + first.runId)).body.step, 'await-review')
+    assert.equal((await call('applicant', '/registry/permit-flow/v1/runs/' + first.runId)).body.step, 'await-review')
 
     await approve(firstTask)
     await page.locator('#run-outcome').getByText('approved', { exact: true }).waitFor({ timeout: 90_000 })
@@ -706,17 +769,19 @@ async function permitReview(browser, url, report, coordinatorOnly) {
   }
 }
 
-async function exercise(browser, url, journey) {
+async function exercise(browser, url, journey, report) {
   const page = await browser.newPage({ viewport: { width: 390, height: 900 } })
   page.setDefaultTimeout(8_000)
   const errors = []
   const requests = []
   page.on('pageerror', () => errors.push('uncaught page error'))
-  page.on('request', request => {
+  // An intentionally aborted request can lack the complete browser headers.
+  page.on('requestfinished', request => {
     const path = new URL(request.url()).pathname
     if (path.startsWith('/registry/') || path.startsWith('/api/functions/')) requests.push(request)
   })
   try {
+    await signInPreview(page, report)
     const result = await journey(page, url)
     assert.deepEqual(errors, [])
     assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/')))
@@ -989,7 +1054,9 @@ import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 assert.equal(process.cwd() + '/', fileURLToPath(new URL('.', import.meta.url)))
-assert.deepEqual(Object.keys(process.env).sort(), ['HOME', 'PATH'])
+// macOS adds its text encoding hint when the child starts.
+assert.deepEqual(Object.keys(process.env)
+  .filter(key => process.platform !== 'darwin' || key !== '__CF_USER_TEXT_ENCODING').sort(), ['HOME', 'PATH'])
 const server = createServer((req, res) => {
   assert.equal(req.headers.authorization, undefined)
   assert.equal(req.headers.cookie, undefined)
@@ -1032,10 +1099,13 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
     pending.end()
   })
   try {
-    const origins = Object.values(report.previewActors).map(address => loopback(address).origin)
-    assert.equal(new Set(origins).size, 2)
-    for (const actorOrigin of origins) {
-      const response = await page.goto(actorOrigin)
+    assert.deepEqual(report.signInAs, ['registrar', 'second-registrar'])
+    assert.equal(report.previewActors, undefined)
+    assert.equal(await requestStatus('/', {}), 302)
+    for (const actor of report.signInAs) {
+      await page.context().clearCookies()
+      await signInPreview(page, report, actor)
+      const response = await page.goto(origin)
       assert.equal(response.status(), 200)
       assert.equal(response.headers()['content-security-policy'], undefined)
       assert.equal(response.headers()['set-cookie'], undefined)
@@ -1047,7 +1117,10 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
         setTimeout(() => reject(new Error('HMR socket did not answer')), 2_000)
       })), 'ok')
     }
-    assert.equal(await requestStatus('/', { Authorization: 'Bearer fixture-canary', Cookie: 'fixture=canary' }), 200)
+    const authorised = await browserFetch(page)(origin, {
+      headers: { Authorization: 'Bearer fixture-canary' },
+    })
+    assert.equal(authorised.status, 200)
     assert.equal(await requestStatus('/', { Host: 'foreign.invalid' }), 403)
     assert.equal(await requestStatus('/hmr', {
       Origin: 'http://foreign.invalid', Connection: 'Upgrade', Upgrade: 'websocket',
@@ -1056,7 +1129,10 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
     const registry = '/registry/businesses/v1/records/businesses'
     assert.equal(await requestStatus(registry, {}), 403)
     assert.equal(await requestStatus(registry, { 'Registry-Client': 'page', Origin: 'http://foreign.invalid' }), 403)
-    assert.equal(await requestStatus(registry, { 'Registry-Client': 'page', Accept: 'application/json' }), 200)
+    assert.equal(await requestStatus(registry, { 'Registry-Client': 'page', Accept: 'application/json' }), 401)
+    assert.equal((await browserFetch(page)(new URL(registry, origin), {
+      headers: { 'Registry-Client': 'page', Accept: 'application/json' },
+    })).status, 200)
   } finally {
     await page.close()
     await dev('stop', report.run_id, '--clean')
@@ -1082,7 +1158,7 @@ server.listen(Number(process.argv[2]), '127.0.0.1')
   } finally {
     await dev('stop', failed.run_id, '--clean')
   }
-  console.log('Dev UI served page and websocket through the actor gateway, kept API checks, and cleaned up on stop and exit.')
+  console.log('Dev UI served pages and WebSockets at one signed-in address, kept API checks, and cleaned up on stop and exit.')
 }
 
 async function installReferenceHost(host) {
@@ -1100,7 +1176,7 @@ async function checkBuiltReload(browser, dev, report, source, versions, broken, 
   const origin = new URL(report.application)
   const events = '/_rstack/events'
   const generation = async () => {
-    const result = await actorCall(origin, events)
+    const result = await actorCall(origin, events, {}, browserFetch(page))
     assert.equal(result.status, 200)
     return result.body
   }
@@ -1109,6 +1185,7 @@ async function checkBuiltReload(browser, dev, report, source, versions, broken, 
     for (const options of [{}, { headers: { 'Registry-Client': 'page', Origin: 'https://other.example' } }]) {
       assert.equal((await fetch(new URL(events, origin), options)).status, 403)
     }
+    await signInPreview(page, report)
     let loads = 0
     page.on('load', () => { loads++ })
     async function title(text) {
@@ -1161,18 +1238,18 @@ async function builtUiPreview(project, scratch, browser, dev) {
   const original = await readFile(service, 'utf8')
   const fonts = [['.woff', 'font/woff'], ['.woff2', 'font/woff2'], ['.ttf', 'font/ttf'], ['.otf', 'font/otf']]
     .map(([extension, type]) => ['main' + extension, type])
-  async function checkAssets(origin) {
+  async function checkAssets(origin, get = fetch) {
     for (const [file, type] of fonts) {
-      const response = await fetch(new URL('/' + file, origin), { signal: AbortSignal.timeout(5_000) })
+      const response = await get(new URL('/' + file, origin), { signal: AbortSignal.timeout(5_000) })
       assert.equal(response.status, 200, file)
       assert.equal(response.headers.get('content-type'), type, file)
       assert.equal(await response.text(), file)
     }
-    const adjacent = await fetch(new URL('/apiary/theme.css', origin), { signal: AbortSignal.timeout(5_000) })
+    const adjacent = await get(new URL('/apiary/theme.css', origin), { signal: AbortSignal.timeout(5_000) })
     assert.equal(adjacent.status, 200)
     assert.match(await adjacent.text(), /green/u)
     for (const file of ['notes.txt', 'module.wasm', 'api/theme.css', 'registry/theme.css', '_rstack/theme.css']) {
-      const response = await fetch(new URL('/' + file, origin), {
+      const response = await get(new URL('/' + file, origin), {
         headers: { 'Registry-Client': 'page' }, signal: AbortSignal.timeout(5_000),
       })
       assert.equal(response.status, 404, file)
@@ -1186,11 +1263,17 @@ async function builtUiPreview(project, scratch, browser, dev) {
   await writeFile(entry, originalEntry + '\ndocument.title = "Built original"\n')
   const builtIn = await dev('start', project, '--ttl', '5m')
   try {
-    const page = await fetch(builtIn.application, { signal: AbortSignal.timeout(5_000) })
-    assert.equal(page.status, 200)
-    assert.match(page.headers.get('content-security-policy'), /default-src 'self'/u)
-    assert.match(await page.text(), /app\.js/u)
-    await registryGet(new URL('/registry/businesses/v1/records/businesses', builtIn.application))
+    const publicAsset = await fetch(new URL('/app.js', builtIn.application), { redirect: 'error' })
+    assert.equal(publicAsset.status, 200, 'A packaged asset outside the page must stay public.')
+    assert.equal(publicAsset.headers.get('authorization'), null)
+    await publicAsset.body?.cancel()
+    await withPreviewFetch(browser, builtIn, async get => {
+      const page = await get(builtIn.application, { signal: AbortSignal.timeout(5_000) })
+      assert.equal(page.status, 200)
+      assert.match(page.headers.get('content-security-policy'), /default-src 'self'/u)
+      assert.match(await page.text(), /app\.js/u)
+      await registryGet(new URL('/registry/businesses/v1/records/businesses', builtIn.application), get)
+    })
     await checkBuiltReload(browser, dev, builtIn, entry, ['Built original', 'Built edited', 'Built recovered'], 'const broken = ;')
   } finally {
     await dev('stop', builtIn.run_id, '--clean')
@@ -1203,7 +1286,8 @@ async function builtUiPreview(project, scratch, browser, dev) {
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 assert.equal(process.cwd(), __dirname)
-assert.deepEqual(Object.keys(process.env).sort(), ['HOME', 'PATH'])
+assert.deepEqual(Object.keys(process.env)
+  .filter(key => process.platform !== 'darwin' || key !== '__CF_USER_TEXT_ENCODING').sort(), ['HOME', 'PATH'])
 assert.equal(process.argv[2], 'literal argument')
 fs.mkdirSync('dist', { recursive: true })
 const title = fs.readFileSync('title.txt', 'utf8')
@@ -1227,27 +1311,31 @@ if (fs.existsSync('add-unserved')) {
   async function checkStart({ pageOnly = false } = {}, ...options) {
     const report = await dev('start', project, '--ttl', '5m', ...options)
     try {
-      const page = await fetch(report.application, { signal: AbortSignal.timeout(5_000) })
-      assert.equal(page.status, 200)
-      assert.match(page.headers.get('content-security-policy'), /default-src 'self'/u)
-      assert.match(await page.text(), /Declared preview build/u)
-      const css = await fetch(new URL('/test.css', report.application), { signal: AbortSignal.timeout(5_000) })
-      assert.equal(css.status, 200)
-      assert.match(await css.text(), /green/u)
-      await registryGet(new URL('/registry/businesses/v1/records/businesses', report.application))
-      await checkAssets(report.application)
-      if (pageOnly) {
-        const origin = new URL(report.application)
-        assert.equal((await actorCall(origin, '/api/functions/register-business')).status, 404)
-      }
+      await withPreviewFetch(browser, report, async get => {
+        const page = await get(report.application, { signal: AbortSignal.timeout(5_000) })
+        assert.equal(page.status, 200)
+        assert.match(page.headers.get('content-security-policy'), /default-src 'self'/u)
+        assert.match(await page.text(), /Declared preview build/u)
+        const css = await get(new URL('/test.css', report.application), { signal: AbortSignal.timeout(5_000) })
+        assert.equal(css.status, 200)
+        assert.match(await css.text(), /green/u)
+        await registryGet(new URL('/registry/businesses/v1/records/businesses', report.application), get)
+        await checkAssets(report.application, get)
+        if (pageOnly) {
+          const origin = new URL(report.application)
+          assert.equal((await actorCall(origin, '/api/functions/register-business', {}, get)).status, 404)
+        }
+      })
       await checkBuiltReload(browser, dev, report, declaredSource,
         ['Declared original', 'Declared edited', 'Declared recovered'], 'broken', { watched: !options.includes('--no-watch') })
     } finally {
       await dev('stop', report.run_id, '--clean')
     }
   }
-  await author(frontend('must-not-launch.cjs'))
-  await checkStart({}, '--strict')
+  if (process.platform === 'linux') {
+    await author(frontend('must-not-launch.cjs'))
+    await checkStart({}, '--strict')
+  }
   await author('')
   const deploymentDigest = createHash('sha256').update(await readFile(service)).digest('hex')
   const exports = []
@@ -1327,7 +1415,7 @@ async function main() {
   delete env.RSTACK_DEV_DATABASE_URL
   delete env.RSTACK_DEV_DATABASE_CA
   if (managed) {
-    for (const name of ['BREG', 'BREGCTL', 'CASEWORK', 'CASEWORKCTL', 'COORDINATOR', 'COORDINATORCTL']) {
+    for (const name of ['BREG', 'BREGCTL', 'CASEWORK', 'CASEWORKCTL', 'COORDINATOR', 'COORDINATORCTL', 'SESSION']) {
       delete env[`RSTACK_${name}_BIN`]
     }
   }
@@ -1454,6 +1542,10 @@ async function main() {
     let permit
     if (!skipPermit) {
       const permitProject = await installProject('permit-review')
+      // Exercise a routed product that the selected person cannot use. The
+      // coordinator must decide with an empty-scope token from the run issuer.
+      await replaceIn(join(permitProject, 'dev.yaml'), /\n    officer:\n/u,
+        '\n    officer:\n      coordinator:\n        get: [/v1/workflows/permit-flow]\n')
       // Exercise the new authoring and binding only with the source build.
       // Managed candidate runs use the examples and capabilities they shipped.
       if (!managed) {
@@ -1486,7 +1578,8 @@ async function main() {
         assert.ok(key.isFile())
         assert.equal(key.mode & 0o777, 0o600)
       } : undefined,
-        (browser, url, _journey, report) => permitReview(browser, url, report, !managed))
+        (browser, url, _journey, report) => permitSession(browser, url, report, peers =>
+          permitReview(browser, url, report, !managed, peers)))
       if (coordinatorKey) await assert.rejects(lstat(coordinatorKey), { code: 'ENOENT' })
       assert.equal(new Set([medical.volume, registered.volume, permit.volume]).size, 3)
     }
@@ -1522,8 +1615,9 @@ async function main() {
       const editedRun = await runProject(businessProject, 'register-business',
         (page, url) => business(page, url, 'Rebuilt Service Cooperative'), restoreNativeSource,
         async (browser, url, journey, report) => {
-          const result = await exercise(browser, url, journey)
-          const thrown = await actorCall(url, '/api/functions/register-business/fixture-handler-throw')
+          const result = await exercise(browser, url, journey, report)
+          const thrown = await withPreviewFetch(browser, report, get =>
+            actorCall(url, '/api/functions/register-business/fixture-handler-throw', {}, get))
           assert.equal(thrown.status, 500)
           assert.equal(thrown.body?.code, 'function.failed')
           assert.ok(thrown.body?.detail === exception, 'The preview did not return the handler diagnostic.')

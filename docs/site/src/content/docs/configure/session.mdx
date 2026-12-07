@@ -29,7 +29,8 @@ When a kind signs in at `issuer`, that provider must return JWT access tokens wi
 A kind with a [separate sign-in provider](#configure-a-separate-sign-in-provider) exchanges its ID token for product access tokens at `issuer`.
 
 Numbered releases from v0.51.0 publish `registry-session` for Linux amd64, Linux arm64 and macOS arm64, beside the release's `SHA256SUMS`.
-`rstack` does not install it: download the asset for your platform, or build it from the workspace source with `cargo build --locked -p registry-session`.
+On v0.55.0 and later, install it with `rstack install session`.
+You can also download the asset for your platform or build it with `cargo build --locked -p registry-session`.
 For v0.52.0 and later, you can also use
 `ghcr.io/registrystack/registry-session` pinned to the digest in your verified
 release manifest. Mount your runtime configuration at
@@ -136,15 +137,15 @@ The session service defaults to production.
 For a local HTTP gateway, pass `--posture development` or set `REGISTRY_STACK_POSTURE=development` for each session command.
 Set `listener.tlsTermination` to `development-loopback`.
 The service refuses this setting in production and reports it as a warning in development.
-Open the app in Chrome at its `http://127.0.0.1:<port>` URL.
-`rstack dev` uses this numeric loopback form when it starts a local application.
 Set `publicOrigin` to the exact origin you open.
-Use the HTTPS configuration above for a browser that requires TLS for `Secure` cookies.
+The default cookies require a browser that accepts `Secure` cookies on loopback HTTP, such as Chrome.
+The local browser preview that `rstack dev` starts uses separate HTTP cookies for each run.
+For a manual configuration with the default cookies, use the HTTPS example above if your browser requires TLS.
 
 {/* Evidence: crates/registry-session/src/config.rs loopback_origin, DEVELOPMENT_LOOPBACK;
     crates/registry-session/src/main.rs declared;
     crates/registry-session/tests/binary.rs the_runtime_file_requires_development_posture_for_loopback_http;
-    crates/registry-session/src/public.rs cookie;
+    crates/registry-session/src/cookies.rs BrowserCookie;
     crates/registry-rstack-dev/src/products.rs prepare_application;
     crates/registry-session/tests/public.rs session_cookies_are_secure_and_host_only_in_both_postures. */}
 

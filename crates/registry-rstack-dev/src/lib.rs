@@ -34,6 +34,7 @@ mod reload;
 mod roles;
 #[cfg(feature = "schema")]
 pub mod schema;
+mod session_run;
 mod sinks;
 
 use anyhow::{ensure, Context, Result};
@@ -208,6 +209,8 @@ struct RunInput {
     preview: Option<preview::Build>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preview_review_source: Option<products::PreviewReviewSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_binary: Option<PathBuf>,
     /// Captured from the service projection for the supervisor's preflight.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic_review: bool,
@@ -1115,6 +1118,13 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     if let Some(application) = report["application"].as_str() {
         writeln!(output, "  Application {application}")?;
     }
+    if let Some(people) = report["signInAs"].as_array() {
+        let names = people.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        writeln!(output, "  Sign in as {}", names.join(", "))?;
+    }
+    if let Some(notice) = report["previewSignInNotice"].as_str() {
+        writeln!(output, "  {notice}")?;
+    }
     if let Some(projects) = report["bregClientDeclarations"].as_object() {
         let clients = projects
             .iter()
@@ -1493,6 +1503,17 @@ fn start(
         .iter()
         .map(|entry| Ok((entry.product, binaries(entry.product)?)))
         .collect::<Result<_>>()?;
+    let session_binary = preview
+        .as_ref()
+        .filter(|preview| {
+            inspection.preview_review_source.is_none()
+                && preview.plan.page_service_function().is_none()
+        })
+        .map(|preview| {
+            session_run::check_audiences(&preview.plan.session_modules(&plan))?;
+            session_run::binary()
+        })
+        .transpose()?;
     let run_id = Uuid::new_v4().simple().to_string();
     let base = state_dir()?;
     if let Some(parent) = base.parent().filter(|path| !path.as_os_str().is_empty()) {
@@ -1511,6 +1532,7 @@ fn start(
         application_node,
         preview,
         preview_review_source: inspection.preview_review_source,
+        session_binary,
         automatic_review: plan.automatic_review,
         plan,
         scenarios: loaded.scenarios,
@@ -1604,6 +1626,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         application_node,
         preview: Some(preview),
         preview_review_source: inspection.preview_review_source,
+        session_binary: None,
         automatic_review: false,
         plan,
         scenarios: Vec::new(),
@@ -1704,6 +1727,7 @@ fn capture_issuer_input(
         application_node: None,
         preview: None,
         preview_review_source: None,
+        session_binary: None,
         automatic_review: false,
         plan,
         scenarios: Vec::new(),
@@ -2050,7 +2074,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     if issuer_listener.is_some() {
         write_private(&root.join("input.json"), &capture_input(&input)?)?;
     }
-    if input.plan.runs_evidence() || input.preview.is_some() {
+    if input.session_binary.is_none() && (input.plan.runs_evidence() || input.preview.is_some()) {
         if let Some(listener) = issuer_listener.take() {
             products.hold_issuer_listener(listener);
         }
@@ -2205,6 +2229,32 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         } else {
             None
         };
+        if input.session_binary.is_some() {
+            let listener = issuer_listener
+                .take()
+                .context("missing preview issuer reservation")?;
+            let plan = &input.plan;
+            let preview = plan.preview.as_ref().context("missing preview people")?;
+            let build = &input
+                .preview
+                .as_ref()
+                .context("missing preview build")?
+                .plan;
+            let product_keys = build
+                .session_products(plan)
+                .into_iter()
+                .map(|(_, entry)| entry.key().to_owned())
+                .collect();
+            let client = products.prepare_preview_browser(issuer.clone())?;
+            browser = Some(BrowserServer::start_preview(
+                listener,
+                input.clone(),
+                issuer.clone(),
+                client,
+                preview.browser_actors(plan).map(str::to_owned).collect(),
+                product_keys,
+            )?);
+        }
         let urls = products.start(
             connected.map(|connected| &mut *database.insert(connected)),
             &mut docker,
@@ -2281,6 +2331,11 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             application_url = Some(products.start_application(prepared.launch)?);
         }
         if let Some(artifact) = &preview_artifact {
+            let preview = input
+                .plan
+                .preview
+                .as_ref()
+                .context("missing preview page")?;
             let products::RunningPreview { origin, actors } = match early_preview {
                 Some((_, running)) => running,
                 None => {
@@ -2290,15 +2345,24 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                         &issuer,
                         clock()? + input.ttl_seconds,
                     )?;
-                    products.start_preview_application(&urls, artifact, &authorization)?
+                    if input.session_binary.is_some() {
+                        let prepared = products
+                            .prepare_application(&urls, Some((artifact, &authorization)))?;
+                        products.start_session(
+                            prepared
+                                .session
+                                .context("missing prepared Registry Session")?,
+                        )?;
+                        products::RunningPreview {
+                            origin: products.start_application(prepared.launch)?,
+                            actors: prepared.actors,
+                        }
+                    } else {
+                        products.start_preview_application(&urls, artifact, &authorization)?
+                    }
                 }
             };
-            let page = &input
-                .plan
-                .preview
-                .as_ref()
-                .context("missing preview page")?
-                .page;
+            let page = &preview.page;
             application_url = Some(format!("{origin}{page}"));
             preview_actors = (!actors.is_empty()).then(|| {
                 actors
@@ -2306,7 +2370,14 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                     .map(|(name, origin)| (name.clone(), format!("{origin}{page}")))
                     .collect::<BTreeMap<_, _>>()
             });
-            preview_signer = Some(issuer);
+            if input.session_binary.is_none()
+                || input
+                    .preview
+                    .as_ref()
+                    .is_some_and(|build| !build.plan.function_service_products.is_empty())
+            {
+                preview_signer = Some(issuer);
+            }
         }
         let expires_at = clock()? + input.ttl_seconds;
         if let Some(signer) = &preview_signer {
@@ -2366,6 +2437,26 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         products.report_client_credentials(&mut report, expires_at);
         if let Some(actors) = &preview_actors {
             add_preview_actors(&mut report, actors);
+        }
+        if input.session_binary.is_some() {
+            let preview = input
+                .plan
+                .preview
+                .as_ref()
+                .context("missing preview people")?;
+            report["signInAs"] = json!(preview.browser_actors(&input.plan).collect::<Vec<_>>());
+        } else if input.preview_review_source.is_some() {
+            report["previewSignInNotice"] = json!(
+                "This preview uses actor addresses because Casework reads live BReg context."
+            );
+        } else if let Some(function) = input
+            .preview
+            .as_ref()
+            .and_then(|build| build.plan.page_service_function())
+        {
+            report["previewSignInNotice"] = json!(format!(
+                "This preview uses actor addresses because page function {function} uses service authority."
+            ));
         }
         if input
             .preview
@@ -5438,6 +5529,7 @@ EOF
             application_node: None,
             preview: None,
             preview_review_source: None,
+            session_binary: None,
             automatic_review: false,
             no_watch: false,
             strict: false,

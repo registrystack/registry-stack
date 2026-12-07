@@ -203,6 +203,7 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
                 internal.is_some(),
                 review.is_some(),
                 config.has_machine_door(),
+                config.cookie_namespace().is_some(),
             ),
         },
         GeneratedFile {
@@ -543,20 +544,34 @@ const MACHINE_DOOR_PATTERN: &str = "^/api/machine/functions(/.*)$";
 /// access log names the product's module apart.
 pub(super) const INTERNAL_DOOR_PATTERN: &str = "^/products/[^/]+(.*)$";
 
-fn lua_source(functions: bool) -> String {
+const LUA_NAMESPACED_COOKIES: &str = r#"setmetatable(own_cookies, {
+  __index = function(_, name)
+    local namespace = string.match(name, "^registry%-session%-(%x+)$")
+      or string.match(name, "^registry%-signin%-(%x+)$")
+    return namespace ~= nil and #namespace == 32
+  end,
+})
+"#;
+
+fn lua_source(functions: bool, namespaced_cookies: bool) -> String {
     let cookies = own_cookies()
         .iter()
         .map(|name| format!("  [{}] = true,\n", quoted(&name.to_ascii_lowercase())))
         .collect::<String>();
+    let namespaced = if namespaced_cookies {
+        LUA_NAMESPACED_COOKIES
+    } else {
+        ""
+    };
     if functions {
         format!(
-            "local own_cookies = {{\n{cookies}}}\nlocal call_id_header = {}\n\
+            "local own_cookies = {{\n{cookies}}}\n{namespaced}local call_id_header = {}\n\
              local call_namespace = {}\n{LUA_BODY}{LUA_CALL_ENTRY}",
             quoted(CALL_ID_HEADER),
             quoted(CALL_NAMESPACE)
         )
     } else {
-        format!("local own_cookies = {{\n{cookies}}}\n{LUA_BODY}{LUA_ENTRY}")
+        format!("local own_cookies = {{\n{cookies}}}\n{namespaced}{LUA_BODY}{LUA_ENTRY}")
     }
 }
 
@@ -745,6 +760,7 @@ fn http_filters(
     functions: bool,
     review: bool,
     machine: bool,
+    namespaced_cookies: bool,
 ) -> String {
     let mut out = header(
         "HTTP filters, to splice at the head of the host's chain, in this order, ahead of the \
@@ -830,7 +846,7 @@ fn http_filters(
          \x20     inline_string: |\n",
         quoted(STRIP_FILTER)
     ));
-    lua_lines(&mut out, &lua_source(functions));
+    lua_lines(&mut out, &lua_source(functions, namespaced_cookies));
     out
 }
 
@@ -2965,7 +2981,7 @@ mod tests {
             ),
             (";;  ;", None),
         ];
-        let mut script = lua_source(false);
+        let mut script = lua_source(false, false);
         script.push_str(LUA_BODY_DRIVER);
         for (index, (input, _)) in cases.iter().enumerate() {
             script.push_str(&format!("run({index}, {})\n", quoted(input)));
@@ -4163,7 +4179,7 @@ end
     fn the_cookie_strip_keeps_the_checks_call_id_for_the_answer_when_run() {
         let lua = lua();
         let id = "0123456789abcdef".repeat(2);
-        let mut script = lua_source(true);
+        let mut script = lua_source(true, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
             "run('request', {{{{'registry-call-id', '{id}'}}, \
@@ -4180,7 +4196,7 @@ end
             ]
         );
         // Without functions the strip keeps nothing.
-        let mut script = lua_source(false);
+        let mut script = lua_source(false, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(&format!(
             "run('request', {{{{'registry-call-id', '{id}'}}, {{'cookie', 'a=1'}}}})\n"
@@ -4473,7 +4489,7 @@ end
     #[test]
     #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_cookie_strip_matches_reserved_names_in_any_case() {
-        let mut script = lua_source(false);
+        let mut script = lua_source(false, false);
         script.push_str(HEADERS_DRIVER);
         for name in own_cookies() {
             let upper = name.to_ascii_uppercase();
@@ -4504,9 +4520,46 @@ end
 
     #[test]
     #[ignore = "requires a Lua 5.2 or later interpreter"]
+    fn a_namespaced_development_gateway_strips_cookies_from_each_run() {
+        let text = format!(
+            "{}\ncookieNamespace: \"00000000000040008000000000000123\"\n",
+            FIXTURE.replace("operator-controlled-upstream", "development-loopback"),
+        );
+        let config = RuntimeConfig::loader(crate::config::tests::TEST_DEVELOPMENT)
+            .parse_str::<RuntimeConfig>(&text, |_| None)
+            .expect("development fixture")
+            .config;
+        let generated = files(&config);
+        let filters = sequence(fragment_of(&generated, "http-filters.yaml"));
+        let mut script = filters
+            .iter()
+            .find(|filter| filter["name"] == STRIP_FILTER)
+            .and_then(|filter| {
+                filter["typed_config"]["default_source_code"]["inline_string"].as_str()
+            })
+            .expect("strip source")
+            .to_owned();
+        script.push_str(HEADERS_DRIVER);
+        script.push_str(
+            "run('request', {{'cookie', 'registry-session-00000000000040008000000000000123=opaque; \
+             registry-signin-00000000000040008000000000000456=opaque; registry-session-preference=kept'}})\n\
+             run('response', {{'set-cookie', 'registry-signin-00000000000040008000000000000456=opaque'}, \
+             {'set-cookie', 'registry-session-preference=kept'}})\n",
+        );
+        assert_eq!(
+            run_lua(&lua(), &script),
+            [
+                "request cookie=registry-session-preference=kept",
+                "response set-cookie=registry-session-preference=kept",
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a Lua 5.2 or later interpreter"]
     fn the_cookie_strip_removes_the_services_set_cookies_from_an_answer_when_run() {
         let lua = lua();
-        let mut script = lua_source(false);
+        let mut script = lua_source(false, false);
         script.push_str(HEADERS_DRIVER);
         script.push_str(
             "run('response', {{'set-cookie', 'a=1; Path=/'}, \

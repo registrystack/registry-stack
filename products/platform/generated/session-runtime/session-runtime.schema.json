@@ -1443,6 +1443,11 @@
       "$ref": "#/$defs/ListenerBind",
       "description": "The address the gateway's authorization check calls. It takes the\npublic listener's `tlsTermination` and `networkExposure` and must\ndiffer from `listener.bind`."
     },
+    "cookieNamespace": {
+      "description": "The run ID for development-loopback browser cookies.",
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+    },
     "functions": {
       "$ref": "#/$defs/FunctionsConfig",
       "description": "The service functions and the bounds on their call passes. A call to\na function gets a call pass, never a product token."

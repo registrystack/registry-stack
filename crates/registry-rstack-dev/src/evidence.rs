@@ -165,7 +165,7 @@ impl ProductRunner<'_> {
             false,
             || self.ensure_active(),
         )?;
-        if plan.jwks_uri().is_none() && self.jwks.is_none() {
+        if plan.jwks_uri().is_none() && self.jwks.is_none() && self.input.session_binary.is_none() {
             let listener = self
                 .issuer_listener
                 .take()
@@ -177,6 +177,12 @@ impl ProductRunner<'_> {
             .as_ref()
             .map(JwksServer::uri)
             .or_else(|| plan.jwks_uri().map(str::to_owned))
+            .or_else(|| {
+                self.input
+                    .session_binary
+                    .as_ref()
+                    .map(|_| format!("{}/jwks", plan.issuer))
+            })
             .context("missing Evidence key endpoint")?;
         let target_file = target_dir.join("target.yaml");
         let missing = self.point_target_at_run(

@@ -21,6 +21,20 @@ pub(super) const TOKEN_LIFETIME_SECONDS: u64 = 3600;
 /// Browser sessions need enough time to complete a bounded preview journey.
 pub(super) const BROWSER_TOKEN_LIFETIME_SECONDS: u64 = 3600;
 
+#[derive(Clone, Copy)]
+enum BrowserAlias<'a> {
+    Application(&'a str),
+    Preview(&'a str),
+}
+
+impl<'a> BrowserAlias<'a> {
+    fn value(self) -> &'a str {
+        match self {
+            Self::Application(alias) | Self::Preview(alias) => alias,
+        }
+    }
+}
+
 /// When a token issued at `now` expires: one lifetime later, or with the run
 /// if that comes first.
 pub(super) fn token_expiry(run_expires: u64, now: u64) -> u64 {
@@ -355,9 +369,115 @@ impl Issuer {
             scopes,
             run_expires,
             BROWSER_TOKEN_LIFETIME_SECONDS,
-            Some(alias),
+            Some(BrowserAlias::Application(alias)),
         )
         .await
+    }
+
+    #[cfg(test)]
+    pub(super) fn preview_browser_access_token(
+        &self,
+        input: &RunInput,
+        alias: &str,
+        product_key: &str,
+        browser_client_id: &str,
+        scopes: &[String],
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        self.runtime.block_on(self.sign_preview_browser_access(
+            input,
+            alias,
+            product_key,
+            browser_client_id,
+            scopes,
+            run_expires,
+        ))
+    }
+
+    pub(super) async fn sign_preview_browser_access(
+        &self,
+        input: &RunInput,
+        alias: &str,
+        product_key: &str,
+        browser_client_id: &str,
+        scopes: &[String],
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        let person = input
+            .plan
+            .people
+            .get(alias)
+            .ok_or_else(|| super::unknown_person(alias, &input.plan.people))?;
+        let entry = input
+            .plan
+            .entry(product_key)
+            .context("the preview product is not in the run plan")?;
+        if person.grant_for(entry).is_some() {
+            self.sign_access(
+                input,
+                person,
+                entry,
+                &person.client,
+                scopes,
+                run_expires,
+                BROWSER_TOKEN_LIFETIME_SECONDS,
+                Some(BrowserAlias::Preview(alias)),
+            )
+            .await
+        } else {
+            self.sign_preview_identity_access(
+                input,
+                person,
+                entry,
+                browser_client_id,
+                alias,
+                scopes,
+                run_expires,
+            )
+            .await
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn sign_preview_identity_access(
+        &self,
+        input: &RunInput,
+        person: &TestPerson,
+        entry: &super::plan::ProductPlan,
+        browser_client_id: &str,
+        alias: &str,
+        requested_scopes: &[String],
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        ensure!(
+            requested_scopes.is_empty(),
+            "a preview identity without a product grant cannot receive scopes"
+        );
+        let now = clock()?;
+        let expires = run_expires.min(now.saturating_add(BROWSER_TOKEN_LIFETIME_SECONDS));
+        ensure!(expires > now, "the development run has expired");
+        let claims = json!({
+            "iss": input.plan.issuer,
+            "aud": entry.audience,
+            "sub": person.subject,
+            "client_id": browser_client_id,
+            "scope": "",
+            "registry_principal": person.subject,
+            "registry_scopes": "",
+            "name": person.display_name.as_deref().unwrap_or(alias),
+            "rstack_dev_actor": alias,
+            "iat": now,
+            "exp": expires,
+            "jti": uuid::Uuid::new_v4(),
+            "registry_posture": registry_platform_config::DEVELOPMENT,
+        });
+        let token = sign_compact_jws(
+            serde_json::Map::from_iter([("typ".into(), json!("at+jwt"))]),
+            &serde_json::to_vec(&claims)?,
+            &self.signer,
+        )
+        .await?;
+        Ok(Zeroizing::new(token))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -370,7 +490,7 @@ impl Issuer {
         requested_scopes: &[String],
         run_expires: u64,
         lifetime: u64,
-        browser_alias: Option<&str>,
+        browser_alias: Option<BrowserAlias<'_>>,
     ) -> Result<Zeroizing<String>> {
         let now = clock()?;
         let expires = run_expires.min(now.saturating_add(lifetime));
@@ -383,22 +503,29 @@ impl Issuer {
         let mut claims = grant.claims.clone();
         if browser_alias.is_some() {
             let principal = match product {
-                Product::Breg => {
+                Product::Breg => Some(
                     &input
-                        .breg_authority
-                        .as_ref()
+                        .breg_authority_for(entry)
                         .expect("BReg authority")
-                        .principal
-                }
-                Product::Casework => &input.casework_principals[&grant.profile],
-                _ => anyhow::bail!("{} has no browser application", product.name()),
+                        .principal,
+                ),
+                Product::Casework => Some(&input.casework_principals[&grant.profile]),
+                _ => None,
             };
             ensure!(
-                !matches!(principal.as_str(), "name" | "registry_scopes")
-                    && !claims.contains_key("name")
+                !principal.is_some_and(|principal| {
+                    matches!(principal.as_str(), "name" | "registry_scopes")
+                }) && !claims.contains_key("name")
                     && !claims.contains_key("registry_scopes"),
                 "browser issuer reserves name for presentation and registry_scopes for host scopes"
             );
+            if matches!(browser_alias, Some(BrowserAlias::Preview(_))) {
+                ensure!(
+                    principal.is_none_or(|principal| principal != "rstack_dev_actor")
+                        && !claims.contains_key("rstack_dev_actor"),
+                    "preview browser issuer reserves rstack_dev_actor for the selected alias"
+                );
+            }
         }
         let granted: std::collections::BTreeSet<_> = grant.scopes.iter().collect();
         ensure!(
@@ -429,13 +556,17 @@ impl Issuer {
                 .entry("registry_actor_kind".to_owned())
                 .or_insert_with(|| json!("service"));
         }
-        if let Some(alias) = browser_alias {
+        if let Some(browser_alias) = browser_alias {
+            let alias = browser_alias.value();
             claims.insert("registry_principal".to_owned(), json!(person.subject));
             claims.insert("registry_scopes".to_owned(), json!(&scope_value));
             claims.insert(
                 "name".to_owned(),
                 json!(person.display_name.as_deref().unwrap_or(alias)),
             );
+            if matches!(browser_alias, BrowserAlias::Preview(_)) {
+                claims.insert("rstack_dev_actor".to_owned(), json!(alias));
+            }
         }
         claims.extend([
             ("iss".to_owned(), json!(plan.issuer)),
@@ -483,10 +614,56 @@ impl Issuer {
         nonce: &str,
         run_expires: u64,
     ) -> Result<Zeroizing<String>> {
+        self.sign_browser_id_token(issuer, client_id, subject, nonce, None, run_expires)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(super) fn preview_id_token(
+        &self,
+        issuer: &str,
+        client_id: &str,
+        subject: &str,
+        nonce: &str,
+        alias: &str,
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        self.runtime.block_on(self.sign_preview_id_token(
+            issuer,
+            client_id,
+            subject,
+            nonce,
+            alias,
+            run_expires,
+        ))
+    }
+
+    pub(super) async fn sign_preview_id_token(
+        &self,
+        issuer: &str,
+        client_id: &str,
+        subject: &str,
+        nonce: &str,
+        alias: &str,
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
+        self.sign_browser_id_token(issuer, client_id, subject, nonce, Some(alias), run_expires)
+            .await
+    }
+
+    async fn sign_browser_id_token(
+        &self,
+        issuer: &str,
+        client_id: &str,
+        subject: &str,
+        nonce: &str,
+        preview_alias: Option<&str>,
+        run_expires: u64,
+    ) -> Result<Zeroizing<String>> {
         let now = clock()?;
         let expires = run_expires.min(now.saturating_add(BROWSER_TOKEN_LIFETIME_SECONDS));
         ensure!(expires > now, "the development run has expired");
-        let claims = json!({
+        let mut claims = json!({
             "iss": issuer,
             "aud": client_id,
             "sub": subject,
@@ -495,6 +672,9 @@ impl Issuer {
             "exp": expires,
             "registry_posture": registry_platform_config::DEVELOPMENT,
         });
+        if let Some(alias) = preview_alias {
+            claims["rstack_dev_actor"] = json!(alias);
+        }
         let header = json!({"typ": "JWT"});
         let token = sign_compact_jws(
             header.as_object().expect("header object").clone(),
@@ -624,6 +804,93 @@ mod tests {
         let cli_claims = payload(&cli);
         assert!(cli_claims.get("registry_scopes").is_none());
         assert_eq!(cli_claims["registry_posture"], "development");
+    }
+
+    #[test]
+    fn preview_browser_tokens_use_the_exact_grant_or_an_empty_identity() {
+        let scratch = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(scratch.path()).unwrap();
+        let mut input = browser_input();
+        let businesses = registry_platform_yaml::LocalId::new("businesses").unwrap();
+        input.plan.products[0].id = Some(businesses.clone());
+        let grant = input
+            .plan
+            .people
+            .get_mut("person")
+            .unwrap()
+            .grants
+            .remove(&Product::Breg)
+            .unwrap();
+        input
+            .plan
+            .people
+            .get_mut("person")
+            .unwrap()
+            .project_grants
+            .insert(businesses.clone(), grant);
+        input
+            .breg_projects
+            .insert(businesses, input.breg_authority.take().unwrap());
+        let workflow = registry_platform_yaml::LocalId::new("permit-flow").unwrap();
+        input.plan.products.push(plan::ProductPlan {
+            id: Some(workflow),
+            product: Product::Coordinator,
+            project: "coordinator".into(),
+            audience: "coordinator-service".to_owned(),
+        });
+        let expires = clock().unwrap() + 1800;
+        let access = issuer
+            .preview_browser_access_token(
+                &input,
+                "person",
+                "businesses",
+                "browser-client",
+                &["registry.read".to_owned()],
+                expires,
+            )
+            .unwrap();
+        let claims = payload(&access);
+        assert_eq!(claims["aud"], "registry-service");
+        assert_eq!(claims["client_id"], "cli-client");
+        assert_eq!(claims["rstack_dev_actor"], "person");
+        assert_eq!(claims["registry_actor_kind"], "human");
+        assert_eq!(claims["role"], "viewer");
+
+        let empty = issuer
+            .preview_browser_access_token(
+                &input,
+                "person",
+                "permit-flow",
+                "browser-client",
+                &[],
+                expires,
+            )
+            .unwrap();
+        let claims = payload(&empty);
+        assert_eq!(claims["aud"], "coordinator-service");
+        assert_eq!(claims["client_id"], "browser-client");
+        assert_eq!(claims["sub"], "subject-1");
+        assert_eq!(claims["registry_principal"], "subject-1");
+        assert_eq!(claims["rstack_dev_actor"], "person");
+        assert_eq!(claims["scope"], "");
+        assert_eq!(claims["registry_scopes"], "");
+        assert_eq!(claims["registry_posture"], "development");
+        assert!(claims.get("registry_actor_kind").is_none());
+        assert!(claims.get("role").is_none());
+
+        let identity = issuer
+            .preview_id_token(
+                &input.plan.issuer,
+                "browser-client",
+                "subject-1",
+                "nonce-1",
+                "person",
+                expires,
+            )
+            .unwrap();
+        let claims = payload(&identity);
+        assert_eq!(claims["aud"], "browser-client");
+        assert_eq!(claims["rstack_dev_actor"], "person");
     }
 
     #[test]

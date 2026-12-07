@@ -70,8 +70,14 @@ installed. Use the same version for both.
 
 ## Start the preview
 
-Use synthetic data and trusted code on a trusted machine. The preview runs as a test registrar.
+Use synthetic data and trusted code on a trusted machine.
 Other processes and users on the same host can reach the loopback URL.
+
+Install the session component from the same release.
+
+```sh test-skip="requires the installed release"
+rstack install session
+```
 
 Check the development plan and start a local run.
 
@@ -83,6 +89,7 @@ rstack dev start . --ttl 30m
 If the check fails, use the file and field named in its diagnostic. The first start may download
 the PostgreSQL image. If start fails, check that Docker is running and read the diagnostic.
 Keep the run ID and open the URL marked `Application` in the start report.
+Choose the test registrar, then select **Sign in** and **Continue**.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs, dispatch_dev; crates/registry-rstack-dev/src/lib.rs, start(). */}
 

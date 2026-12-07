@@ -4559,6 +4559,15 @@ jobs:
         if: needs.changes.outputs.service_previews == 'true'
         run: node --test clients/typescript/preview/tests/route-parity.mjs
 
+      - name: Check preview Session renewal after token expiry
+        if: needs.changes.outputs.service_previews == 'true'
+        env:
+          REGISTRY_SESSION_BIN: ${{ github.workspace }}/target/debug/registry-session
+        run: >-
+          cargo test --locked -p registry-rstack-dev
+          browser::session_test::preview_session_renews_after_access_expiry_and_revokes_on_sign_out
+          -- --ignored --exact
+
       - name: Install Chromium for previews
         if: needs.changes.outputs.service_previews == 'true'
         run: node clients/typescript/node_modules/playwright-core/cli.js install --with-deps chromium
@@ -4573,6 +4582,7 @@ jobs:
           RSTACK_CASEWORKCTL_BIN: ${{ github.workspace }}/target/debug/caseworkctl
           RSTACK_COORDINATOR_BIN: ${{ github.workspace }}/target/debug/coordinator
           RSTACK_COORDINATORCTL_BIN: ${{ github.workspace }}/target/debug/coordinatorctl
+          RSTACK_SESSION_BIN: ${{ github.workspace }}/target/debug/registry-session
         run: |
           set -euo pipefail
           client_dir="${GITHUB_WORKSPACE}/clients/typescript"
@@ -4580,6 +4590,11 @@ jobs:
           name="$(npm pack "${client_dir}" --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")"
           node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
             "${GITHUB_WORKSPACE}/target/debug/rstack" \
+            "${client_dir}/node_modules/playwright-core/index.mjs" \
+            "${RUNNER_TEMP}/${name}"
+          node "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-session-probes.mjs" \
+            "${GITHUB_WORKSPACE}/target/debug/rstack" \
+            "${RSTACK_SESSION_BIN}" "${RSTACK_BREGCTL_BIN}" "${RSTACK_BREG_BIN}" \
             "${client_dir}/node_modules/playwright-core/index.mjs" \
             "${RUNNER_TEMP}/${name}"
 

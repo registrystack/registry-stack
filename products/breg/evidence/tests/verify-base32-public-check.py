@@ -187,10 +187,12 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> None:
         configure_evidence(project, origin, token)
         with managed_product(binaries, workspace / "evidence-state", project, "evidence") as (evidence, _):
             def check(number, code):
-                status, result, _ = request(
+                status, result, headers = request(
                     client, evidence + "/v1/public-check",
                     {"documentNumber": number, "checkCode": code},
                 )
+                assert "Authorization" not in headers
+                assert "Registry-Session-Answer" not in headers
                 return status, result
 
             def assert_public_status(number, code, expected, record_status):

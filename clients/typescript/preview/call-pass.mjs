@@ -215,7 +215,8 @@ const refused = response => refuse(response, 403, 'refused', 'Forbidden')
 // right shape, live or not. It answers a pass of the right shape that has
 // ended `session.call-ended`, a pass of another run `session.restarted`, and
 // anything else `session.refused`.
-export async function startCallListener({ passes, port = 0, log: writeLog = message => console.error(message) }) {
+export async function startCallListener({ passes, foreign, port = 0, log: writeLog = message => console.error(message) }) {
+  if (foreign !== undefined && typeof foreign !== 'function') throw new TypeError('A foreign pass forwarder must be a function.')
   const log = message => writeLog(singleLogLine(message))
   let host
   const server = createServer((request, response) => {
@@ -224,6 +225,14 @@ export async function startCallListener({ passes, port = 0, log: writeLog = mess
     const [, pass, bootId] = (authorization?.length === 1 && passPattern.exec(authorization[0])) || []
     if (pass === undefined || headers.host !== host || headersDistinct.host?.length !== 1) {
       refused(response)
+      return
+    }
+    if (bootId !== passes.bootId && foreign !== undefined) {
+      foreign(request, response).catch(() => {
+        log('A Session call pass could not be checked or forwarded.')
+        if (!response.headersSent) refuse(response, 502, 'upstream-unavailable', 'Upstream unavailable')
+        else response.destroy()
+      })
       return
     }
     // A function host holds no cookie and selects no source profile.

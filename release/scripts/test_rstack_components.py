@@ -100,7 +100,26 @@ class ComponentManifestTests(unittest.TestCase):
         )
         document = rstack_components.build_component_manifest("0.51.0", current)
         self.assertNotIn("session", document["components"])
-        self.assertIn("registry-session", rstack_components.DISTRIBUTION_ONLY_BINARIES)
+
+    def test_session_is_installable_on_all_supported_platforms_from_v0_55(self) -> None:
+        for version in ("0.51.0", "0.54.0"):
+            with self.subTest(version=version):
+                document = rstack_components.build_component_manifest(version, payloads(version))
+                self.assertNotIn("session", document["components"])
+
+        document = rstack_components.build_component_manifest("0.55.0", payloads("0.55.0"))
+        self.assertIn("session", document["components"])
+        session = document["components"]["session"]
+        self.assertEqual(session["entrypoint"], "registry-session")
+        self.assertEqual(set(session["platforms"]), set(rstack_components.PLATFORMS))
+        for platform, supported in session["platforms"].items():
+            with self.subTest(platform=platform):
+                suffix = ".tar.gz" if platform == "macos-arm64" else ""
+                self.assertEqual(
+                    [asset["name"] for asset in supported["assets"]],
+                    [f"registry-session-v0.55.0-{platform}{suffix}"],
+                )
+                self.assertTrue(supported["capabilities"]["runtime"])
 
     def test_rstack_validator_exempts_the_same_distribution_only_binaries(self) -> None:
         model = (

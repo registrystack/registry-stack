@@ -5,6 +5,7 @@ managed development PostgreSQL database. The permit-review service also runs
 a real Casework and Coordinator.
 
 Install `rstack`, `breg`, and `bregctl` from the same Registry Stack release.
+Run `rstack install session` to add the session service.
 The permit-review service also needs `casework`, `caseworkctl`, `coordinator`
 and `coordinatorctl` from that release.
 Use Node 24 and a local Docker engine. Each starter has an exact npm lock.
@@ -28,7 +29,9 @@ rstack dev start ./business-registration
 rstack dev start ./permit-review
 ```
 
-Open the URL each command prints. The permit-review start prints one `Actor` URL per synthetic person. Use its run ID to check or stop the preview.
+Open the URL marked `Application` and choose a test person on the sign-in page.
+Use a private window or a separate browser profile to sign in as a second person at the same address.
+Use the run ID to check or stop the preview.
 
 ```sh
 rstack dev status RUN_ID
@@ -42,10 +45,9 @@ Every service declares `ui.project: web` and `ui.output: dist`. Preview start
 bundles `web/src/page.ts` into `app.js` and copies `web/public` into the run's
 owned output. It generates `generated/service.ts`, `generated/routes.ts` and
 the server binding inside the run's copy. The page imports the generated
-browser client and same-origin function paths. The gateway authorizes browser-origin requests for one synthetic actor.
-The permit-review service runs one gateway per actor, each on its own origin over
-the same built page, as a development substitution for one origin with sign-in.
-It keeps that actor's credential on the server. Use a trusted workstation
+browser client and same-origin function paths. The session service holds each
+signed-in person's credentials on the server. The gateway checks the request
+against that person's declared routes. Use a trusted workstation
 or an isolated runner, trusted project code, and synthetic data.
 The numeric loopback listeners are local to the host and reachable by
 other processes and OS users there. Gateway headers enforce browser origin
@@ -69,9 +71,8 @@ absolute examples directory. Set `RSTACK_PREVIEW_INSTALL_ROOT` and
 `RSTACK_PREVIEW_BIN_DIR` to the managed candidate installation's absolute
 roots. The driver uses those roots and checks that `npm ci` preserves the
 delivered files. Both modes check the browser reads and mutations and managed
-database cleanup. For permit-review, the driver opens the applicant and officer
-origins in two browser contexts and checks that every actor origin serves the
-same page bytes. It also checks that:
+database cleanup. For permit-review, the driver signs the applicant and officer
+in at one address in separate browser contexts. It also checks that:
 
 - Casework refuses the applicant's decision with 403.
 - the Coordinator refuses a completion Casework did not sign with 401.

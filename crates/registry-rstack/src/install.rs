@@ -2,6 +2,7 @@
 //! Release-pinned bootstrap and component payload staging.
 
 use crate::assets::{checksum_for, verify_bytes, AssetProvider};
+use crate::model::parse_release_version;
 use crate::store::{GenerationStore, PublicLinkStatus};
 use crate::{Asset, ReleaseManifest, Selection};
 use serde::{Deserialize, Serialize};
@@ -757,37 +758,6 @@ fn resolve_release(
         manifest_bytes,
         checksums,
     })
-}
-
-fn parse_release_version(release: &str) -> Result<(u64, u64, u64), String> {
-    let version = release
-        .strip_prefix('v')
-        .ok_or("release must start with v")?;
-    let mut parts = version.split('.');
-    let major = parse_version_part(parts.next(), release)?;
-    let minor = parse_version_part(parts.next(), release)?;
-    let patch = parse_version_part(parts.next(), release)?;
-    if parts.next().is_some() {
-        return Err(format!(
-            "release {release} must be an exact canonical vX.Y.Z tag"
-        ));
-    }
-    Ok((major, minor, patch))
-}
-
-fn parse_version_part(part: Option<&str>, release: &str) -> Result<u64, String> {
-    let part =
-        part.ok_or_else(|| format!("release {release} must be an exact canonical vX.Y.Z tag"))?;
-    if part.is_empty()
-        || (part.len() > 1 && part.starts_with('0'))
-        || !part.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return Err(format!(
-            "release {release} must be an exact canonical vX.Y.Z tag"
-        ));
-    }
-    part.parse()
-        .map_err(|_| format!("release {release} must be an exact canonical vX.Y.Z tag"))
 }
 
 fn resolve_selection(

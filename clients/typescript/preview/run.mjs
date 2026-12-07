@@ -6,11 +6,12 @@ import {
   artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionServiceProducts, generationSecrets, localId, manifestFunctionLimits,
   machineFunctions, readArtifact, readAuthorization, readFunctionConnections, readFunctionSecrets, readHostKey,
 } from './config.mjs'
-import { actorGatewayOptions, collectStaticFiles, previewPolicy, startPreviewGateway } from './gateway.mjs'
+import { actorGatewayOptions, collectStaticFiles, createSessionPassForwarder, previewPolicy, startPreviewGateway } from './gateway.mjs'
 import { createFunctionGenerations, functionGenerationDirectory } from './function-generation.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
 import { functionDiagnosticScrubber, singleLogLine } from './log.mjs'
 import { liveReviewSource, reviewAuthorization, startReviewDoor } from './review-door.mjs'
+import { createSessionGateway } from './session-gateway.mjs'
 
 const sandboxRequirement = {
   'requires-linux': 'Use a Linux host with Bubblewrap.',
@@ -76,10 +77,18 @@ async function run() {
   const artifact = await readArtifact()
   const config = await checkRuntimeConfig(configFile, artifact)
   const actors = config.preview.actors
+  const sessionConfig = config.preview.session
+  const session = sessionConfig === undefined ? undefined : createSessionGateway(sessionConfig)
+  const productKinds = new Map((artifact.routeProducts ?? []).map(product => [product.id, product.kind]))
+  productKinds.set(artifact.product.id, 'breg')
+  const sessionProducts = sessionConfig === undefined ? undefined : Object.fromEntries(Object.entries(sessionConfig.products)
+    .map(([id, product]) => [id, { origin: product.origin, kind: productKinds.get(id) }]))
+  const sessionProductAliases = new Map((artifact.routeProducts ?? [])
+    .filter(product => product.functionReference !== undefined).map(product => [product.functionReference, product.id]))
   const reviewDoor = config.preview.reviewDoor
   const casework = artifact.routeProducts?.find(product => product.kind === 'casework')
   const { coordinatorFunctions } = previewPolicy(artifact.preview)
-  for (const file of actors === undefined
+  for (const file of session !== undefined ? [] : actors === undefined
     ? [config.preview.authorizationFile]
     : actors.flatMap(actor => Object.entries(actor.products)
       .filter(([id]) => id !== casework?.id || !Object.hasOwn(reviewDoor?.actors ?? {}, actor.name))
@@ -92,6 +101,7 @@ async function run() {
     const shared = {
       devUiUrl: config.preview.devUiUrl === undefined ? undefined : new URL(config.preview.devUiUrl),
       preview: artifact.preview,
+      session,
     }
     const reviewCredentials = new Map()
     if (reviewDoor) {
@@ -119,7 +129,8 @@ async function run() {
     const host = config.preview.functionHost
     const passes = host && createCallPasses()
     // Functions reach their declared products through the run's private listener.
-    const internal = host && await startCallListener({ passes })
+    const foreign = session && createSessionPassForwarder({ session, products: sessionProducts, aliases: sessionProductAliases })
+    const internal = host && await startCallListener({ passes, foreign })
     if (internal) listeners.push(internal)
     const pointer = join(dirname(configFile), 'functions-generation.json')
     const generations = createFunctionGenerations({
@@ -154,7 +165,7 @@ async function run() {
         if (id !== 1) {
           checkGenerationWiring(artifact, generations.current(), candidate, policy, declared, serviceDeclared, machine)
           const pageActors = actors === undefined ? [artifact.preview.actor ?? null] : actors.map(actor => actor.name)
-          if (policy.functions.size && pageActors.some(actor => functionPerson(config.preview, actor) === null)) {
+          if (session === undefined && policy.functions.size && pageActors.some(actor => functionPerson(config.preview, actor) === null)) {
             throw new Error('restart needed: service page callers changed')
           }
         }
@@ -227,7 +238,16 @@ async function run() {
           [id, { ...product, audience: audiences.get(id), authorization: () => readAuthorization(product.authorizationFile) }]))]))
     }
     if (process.env.RSTACK_PREVIEW_NO_WATCH !== '1') generations.watch()
-    if (actors === undefined) {
+    if (session !== undefined) {
+      listeners.push(await startPreviewGateway({
+        ...shared,
+        origin: config.origin,
+        port: config.port,
+        productId: artifact.product.id,
+        breg: config.breg.baseUrl,
+        sessionProducts,
+      }))
+    } else if (actors === undefined) {
       listeners.push(await startPreviewGateway({
         ...shared,
         origin: config.origin,

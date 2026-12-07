@@ -170,8 +170,10 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
     || run.preview.productId !== artifact.product.id || run.preview.profile !== artifact.product.profile) {
     throw new Error('The preview product or audience differs from the checked plan.')
   }
-  const { authorizationFile, functionHost, actors } = run.preview
-  if (artifact.preview?.actors === undefined) {
+  const { authorizationFile, functionHost, actors, session } = run.preview
+  if (session !== undefined) {
+    checkSession(artifact, run)
+  } else if (artifact.preview?.actors === undefined) {
     if (actors !== undefined) throw new Error('A single-actor preview takes no actors.')
     if (typeof authorizationFile !== 'string' || !isAbsolute(authorizationFile)) {
       throw new Error('The preview needs an owner-only run authorization file.')
@@ -207,6 +209,54 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   checkFunctionConnections(artifact, run.preview.functionConnections)
   checkPeople(artifact, run.preview.people)
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
+}
+
+function checkSession(artifact, run) {
+  const { session, authorizationFile, actors, reviewDoor, people, functionHost } = run.preview
+  const entries = plainObject(session) ? Object.entries(session) : []
+  const keys = entries.map(([name]) => name)
+  const allowedKeys = ['publicOrigin', 'checkOrigin', 'passCheckOrigin', 'actorProfiles', 'products']
+  const aliases = artifact.preview.actors === undefined
+    ? [artifact.preview.actor].filter(alias => typeof alias === 'string')
+    : Object.keys(artifact.preview.actors)
+  const profiles = plainObject(session?.actorProfiles) ? Object.entries(session.actorProfiles) : []
+  const products = plainObject(session?.products) ? Object.entries(session.products) : []
+  const inventory = new Map((artifact.routeProducts ?? []).map(product => [product.id, product.kind]))
+  inventory.set(artifact.product.id, 'breg')
+  const sessionOrigin = value => {
+    try {
+      return loopbackOrigin(value)
+    } catch {
+      return undefined
+    }
+  }
+  const origins = ['publicOrigin', 'checkOrigin', 'passCheckOrigin']
+    .filter(name => session?.[name] !== undefined).map(name => sessionOrigin(session[name]))
+  const needsPass = artifact.preview.functions.length > 0
+  const reserved = new Set([run.origin, run.breg.baseUrl, functionHost && `http://127.0.0.1:${functionHost.port}`].filter(Boolean))
+  const validProducts = products.length > 0 && products.every(([id, product]) => {
+    const productProfiles = plainObject(product?.actorProfiles) ? Object.entries(product.actorProfiles) : []
+    const origin = sessionOrigin(product?.origin)
+    return inventory.has(id) && origin !== undefined && origin !== run.origin && !origins.includes(origin)
+      && productProfiles.length === aliases.length && productProfiles.every(([alias, profile]) => aliases.includes(alias)
+        && (profile === null || (typeof profile === 'string' && localId.test(profile))))
+  })
+  const primary = plainObject(session?.products?.[artifact.product.id]) ? session.products[artifact.product.id] : undefined
+  if (!plainObject(session) || keys.some(name => !allowedKeys.includes(name))
+    || typeof session.publicOrigin !== 'string' || typeof session.checkOrigin !== 'string'
+    || (session.passCheckOrigin !== undefined && typeof session.passCheckOrigin !== 'string')
+    || (needsPass && session.passCheckOrigin === undefined)
+    || origins.includes(undefined) || new Set(origins).size !== origins.length || origins.some(origin => reserved.has(origin))
+    || aliases.length < 1 || profiles.length !== aliases.length || profiles.some(([alias]) => !aliases.includes(alias))
+    || profiles.some(([, profile]) => profile !== null && (typeof profile !== 'string' || !localId.test(profile)))
+    || !validProducts || primary?.origin !== run.breg.baseUrl || !isDeepStrictEqual(primary?.actorProfiles, session.actorProfiles)
+    || aliases.some(alias => Object.keys(artifact.preview.actors?.[alias] ?? { breg: artifact.preview.breg }).some(kind =>
+      !products.some(([id, product]) => inventory.get(id) === kind && Object.hasOwn(product.actorProfiles, alias))))
+    || authorizationFile !== undefined || actors !== undefined || reviewDoor !== undefined || people !== undefined) {
+    throw new Error(needsPass && session?.passCheckOrigin === undefined
+      ? 'The Session preview needs its pass check listener for page functions.'
+      : 'The Session preview needs distinct checked listeners and one product mapping for each authored actor.')
+  }
 }
 
 function checkFunctionConnections(artifact, connections = {}) {
@@ -435,7 +485,9 @@ async function checkSecretPath(path, directory, label = 'function secret files')
 
 export async function configure({ artifact, deployment, runFile }) {
   const config = await prepareRuntimeConfig({ artifact, deployment, run: await readJson(runFile) })
-  if (config.preview.actors === undefined) {
+  if (config.preview.session !== undefined) {
+    // Session owns browser credentials in memory. There are no actor bearer files.
+  } else if (config.preview.actors === undefined) {
     await checkCredentialPath(config.preview.authorizationFile, runFile)
   } else {
     for (const actor of config.preview.actors) {

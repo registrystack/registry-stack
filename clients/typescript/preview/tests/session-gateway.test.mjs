@@ -1,0 +1,384 @@
+import { strict as assert } from 'node:assert'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { test } from 'node:test'
+
+const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
+const runNamespace = '00000000000040008000000000000123'
+const otherRunNamespace = '00000000000040008000000000000456'
+const sessionCookies = ['registry-session-' + runNamespace, 'registry-signin-' + runNamespace]
+
+async function subject() {
+  return await import('../session-gateway.mjs')
+}
+
+async function listen(t, handler) {
+  const calls = []
+  const server = createServer(async (request, response) => {
+    const body = []
+    for await (const chunk of request) body.push(chunk)
+    const call = { method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(body).toString() }
+    calls.push(call)
+    await handler(request, response, call)
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  return { origin: 'http://127.0.0.1:' + server.address().port, calls }
+}
+
+async function gateway(t, handler, options = {}) {
+  const peer = await listen(t, handler)
+  const { createSessionGateway } = await subject()
+  return {
+    peer,
+    session: createSessionGateway({
+      checkOrigin: peer.origin,
+      passCheckOrigin: peer.origin,
+      publicOrigin: peer.origin,
+      sessionCookieNames: sessionCookies,
+      timeoutMilliseconds: 200,
+      ...options,
+    }),
+  }
+}
+
+function request(target, { method = 'GET', headers = {}, body } = {}) {
+  return { method, target, headers: new Headers(headers), body }
+}
+
+test('the check preserves the raw method and target and sends only Session check headers', async t => {
+  const { session, peer } = await gateway(t, (_request, response) => {
+    response.writeHead(200, {
+      authorization: 'Bearer from-session',
+      'registry-call-id': '1'.repeat(32),
+      'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+      'x-private': 'not-for-the-upstream',
+    }).end()
+  })
+  const target = '/registry/permits/v1/records?literal=%2F&word=a%20b'
+  const decision = await session.check(request(target, {
+    method: 'PATCH',
+    headers: {
+      accept: 'application/json',
+      authorization: 'Bearer browser-forgery',
+      cookie: 'registry-session-' + runNamespace + '=opaque; application=kept',
+      origin: 'http://127.0.0.1:41000',
+      'registry-call-id': 'browser-forgery',
+      'registry-client': 'page',
+      'registry-source-authorization': 'Bearer source-forgery',
+      'registry-source-profile': 'reviewer',
+      'sec-fetch-site': 'same-origin',
+      'x-private': 'browser-private',
+    },
+  }))
+
+  assert.equal(peer.calls.length, 1)
+  assert.equal(peer.calls[0].method, 'PATCH')
+  assert.equal(peer.calls[0].url, '/check' + target)
+  assert.equal(peer.calls[0].body, '')
+  assert.deepEqual(Object.fromEntries(Object.entries(peer.calls[0].headers)
+    .filter(([name]) => !['connection', 'content-length', 'host'].includes(name))), {
+    cookie: 'registry-session-' + runNamespace + '=opaque; application=kept',
+    origin: 'http://127.0.0.1:41000',
+    'registry-client': 'page',
+    'registry-source-profile': 'reviewer',
+    'sec-fetch-site': 'same-origin',
+  })
+  assert.equal(decision.kind, 'allow')
+  assert.equal(decision.headers.get('accept'), 'application/json')
+  assert.equal(decision.headers.get('authorization'), 'Bearer from-session')
+  assert.equal(decision.headers.get('cookie'), null)
+  assert.equal(decision.headers.get('registry-call-id'), '1'.repeat(32))
+  assert.equal(decision.headers.get('registry-source-authorization'), null)
+  assert.equal(decision.headers.get('x-envoy-auth-headers-to-remove'), null)
+  assert.equal(decision.headers.get('x-private'), 'browser-private')
+})
+
+test('the check returns redirects and marked 401 answers without following or rewriting them', async t => {
+  const answers = {
+    '/check/page': [302, {
+      location: '/session/sign-in?return=%2Fpage',
+      'cache-control': 'no-store',
+      'registry-session-answer': '1',
+    }, ''],
+    '/check/registry': [401, {
+      'content-type': 'application/problem+json',
+      'registry-session-answer': '1',
+    }, JSON.stringify({
+      type: sessionProblemType + 'expired', title: 'Sign-in expired', status: 401, code: 'session.expired',
+    })],
+  }
+  const { session, peer } = await gateway(t, (incoming, response) => {
+    const [status, headers, body] = answers[incoming.url]
+    response.writeHead(status, headers).end(body)
+  })
+
+  const redirect = await session.check(request('/page'))
+  assert.equal(redirect.kind, 'answer')
+  assert.equal(redirect.response.status, 302)
+  assert.equal(redirect.response.headers.get('location'), '/session/sign-in?return=%2Fpage')
+  assert.equal(redirect.response.headers.get('registry-session-answer'), '1')
+  assert.equal(await redirect.response.text(), '')
+
+  const expired = await session.check(request('/registry'))
+  assert.equal(expired.kind, 'answer')
+  assert.equal(expired.response.status, 401)
+  assert.equal(expired.response.headers.get('registry-session-answer'), '1')
+  assert.deepEqual(await expired.response.json(), {
+    type: sessionProblemType + 'expired', title: 'Sign-in expired', status: 401, code: 'session.expired',
+  })
+  assert.deepEqual(peer.calls.map(call => call.url), ['/check/page', '/check/registry'])
+})
+
+test('the check restores a carried Session 503 and fails closed when Session cannot answer', async t => {
+  const carriedBody = JSON.stringify({
+    type: sessionProblemType + 'unavailable', title: 'Session service unavailable', status: 503, code: 'session.unavailable',
+  })
+  const { session } = await gateway(t, (_request, response) => {
+    response.writeHead(424, {
+      'content-type': 'application/problem+json',
+      'registry-session-answer': '1',
+      'registry-session-status': '503',
+    }).end(carriedBody)
+  })
+  const carried = await session.check(request('/registry'))
+  assert.equal(carried.kind, 'answer')
+  assert.equal(carried.response.status, 503)
+  assert.equal(carried.response.headers.get('registry-session-status'), null)
+  assert.equal(await carried.response.text(), carriedBody)
+
+  const closed = createServer()
+  closed.listen(0, '127.0.0.1')
+  await once(closed, 'listening')
+  const unavailable = 'http://127.0.0.1:' + closed.address().port
+  await new Promise(resolve => closed.close(resolve))
+  const { createSessionGateway } = await subject()
+  const broken = createSessionGateway({
+    checkOrigin: unavailable,
+    passCheckOrigin: unavailable,
+    publicOrigin: unavailable,
+    sessionCookieNames: sessionCookies,
+    timeoutMilliseconds: 25,
+  })
+  const failed = await broken.check(request('/registry'))
+  assert.equal(failed.kind, 'answer')
+  assert.equal(failed.response.status, 503)
+  assert.equal(failed.response.headers.get('registry-session-answer'), '1')
+  assert.deepEqual(await failed.response.json(), {
+    type: sessionProblemType + 'unavailable', title: 'Session service unavailable', status: 503, code: 'session.unavailable',
+  })
+})
+
+test('the pass check forwards the exact product target and only the pass-door headers', async t => {
+  const { session, peer } = await gateway(t, (_request, response) => {
+    response.writeHead(200, {
+      authorization: 'Bearer product-token',
+      traceparent: '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01',
+      'x-envoy-auth-headers-to-remove': 'cookie,registry-function-authority,registry-declaration-digest,registry-bundle-digest',
+    }).end()
+  })
+  const target = '/products/permits/v1/records/abc?accessProfile=reader'
+  const decision = await session.passCheck(request(target, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer rsp1_abcdefgh_' + 'A'.repeat(43),
+      'content-type': 'application/json',
+      cookie: 'forbidden=1',
+      'registry-bundle-digest': 'b'.repeat(64),
+      'registry-declaration-digest': 'd'.repeat(64),
+      'registry-function-authority': 'caller',
+      'registry-source-profile': 'forbidden',
+      'x-private': 'not-for-the-door',
+    },
+  }))
+
+  assert.equal(peer.calls.length, 1)
+  assert.equal(peer.calls[0].method, 'POST')
+  assert.equal(peer.calls[0].url, '/pass' + target)
+  assert.deepEqual(Object.fromEntries(Object.entries(peer.calls[0].headers)
+    .filter(([name]) => !['connection', 'content-length', 'host'].includes(name))), {
+    authorization: 'Bearer rsp1_abcdefgh_' + 'A'.repeat(43),
+    cookie: 'forbidden=1',
+    'registry-bundle-digest': 'b'.repeat(64),
+    'registry-declaration-digest': 'd'.repeat(64),
+    'registry-function-authority': 'caller',
+    'registry-source-profile': 'forbidden',
+  })
+  assert.equal(decision.kind, 'allow')
+  assert.equal(decision.headers.get('authorization'), 'Bearer product-token')
+  assert.equal(decision.headers.get('content-type'), 'application/json')
+  assert.equal(decision.headers.get('cookie'), null)
+  assert.equal(decision.headers.get('registry-function-authority'), null)
+  assert.equal(decision.headers.get('registry-declaration-digest'), null)
+  assert.equal(decision.headers.get('registry-bundle-digest'), null)
+  assert.equal(decision.headers.get('registry-source-profile'), 'forbidden')
+  assert.equal(decision.headers.get('traceparent'), '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01')
+})
+
+test('public Session forwarding preserves each Set-Cookie and does not expose the internal origin', async t => {
+  const cookies = [
+    'registry-session-' + runNamespace + '=opaque; Path=/; HttpOnly; SameSite=Lax',
+    'registry-signin-' + runNamespace + '=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax',
+    'application=ordinary; Path=/; HttpOnly',
+  ]
+  const { session, peer } = await gateway(t, (_request, response) => {
+    response.writeHead(303, {
+      location: '/signed-in',
+      'set-cookie': cookies,
+      'x-content-type-options': 'nosniff',
+    }).end()
+  })
+  const answer = await session.public(request('/session/callback?code=one%2Ftwo&state=three', {
+    headers: { cookie: 'registry-signin-' + runNamespace + '=pending' },
+  }))
+
+  assert.equal(answer.status, 303)
+  assert.equal(answer.headers.get('location'), '/signed-in')
+  assert.deepEqual(answer.headers.getSetCookie(), cookies)
+  assert.equal(answer.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(answer.headers.get('x-session-upstream'), null)
+  assert.deepEqual(peer.calls.map(call => [call.method, call.url, call.headers.cookie]), [
+    ['GET', '/session/callback?code=one%2Ftwo&state=three', 'registry-signin-' + runNamespace + '=pending'],
+  ])
+})
+
+test('the actor gate accepts only the signed Session claim and forwards only the current cookie', async t => {
+  const { session, peer } = await gateway(t, (_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      signIn: 'preview', claims: { rstack_dev_actor: 'applicant', name: 'Permit applicant' },
+    }))
+  })
+  const selected = await session.actor(request('/registry/permits/v1/records?rstack_dev_actor=officer', {
+    headers: {
+      authorization: 'Bearer forged',
+      cookie: 'registry-session-' + runNamespace + '=opaque; application=ordinary',
+      'rstack-dev-actor': 'officer',
+      'registry-client': 'page',
+    },
+  }), new Set(['applicant', 'officer']))
+
+  assert.deepEqual(selected, { kind: 'actor', actor: 'applicant' })
+  assert.equal(peer.calls.length, 1)
+  assert.equal(peer.calls[0].method, 'GET')
+  assert.equal(peer.calls[0].url, '/session/me')
+  assert.deepEqual(Object.fromEntries(Object.entries(peer.calls[0].headers)
+    .filter(([name]) => !['connection', 'host'].includes(name))), {
+    cookie: 'registry-session-' + runNamespace + '=opaque; application=ordinary',
+  })
+})
+
+test('actor profiles come only from checked configuration and a trusted Session access token', async t => {
+  const actorProfiles = { applicant: null, officer: 'permit-officer' }
+  const payload = Buffer.from(JSON.stringify({ sub: 'fixture', rstack_dev_actor: 'applicant' })).toString('base64url')
+  const { session } = await gateway(t, (_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      claims: { rstack_dev_actor: 'applicant' },
+    }))
+  }, { actorProfiles, products: {
+    casework: { origin: 'http://127.0.0.1:12345', actorProfiles: { applicant: null, officer: 'permit-officer' } },
+  } })
+  const selected = await session.actor(request('/registry', {
+    headers: { cookie: 'registry-session-' + runNamespace + '=opaque' },
+  }), new Set(['applicant', 'officer']))
+
+  assert.deepEqual(selected, { kind: 'actor', actor: 'applicant', profile: null })
+  assert.deepEqual(session.accessActor(new Headers({ authorization: 'Bearer e30.' + payload + '.signature' })),
+    { actor: 'applicant', profile: null })
+  assert.deepEqual(session.accessActor(new Headers({ authorization: 'Bearer e30.' + payload + '.signature' }), 'casework'),
+    { actor: 'applicant', profile: null })
+  assert.equal(session.profile('applicant', 'casework'), null)
+  assert.equal(session.accessActor(new Headers({ authorization: 'Bearer e30.'
+    + Buffer.from(JSON.stringify({ rstack_dev_actor: 'undeclared' })).toString('base64url') + '.signature' })), undefined)
+  assert.equal(session.accessActor(new Headers({ authorization: 'Bearer browser-supplied' })), undefined)
+})
+
+test('a run without functions can omit the pass check listener and its pass door fails closed', async t => {
+  const peer = await listen(t, (_request, response) => response.writeHead(200, {
+    'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+  }).end())
+  const { createSessionGateway } = await subject()
+  const session = createSessionGateway({
+    checkOrigin: peer.origin,
+    publicOrigin: peer.origin,
+    timeoutMilliseconds: 200,
+  })
+  assert.equal((await session.check(request('/'))).kind, 'allow')
+  const refused = await session.passCheck(request('/products/permits/v1/records', {
+    headers: { authorization: 'Bearer rsp1_abcdefgh_' + 'A'.repeat(43) },
+  }))
+  assert.equal(refused.kind, 'answer')
+  assert.equal(refused.response.status, 503)
+  assert.equal((await refused.response.json()).code, 'session.unavailable')
+})
+
+test('the actor gate marks an authenticated but undeclared signed alias as refused', async t => {
+  const { session } = await gateway(t, (_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      signIn: 'preview', claims: { rstack_dev_actor: 'undeclared-fixture-person' },
+    }))
+  })
+  const refused = await session.actor(request('/registry/permits/v1/records', {
+    headers: { cookie: 'registry-session-' + runNamespace + '=opaque' },
+  }), new Set(['applicant', 'officer']))
+
+  assert.equal(refused.kind, 'answer')
+  assert.equal(refused.response.status, 403)
+  assert.equal(refused.response.headers.get('registry-session-answer'), '1')
+  const body = await refused.response.json()
+  assert.deepEqual(body, {
+    type: sessionProblemType + 'refused', title: 'Forbidden', status: 403, code: 'session.refused',
+  })
+  assert.doesNotMatch(JSON.stringify(body), /undeclared-fixture-person/u)
+})
+
+test('cookie filtering removes every run namespace and the fixed legacy names without catching harmless cookies', async t => {
+  const { session } = await gateway(t, (_request, response) => response.writeHead(204).end())
+  const requestHeaders = session.stripRequestSessionCookies(new Headers({
+    cookie: [
+      'registry-session-' + runNamespace + '=ours',
+      'registry-signin-' + runNamespace + '=pending',
+      'registry-session-' + otherRunNamespace + '=theirs',
+      'registry-signin-' + otherRunNamespace + '=theirs',
+      'rstack_dev_session_' + runNamespace + '=issuer-ours',
+      'rstack_dev_session_' + otherRunNamespace + '=issuer-theirs',
+      '__Host-registry-session=legacy-host-session',
+      'registry-session=legacy-session',
+      '__Host-registry-signin=legacy-host-signin',
+      'registry-signin=legacy-signin',
+      'registry-session-preference=harmless',
+      'registry-signin-return=harmless',
+      'rstack_dev_session_preference=harmless',
+      'application=ordinary',
+    ].join('; '),
+  }))
+  assert.equal(requestHeaders.get('cookie'), [
+    'registry-session-preference=harmless',
+    'registry-signin-return=harmless',
+    'rstack_dev_session_preference=harmless',
+    'application=ordinary',
+  ].join('; '))
+
+  const responseHeaders = new Headers()
+  responseHeaders.append('set-cookie', 'registry-session-' + runNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', 'registry-signin-' + runNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', 'registry-session-' + otherRunNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', 'registry-signin-' + otherRunNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', 'rstack_dev_session_' + runNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', 'rstack_dev_session_' + otherRunNamespace + '=forged; Path=/')
+  responseHeaders.append('set-cookie', '__Host-registry-session=forged; Path=/')
+  responseHeaders.append('set-cookie', 'registry-session=forged; Path=/')
+  responseHeaders.append('set-cookie', '__Host-registry-signin=forged; Path=/')
+  responseHeaders.append('set-cookie', 'registry-signin=forged; Path=/')
+  responseHeaders.append('set-cookie', 'registry-session-preference=harmless; Path=/')
+  responseHeaders.append('set-cookie', 'registry-signin-return=harmless; Path=/')
+  responseHeaders.append('set-cookie', 'rstack_dev_session_preference=harmless; Path=/')
+  responseHeaders.append('set-cookie', 'application=ordinary; Path=/')
+  const filtered = session.stripResponseSessionCookies(responseHeaders)
+  assert.deepEqual(filtered.getSetCookie(), [
+    'registry-session-preference=harmless; Path=/',
+    'registry-signin-return=harmless; Path=/',
+    'rstack_dev_session_preference=harmless; Path=/',
+    'application=ordinary; Path=/',
+  ])
+})

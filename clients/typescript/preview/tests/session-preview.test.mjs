@@ -1,0 +1,324 @@
+import { strict as assert } from 'node:assert'
+import { createHash, randomBytes } from 'node:crypto'
+import { createServer, request as httpRequest } from 'node:http'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { startPreviewGateway } from '../gateway.mjs'
+import { createSessionPassForwarder } from '../gateway.mjs'
+import { createCallPasses, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
+import { createSessionGateway } from '../session-gateway.mjs'
+
+const runId = '00000000000040008000000000000123'
+const sessionCookie = 'registry-session-' + runId + '=opaque'
+
+async function listen(t, handler) {
+  const calls = []
+  const server = createServer(async (request, response) => {
+    const body = []
+    for await (const chunk of request) body.push(chunk)
+    const call = { method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(body).toString() }
+    calls.push(call)
+    await handler(request, response, call)
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  return { origin: 'http://127.0.0.1:' + server.address().port, calls }
+}
+
+test('one Session-backed gateway forwards public routes and checks pages and authored BReg calls', async t => {
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url === '/session/sign-in') {
+      response.writeHead(303, {
+        location: '/signed-in',
+        'set-cookie': [
+          'registry-signin-' + runId + '=pending; Path=/; HttpOnly; SameSite=Lax',
+          'application=ordinary; Path=/; HttpOnly',
+        ],
+      }).end()
+      return
+    }
+    if (request.url === '/session/me') {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        signIn: 'preview', claims: { sub: 'fixture', rstack_dev_actor: 'applicant' },
+      }))
+      return
+    }
+    if (request.url === '/check/' && request.headers.cookie === undefined) {
+      response.writeHead(302, {
+        location: '/session/sign-in?return=%2F', 'registry-session-answer': '1', 'cache-control': 'no-store',
+      }).end()
+      return
+    }
+    assert.ok(request.url.startsWith('/check/'), request.url)
+    response.writeHead(200, {
+      ...(request.url.startsWith('/check/registry/') && { authorization: 'Bearer from-session' }),
+      'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+    }).end()
+  })
+  const product = await listen(t, (_request, response) => response.writeHead(200, { 'content-type': 'application/json' }).end('{}'))
+  const casework = await listen(t, (_request, response) => response.writeHead(403).end())
+  const root = await mkdtemp(join(tmpdir(), 'registry-session-preview-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Signed page</p>')
+  await writeFile(join(root, 'app.js'), 'globalThis.previewAsset = true')
+  const actorProfiles = { applicant: 'permit-applicant', officer: 'permit-officer' }
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin,
+    checkOrigin: sessionPeer.origin,
+    actorProfiles,
+    products: {
+      permits: { origin: product.origin, actorProfiles },
+      casework: { origin: casework.origin, actorProfiles: { applicant: null, officer: 'permit-officer' } },
+    },
+    timeoutMilliseconds: 500,
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: product.origin, publicDirectory: root, session,
+    sessionProducts: {
+      permits: { origin: product.origin, kind: 'breg' },
+      casework: { origin: casework.origin, kind: 'casework' },
+    },
+    preview: {
+      page: '/', functions: [], actors: {
+        applicant: { breg: { get: ['/v1/records/permits'] }, casework: { get: ['/v1/review-tasks'] } },
+        officer: { breg: { post: ['/v1/records/permits'] }, casework: { get: ['/v1/review-tasks'] } },
+      },
+    },
+  })
+  t.after(() => gateway.close())
+
+  const unsigned = await fetch(gateway.origin + '/', { redirect: 'manual' })
+  assert.equal(unsigned.status, 302)
+  assert.equal(unsigned.headers.get('location'), '/session/sign-in?return=%2F')
+  const checksBeforeAsset = sessionPeer.calls.filter(call => call.url.startsWith('/check/')).length
+  const asset = await fetch(gateway.origin + '/app.js')
+  assert.equal(asset.status, 200)
+  assert.equal(await asset.text(), 'globalThis.previewAsset = true')
+  assert.equal(sessionPeer.calls.filter(call => call.url.startsWith('/check/')).length, checksBeforeAsset)
+  assert.equal(product.calls.length, 0)
+  const signIn = await fetch(gateway.origin + '/session/sign-in', { redirect: 'manual' })
+  assert.equal(signIn.status, 303)
+  assert.deepEqual(signIn.headers.getSetCookie(), [
+    'registry-signin-' + runId + '=pending; Path=/; HttpOnly; SameSite=Lax',
+    'application=ordinary; Path=/; HttpOnly',
+  ])
+  const pageHeaders = { cookie: sessionCookie, origin: gateway.origin, 'registry-client': 'page' }
+  assert.equal(await (await fetch(gateway.origin + '/', { headers: pageHeaders })).text(), '<p>Signed page</p>')
+  const checkpoints = sessionPeer.calls.length
+  const foreignFunction = await fetch(gateway.origin + '/api/functions/missing', {
+    method: 'POST', headers: { ...pageHeaders, origin: 'https://other.invalid' },
+  })
+  assert.equal(foreignFunction.status, 403)
+  assert.equal(sessionPeer.calls.length, checkpoints, 'The gateway checks the origin before asking about the function.')
+
+  const allowed = await fetch(gateway.origin + '/registry/permits/v1/records/permits?rstack_dev_actor=officer', {
+    headers: { ...pageHeaders, 'rstack-dev-actor': 'officer', authorization: 'Bearer forged' },
+  })
+  assert.equal(allowed.status, 200)
+  assert.deepEqual(product.calls.map(call => [call.url, call.headers.authorization, call.headers.cookie]), [
+    ['/v1/records/permits?rstack_dev_actor=officer&accessProfile=permit-applicant', 'Bearer from-session', undefined],
+  ])
+  const ungranted = await fetch(gateway.origin + '/registry/casework/v1/review-tasks?limit=5&accessProfile=officer', {
+    headers: pageHeaders,
+  })
+  assert.equal(ungranted.status, 403)
+  assert.deepEqual(casework.calls.map(call => [call.url, call.headers.authorization]), [
+    ['/v1/review-tasks?limit=5&accessProfile=officer', 'Bearer from-session'],
+  ])
+  assert.equal((await fetch(gateway.origin + '/registry/permits/v1/records/permits', {
+    method: 'POST', headers: pageHeaders,
+  })).status, 404)
+  assert.ok(sessionPeer.calls.some(call => call.url === '/check/'))
+  assert.ok(sessionPeer.calls.some(call => call.url.startsWith('/check/registry/permits/')))
+  assert.ok(sessionPeer.calls.some(call => call.url === '/session/me'))
+})
+
+test('a page function receives only the call pass and caller Session admitted', async t => {
+  const callId = '1'.repeat(32)
+  const pass = 'rsp1_foreign2_' + 'A'.repeat(43)
+  const caller = Buffer.from(JSON.stringify({
+    kind: 'person', via: 'page', person: {
+      subject: 'applicant-subject', issuer: 'http://issuer.example', signInKind: 'preview',
+      claims: { rstack_dev_actor: 'applicant' },
+    },
+  })).toString('base64url')
+  const traceparent = '00-' + callId + '-' + '2'.repeat(16) + '-01'
+  let malformed = false
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url === '/session/me') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ claims: { rstack_dev_actor: 'applicant' } }))
+      return
+    }
+    assert.equal(request.url, '/check/api/functions/who?literal=%2F')
+    response.writeHead(200, {
+      'registry-call-pass': pass,
+      'registry-call-id': callId,
+      'registry-call-timeout': '9000',
+      ...(!malformed && { 'registry-call-caller': caller }),
+      traceparent,
+      'x-envoy-auth-headers-to-remove': 'authorization',
+    }).end()
+  })
+  const received = []
+  const host = await listen(t, (request, response, call) => {
+    received.push(call)
+    response.writeHead(204).end()
+  })
+  const root = await mkdtemp(join(tmpdir(), 'registry-session-function-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin, passCheckOrigin: sessionPeer.origin,
+    actorProfiles: { applicant: 'permit-applicant' },
+    timeoutMilliseconds: 500,
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', publicDirectory: root,
+    application: host.origin, session,
+    preview: {
+      page: '/', functions: ['who'], actors: { applicant: { breg: {} } }, functionActors: { who: ['applicant'] },
+    },
+    passes: { mint: () => assert.fail('Session page calls must not mint a local pass'), end: () => {} },
+    functionProducts: { who: ['permits'] }, declarationDigest: 'd'.repeat(64),
+  })
+  t.after(() => gateway.close())
+  const answer = await fetch(gateway.origin + '/api/functions/who?literal=%2F', {
+    method: 'POST',
+    headers: {
+      cookie: sessionCookie + '; rstack_dev_session_' + runId + '=issuer; rstack_dev_session_preference=harmless; theme=dark',
+      origin: gateway.origin, 'registry-client': 'page',
+      authorization: 'Bearer forged', 'registry-call-pass': 'forged', 'registry-call-caller': 'forged',
+    },
+  })
+  assert.equal(answer.status, 204)
+  assert.equal(answer.headers.get('registry-call-id'), callId)
+  assert.equal(received.length, 1)
+  assert.equal(received[0].url, '/functions/who?literal=%2F')
+  assert.deepEqual(Object.fromEntries([
+    'registry-call-pass', 'registry-call-id', 'registry-call-timeout', 'registry-call-caller', 'traceparent',
+  ].map(name => [name, received[0].headers[name]])), {
+    'registry-call-pass': pass,
+    'registry-call-id': callId,
+    'registry-call-timeout': '9000',
+    'registry-call-caller': caller,
+    traceparent,
+  })
+  assert.equal(received[0].headers.authorization, undefined)
+  assert.equal(received[0].headers.cookie, 'rstack_dev_session_preference=harmless; theme=dark')
+  malformed = true
+  const refused = await fetch(gateway.origin + '/api/functions/who?literal=%2F', {
+    method: 'POST', headers: { cookie: sessionCookie, origin: gateway.origin, 'registry-client': 'page' },
+  })
+  assert.equal(refused.status, 503)
+  assert.equal((await refused.json()).code, 'session.unavailable')
+  assert.equal(received.length, 1)
+})
+
+test('foreign Session passes use the pass door while local machine service passes stay local', async t => {
+  const actorPayload = Buffer.from(JSON.stringify({ rstack_dev_actor: 'applicant' })).toString('base64url')
+  const access = 'Bearer e30.' + actorPayload + '.signature'
+  const passCalls = []
+  const sessionPeer = await listen(t, (request, response, call) => {
+    passCalls.push(call)
+    response.writeHead(200, {
+      authorization: access,
+      traceparent: '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01',
+      'x-envoy-auth-headers-to-remove': 'cookie,registry-function-authority,registry-declaration-digest,registry-bundle-digest',
+    }).end()
+  })
+  const product = await listen(t, (_request, response) => response.writeHead(204).end())
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin, passCheckOrigin: sessionPeer.origin,
+    actorProfiles: { applicant: 'permit-applicant' },
+    products: { 'permit-runtime': { origin: product.origin, actorProfiles: { applicant: 'permit-applicant' } } },
+    timeoutMilliseconds: 500,
+  })
+  const passes = createCallPasses()
+  const listener = await startCallListener({
+    passes,
+    foreign: createSessionPassForwarder({
+      session,
+      products: { 'permit-runtime': { origin: product.origin, kind: 'breg' } },
+      aliases: new Map([['permits', 'permit-runtime']]),
+    }),
+  })
+  t.after(() => listener.close())
+  const foreign = 'rsp1_foreign2_' + 'A'.repeat(43)
+  const headers = {
+    authorization: 'Bearer ' + foreign,
+    [functionDoorHeaders.authority]: 'caller',
+    [functionDoorHeaders.declarationDigest]: 'd'.repeat(64),
+    [functionDoorHeaders.bundleDigest]: 'b'.repeat(64),
+    'rstack-dev-actor': 'officer',
+  }
+  const target = '/products/permits/v1/records/permits?literal=%2F'
+  const allowed = await fetch(listener.origin + target, { headers })
+  assert.equal(allowed.status, 204)
+  assert.deepEqual(passCalls.map(call => call.url), ['/pass' + target])
+  assert.deepEqual(product.calls.map(call => [call.url, call.headers.authorization, call.headers['registry-function-authority']]), [
+    ['/v1/records/permits?literal=%2F&accessProfile=permit-applicant', access, undefined],
+  ])
+
+  let localForwarded = false
+  const local = passes.mint({
+    owner: 'machine', functionName: 'publish', callId: '3'.repeat(32), deadline: performance.now() + 1000,
+    products: [], serviceProducts: ['permits'], declarationDigest: 'd'.repeat(64),
+    forward: async (_request, response) => { localForwarded = true; response.writeHead(204).end() },
+  })
+  const localAnswer = await fetch(listener.origin + '/products/permits/v1/records/permits', {
+    headers: {
+      authorization: 'Bearer ' + local,
+      [functionDoorHeaders.authority]: 'service',
+      [functionDoorHeaders.declarationDigest]: 'd'.repeat(64),
+      [functionDoorHeaders.bundleDigest]: 'b'.repeat(64),
+    },
+  })
+  assert.equal(localAnswer.status, 204)
+  assert.equal(localForwarded, true)
+  assert.equal(passCalls.length, 1)
+})
+
+test('Session checks an HMR WebSocket before the dev UI receives it', async t => {
+  const sessionPeer = await listen(t, (_request, response) => response.writeHead(200, {
+    'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
+  }).end())
+  const upgrades = []
+  const uiServer = createServer()
+  uiServer.on('upgrade', (request, socket) => {
+    upgrades.push(request)
+    const accept = createHash('sha1').update(request.headers['sec-websocket-key']
+      + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+    socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+      + 'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n')
+  })
+  await new Promise(resolve => uiServer.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => uiServer.close(resolve)))
+  const uiOrigin = 'http://127.0.0.1:' + uiServer.address().port
+  const session = createSessionGateway({
+    publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin,
+    actorProfiles: { applicant: 'permit-applicant' }, timeoutMilliseconds: 500,
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9', devUiUrl: new URL(uiOrigin), session,
+    preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
+  })
+  t.after(() => gateway.close())
+  const status = await new Promise((resolve, reject) => {
+    const request = httpRequest(gateway.origin + '/@vite/client', { headers: {
+      connection: 'Upgrade', upgrade: 'websocket', origin: gateway.origin, cookie: sessionCookie,
+      'sec-websocket-key': randomBytes(16).toString('base64'), 'sec-websocket-version': '13',
+    } })
+    request.once('upgrade', (response, socket) => { socket.destroy(); resolve(response.statusCode) })
+    request.once('response', response => { response.resume(); resolve(response.statusCode) })
+    request.once('error', reject).end()
+  })
+  assert.equal(status, 101)
+  assert.deepEqual(sessionPeer.calls.map(call => [call.url, call.headers.cookie]), [
+    ['/check/@vite/client', sessionCookie],
+  ])
+  assert.equal(upgrades.length, 1)
+  assert.equal(upgrades[0].headers.cookie, undefined)
+})

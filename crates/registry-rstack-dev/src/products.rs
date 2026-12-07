@@ -45,6 +45,7 @@ use super::{
     owner_report::CASEWORK_REPORT_API_VERSION,
     plan::{self, ApplicationPlan, Plan, Product},
     private_directory,
+    session_run::{self, SessionRuntime},
     sinks::GatewayServer,
     stopping, write_private, BregAuthority, RunInput, MAILPIT_MARKER, POLL,
 };
@@ -111,6 +112,7 @@ enum RuntimeKind {
     Application,
     ApplicationUi,
     DevUi,
+    Session,
 }
 
 impl RuntimeKind {
@@ -121,6 +123,7 @@ impl RuntimeKind {
             Self::Application => "application",
             Self::ApplicationUi => "application-ui",
             Self::DevUi => "ui-dev",
+            Self::Session => "session",
         }
     }
 }
@@ -179,6 +182,14 @@ pub(super) struct PreparedApplication {
     /// Each preview actor and the loopback origin its gateway serves.
     pub(super) actors: Vec<(String, String)>,
     pub(super) client: Option<BrowserClient>,
+    pub(super) session: Option<PreparedSession>,
+}
+
+pub(super) struct PreparedSession {
+    config: PathBuf,
+    public: TcpListener,
+    check: TcpListener,
+    pass: Option<TcpListener>,
 }
 
 pub(super) struct RunningPreview {
@@ -576,6 +587,7 @@ pub(super) struct ProductRunner<'a> {
     jwks: Option<evidence::JwksServer>,
     coordinator_issuers: BTreeMap<String, evidence::JwksServer>,
     function_host: Option<FunctionHost>,
+    preview_gateway: RefCell<Option<TcpListener>>,
     function_connections: BTreeMap<LocalId, super::connections::HostInput>,
     review_door: Option<PreviewReviewDoor>,
     /// The mock gateway Messaging's `http` providers send to, stopped with the
@@ -627,6 +639,7 @@ impl<'a> ProductRunner<'a> {
             jwks: None,
             coordinator_issuers: BTreeMap::new(),
             function_host: None,
+            preview_gateway: RefCell::new(None),
             function_connections: BTreeMap::new(),
             review_door: None,
             gateway: None,
@@ -1144,6 +1157,62 @@ impl<'a> ProductRunner<'a> {
         self.review_door.is_some()
     }
 
+    pub(super) fn prepare_preview_browser(&mut self, issuer: Arc<Issuer>) -> Result<BrowserClient> {
+        self.issuer = Some(issuer);
+        self.reserve_function_host()?;
+        let origin = if let Some(machine) = self
+            .function_host
+            .as_ref()
+            .and_then(|host| host.coordinator_machine.as_ref())
+        {
+            machine.origin.clone()
+        } else {
+            let listener = session_run::reserve_listener()?;
+            let origin = format!("http://{}", listener.local_addr()?);
+            *self.preview_gateway.borrow_mut() = Some(listener);
+            origin
+        };
+        let secret = random_secret()?;
+        write_private(
+            &self.root.join(session_run::CLIENT_SECRET),
+            secret.as_bytes(),
+        )?;
+        Ok(BrowserClient::for_callback(
+            session_run::CLIENT.to_owned(),
+            secret,
+            &origin,
+            session_run::CALLBACK_PATH,
+        ))
+    }
+
+    pub(super) fn start_session(&mut self, launch: PreparedSession) -> Result<()> {
+        self.ensure_active()?;
+        let origin = format!("http://{}", launch.check.local_addr()?);
+        let binary = self
+            .input
+            .session_binary
+            .as_ref()
+            .context("missing Registry Session binary")?;
+        let mut command =
+            guard::Command::new(self.root, "runtime-session", binary).map_err(operational)?;
+        let log = open_log(self.root, "session-runtime")?;
+        command
+            .args(["--posture", "development", "--runtime-config"])
+            .arg(&launch.config)
+            .stdout(log.try_clone()?)
+            .stderr(log);
+        drop((launch.public, launch.check, launch.pass));
+        let child = command
+            .spawn()
+            .context("cannot start Registry Session")
+            .map_err(operational)?;
+        self.children.push((RuntimeKind::Session, child));
+        self.runtime_configs
+            .insert("session".to_owned(), launch.config);
+        self.record_processes()?;
+        self.ready(RuntimeKind::Session, &origin, "/readyz", READINESS_WAIT)
+    }
+
     pub(super) fn start_preview_application(
         &mut self,
         urls: &BTreeMap<String, String>,
@@ -1461,6 +1530,7 @@ impl<'a> ProductRunner<'a> {
             .as_ref()
             .and_then(|host| host.coordinator_machine.as_ref())
             .and_then(|machine| machine.gateway.borrow_mut().take())
+            .or_else(|| self.preview_gateway.borrow_mut().take())
             .map_or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)), Ok)
             .context("reserve application loopback listener")
             .map_err(operational)?;
@@ -1490,6 +1560,7 @@ impl<'a> ProductRunner<'a> {
         let mut review_listener = None;
         let mut held = Vec::new();
         let mut actor_origins = Vec::new();
+        let mut session = None;
         let (run, client) = if let Some((_, authorization)) = preview_artifact {
             let build = &preview.context("missing captured preview build")?.plan;
             ensure!(
@@ -1563,9 +1634,17 @@ impl<'a> ProductRunner<'a> {
                 run_preview["functionConnections"] =
                     serde_json::to_value(&self.function_connections)?;
             }
-            self.add_preview_people(&mut run_preview)?;
-            if let Some(file) = &authorization.single {
+            if self.input.session_binary.is_none() {
+                self.add_preview_people(&mut run_preview)?;
+            }
+            let client = if self.input.session_binary.is_some() {
+                let (prepared, config) = self.prepare_preview_session(build, &origin, urls)?;
+                session = Some(prepared);
+                run_preview["session"] = config;
+                None
+            } else if let Some(file) = &authorization.single {
                 run_preview["authorizationFile"] = json!(file);
+                None
             } else {
                 let PreviewActorInputs {
                     actors,
@@ -1581,7 +1660,8 @@ impl<'a> ProductRunner<'a> {
                 held.extend(listeners);
                 actor_origins.extend(origins);
                 run_preview["actors"] = json!(actors);
-            }
+                None
+            };
             (
                 json!({
                     "schema": plan.config_schema,
@@ -1595,7 +1675,7 @@ impl<'a> ProductRunner<'a> {
                     },
                     "preview": run_preview,
                 }),
-                None,
+                client,
             )
         } else {
             let secret = random_secret()?;
@@ -1698,7 +1778,98 @@ impl<'a> ProductRunner<'a> {
             },
             client,
             actors: actor_origins,
+            session,
         })
+    }
+
+    fn prepare_preview_session(
+        &self,
+        build: &super::preview::BuildPlan,
+        origin: &str,
+        urls: &BTreeMap<String, String>,
+    ) -> Result<(PreparedSession, Value)> {
+        let preview = self
+            .input
+            .plan
+            .preview
+            .as_ref()
+            .context("missing preview")?;
+        let primary = self.input.plan.product(Product::Breg);
+        let actors: Vec<_> = preview.browser_actors(&self.input.plan).collect();
+        ensure!(
+            !actors.is_empty(),
+            "the preview has no people eligible for browser sign-in"
+        );
+        let mut products = serde_json::Map::new();
+        let mut scopes = BTreeSet::new();
+        for (id, entry) in build.session_products(&self.input.plan) {
+            let mut profiles = BTreeMap::new();
+            for actor in &actors {
+                let grant = self.input.plan.people[*actor].grant_for(entry);
+                let profile =
+                    grant.and_then(|grant| preview_profile(entry.product, &grant.profile));
+                profiles.insert(*actor, profile);
+                scopes.extend(
+                    grant
+                        .into_iter()
+                        .flat_map(|grant| &grant.scopes)
+                        .filter(|scope| scope.as_str() != "openid")
+                        .cloned(),
+                );
+            }
+            products.insert(
+                id.as_str().to_owned(),
+                json!({
+                    "origin": urls.get(entry.key()).context("missing preview product origin")?,
+                    "actorProfiles": profiles
+                }),
+            );
+        }
+        let scopes: Vec<_> = scopes.into_iter().collect();
+        write_private(
+            &self.root.join(session_run::AUDIT_KEY),
+            random_secret()?.as_bytes(),
+        )?;
+        let public = session_run::reserve_listener()?;
+        let check = session_run::reserve_listener()?;
+        let functions = build.session_functions()?;
+        let pass = functions
+            .as_ref()
+            .map(|_| session_run::reserve_listener())
+            .transpose()?;
+        let modules = build.session_modules(&self.input.plan);
+        let settings = SessionRuntime {
+            run_id: &self.input.run_id,
+            application_origin: origin,
+            issuer: &self.input.plan.issuer,
+            public: public.local_addr()?,
+            check: check.local_addr()?,
+            pass: pass.as_ref().map(TcpListener::local_addr).transpose()?,
+            person_audience: &primary.audience,
+            modules: &modules,
+            scopes: &scopes,
+            functions: functions.as_ref(),
+        };
+        let config = self.root.join(session_run::RUNTIME_FILE);
+        write_private(&config, &serde_json::to_vec(&settings.document(self.root))?)?;
+        let mut run_config = json!({
+            "publicOrigin": format!("http://{}", settings.public),
+            "checkOrigin": format!("http://{}", settings.check),
+            "actorProfiles": products[build.product.id.as_str()]["actorProfiles"],
+            "products": products,
+        });
+        if let Some(pass) = settings.pass {
+            run_config["passCheckOrigin"] = json!(format!("http://{pass}"));
+        }
+        Ok((
+            PreparedSession {
+                config,
+                public,
+                check,
+                pass,
+            },
+            run_config,
+        ))
     }
 
     fn application_tool(
@@ -3281,6 +3452,9 @@ impl<'a> ProductRunner<'a> {
                         self.runtime_log_tail(kind)
                     );
                 }
+                if kind == &RuntimeKind::Session {
+                    bail!("Registry Session exited{}", self.runtime_log_tail(kind));
+                }
                 return Ok(false);
             }
         }
@@ -3676,7 +3850,10 @@ fn write_processes(root: &Path, children: &[(RuntimeKind, u32)]) -> Result<()> {
                 json!({"product": product.name(), "pid": pid, "pgid": pid})
             }
             RuntimeKind::Project { id, .. } => json!({"product": id, "pid": pid, "pgid": pid}),
-            RuntimeKind::Application | RuntimeKind::ApplicationUi | RuntimeKind::DevUi => {
+            RuntimeKind::Application
+            | RuntimeKind::ApplicationUi
+            | RuntimeKind::DevUi
+            | RuntimeKind::Session => {
                 json!({"application": kind.name(), "pid": pid, "pgid": pid})
             }
         })
@@ -6079,11 +6256,7 @@ pub(super) fn preview_actor_inputs(
             let grant = person
                 .grant_for(entry)
                 .context("missing preview actor grant")?;
-            let profile = matches!(
-                entry.product,
-                Product::Breg | Product::Casework | Product::Scheduling
-            )
-            .then_some(grant.profile.as_str());
+            let profile = preview_profile(entry.product, &grant.profile);
             products.insert(
                 id.to_owned(),
                 json!({
@@ -6104,6 +6277,14 @@ pub(super) fn preview_actor_inputs(
         origins,
         held,
     })
+}
+
+fn preview_profile(product: Product, profile: &str) -> Option<&str> {
+    matches!(
+        product,
+        Product::Breg | Product::Casework | Product::Scheduling
+    )
+    .then_some(profile)
 }
 
 /// Refuses, at the dev.yaml pointer, a Coordinator BReg client binding whose
@@ -9238,6 +9419,7 @@ exit 1
             application_node: None,
             preview: None,
             preview_review_source: None,
+            session_binary: None,
             automatic_review: false,
             plan: serde_json::from_value(json!({
                 "issuer": "https://issuer.example.invalid",
