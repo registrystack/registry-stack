@@ -205,6 +205,7 @@ struct ExternalPreviewSession {
     provider_bindings: BTreeMap<String, ProviderBinding>,
     secret_references: BTreeMap<String, String>,
     routes: Vec<ModuleRoute>,
+    service_only_module_ids: BTreeSet<String>,
     facts: Vec<ExternalKindFact>,
     caller_actors: Vec<Value>,
     sign_in_subjects: super::journey::SignInSubjects,
@@ -681,6 +682,36 @@ fn sign_in_return_path(
             && !reserved_sign_in_return(prefix, private_source_relay))
         .then(|| prefix.to_owned())
     })
+}
+
+fn restrict_service_only_module_sign_ins(
+    document: &mut Value,
+    service_only_module_ids: &BTreeSet<String>,
+) -> Result<()> {
+    if service_only_module_ids.is_empty() {
+        return Ok(());
+    }
+    let configured = document
+        .get_mut("modules")
+        .and_then(Value::as_array_mut)
+        .context("the projected Session runtime must declare modules as a list")?;
+    for module in configured {
+        if module
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| service_only_module_ids.contains(id))
+        {
+            module["signIns"] = json!([]);
+        }
+    }
+    Ok(())
+}
+
+fn person_casework_module<'a>(modules: &[session_run::SessionModule<'a>]) -> Option<&'a str> {
+    modules
+        .iter()
+        .find(|module| module.product == Product::Casework.name() && module.admits_people)
+        .map(|module| module.id)
 }
 
 impl<'a> ProductRunner<'a> {
@@ -1305,13 +1336,15 @@ impl<'a> ProductRunner<'a> {
             .map(|(_, entry)| entry.key().to_owned())
             .collect();
         if let Some(authored) = &build.authored_session {
-            let inventory = products
+            let inventory = build
+                .session_module_products(plan)?
                 .iter()
-                .map(|(id, entry)| ProductBinding {
+                .map(|(id, entry, admits_people)| ProductBinding {
                     id: id.as_str(),
                     key: entry.key(),
                     kind: entry.product.name(),
                     audience: &entry.audience,
+                    admits_people: *admits_people,
                 })
                 .collect::<Vec<_>>();
             let modules = esignet_preview::load_modules(authored, &inventory)?;
@@ -1395,6 +1428,7 @@ impl<'a> ProductRunner<'a> {
                 provider_bindings,
                 secret_references,
                 routes: modules.routes,
+                service_only_module_ids: modules.service_only_module_ids,
                 facts,
                 caller_actors,
                 sign_in_subjects,
@@ -2153,10 +2187,7 @@ impl<'a> ProductRunner<'a> {
             .map(|_| session_run::reserve_listener())
             .transpose()?;
         let modules = build.session_modules(&self.input.plan)?;
-        let casework_module = modules
-            .iter()
-            .find(|module| module.product == Product::Casework.name())
-            .map(|module| module.id.to_owned());
+        let casework_module = person_casework_module(&modules).map(str::to_owned);
         let mut journey = casework_module.as_ref().map(|module| {
             Ok(esignet_preview::JourneyBinding {
                 issuer_origin: self.input.plan.issuer.clone(),
@@ -2267,6 +2298,10 @@ impl<'a> ProductRunner<'a> {
                 document,
                 &external.provider_bindings,
                 &external.secret_references,
+            )?;
+            restrict_service_only_module_sign_ins(
+                &mut document,
+                &external.service_only_module_ids,
             )?;
             if let Some(casework) = &casework_module {
                 journey = Some(
@@ -6944,6 +6979,43 @@ mod tests {
             sign_in_return_path(&document, "/source/v1/example.html", "reviewer", false).as_deref(),
             Some("/source/v1/example.html")
         );
+    }
+
+    #[test]
+    fn projected_service_only_modules_follow_authored_module_ids() {
+        let mut document = json!({"modules": [
+            {"id": "registration-records", "product": "breg"},
+            {"id": "taxes", "product": "breg", "signIns": ["citizen"]},
+            {"id": "permits", "product": "breg", "signIns": ["citizen"]}
+        ]});
+        restrict_service_only_module_sign_ins(
+            &mut document,
+            &BTreeSet::from(["registration-records".to_owned(), "taxes".to_owned()]),
+        )
+        .unwrap();
+
+        assert_eq!(document["modules"][0]["signIns"], json!([]));
+        assert_eq!(document["modules"][1]["signIns"], json!([]));
+        assert_eq!(document["modules"][2]["signIns"], json!(["citizen"]));
+    }
+
+    #[test]
+    fn startup_journey_selects_only_person_admitting_casework() {
+        let service_only = [session_run::SessionModule {
+            id: "service-reviews",
+            product: Product::Casework.name(),
+            audience: "urn:service-reviews",
+            admits_people: false,
+        }];
+        assert_eq!(person_casework_module(&service_only), None);
+
+        let person = [session_run::SessionModule {
+            id: "reviews",
+            product: Product::Casework.name(),
+            audience: "urn:reviews",
+            admits_people: true,
+        }];
+        assert_eq!(person_casework_module(&person), Some("reviews"));
     }
 
     #[test]

@@ -382,17 +382,30 @@ impl BuildPlan {
         &'a self,
         plan: &'a plan::Plan,
     ) -> Result<Vec<super::session_run::SessionModule<'a>>> {
-        let mut modules: Vec<_> = self
+        Ok(self
+            .session_module_products(plan)?
+            .into_iter()
+            .map(
+                |(id, entry, admits_people)| super::session_run::SessionModule {
+                    id: id.as_str(),
+                    product: entry.product.name(),
+                    audience: &entry.audience,
+                    admits_people,
+                },
+            )
+            .collect())
+    }
+
+    pub(super) fn session_module_products<'a>(
+        &'a self,
+        plan: &'a plan::Plan,
+    ) -> Result<Vec<(&'a LocalId, &'a plan::ProductPlan, bool)>> {
+        let mut products: Vec<_> = self
             .session_products(plan)
             .into_iter()
-            .map(|(id, entry)| super::session_run::SessionModule {
-                id: id.as_str(),
-                product: entry.product.name(),
-                audience: &entry.audience,
-                admits_people: true,
-            })
+            .map(|(id, entry)| (id, entry, true))
             .collect();
-        let mut seen: BTreeSet<_> = modules.iter().map(|module| module.id).collect();
+        let mut seen: BTreeSet<_> = products.iter().map(|(id, _, _)| id.as_str()).collect();
         for reference in self
             .page_service_authorities()
             .flat_map(|authority| &authority.products)
@@ -401,15 +414,10 @@ impl BuildPlan {
                 .product_binding(reference, plan)
                 .context("missing preview service module")?;
             if seen.insert(id.as_str()) {
-                modules.push(super::session_run::SessionModule {
-                    id: id.as_str(),
-                    product: entry.product.name(),
-                    audience: &entry.audience,
-                    admits_people: false,
-                });
+                products.push((id, entry, false));
             }
         }
-        Ok(modules)
+        Ok(products)
     }
 
     pub(super) fn session_functions(
@@ -2627,7 +2635,10 @@ functions:
             .any(|module| module.product == "coordinator"));
     }
 
-    fn secondary_breg_session_products(target_secondary: bool) -> (BuildPlan, plan::Plan) {
+    fn secondary_breg_session_products(
+        target_secondary: bool,
+        service_secondary: bool,
+    ) -> (tempfile::TempDir, BuildPlan, plan::Plan) {
         let root = tempfile::tempdir().unwrap();
         project(root.path());
         for name in ["registrations", "taxes"] {
@@ -2649,6 +2660,43 @@ functions:
                 "",
             )
             .unwrap();
+        }
+        if service_secondary {
+            service.push_str(
+                "  update-registration:\n    asService: {role: flow, products: [registrations]}\n    callers: {page: {roles: [officer]}}\n",
+            );
+            fs::create_dir_all(root.path().join("functions/update-registration")).unwrap();
+            fs::write(
+                root.path().join("functions/update-registration/index.ts"),
+                "",
+            )
+            .unwrap();
+            fs::write(
+                root.path().join("session.yaml"),
+                concat!(
+                    "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\n",
+                    "kind: PlatformSessionRuntimeConfig\n",
+                    "personAudience: urn:person\n",
+                    "signIns:\n",
+                    "  citizen:\n",
+                    "    clientId: citizen-client\n",
+                    "    clientSigningKeyRef: secret:file/citizen-client\n",
+                    "    scopes: []\n",
+                    "    identityProvider: {id: 'https://identity.example.test'}\n",
+                    "    productTokens:\n",
+                    "      clientId: product-exchange\n",
+                    "      signingKeyRef: secret:file/product-exchange\n",
+                    "      scopes: []\n",
+                    "modules:\n",
+                    "  - id: registration-records\n",
+                    "    product: breg\n",
+                    "    prefix: /registrations/\n",
+                    "    audience: urn:registrations\n",
+                    "    signIns: [citizen]\n",
+                ),
+            )
+            .unwrap();
+            service.push_str("session: session.yaml\n");
         }
         fs::write(root.path().join("service.yaml"), service).unwrap();
 
@@ -2688,12 +2736,12 @@ functions:
             .unwrap()
             .build_plan(root.path(), &plan, &people_roles())
             .unwrap();
-        (build, plan)
+        (root, build, plan)
     }
 
     #[test]
     fn unused_secondary_bregs_do_not_become_session_products() {
-        let (build, plan) = secondary_breg_session_products(false);
+        let (_root, build, plan) = secondary_breg_session_products(false, false);
         assert_eq!(
             build.function_products[&LocalId::new("assess-permit").unwrap()],
             [LocalId::new("permits").unwrap()]
@@ -2710,7 +2758,7 @@ functions:
 
     #[test]
     fn a_page_function_keeps_its_declared_secondary_breg_session_product() {
-        let (build, plan) = secondary_breg_session_products(true);
+        let (_root, build, plan) = secondary_breg_session_products(true, false);
         let products: BTreeSet<_> = build
             .session_products(&plan)
             .into_iter()
@@ -2719,6 +2767,59 @@ functions:
         assert!(products.contains("permits"));
         assert!(products.contains("registrations"));
         assert!(!products.contains("taxes"));
+    }
+
+    #[test]
+    fn external_session_binds_a_secondary_product_used_only_as_service() {
+        let (_root, build, plan) = secondary_breg_session_products(false, true);
+        let products = build.session_products(&plan);
+        assert!(
+            !products
+                .iter()
+                .any(|(id, _)| id.as_str() == "registrations"),
+            "an asService-only product must not admit browser people"
+        );
+        let modules = build.session_modules(&plan).unwrap();
+        let registrations = modules
+            .iter()
+            .find(|module| module.id == "registrations")
+            .expect("the asService target is a Session module");
+        assert!(!registrations.admits_people);
+
+        let inventory = build
+            .session_module_products(&plan)
+            .unwrap()
+            .iter()
+            .map(
+                |(id, entry, admits_people)| super::super::esignet_preview::ProductBinding {
+                    id: id.as_str(),
+                    key: entry.key(),
+                    kind: entry.product.name(),
+                    audience: &entry.audience,
+                    admits_people: *admits_people,
+                },
+            )
+            .collect::<Vec<_>>();
+        let bindings = super::super::esignet_preview::load_modules(
+            build
+                .authored_session
+                .as_ref()
+                .expect("the external Session is captured"),
+            &inventory,
+        )
+        .expect("the external Session binds the service-only module");
+        assert!(
+            bindings.routes.is_empty(),
+            "service-only modules are not browser routes"
+        );
+        assert!(
+            bindings.audiences["citizen"].is_empty(),
+            "service-only modules are not person product exchanges"
+        );
+        assert_eq!(
+            bindings.service_only_module_ids,
+            BTreeSet::from(["registration-records".to_owned()])
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! Bind the authored Session module routes and audiences to the local preview.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::OpenOptions,
     io::{self, Read, Seek, SeekFrom},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -47,6 +47,7 @@ pub(super) struct ProductBinding<'a> {
     pub(super) key: &'a str,
     pub(super) kind: &'a str,
     pub(super) audience: &'a str,
+    pub(super) admits_people: bool,
 }
 
 #[derive(Serialize)]
@@ -72,6 +73,7 @@ pub(super) struct JourneyBinding {
 pub(super) struct ModuleBindings {
     pub(super) routes: Vec<ModuleRoute>,
     pub(super) audiences: BTreeMap<String, BTreeMap<String, String>>,
+    pub(super) service_only_module_ids: BTreeSet<String>,
 }
 
 pub(super) fn load_modules(
@@ -98,6 +100,7 @@ fn bind_modules(document: &Value, inventory: &[ProductBinding<'_>]) -> Result<Mo
     let modules: Vec<Module> = serde_json::from_value(document["modules"].clone())
         .context("the Session preview must declare product modules")?;
     let mut routes = Vec::with_capacity(modules.len());
+    let mut service_only_module_ids = BTreeSet::new();
     for module in modules {
         let audience = if module.audience == "person" {
             document["personAudience"]
@@ -125,11 +128,15 @@ fn bind_modules(document: &Value, inventory: &[ProductBinding<'_>]) -> Result<Mo
             "Session module {} has sourceReads outside Casework",
             module.id
         );
+        if !entry.admits_people {
+            service_only_module_ids.insert(module.id.clone());
+        }
         for (kind, products) in &mut audiences {
-            let admitted = module
-                .sign_ins
-                .as_ref()
-                .is_none_or(|kinds| kinds.contains(kind));
+            let admitted = entry.admits_people
+                && module
+                    .sign_ins
+                    .as_ref()
+                    .is_none_or(|kinds| kinds.contains(kind));
             if admitted {
                 products.insert(entry.key.to_owned(), entry.audience.to_owned());
             }
@@ -146,9 +153,9 @@ fn bind_modules(document: &Value, inventory: &[ProductBinding<'_>]) -> Result<Mo
             } else {
                 &reads.source_audience
             };
-            let mut sources = inventory
-                .iter()
-                .filter(|entry| entry.kind == "breg" && entry.audience == source_audience);
+            let mut sources = inventory.iter().filter(|entry| {
+                entry.kind == "breg" && entry.audience == source_audience && entry.admits_people
+            });
             let source = sources.next().with_context(|| {
                 format!(
                     "Session module {} has no local BReg source with its source audience",
@@ -162,15 +169,21 @@ fn bind_modules(document: &Value, inventory: &[ProductBinding<'_>]) -> Result<Mo
             );
             products.insert(source.key.to_owned(), source.audience.to_owned());
         }
-        routes.push(ModuleRoute {
-            product: entry.id.to_owned(),
-            kind: entry.kind.to_owned(),
-            prefix: module.prefix,
-            rewrite: module.upstream.and_then(|upstream| upstream.prefix_rewrite),
-            sign_ins: module.sign_ins,
-        });
+        if entry.admits_people {
+            routes.push(ModuleRoute {
+                product: entry.id.to_owned(),
+                kind: entry.kind.to_owned(),
+                prefix: module.prefix,
+                rewrite: module.upstream.and_then(|upstream| upstream.prefix_rewrite),
+                sign_ins: module.sign_ins,
+            });
+        }
     }
-    Ok(ModuleBindings { routes, audiences })
+    Ok(ModuleBindings {
+        routes,
+        audiences,
+        service_only_module_ids,
+    })
 }
 
 pub(super) fn casework_journey(
@@ -441,12 +454,14 @@ mod tests {
                 key: "breg",
                 kind: "breg",
                 audience: "urn:products:registry",
+                admits_people: true,
             },
             ProductBinding {
                 id: "cases",
                 key: "casework",
                 kind: "casework",
                 audience: "urn:products:cases",
+                admits_people: true,
             },
         ];
         let routes = bind_modules(&document, &inventory).unwrap();
@@ -496,12 +511,14 @@ mod tests {
                 key: "breg",
                 kind: "breg",
                 audience: "urn:products:registry",
+                admits_people: true,
             },
             ProductBinding {
                 id: "cases",
                 key: "casework",
                 kind: "casework",
                 audience: "urn:products:cases",
+                admits_people: true,
             },
         ];
 
@@ -516,6 +533,24 @@ mod tests {
         assert_eq!(
             bindings.routes[0].sign_ins.as_deref(),
             Some(["applicant".to_owned()].as_slice())
+        );
+
+        let mut service_only_source = inventory;
+        service_only_source[0].admits_people = false;
+        let error = bind_modules(&document, &service_only_source)
+            .err()
+            .expect("sourceReads cannot turn an asService-only BReg into person authority");
+        assert!(
+            error.to_string().contains("no local BReg source"),
+            "{error:#}"
+        );
+
+        service_only_source[0].admits_people = true;
+        service_only_source[1].admits_people = false;
+        let bindings = bind_modules(&document, &service_only_source).unwrap();
+        assert!(
+            bindings.audiences["reviewer"].is_empty(),
+            "an asService-only Casework module cannot add its BReg source to a person exchange"
         );
     }
 

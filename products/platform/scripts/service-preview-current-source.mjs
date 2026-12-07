@@ -87,7 +87,7 @@ modules:
     product: breg
     prefix: /registry/breg/
     audience: urn:example:facility-registry
-    signIns: [esignet-applicant]
+    signIns: [citizen_portal]
     upstream:
       cluster: breg
       prefixRewrite: /
@@ -106,7 +106,7 @@ modules:
       upstream: breg
 pages:
   - prefix: /
-    signIn: esignet-applicant
+    signIn: citizen_portal
     upstream:
       cluster: preview
       prefixRewrite: /
@@ -138,7 +138,7 @@ ${pageAsService ? `      asService:
       requiredScopes:
         breg: [registry:proposal:review-status]
 ` : ''}signIns:
-  esignet-applicant:
+  citizen_portal:
     clientId: facility-applicant-pages
     clientSigningKeyRef: secret:file/esignet-applicant-key
     scopes: []
@@ -351,7 +351,7 @@ async function exerciseCurrentSourceReview(browser, report, { external = false, 
   const signInUrls = new Map()
   if (external) {
     assert.deepEqual(report.externalSignIns?.map(({ kind, replaces }) => ({ kind, replaces })), [
-      { kind: 'esignet-applicant', replaces: applicantProvider },
+      { kind: 'citizen_portal', replaces: applicantProvider },
       { kind: 'esignet-reviewer', replaces: reviewerProvider },
     ])
     for (const { kind, signIn } of report.externalSignIns) {
@@ -360,7 +360,7 @@ async function exerciseCurrentSourceReview(browser, report, { external = false, 
       assert.equal(address.pathname, '/session/sign-in')
       signInUrls.set(kind, address)
     }
-    assert.equal(signInUrls.get('esignet-applicant').searchParams.get('return'), '/',
+    assert.equal(signInUrls.get('citizen_portal').searchParams.get('return'), '/',
       'The reported applicant sign-in must return to the applicant page.')
     assert.equal(signInUrls.get('esignet-reviewer').searchParams.get('return'), '/review.html',
       'The reported reviewer sign-in must return to the reviewer page.')
@@ -461,10 +461,10 @@ async function exerciseCurrentSourceReview(browser, report, { external = false, 
 
       // The author has only a BReg grant. This second sign-in succeeds on
       // the shared origin and cannot open the Casework module.
-      await signIn(author, 'author', new URL('/', application), signInUrls.get('esignet-applicant'))
+      await signIn(author, 'author', new URL('/', application), signInUrls.get('citizen_portal'))
       const applicant = await read(author, '/session/me')
       assert.equal(applicant.status, 200)
-      assert.equal(applicant.body.signIn, 'esignet-applicant')
+      assert.equal(applicant.body.signIn, 'citizen_portal')
       assert.deepEqual(Object.keys(applicant.body.claims), ['sub'])
       assert.match(applicant.body.claims.sub, /^[A-Za-z0-9_-]{43}$/u)
       const casework = await read(author, tasks)
