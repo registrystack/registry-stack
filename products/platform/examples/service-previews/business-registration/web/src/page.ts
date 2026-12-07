@@ -109,12 +109,21 @@ function setupClaim() {
   const code = element<HTMLInputElement>('claim-proof')
   const claimSubmit = element<HTMLButtonElement>('claim-submit')
   const retry = element<HTMLButtonElement>('claim-retry')
+  const newCode = element<HTMLButtonElement>('claim-new-code')
   const error = element('claim-error')
   const progress = element('claim-status')
   type Claim = { registrationNumber: string; proof: string }
   let unresolved: Claim | undefined
+  let replaceUnresolved = false
 
   const unknownOutcome = 'The earlier claim may have gone through. Retry the same attempt.'
+
+  function updateClaimControls() {
+    const needsRetry = unresolved !== undefined
+    claimSubmit.hidden = needsRetry
+    retry.hidden = newCode.hidden = !needsRetry
+    registration.readOnly = code.readOnly = needsRetry
+  }
 
   async function showClaimedBusiness(result: unknown) {
     progress.textContent = 'Loading the claimed business.'
@@ -139,14 +148,15 @@ function setupClaim() {
     }
   }
 
-  async function claim(body: Claim) {
-    claimSubmit.disabled = retry.disabled = true
+  async function claim(body: Claim, abandonUnresolved = false) {
+    replaceUnresolved = false
+    claimSubmit.disabled = retry.disabled = newCode.disabled = true
     registration.readOnly = code.readOnly = true
     code.value = ''
     error.textContent = ''
     progress.textContent = 'Claiming the business.'
     try {
-      const answer = await claimBusiness({ body, headers: { Accept: 'application/json' } })
+      const answer = await claimBusiness({ body, abandonUnresolved, headers: { Accept: 'application/json' } })
       if (answer.ok) {
         unresolved = undefined
         claimForm.hidden = true
@@ -164,11 +174,8 @@ function setupClaim() {
       error.textContent = unknownOutcome
     } finally {
       if (!claimForm.hidden) progress.textContent = ''
-      const needsRetry = unresolved !== undefined
-      claimSubmit.hidden = needsRetry
-      retry.hidden = !needsRetry
-      claimSubmit.disabled = retry.disabled = false
-      registration.readOnly = code.readOnly = needsRetry
+      updateClaimControls()
+      claimSubmit.disabled = retry.disabled = newCode.disabled = false
     }
   }
 
@@ -181,9 +188,18 @@ function setupClaim() {
       error.textContent = 'Enter a registration number and the 10-character claim code.'
       return
     }
-    void claim({ registrationNumber, proof })
+    void claim({ registrationNumber, proof }, replaceUnresolved)
   })
   retry.addEventListener('click', () => {
     if (!retry.disabled && unresolved) void claim(unresolved)
+  })
+  newCode.addEventListener('click', () => {
+    if (newCode.disabled || !unresolved) return
+    unresolved = undefined
+    replaceUnresolved = true
+    error.textContent = ''
+    progress.textContent = 'Check with the registry steward that the earlier claim did not complete before submitting a new code.'
+    updateClaimControls()
+    code.focus()
   })
 }

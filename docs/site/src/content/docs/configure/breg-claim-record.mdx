@@ -32,10 +32,12 @@ If you operate a registry that already holds a person's Record, let the person c
 2. As the steward, call `POST /v1/actions/issue-business-claim-proof/target-conditions` with the business Record ID in `input.businessId`. Submit the returned `preconditions` to `POST /v1/actions/issue-business-claim-proof` with `input.businessId`, `input.proof` and a fresh `Idempotency-Key`. A successful Action opens the business for one claim.
 3. Ask the person to open `/claim/`, sign in, and enter the registration number and code. In a local preview, open the printed `Application` address, sign in as `business-claimant`, then open `/?view=claim` at that address. Check that the page displays the business name, registration number, registering office and status. BReg matches the code and requires an unclaimed Record when the Action commits. The same transaction marks the business claimed, clears the live proof and creates its active membership.
 4. If the person sees **The business could not be claimed.**, ask them to check the number and code. An unknown number, a wrong code and a used code produce the same message and minimum delay. If the page says the earlier claim may have gone through, select **Retry claim** so the function can recover the original result.
+5. If retrying leaves the outcome unclear, have the registry steward confirm the earlier claim did not complete and issue a new code. Select **Use a new claim code**, then enter and submit that code to start a new attempt.
 
 {/* Evidence: products/breg/scripts/test-business-registration-claim.py exercise;
     products/platform/examples/service-previews/business-registration/project/registry.yaml commitGuards;
     products/platform/examples/service-previews/business-registration/functions/claim-business/claim.ts refusalFloorMs;
+    products/platform/examples/service-previews/business-registration/web/src/page.ts setupClaim;
     products/platform/examples/service-previews/business-registration/functions/claim-business/claim-host.test.mjs. */}
 
 ## Undo a mistaken claim
