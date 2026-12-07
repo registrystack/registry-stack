@@ -2635,6 +2635,10 @@ jobs:
         with:
           node-version: 24.11.0
 
+      - name: Prepare the preview function sandbox
+        if: needs.validate.outputs.unit == 'stack'
+        run: bash .github/scripts/prepare-preview-sandbox.sh
+
       - name: Smoke the role-backed previews with installed candidate artifacts
         if: needs.validate.outputs.unit == 'stack'
         shell: bash
