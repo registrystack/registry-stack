@@ -174,25 +174,57 @@ test('no profile sends the function host a staff or reviewer product token', { s
   assert.deepEqual(Object.fromEntries(findings), Object.fromEntries(findings.map(([profile]) => [profile, []])))
 })
 
-test('claim staging admits three distinct requesters with one service role', { skip: !yamlModule }, async t => {
+test('claim staging gives the comparison client only its own scoped Lookup', { skip: !yamlModule }, async t => {
   const read = await stage(t, 'breg', { claim: true })
   const { allowedClients, clientActorKinds, audience } = read('breg/identity-runtime.yaml').authentication.oidc.issuers.thunderid
   assert.deepEqual(allowedClients, [
     'business-registrar', 'business-claimant', 'register-business-functions-claim-service', 'business-claim-steward',
+    'business-claim-proof-reader',
   ])
   assert.deepEqual(clientActorKinds, {
     'business-registrar': 'human',
     'business-claimant': 'human',
     'register-business-functions-claim-service': 'service',
     'business-claim-steward': 'human',
+    'business-claim-proof-reader': 'service',
   })
   const service = read('service.yaml')
   assert.deepEqual(service.roles['claim-service'].accessProfiles, { breg: ['business-claim-service'] })
   assert.equal(service.roles.claimant, undefined)
+  assert.deepEqual(service.roles['claim-proof-reader'], {
+    actorKind: 'service', claims: ['registry_office'], accessProfiles: { breg: ['business-claim-proof-reader'] },
+  })
+  assert.deepEqual(read('identity-deployment.yaml').clients, [{
+    id: 'business-claim-proof-reader', publicJwksFile: 'claim-authorization/proof-reader.jwks.json', roles: ['claim-proof-reader'],
+    claims: { registry_office: 'central' },
+  }])
+  const [publicKey] = read('claim-authorization/proof-reader.jwks.json', JSON.parse).keys
+  assert.equal(publicKey.d, undefined)
+  const { d, ...privateKeyPublicFields } = read('claim-authorization/proof-reader.jwk', JSON.parse)
+  assert.ok(d)
+  assert.deepEqual(privateKeyPublicFields, publicKey)
   const { parse } = await import(pathToFileURL(yamlModule))
   const registry = parse(readFileSync(join(preview, 'project/registry.yaml'), 'utf8'))
+  const stagedRegistry = read('chart-preview/project/registry.yaml')
+  const { 'business-claim-proof-reader': reader, ...originalProfiles } = stagedRegistry.accessProfiles
+  assert.deepEqual(originalProfiles, registry.accessProfiles)
+  assert.deepEqual(reader, {
+    actorKind: 'service', requesterClients: ['business-claim-proof-reader'], principalClaim: 'sub',
+    requiredScopes: ['registry:business:claim-proof-read'],
+    permissions: { records: [{
+      recordType: 'business', operations: ['lookup'],
+      rowBoundaries: [{ field: 'registering-office', claim: 'registry_office', operator: 'equals' }],
+      lookups: [{ selector: 'registration-number', valueOrigin: 'request' }],
+    }] },
+  })
   const claimProfile = registry.accessProfiles['business-claim-service']
   assert.deepEqual(claimProfile.requiredScopes, ['registry:business:claim'])
+  assert.deepEqual(claimProfile.requesterClients, ['register-business-functions-claim-service'])
+  assert.equal(claimProfile.actorKind, 'service')
+  assert.deepEqual(Object.entries(stagedRegistry.accessProfiles)
+    .filter(([, profile]) => Array.isArray(profile.requiredScopes) &&
+      profile.requiredScopes.includes('registry:business:claim'))
+    .map(([id]) => id), ['business-claim-service'])
   assert.deepEqual(Object.keys(claimProfile.permissions).sort(), ['actions', 'records'])
   assert.deepEqual(claimProfile.permissions.records.map(({ recordType, operations }) => [recordType, operations]),
     [['business', ['lookup']]])
