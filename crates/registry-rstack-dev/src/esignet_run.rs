@@ -19,7 +19,7 @@ use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use registry_platform_config::session_functions::{SessionFunctionsBlock, SESSION_RUNTIME_FORMAT};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PublicJwk};
-use registry_platform_yaml::{Expect, Reader};
+use registry_platform_yaml::{Expect, Reader, Severity};
 use serde_json::{json, Map, Value};
 use url::Url;
 use zeroize::Zeroizing;
@@ -121,6 +121,7 @@ pub(super) fn prepare_external_sign_ins(
     let authored_object = authored_document
         .as_object()
         .context("the Session file must be a mapping")?;
+    check_identity_provider_ids(authored_object)?;
     let sign_ins = authored_object
         .get("signIns")
         .and_then(Value::as_object)
@@ -156,7 +157,7 @@ pub(super) fn prepare_external_sign_ins(
         .filter_map(|(kind, sign_in)| {
             sign_in
                 .get("identityProvider")
-                .is_some()
+                .is_some_and(|provider| !provider.is_null())
                 .then_some(kind.clone())
         })
         .collect::<BTreeSet<_>>();
@@ -182,8 +183,12 @@ pub(super) fn prepare_external_sign_ins(
         let sign_in = sign_in
             .as_object()
             .with_context(|| format!("sign-in kind {kind} must be a mapping"))?;
-        let provider = sign_in.get("identityProvider");
-        let product = sign_in.get("productTokens");
+        let provider = sign_in
+            .get("identityProvider")
+            .filter(|provider| !provider.is_null());
+        let product = sign_in
+            .get("productTokens")
+            .filter(|product| !product.is_null());
         ensure!(
             provider.is_some() == product.is_some(),
             "external sign-in kind {kind} must declare both identityProvider and productTokens"
@@ -360,8 +365,94 @@ pub(super) fn read_authored(path: &Path, expected_digest: Option<&str>) -> Resul
         );
     }
     Ok(Reader::new(path.display().to_string())
-        .decode::<Value>(&bytes, &Expect::one(&SESSION_RUNTIME_FORMAT))?
-        .value)
+        .read(&bytes, &Expect::one(&SESSION_RUNTIME_FORMAT))?
+        .to_json_value())
+}
+
+fn reused_identity_provider(authored: &Map<String, Value>) -> Result<Option<String>> {
+    let mut providers = BTreeSet::new();
+    if let Some(issuer) = authored
+        .get("issuer")
+        .and_then(|issuer| issuer.get("id"))
+        .and_then(Value::as_str)
+    {
+        providers.insert(issuer);
+    }
+    let sign_ins = authored
+        .get("signIns")
+        .and_then(Value::as_object)
+        .context("the authored Session file must declare signIns as a mapping")?;
+    for (kind, sign_in) in sign_ins {
+        let Some(provider) = sign_in
+            .get("identityProvider")
+            .filter(|provider| !provider.is_null())
+        else {
+            continue;
+        };
+        let id = provider
+            .get("id")
+            .and_then(Value::as_str)
+            .with_context(|| format!("identityProvider for kind {kind} has no id"))?;
+        if !providers.insert(id) {
+            return Ok(Some(kind.clone()));
+        }
+    }
+    Ok(None)
+}
+
+fn check_identity_provider_ids(authored: &Map<String, Value>) -> Result<()> {
+    if let Some(kind) = reused_identity_provider(authored)? {
+        anyhow::bail!(
+            "platform.session-runtime.reused-identity-provider at /signIns/{kind}/identityProvider/id: the identity provider must differ from the product issuer and every other kind's provider"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn external_sign_in_kinds(
+    authored: &super::preview::AuthoredSession,
+) -> Result<BTreeSet<String>> {
+    let bytes = plan::read(
+        &authored.file,
+        registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64,
+    )
+    .with_context(|| format!("cannot read Session file {}", authored.file.display()))?;
+    ensure!(
+        registry_platform_config::sha256_uri(&bytes) == authored.digest,
+        "the checked authored Session file changed after application preparation"
+    );
+    let decoded = Reader::new(authored.file.display().to_string())
+        .read(&bytes, &Expect::one(&SESSION_RUNTIME_FORMAT))?;
+    let value = decoded.to_json_value();
+    let document = value
+        .as_object()
+        .context("the Session file must be a mapping")?;
+    if let Some(kind) = reused_identity_provider(document)? {
+        let pointer = format!(
+            "/signIns/{}/identityProvider/id",
+            registry_platform_yaml::escape_pointer_segment(&kind)
+        );
+        let diagnostic = decoded.diagnostic_at_value(
+            Severity::Error,
+            "platform.session-runtime.reused-identity-provider",
+            &pointer,
+            "The identity provider must differ from the product issuer and every other kind's provider.",
+            "Configure a distinct provider issuer identifier.",
+        );
+        return Err(decoded.report_with([diagnostic]).into());
+    }
+    Ok(document
+        .get("signIns")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, sign_in)| {
+            sign_in
+                .get("identityProvider")
+                .is_some_and(|provider| !provider.is_null())
+        })
+        .map(|(kind, _)| kind.clone())
+        .collect())
 }
 
 fn required_text(object: &Map<String, Value>, name: &str, kind: &str) -> Result<String> {
@@ -570,7 +661,7 @@ pub(super) fn project(
         .filter_map(|(kind, sign_in)| {
             sign_in
                 .get("identityProvider")
-                .is_some()
+                .is_some_and(|provider| !provider.is_null())
                 .then_some(kind.clone())
         })
         .collect::<BTreeSet<_>>();
@@ -583,8 +674,12 @@ pub(super) fn project(
         let sign_in = sign_in
             .as_object_mut()
             .with_context(|| format!("sign-in kind {kind} must be a mapping"))?;
-        let provider_declared = sign_in.get("identityProvider").is_some();
-        let product_declared = sign_in.get("productTokens").is_some();
+        let provider_declared = sign_in
+            .get("identityProvider")
+            .is_some_and(|provider| !provider.is_null());
+        let product_declared = sign_in
+            .get("productTokens")
+            .is_some_and(|product| !product.is_null());
         ensure!(
             provider_declared == product_declared,
             "external sign-in kind {kind} must declare both identityProvider and productTokens"
@@ -881,7 +976,13 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
         use std::os::unix::fs::MetadataExt;
 
         let root = tempfile::tempdir().unwrap();
-        let authored = authored(root.path(), AUTHORED);
+        let authored = authored(
+            root.path(),
+            &AUTHORED.replace(
+                "    scopes: [staff]\n",
+                "    scopes: [staff]\n    identityProvider: null\n",
+            ),
+        );
         let retained = root.path().join("retained");
         let first_run = root.path().join("run-one");
         let first = prepared(&authored, &first_run, &retained);
@@ -975,6 +1076,84 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             .unwrap()
             .next()
             .is_none());
+    }
+
+    #[test]
+    fn preparation_refuses_a_reused_authored_identity_provider_like_session() {
+        let root = tempfile::tempdir().unwrap();
+        let second = r#"  second:
+    clientId: second-login
+    clientSigningKeyRef: secret:file/second-provider-key
+    scopes: []
+    identityProvider:
+      id: https://identity.example.test
+      authorization: https://identity.example.test/authorize
+      token: https://identity.example.test/token
+      jwks: https://identity.example.test/jwks
+    productTokens:
+      clientId: second-product
+      signingKeyRef: secret:file/second-product-key
+      scopes: [registry.read]
+"#;
+        let text = AUTHORED.replace("  staff:\n", &format!("{second}  staff:\n"));
+        let authored = authored(root.path(), &text);
+        let bytes = std::fs::read(&authored).unwrap();
+        let captured = super::super::preview::AuthoredSession {
+            file: authored.clone(),
+            digest: registry_platform_config::sha256_uri(&bytes),
+        };
+        let check_error = external_sign_in_kinds(&captured)
+            .expect_err("check refuses a provider ID reused by two kinds")
+            .to_string();
+        assert!(
+            check_error.contains("platform.session-runtime.reused-identity-provider")
+                && check_error.contains("/signIns/second/identityProvider/id"),
+            "{check_error}"
+        );
+        let error = prepare_external_sign_ins(
+            &authored,
+            &registry_platform_config::sha256_uri(&bytes),
+            &root.path().join("run"),
+            None,
+            "http://127.0.0.1:45100",
+            &BTreeMap::from([("alice".to_owned(), "person-alice".to_owned())]),
+            &BTreeMap::from([
+                (
+                    "resident".to_owned(),
+                    BTreeMap::from([("records".to_owned(), "urn:registry:records".to_owned())]),
+                ),
+                (
+                    "second".to_owned(),
+                    BTreeMap::from([("records".to_owned(), "urn:registry:records".to_owned())]),
+                ),
+            ]),
+        )
+        .err()
+        .expect("Session refuses a provider ID reused by two kinds");
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("platform.session-runtime.reused-identity-provider")
+                && error.contains("/signIns/second/identityProvider/id"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn external_kinds_allow_an_absent_authored_product_issuer() {
+        let root = tempfile::tempdir().unwrap();
+        let without_issuer = AUTHORED.replace(
+            "issuer:\n  id: https://issuer.example.test\n  authorization: https://issuer.example.test/authorize\n  token: https://issuer.example.test/token\n  endSession: https://issuer.example.test/logout\n  revocation: https://issuer.example.test/revoke\n  jwks: https://issuer.example.test/jwks\n",
+            "",
+        );
+        let file = authored(root.path(), &without_issuer);
+        let captured = super::super::preview::AuthoredSession {
+            digest: registry_platform_config::sha256_uri(without_issuer.as_bytes()),
+            file,
+        };
+        assert_eq!(
+            external_sign_in_kinds(&captured).unwrap(),
+            BTreeSet::from(["resident".to_owned()])
+        );
     }
 
     #[test]

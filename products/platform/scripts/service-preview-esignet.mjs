@@ -9,6 +9,8 @@ const signingKey = 'clientSigningKeyRef: secret:file/external-sign-in-key'
 const applicantSigningKey = 'clientSigningKeyRef: secret:file/applicant-external-sign-in-key'
 const exchangeClient = 'clientId: business-registrar'
 const applicantExchangeClient = 'clientId: business-applicant'
+const registrarProvider = 'https://registrar-id.example.invalid'
+const applicantProvider = 'https://applicant-id.example.invalid'
 const authoredApplicantId = 'authored-other-applicant'
 const applicantJourneySteps = `      - id: registrar-seeds-pairwise-application
         product: breg
@@ -82,10 +84,10 @@ signIns:
     ${signingKey}
     scopes: []
     identityProvider:
-      id: https://identity.example.invalid
-      authorization: https://identity.example.invalid/authorize
-      token: https://identity.example.invalid/token
-      jwks: https://identity.example.invalid/jwks
+      id: ${registrarProvider}
+      authorization: ${registrarProvider}/authorize
+      token: ${registrarProvider}/token
+      jwks: ${registrarProvider}/jwks
     productTokens:
       ${exchangeClient}
       signingKeyRef: secret:file/product-exchange-key
@@ -95,10 +97,10 @@ signIns:
     ${applicantSigningKey}
     scopes: []
     identityProvider:
-      id: https://identity.example.invalid
-      authorization: https://identity.example.invalid/authorize
-      token: https://identity.example.invalid/token
-      jwks: https://identity.example.invalid/jwks
+      id: ${applicantProvider}
+      authorization: ${applicantProvider}/authorize
+      token: ${applicantProvider}/token
+      jwks: ${applicantProvider}/jwks
     productTokens:
       ${applicantExchangeClient}
       signingKeyRef: secret:file/applicant-product-exchange-key
@@ -236,7 +238,7 @@ async function visitExternal(browser, report, kind, identity, onSession) {
     const external = report.externalSignIns.find(candidate => candidate.kind === kind)
     assert.ok(external, `The run did not report the ${kind} sign-in.`)
     const { signIn, replaces } = external
-    assert.equal(replaces, 'https://identity.example.invalid')
+    assert.equal(replaces, kind === 'external-applicant' ? applicantProvider : registrarProvider)
     await page.goto(signIn)
     await page.locator(`input[name="identity"][value="${identity}"]`).check()
     await page.getByRole('button', { name: 'Sign in', exact: true }).click()

@@ -67,3 +67,6 @@ tokio-postgres-rustls.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 zeroize.workspace = true
+
+[dev-dependencies]
+registry-platform-oidc.workspace = true

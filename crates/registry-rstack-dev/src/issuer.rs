@@ -13,6 +13,7 @@ use std::{collections::BTreeMap, path::Path};
 use zeroize::Zeroizing;
 
 use super::{
+    browser::VerifiedEsignetIdentity,
     clock,
     plan::{self, Product, TestPerson},
     write_private, RunInput,
@@ -458,14 +459,11 @@ impl Issuer {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn sign_esignet_exchange(
         &self,
         input: &RunInput,
         product_key: &str,
-        alias: &str,
-        subject: &str,
-        subject_claims: &serde_json::Map<String, Value>,
+        identity: &VerifiedEsignetIdentity<'_>,
         client_id: &str,
         requested_scopes: &[String],
         expires: u64,
@@ -477,19 +475,19 @@ impl Issuer {
         let grant = input
             .plan
             .people
-            .get(alias)
+            .get(&identity.alias)
             .and_then(|person| person.grant_for(entry))
             .context("the eSignet person has no grant for the product")?;
         self.sign_exchanged_for_entry(
             input,
             entry,
-            subject,
-            subject_claims,
+            &identity.subject,
+            &identity.claims,
             client_id,
             grant,
             requested_scopes,
             expires,
-            Some(alias),
+            Some(identity),
         )
         .await
     }
@@ -505,13 +503,13 @@ impl Issuer {
         grant: &plan::Grant,
         requested_scopes: &[String],
         expires: u64,
-        esignet_alias: Option<&str>,
+        esignet_identity: Option<&VerifiedEsignetIdentity<'_>>,
     ) -> Result<Zeroizing<String>> {
         let now = clock()?;
         ensure!(expires > now, "the exchanged token lifetime has expired");
         let granted: std::collections::BTreeSet<_> = grant.scopes.iter().collect();
         ensure!(
-            (esignet_alias.is_some() || !requested_scopes.is_empty())
+            (esignet_identity.is_some() || !requested_scopes.is_empty())
                 && requested_scopes.iter().all(|scope| granted.contains(scope)),
             "requested scope is not granted to the client"
         );
@@ -534,7 +532,7 @@ impl Issuer {
                 .filter(|principal| *principal != "sub"),
             _ => None,
         };
-        if esignet_alias.is_some() {
+        if esignet_identity.is_some() {
             ensure!(
                 authority_principal != Some("rstack_dev_actor")
                     && !grant.claims.contains_key("rstack_dev_actor"),
@@ -564,13 +562,16 @@ impl Issuer {
                 .entry("registry_actor_kind".to_owned())
                 .or_insert_with(|| json!("service"));
         }
-        if let Some(alias) = esignet_alias {
-            claims.insert("rstack_dev_actor".to_owned(), json!(alias));
+        if let Some(identity) = esignet_identity {
+            claims.insert("rstack_dev_actor".to_owned(), json!(identity.alias));
             if let Some(kind) = grant.claims.get("registry_actor_kind") {
                 // The checked development grant supplies the product actor kind.
                 claims.insert("registry_actor_kind".to_owned(), kind.clone());
             }
         }
+        let assertion_issuer = esignet_identity.map_or(input.plan.issuer.as_str(), |identity| {
+            identity.assertion_issuer
+        });
         claims.extend([
             ("iss".to_owned(), json!(input.plan.issuer)),
             ("aud".to_owned(), json!(entry.audience)),
@@ -582,7 +583,7 @@ impl Issuer {
             ("jti".to_owned(), json!(uuid::Uuid::new_v4())),
             (
                 "registry_assertion_issuer".to_owned(),
-                json!(input.plan.issuer),
+                json!(assertion_issuer),
             ),
             (
                 "registry_posture".to_owned(),

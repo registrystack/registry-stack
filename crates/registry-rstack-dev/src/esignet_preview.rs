@@ -80,7 +80,11 @@ fn bind_modules(document: &Value, inventory: &[ProductBinding<'_>]) -> Result<Mo
         .context("the Session file must declare signIns as a mapping")?;
     let mut audiences = sign_ins
         .iter()
-        .filter(|(_, sign_in)| sign_in.get("identityProvider").is_some())
+        .filter(|(_, sign_in)| {
+            sign_in
+                .get("identityProvider")
+                .is_some_and(|provider| !provider.is_null())
+        })
         .map(|(kind, _)| (kind.clone(), BTreeMap::new()))
         .collect::<BTreeMap<_, _>>();
     let modules: Vec<Module> = serde_json::from_value(document["modules"].clone())
@@ -193,7 +197,10 @@ pub(super) fn casework_journey(
     let sign_in = sign_ins[kind]
         .as_object()
         .with_context(|| format!("effective sign-in kind {kind} must be a mapping"))?;
-    let (issuer_origin, external) = if let Some(provider) = sign_in.get("identityProvider") {
+    let (issuer_origin, external) = if let Some(provider) = sign_in
+        .get("identityProvider")
+        .filter(|provider| !provider.is_null())
+    {
         let binding = providers.get(kind).with_context(|| {
             format!("external sign-in kind {kind} has no generated provider binding")
         })?;
@@ -379,7 +386,7 @@ mod tests {
     fn authored_modules_keep_their_path_rewrites_and_scope_each_sign_in() {
         let document = json!({
             "personAudience": "urn:products:registry",
-            "signIns": {"applicant": {"identityProvider": {}}, "reviewer": {"identityProvider": {}}, "staff": {}},
+            "signIns": {"applicant": {"identityProvider": {}}, "reviewer": {"identityProvider": {}}, "staff": {"identityProvider": null}},
             "modules": [
                 {"id": "records", "product": "breg", "audience": "person", "prefix": "/api/records/",
                  "upstream": {"cluster": "registry", "prefixRewrite": "/v1/"}},
@@ -410,6 +417,7 @@ mod tests {
             BTreeMap::from([("breg".to_owned(), "urn:products:registry".to_owned()),])
         );
         assert_eq!(routes.audiences["reviewer"].len(), 2);
+        assert!(!routes.audiences.contains_key("staff"));
 
         let mut wrong_audience = document;
         wrong_audience["modules"][0]["audience"] = json!("urn:products:cases");
@@ -467,7 +475,7 @@ mod tests {
     fn casework_journey_keeps_selected_native_default_with_external_adjacent() {
         let document = json!({
             "signIns": {
-                "staff": {},
+                "staff": {"identityProvider": null},
                 "reviewer": {"identityProvider": {"id": "http://127.0.0.1:4100"}}
             },
             "pages": [

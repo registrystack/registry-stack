@@ -232,46 +232,54 @@ impl JourneySessions {
             return Ok(());
         };
         let signed_in = std::mem::take(&mut self.signed_in);
+        let mut first_error = None;
         for (_, session) in signed_in {
-            let answer = self
-                .http
-                .post(format!("{}/session/sign-out", config.public_origin))
-                .header(header::COOKIE, &*session.session_cookie)
-                .header(header::ORIGIN, &config.public_origin)
-                .header("sec-fetch-site", "same-origin")
-                .send()
-                .await?;
-            ensure!(
-                answer.status() == StatusCode::SEE_OTHER,
-                "Registry Session did not sign out a journey person"
-            );
-            if config.external {
-                ensure!(
-                    answer
-                        .headers()
-                        .get(header::LOCATION)
-                        .and_then(|value| value.to_str().ok())
-                        == Some("/session/signed-out"),
-                    "external journey sign-out did not return to Registry Session"
-                );
-                continue;
+            if let Err(error) = self.sign_out(config, session).await {
+                first_error.get_or_insert(error);
             }
-            let logout = location(&answer, &config.issuer_origin, "/logout")?;
-            let issuer_cookie = session
-                .issuer_cookie
-                .context("missing the run issuer's journey cookie")?;
-            let issuer = self
-                .http
-                .get(logout)
-                .header(header::COOKIE, &*issuer_cookie)
-                .send()
-                .await?;
-            ensure!(
-                issuer.status() == StatusCode::SEE_OTHER,
-                "the run issuer did not sign out a journey person"
-            );
-            let _ = location(&issuer, &config.public_origin, "/session/signed-out")?;
         }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    async fn sign_out(&self, config: &Config, session: SignedIn) -> Result<()> {
+        let answer = self
+            .http
+            .post(format!("{}/session/sign-out", config.public_origin))
+            .header(header::COOKIE, &*session.session_cookie)
+            .header(header::ORIGIN, &config.public_origin)
+            .header("sec-fetch-site", "same-origin")
+            .send()
+            .await?;
+        ensure!(
+            answer.status() == StatusCode::SEE_OTHER,
+            "Registry Session did not sign out a journey person"
+        );
+        if config.external {
+            ensure!(
+                answer
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    == Some("/session/signed-out"),
+                "external journey sign-out did not return to Registry Session"
+            );
+            return Ok(());
+        }
+        let logout = location(&answer, &config.issuer_origin, "/logout")?;
+        let issuer_cookie = session
+            .issuer_cookie
+            .context("missing the run issuer's journey cookie")?;
+        let issuer = self
+            .http
+            .get(logout)
+            .header(header::COOKIE, &*issuer_cookie)
+            .send()
+            .await?;
+        ensure!(
+            issuer.status() == StatusCode::SEE_OTHER,
+            "the run issuer did not sign out a journey person"
+        );
+        let _ = location(&issuer, &config.public_origin, "/session/signed-out")?;
         Ok(())
     }
 }
@@ -582,5 +590,89 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), expected);
         public.abort();
         issuer.abort();
+    }
+
+    #[tokio::test]
+    async fn sign_out_attempts_every_started_person_after_one_refusal() {
+        #[derive(Clone)]
+        struct SignOutState(Arc<Mutex<Vec<String>>>);
+
+        async fn sign_out(State(state): State<SignOutState>, request: Request) -> AxumResponse {
+            let cookie = request
+                .headers()
+                .get(header::COOKIE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            state.0.lock().unwrap().push(cookie.clone());
+            if cookie.ends_with("=refused") {
+                answer(500, &[], "")
+            } else {
+                answer(
+                    303,
+                    &[(header::LOCATION.as_str(), "/session/signed-out".to_owned())],
+                    "",
+                )
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let server_seen = seen.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                Router::new()
+                    .fallback(sign_out)
+                    .with_state(SignOutState(server_seen)),
+            )
+            .await
+            .unwrap()
+        });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let mut sessions = JourneySessions::new(
+            Some(Config {
+                public_origin: origin.clone(),
+                check_origin: origin.clone(),
+                issuer_origin: origin,
+                external: true,
+                sign_in_return: "/".to_owned(),
+                casework_prefix: "/review/".to_owned(),
+                casework_rewrite: Some("/v1/".to_owned()),
+                run_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            }),
+            http,
+        );
+        sessions.signed_in.insert(
+            "first".to_owned(),
+            SignedIn {
+                session_cookie: Zeroizing::new("session=refused".to_owned()),
+                issuer_cookie: None,
+            },
+        );
+        sessions.signed_in.insert(
+            "second".to_owned(),
+            SignedIn {
+                session_cookie: Zeroizing::new("session=signed-out".to_owned()),
+                issuer_cookie: None,
+            },
+        );
+
+        let error = sessions
+            .sign_out_all()
+            .await
+            .expect_err("the first refusal remains visible")
+            .to_string();
+        assert!(error.contains("did not sign out"), "{error}");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["session=refused", "session=signed-out"]
+        );
+        server.abort();
     }
 }
