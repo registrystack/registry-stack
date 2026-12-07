@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -84,6 +84,21 @@ export function registrarDocument(service) {
   return service
 }
 
+// Keep the assets in a staged registrar fixture aligned with its function declaration.
+export async function removeClaimAssets(preview) {
+  const pageFile = join(preview, 'web', 'src', 'page.ts')
+  const templateFile = join(preview, 'web', 'public', 'index.html')
+  const [page, template] = await Promise.all([readFile(pageFile, 'utf8'), readFile(templateFile, 'utf8')])
+  const boundary = page.indexOf('\n// The mount and preview query select the view.')
+  const registrarTemplate = template.replace(/^    <template id="claimant-view">\n[\s\S]*?^    <\/template>\n/mu, '')
+  if (boundary < 1 || registrarTemplate === template) {
+    throw new Error('The business example claimant assets no longer match the registrar fixture.')
+  }
+  await writeFile(pageFile, page.slice(0, boundary))
+  await writeFile(templateFile, registrarTemplate)
+  await rm(join(preview, 'functions', 'claim-business'), { recursive: true })
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [yamlPath, preview, mode] = process.argv.slice(2)
   const { parseDocument } = await import(pathToFileURL(yamlPath))
@@ -112,6 +127,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await writeFile(registryFile, String(registry))
     await writeFile(serviceFile, String(service))
   } else if (service.hasIn(['functions', 'claim-business'])) {
+    await removeClaimAssets(preview)
     await writeFile(serviceFile, registrarDocument(service).toString({ flowCollectionPadding: false }))
     const devFile = join(preview, 'dev.yaml')
     const dev = parseDocument(await readFile(devFile, 'utf8'))
