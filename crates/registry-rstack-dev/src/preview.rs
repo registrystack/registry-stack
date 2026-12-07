@@ -1354,7 +1354,7 @@ fn check_session_ui_pages(document: &Value, use_dev_ui: bool) -> plan::SemanticR
         !mixed_root,
         "/preview",
         "A live development UI cannot combine a root Session page with pages of another sign-in kind.",
-        "Use the built preview or give each sign-in kind its own non-root page prefix.",
+        "Use the built preview, or give each sign-in kind its own non-root prefix and keep its page, asset, module, and WebSocket URLs under that prefix.",
     )
 }
 
@@ -2186,7 +2186,7 @@ functions:
         assert!(error.contains("/preview"), "{error}");
         assert!(
             error.contains(
-                "Use the built preview or give each sign-in kind its own non-root page prefix."
+                "Use the built preview, or give each sign-in kind its own non-root prefix and keep its page, asset, module, and WebSocket URLs under that prefix."
             ),
             "{error}"
         );
@@ -2208,7 +2208,7 @@ functions:
     }
 
     #[test]
-    fn live_ui_allows_different_kinds_with_disjoint_non_root_prefixes() {
+    fn live_ui_preflight_allows_different_kinds_with_disjoint_non_root_prefixes() {
         let document = json!({"pages": [
             {"prefix": "/apply/", "signIn": "applicant"},
             {"prefix": "/review/", "signIn": "reviewer"}
