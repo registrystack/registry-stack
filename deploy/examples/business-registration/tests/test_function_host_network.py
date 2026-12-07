@@ -38,6 +38,7 @@ COORDINATOR_LOCAL = RECIPE / "coordinator" / "compose.local.yaml"
 REVIEWED_NOTICE = RECIPE / "reviewed-notice" / "compose.yaml"
 REVIEWED_SOURCE = RECIPE / "reviewed-source" / "compose.yaml"
 BROWSER_EDGE = RECIPE / "tests" / "browser-edge.compose.yaml"
+CLAIM_PROVIDER = RECIPE / "tests" / "claim-provider.compose.yaml"
 CANDIDATE_HOST = CANDIDATE / "candidate-host.compose.yaml"
 CANDIDATE_CASEWORK = CANDIDATE / "candidate-host-casework.compose.yaml"
 CANDIDATE_WORKFLOW = CANDIDATE / "candidate-host-workflow.compose.yaml"
@@ -90,7 +91,8 @@ BASE_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"]]
 CASEWORK_INBOUND = [*BASE_INBOUND, ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8200"]]
 DESK_INBOUND = [["pipe:/run/relay/pages.sock", "127.0.0.1:8200"],
                 ["pipe:/run/relay/admin-pages.sock", "127.0.0.1:8501"]]
-INBOUND = {"breg": BASE_INBOUND, "casework": CASEWORK_INBOUND, "coordinator": BASE_INBOUND,
+INBOUND = {"breg": BASE_INBOUND, "breg claim": BASE_INBOUND,
+           "casework": CASEWORK_INBOUND, "coordinator": BASE_INBOUND,
            "breg candidate": BASE_INBOUND, "casework candidate": CASEWORK_INBOUND,
            "coordinator candidate": BASE_INBOUND, "reviewed-notice": DESK_INBOUND,
            "reviewed-notice candidate": DESK_INBOUND, "reviewed-source": DESK_INBOUND,
@@ -124,11 +126,19 @@ class Composition:
     # Each machine client socket with its one product, or none where the
     # composition runs no machine clients' relay.
     machine_clients: tuple = ()
+    claim: bool = False
+
+    @property
+    def fixture(self):
+        runner, profile, _ = self.runner
+        return runner, profile, self.claim
 
 
 COMPOSITIONS = {
     "breg": Composition(("run-reference.sh", "breg", False), (BASE, LOCAL, BROWSER_EDGE),
                         BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, BASE_UPSTREAMS),
+    "breg claim": Composition(("run-reference.sh", "breg", False), (BASE, LOCAL, BROWSER_EDGE, CLAIM_PROVIDER),
+                              BASE_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, BASE_UPSTREAMS, claim=True),
     "casework": Composition(("run-reference.sh", "casework", False), (BASE, LOCAL, CASEWORK, BROWSER_EDGE),
                             GENERATED_RELAY, {"application": {BUNDLE, HOST_SOCKET}}, GENERATED_UPSTREAMS, SEEDING_CLIENT),
     "coordinator": Composition(("run-reference.sh", "coordinator", False),
@@ -159,7 +169,7 @@ COMPOSITIONS = {
 }
 
 
-def runner_files(script, profile, candidate):
+def runner_files(script, profile, candidate, claim):
     """The files a runner's own compose_files block lists, in its order.
 
     The block runs from the top-level statement that first sets compose_files
@@ -176,8 +186,8 @@ def runner_files(script, profile, candidate):
         raise AssertionError("the compose_files block runs a command")
     program = block + '\nprintf "%s\\n" "${compose_files[@]}"\n'
     env = {"PATH": "/nonexistent", "recipe": str(RECIPE), "repo": str(REPO), "profile": profile or "",
-           "candidate": "true" if candidate else "false", "scratch": "/scratch",
-           "REFERENCE_CONFIG": "/reference/config"}
+           "candidate": "true" if candidate else "false", "claim": "true" if claim else "false",
+           "scratch": "/scratch", "REFERENCE_CONFIG": "/reference/config"}
     listed = subprocess.run([BASH, "-euo", "pipefail", "-c", program], env=env, capture_output=True,
                             text=True)
     if listed.returncode:
@@ -185,14 +195,18 @@ def runner_files(script, profile, candidate):
     return tuple(Path(line) for line in listed.stdout.splitlines())
 
 
-def relay_generator(runner, profile, root):
+def relay_generator(runner, profile, claim, root):
     """The script a runner runs to write its relay config, and its arguments.
 
-    Each writes casework/function-relay.yaml under REFERENCE_CONFIG, here root.
+    Each writes generated inputs under REFERENCE_CONFIG, here root.
     """
     if runner == "run-reference.sh":
         preview = REPO / "products" / "platform" / "examples" / "service-previews" / "business-registration"
-        return "tests/prepare-inputs.mjs", [profile, root, YAML_MODULE, preview / "project"]
+        args = [profile, root, YAML_MODULE, preview / "project"]
+        if claim:
+            # Keep the optional compiled bundle argument empty.
+            args.extend(["", "--claim"])
+        return "tests/prepare-inputs.mjs", args
     overlay, service = {
         "run-reviewed-notice.sh": ("reviewed-notice", REPO / "products" / "coordinator" / "examples"
                                    / "reviewed-notice-service"),
@@ -382,8 +396,8 @@ class FunctionHostNetwork(unittest.TestCase):
         self.assertIn("named PostgreSQL relay passed with verified TLS", result.stdout)
 
     def assert_runner_order(self, composition, script):
-        script_name, profile, candidate = composition.runner
-        self.assertEqual(runner_files(script, profile, candidate), composition.files)
+        _, profile, candidate = composition.runner
+        self.assertEqual(runner_files(script, profile, candidate, composition.claim), composition.files)
 
     def assert_namespace(self, services, composition):
         # The host, or its stand-in, is present exactly where the table says.
@@ -453,6 +467,11 @@ class FunctionHostNetwork(unittest.TestCase):
         for name, composition in COMPOSITIONS.items():
             with self.subTest(composition=name):
                 self.assert_namespace(self.rendered[name], composition)
+
+    def test_the_claimant_provider_has_its_own_namespace(self):
+        provider = self.rendered["breg claim"]["claimant-provider"]
+        self.assertNotIn("network_mode", provider)
+        self.assertEqual(set(provider["networks"]), {"ingress", "issuer-front", "identity-backend"})
 
     def test_the_relay_runs_its_checked_config_and_members_mount_only_their_inputs(self):
         for name, composition in COMPOSITIONS.items():
@@ -648,13 +667,13 @@ class FunctionRelayConfig(unittest.TestCase):
         generated = {}
         sources = {}
         for name, composition in COMPOSITIONS.items():
-            runner = composition.runner[:2]
-            if any(path.startswith("/reference/config/") for path in (composition.relay_config, composition.upstreams_config)) and runner not in generated:
-                generated[runner] = cls.generate(*runner)
+            fixture = composition.fixture
+            if any(path.startswith("/reference/config/") for path in (composition.relay_config, composition.upstreams_config)) and fixture not in generated:
+                generated[fixture] = cls.generate(*fixture)
 
             def source(path):
                 if path.startswith("/reference/config/"):
-                    return generated[runner] / path.removeprefix("/reference/config/")
+                    return generated[fixture] / path.removeprefix("/reference/config/")
                 return Path(path)
             sources[name, "relay"] = source(composition.relay_config)
             sources[name, "upstreams"] = source(composition.upstreams_config)
@@ -666,13 +685,13 @@ class FunctionRelayConfig(unittest.TestCase):
                         for name in COMPOSITIONS}
 
     @classmethod
-    def generate(cls, runner, profile):
+    def generate(cls, runner, profile, claim):
         """Write a runner's relay config as it does, from the inputs its input test stages."""
-        root = cls.scratch / f"{runner}-{profile}"
+        root = cls.scratch / f"{runner}-{profile}{'-claim' if claim else ''}"
         for folder in STAGED if runner == "run-reference.sh" else ("trust",):
             (root / folder).mkdir(parents=True, exist_ok=True)
         (root / "trust" / "postgres-ca.pem").write_text("synthetic CA\n")
-        script, args = relay_generator(runner, profile, root)
+        script, args = relay_generator(runner, profile, claim, root)
         generated = subprocess.run([NODE, RECIPE / script, *map(str, args)], capture_output=True, text=True)
         if generated.returncode:
             raise AssertionError(generated.stderr)
@@ -688,7 +707,7 @@ class FunctionRelayConfig(unittest.TestCase):
                 continue
             with self.subTest(composition=name):
                 script = (RECIPE / "tests" / composition.runner[0]).read_text()
-                generator, _ = relay_generator(*composition.runner[:2], self.scratch)
+                generator, _ = relay_generator(*composition.fixture, self.scratch)
                 self.assertIn(f'"$recipe/{generator}"', script)
 
     def test_each_mounted_relay_config_holds_only_static_resources(self):
@@ -1346,20 +1365,24 @@ class FunctionHostDoors(unittest.TestCase):
             if "application" not in composition.members and not review:
                 continue
             services = FunctionHostNetwork.render(composition.files)
-            runner = composition.runner[:2]
+            fixture = composition.fixture
 
-            def source(path, runner=runner):
+            def source(path, fixture=fixture):
                 if not path.startswith("/reference/config/"):
                     return Path(path)
-                if runner not in generated:
-                    generated[runner] = FunctionRelayConfig.generate.__func__(cls, *runner)
-                return generated[runner] / path.removeprefix("/reference/config/")
+                if fixture not in generated:
+                    generated[fixture] = FunctionRelayConfig.generate.__func__(cls, *fixture)
+                return generated[fixture] / path.removeprefix("/reference/config/")
 
             def mounted(service, target):
                 [found] = [mount[0] for mount in mounts(services[service]) if mount[1] == target]
                 return source(found)
 
-            paths = [mounted("session", SESSION_TARGET), mounted("edge", EDGE_TARGET),
+            # The BReg runner adds the generated Session mount in its timed
+            # overlay, after the tracked files in compose_files.
+            session_path = (source("/reference/config/session.yaml") if composition.claim
+                            else mounted("session", SESSION_TARGET))
+            paths = [session_path, mounted("edge", EDGE_TARGET),
                      source(composition.relay_config), source(composition.upstreams_config)]
             if composition.machine_clients:
                 paths.append(source(GENERATED_BACKEND))
@@ -1486,6 +1509,12 @@ class FunctionHostDoors(unittest.TestCase):
                 self.assertIn("/api/functions/register-business", prefixes)
                 for module in session["modules"]:
                     self.assertFalse(module["prefix"].startswith("/api/functions/"), module["id"])
+
+    def test_the_claim_composition_checks_the_generated_edge_and_session(self):
+        claim = self.compositions["breg claim"]
+        self.assertIn(("/reference/config/claimant/edge.yaml", EDGE_TARGET, True), mounts(claim["services"]["edge"]))
+        self.assertEqual(claim["session"]["functions"]["entries"]["claim-business"]["prefix"],
+                         "/api/functions/claim-business")
 
 
 if __name__ == "__main__":
