@@ -66,7 +66,7 @@ test('two actor origins stream pages and framework assets from one pinned UI ser
     }
     res.writeHead(200, { 'content-type': 'text/html', etag: '"dev"' })
     res.write('dev ')
-    res.end(req.url)
+    res.end('page')
   }))
   const products = []
   const product = await listen(t, createServer((req, res) => {
@@ -78,13 +78,14 @@ test('two actor origins stream pages and framework assets from one pinned UI ser
   const b = await start(t, gatewayOptions(product, { devUiUrl, actor: 'b', authorization: () => 'Bearer actor-b' }))
 
   const root = await pageRequest(a.origin, '/', { headers: browserHeaders })
-  assert.equal(root.body, 'dev /staff/')
+  assert.equal(root.body, 'dev page')
   assert.equal(root.headers['content-security-policy'], undefined)
   assert.equal(root.headers.etag, '"dev"')
-  assert.equal((await pageRequest(b.origin, '/staff/@vite/client?v=one%2Ftwo')).body, 'dev /staff/@vite/client?v=one%2Ftwo')
+  assert.equal((await pageRequest(b.origin, '/staff/@vite/client?v=one%2Ftwo')).body, 'dev page')
   const head = await pageRequest(b.origin, '/staff/src/page.ts', { method: 'HEAD' })
   assert.equal(head.status, 200)
   assert.equal(head.body, '')
+  assert.deepEqual(pages.map(page => page.url), ['/staff/', '/staff/@vite/client?v=one%2Ftwo', '/staff/src/page.ts'])
   assert.equal(pages[2].method, 'HEAD')
   assert.equal(pages[0].headers.host, new URL(upstream).host)
   for (const name of Object.keys(browserHeaders).filter(name => name !== 'connection')) {

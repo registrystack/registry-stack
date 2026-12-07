@@ -997,9 +997,13 @@ const server = createServer((req, res) => {
     console.error('fixture dev server exited')
     process.exit(23)
   }
+  if (req.url !== '/staff/') {
+    res.writeHead(404).end()
+    return
+  }
   res.setHeader('content-type', 'text/html')
   res.setHeader('set-cookie', 'fixture=discard')
-  res.end('<p>Dev UI ' + req.url + '</p>')
+  res.end('<p>Dev UI /staff/</p>')
 })
 server.on('upgrade', (req, socket) => {
   assert.equal(req.headers.authorization, undefined)
