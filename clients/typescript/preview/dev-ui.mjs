@@ -12,13 +12,6 @@ const upgradeHeaders = new Set([
 const connectionHeaders = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade',
 ])
-const assetMediaTypes = new Set([
-  'application/javascript', 'text/javascript', 'text/css',
-  'image/png', 'image/svg+xml', 'image/x-icon',
-  'font/otf', 'font/ttf', 'font/woff', 'font/woff2',
-])
-const scriptMediaTypes = new Set(['application/javascript', 'text/javascript'])
-
 function connectionTokens(value) {
   return new Set(value?.toLowerCase().split(',').map(token => token.trim()))
 }
@@ -59,14 +52,6 @@ function answerHeaders(response, endpoint, browserOrigin, application) {
   return headers
 }
 
-function assetAnswer(response, script) {
-  if (response.statusCode === 304) return true
-  const values = response.headersDistinct['content-type']
-  if (values?.length !== 1) return false
-  const mediaType = values[0].split(';', 1)[0].trim().toLowerCase()
-  return (script ? scriptMediaTypes : assetMediaTypes).has(mediaType)
-}
-
 export function devUiRequestPath(target) {
   const path = target.split('?', 1)[0]
   if (!path.startsWith('/') || path.startsWith('//') || target.length > 8192 || /[\\#\s]/u.test(target)) return undefined
@@ -101,13 +86,7 @@ export function createDevUiForwarder(configuredUrl, timeout, { application = fal
   }
 
   return {
-    isHmr(incoming) {
-      const protocols = incoming.headersDistinct['sec-websocket-protocol']
-      return devUiRequestPath(incoming.url) === endpoint.pathname
-        && protocols?.length === 1 && protocols[0] === 'vite-hmr'
-    },
-
-    async page(incoming, outgoing, browserOrigin, { asset = false, script = false } = {}) {
+    async page(incoming, outgoing, browserOrigin) {
       const relay = dispatch(incoming)
       outgoing.once('close', () => {
         if (!outgoing.writableFinished) relay.destroy()
@@ -129,18 +108,13 @@ export function createDevUiForwarder(configuredUrl, timeout, { application = fal
         }
         return
       }
-      if (asset && !assetAnswer(upstream, script)) {
-        upstream.destroy()
-        outgoing.writeHead(404, { 'content-length': '0' }).end()
-        return
-      }
       outgoing.writeHead(upstream.statusCode, answerHeaders(upstream, endpoint, browserOrigin, application))
       // pipeline closes both sides on a partial response or client abort.
       await pipeline(upstream, outgoing)
     },
 
-    upgrade(incoming, client, clientHead, { viteHmr = false } = {}) {
-      relayWebSocket(dispatch(incoming, true), client, clientHead, sockets, false, viteHmr ? 'vite-hmr' : undefined)
+    upgrade(incoming, client, clientHead) {
+      relayWebSocket(dispatch(incoming, true), client, clientHead, sockets)
     },
 
     close() {
@@ -149,7 +123,7 @@ export function createDevUiForwarder(configuredUrl, timeout, { application = fal
   }
 }
 
-export function relayWebSocket(relay, client, clientHead, sockets, application = false, expectedProtocol) {
+export function relayWebSocket(relay, client, clientHead, sockets, application = false) {
   client.setTimeout(0)
   sockets.add(client)
   client.on('error', () => client.destroy())
@@ -167,9 +141,7 @@ export function relayWebSocket(relay, client, clientHead, sockets, application =
   })
   relay.once('error', unavailable)
   relay.once('upgrade', (response, upstream, upstreamHead) => {
-    const protocols = response.headersDistinct['sec-websocket-protocol']
-    if (client.destroyed || response.statusCode !== 101 || response.headers.upgrade?.toLowerCase() !== 'websocket'
-      || (expectedProtocol !== undefined && (protocols?.length !== 1 || protocols[0] !== expectedProtocol))) {
+    if (client.destroyed || response.statusCode !== 101 || response.headers.upgrade?.toLowerCase() !== 'websocket') {
       upstream.destroy()
       unavailable()
       return

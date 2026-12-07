@@ -1764,6 +1764,27 @@ async function main() {
     assert.equal(await treeDigest(project), before, 'npm ci modified the delivered example.')
     return project
   }
+  async function requireBuiltMixedSignInPreview(project) {
+    const service = join(project, 'service.yaml')
+    const built = await readFile(service, 'utf8')
+    await replaceIn(service, '  output: dist\n', `  output: dist
+  dev:
+    command: [node, --version]
+    url: http://127.0.0.1:5173/
+`)
+    try {
+      for (const action of ['check', 'start']) {
+        await assert.rejects(execute(rstack, devArgs(action, project), { env, timeout: 30_000 }), error => {
+          assert.ok(Number.isInteger(error.code) && error.code !== 0, `rstack dev ${action} did not refuse the live preview.`)
+          assert.ok(/use the built preview,? or give each sign-in kind its own non-root page prefix/iu.test(error.stdout + error.stderr),
+            `rstack dev ${action} did not explain how to preview the mixed sign-in pages.`)
+          return true
+        })
+      }
+    } finally {
+      await writeFile(service, built)
+    }
+  }
   async function runProject(project, functionName, journey, onReady, drive = exercise) {
     const before = await treeDigest(project)
     // Keep recovery state if startup times out and the driver never sees a run ID.
@@ -1864,6 +1885,8 @@ async function main() {
       if (!currentSourceEsignet) {
         await checkCurrentSourceProfiles(review, async () =>
           JSON.parse((await execute(rstack, devArgs('check', review), { env })).stdout))
+      } else {
+        await requireBuiltMixedSignInPreview(review)
       }
       const drive = currentSourcePageService
         ? currentSourcePageAsService
@@ -1883,6 +1906,7 @@ async function main() {
     if (!managed) {
       const review = await installProject('business-registration', 'current-source-esignet-review')
       await stageCurrentSourcePreview(review, { eSignet: true, pageAsService: true })
+      await requireBuiltMixedSignInPreview(review)
       const { result } = await runProject(review, 'review-context', null, undefined, currentSourceEsignetReview)
       const { privateListener, ...proof } = result
       if (privateListener) {
