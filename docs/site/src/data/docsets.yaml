@@ -47,6 +47,49 @@ docsets:
       registry-adapter:
         version: main source (unreleased)
         ref: HEAD
+  - id: v0.55.0
+    label: v0.55.0
+    path: /v/0.55.0/
+    status: archived
+    availability: candidate
+    source: registry-stack-v0.55.0
+    repo_docs_source: monorepo
+    published_at: 2026-12-07
+    description: Registry Stack v0.55.0 beta-67 candidate documentation set.
+    products:
+      registry-stack:
+        version: v0.55.0
+        ref: v0.55.0
+      registry-discovery:
+        version: v0.55.0
+        ref: v0.55.0
+      registry-manifest:
+        version: v0.55.0
+        ref: v0.55.0
+      registry-evidence:
+        version: v0.55.0
+        ref: v0.55.0
+      registry-casework:
+        version: v0.55.0
+        ref: v0.55.0
+      registry-scheduling:
+        version: v0.55.0
+        ref: v0.55.0
+      registry-render:
+        version: v0.55.0
+        ref: v0.55.0
+      registry-messaging:
+        version: v0.55.0
+        ref: v0.55.0
+      registry-breg-services:
+        version: v0.55.0
+        ref: v0.55.0
+      registry-coordinator:
+        version: v0.55.0
+        ref: v0.55.0
+      registry-adapter:
+        version: v0.55.0
+        ref: v0.55.0
   - id: v0.54.0
     label: v0.54.0
     path: /v/0.54.0/
