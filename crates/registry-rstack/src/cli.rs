@@ -42,6 +42,10 @@ const PRODUCTS: [&str; 10] = [
     "adapter",
 ];
 
+fn component_names() -> impl Iterator<Item = &'static str> {
+    PRODUCTS.into_iter().chain(["session"])
+}
+
 macro_rules! reportln {
     ($($argument:tt)*) => {
         write_stdout(format_args!($($argument)*))?
@@ -1071,7 +1075,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 return Err("select component names or --all, but not both".into());
             }
             for component in components {
-                known_product(component)?;
+                known_component(component)?;
             }
             let report = install::install(manager_options(&cli)?, components.clone(), *all)
                 .map_err(manager_failure)?;
@@ -1093,7 +1097,7 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
                 return Err("select component names or --all, but not both".into());
             }
             for component in components {
-                known_product(component)?;
+                known_component(component)?;
             }
             if *all {
                 let report =
@@ -1846,6 +1850,14 @@ fn known_product(product: &str) -> Result<(), String> {
     }
 }
 
+fn known_component(component: &str) -> Result<(), String> {
+    if component_names().any(|known| known == component) {
+        Ok(())
+    } else {
+        Err(format!("unknown component {component}"))
+    }
+}
+
 fn home_directory() -> Result<PathBuf, CliFailure> {
     std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
@@ -1931,7 +1943,7 @@ fn selected_state(
 }
 
 fn list_components(cli: &Cli, format: ReportFormat) -> Result<(), CliFailure> {
-    let names = || PRODUCTS.into_iter().chain(["session"]);
+    let names = component_names;
     let selected = selected_state(cli)?;
     let Some((lease, selection, manifest)) = selected else {
         let components: Vec<Value> = names()
