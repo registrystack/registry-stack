@@ -535,15 +535,11 @@ blocks. It reads Scheduling supply records as id-keyed maps. It also removes the
 converted BReg successor in place, and re-apply the Scheduling records. Run the whole procedure on an isolated restored copy
 before you repeat it on the deployment.
 
-:::caution[The v0.56.0 runtime refuses a v0.55.x package]
-The v0.56.0 `breg` runtime does not start on a package sealed by v0.55.x tools. The v0.56.0
-`bregctl verify` and `bregctl doctor` refuse the same package. Install the v0.56.0 runtime only
-after you apply the converted successor in step 7. Restarting or rolling an image to v0.56.0
-first stops BReg until the successor is active.
-
-The refusal can tell you to create a fresh database. Do not follow that instruction for a
-v0.55.x package. A fresh database loses the Records and the generated identifiers this
-procedure keeps. Keep the database and activate the converted successor.
+:::caution[Activate the converted successor before starting BReg v0.56.0]
+The v0.56.0 `breg` runtime, `bregctl verify` and `bregctl doctor` refuse a retained seal that
+uses the authored `display` format. The refusal for a supported predecessor directs you to
+keep the database and build the converted successor using the active seal as `--baseline-package`.
+Apply the successor in step 7 before starting the v0.56.0 runtime.
 :::
 
 Start from v0.55.1. Move a deployment on v0.55.0 to v0.55.1 first. Run v0.55.1
@@ -560,12 +556,12 @@ seal. The v0.56.0 tools accept only a seal made by v0.55.x tools as the baseline
    digest.
    Rehearse on a restored copy by following
    [Run a disaster-recovery drill](../back-up-and-restore/#run-a-disaster-recovery-drill).
-2. **Remove `testOnlyPlaintext`.** Delete `database.testOnlyPlaintext` from every product
-   runtime file, and `store.testOnlyPlaintext` from an Adapter job runtime file. v0.56.0
-   refuses the key with `config.unknown-key` in every posture, including when its value is
-   `false`. Released v0.55.x binaries accept the key only as `false`. Deleting it therefore
-   changes nothing for the v0.55.1 runtimes, and the v0.56.0 tools can then read the files.
-   Keep the database transport you need:
+2. **Remove `testOnlyPlaintext`.** Prepare copies of the runtime files for the v0.56.0
+   tools. Keep their original package paths and digest pins until you verify the successors.
+   Delete `database.testOnlyPlaintext` from each applicable product runtime file and
+   `store.testOnlyPlaintext` from Adapter job runtime files. v0.56.0 refuses the key with
+   `config.unknown-key`, including when the value is `false`. Choose the transport for each
+   database connection.
    - Leave `database.transport` unset, or set it to `verified-tls`, for a TLS connection that
      verifies the server certificate and host name.
    - Set `database.transport: loopback-plaintext` (`store.transport` for an Adapter job) only
@@ -576,30 +572,29 @@ seal. The v0.56.0 tools accept only a seal made by v0.55.x tools as the baseline
 3. **Get the v0.56.0 tools and the converter.** Install the v0.56.0 `bregctl`, `caseworkctl`
    and `schedulingctl` beside the running v0.55.1 runtimes, and leave the runtimes as they are.
    Download the BReg display converter from the `v0.56.0` source tag, so it matches the
-   `bregctl` that builds the successor. Run it with Python 3 and PyYAML. Without
-   PyYAML it stops with `ModuleNotFoundError: No module named 'yaml'`. Replace `<tag>` with
-   `v0.56.0`:
+   `bregctl` that builds the successor. Set `RELEASE_TAG` to `v0.56.0` and download the converter
+   into your version-controlled project working copy. The commands in the next step use `uv`
+   to run it with PyYAML.
 
    ```sh
    curl -fsSL -o convert-display.py \
-     https://raw.githubusercontent.com/registrystack/registry-stack/<tag>/products/breg/scripts/convert-display.py
-   python3 -m venv ./convert-env
-   ./convert-env/bin/python -m pip install pyyaml
+     "https://raw.githubusercontent.com/registrystack/registry-stack/${RELEASE_TAG}/products/breg/scripts/convert-display.py"
    ```
 
 4. **Convert the authored BReg project.** In a version-controlled working copy of the authored
    project, preview the conversion. Name each authored project and module file explicitly. The
-   converter refuses a symbolic link, a missing file and any file inside a sealed package:
+   converter refuses a symbolic link, a missing file and any file inside a sealed package.
+   Replace the paths in this example with your authored files.
 
    ```sh
-   ./convert-env/bin/python convert-display.py registry.yaml modules/*/module.yaml
+   uv run --no-project --with PyYAML==6.0.2 python3 convert-display.py registry.yaml modules/example/module.yaml
    ```
 
    The preview lists each file as `would convert PATH`, ends with `N file(s) would change` and
-   writes nothing. Write the same files, then review the YAML changes:
+   writes nothing. Write the same files, then review the YAML changes.
 
    ```sh
-   ./convert-env/bin/python convert-display.py --write registry.yaml modules/*/module.yaml
+   uv run --no-project --with PyYAML==6.0.2 python3 convert-display.py --write registry.yaml modules/example/module.yaml
    git diff
    ```
 
@@ -621,17 +616,18 @@ seal. The v0.56.0 tools accept only a seal made by v0.55.x tools as the baseline
 
    The sealed successor is `BUILD_DIR/package`, called `SUCCESSOR_PACKAGE` below. Record the
    digest `bregctl package` prints as `SUCCESSOR_DIGEST`.
-6. **Verify the successor runtime file.** Give a copy of the runtime file the successor package
-   path and its digest. Run v0.56.0 `bregctl verify --runtime-config SUCCESSOR_RUNTIME_FILE`.
-   Keep the original runtime file pinned to the predecessor.
+6. **Verify the successor runtime file.** Give a copy of the prepared runtime file the successor
+   package path and its digest. Run v0.56.0 `bregctl verify --runtime-config SUCCESSOR_RUNTIME_FILE`.
+   Keep the separate prepared runtime file pinned to the predecessor for activation.
 7. **Stop, plan and apply.** In the maintenance window, stop every producer that writes to BReg
    or Scheduling, then stop the BReg, Casework, Scheduling and other product runtimes. With the
-   original runtime file, plan the successor and check the report before you apply it:
+   prepared runtime file that still pins the predecessor, plan the successor and check the
+   report before you apply it.
 
    ```sh
-   bregctl plan --runtime-config ORIGINAL_RUNTIME_FILE \
+   bregctl plan --runtime-config PREDECESSOR_RUNTIME_FILE \
      --package SUCCESSOR_PACKAGE --expected-digest SUCCESSOR_DIGEST
-   bregctl apply --runtime-config ORIGINAL_RUNTIME_FILE \
+   bregctl apply --runtime-config PREDECESSOR_RUNTIME_FILE \
      --package SUCCESSOR_PACKAGE --expected-digest SUCCESSOR_DIGEST
    ```
 
@@ -695,7 +691,9 @@ your Scheduling test fixtures by hand:
 3. If a window reused a subquota ID, give each subquota a distinct ID with its channel and units
    unchanged, and advance that window's `revision`. Keep the revisions of every other window.
 
-Before:
+These excerpts show the fields that change during conversion.
+
+In the previous format, the identifiers appear in the list entries.
 
 ```yaml
 pools:
@@ -712,7 +710,7 @@ windows:
         units: 2
 ```
 
-After:
+In the converted format, the identifiers are map keys.
 
 ```yaml
 pools:
@@ -737,7 +735,7 @@ mean to change which window reserves first.
 Check the converted project with the v0.56.0 tools, then apply the records against the active
 policy package. Use the runtime file that pins the active package and do not publish a policy
 package during the conversion. `records apply` refuses a runtime file whose package digest is not
-the active one. The runtime file path is absolute:
+the active one. Use the absolute path to the runtime file.
 
 ```sh
 schedulingctl check PROJECT
@@ -745,9 +743,8 @@ schedulingctl test PROJECT
 schedulingctl records apply --runtime-config ABSOLUTE_RUNTIME_FILE PROJECT/records.yaml
 ```
 
-`records apply` replaces every record the database holds with the document you pass, so apply the
-complete converted document. Old-shape input is refused with `config.invalid-type` before the
-database is touched.
+Apply the complete converted supply document. `records apply` refuses list-form input for the
+converted collections with `config.invalid-type` before opening the database.
 
 {/* Evidence: products/scheduling/CHANGELOG.md, Unreleased, id-keyed supply records;
     products/scheduling/generated/records/records.schema.json (window revision, subquota map);
