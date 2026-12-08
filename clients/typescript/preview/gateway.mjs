@@ -166,6 +166,11 @@ export function previewPolicy(preview) {
     || new Set(preview.functions).size !== preview.functions.length) {
     throw new Error('Expected distinct preview function IDs.')
   }
+  const publicFunctions = preview.publicFunctions === undefined ? [] : preview.publicFunctions
+  if (!Array.isArray(publicFunctions) || new Set(publicFunctions).size !== publicFunctions.length
+    || publicFunctions.some(name => !preview.functions.includes(name))) {
+    throw new Error('Expected distinct public IDs from the preview function list.')
+  }
   const coordinatorFunctions = preview.coordinatorFunctions === undefined ? [] : preview.coordinatorFunctions
   if (!Array.isArray(coordinatorFunctions)
     || coordinatorFunctions.some(name => typeof name !== 'string' || !localId.test(name) || preview.functions.includes(name))
@@ -197,6 +202,7 @@ export function previewPolicy(preview) {
   return {
     page,
     functions: new Set(preview.functions),
+    publicFunctions: new Set(publicFunctions),
     coordinatorFunctions: new Set(coordinatorFunctions),
     actors,
     functionActors: functionActors(preview),
@@ -299,10 +305,12 @@ function sendError(response, status, message, headers = responseSecurity) {
   response.end(JSON.stringify({ message }))
 }
 
-async function sendFetchResponse(response, answer) {
-  const headers = Object.fromEntries(answer.headers)
-  const cookies = answer.headers.getSetCookie()
-  if (cookies.length) headers['set-cookie'] = cookies
+async function sendFetchResponse(response, answer, publicCall = false) {
+  const headers = publicCall ? publicAnswerHeaders(answer.headers) : Object.fromEntries(answer.headers)
+  if (!publicCall) {
+    const cookies = answer.headers.getSetCookie()
+    if (cookies.length) headers['set-cookie'] = cookies
+  }
   const body = answer.body === null ? undefined : Buffer.from(await answer.arrayBuffer())
   response.writeHead(answer.status, headers).end(body)
 }
@@ -327,7 +335,8 @@ const functionNotStarted = ['not-started', 'Function not started', 'The function
 const functionUpstreamFailed = ['upstream-failed', 'Function upstream failed', 'The function host could not complete the call.']
 function sendFunctionProblem(response, status, callId, [suffix, title, detail], outcomeUnknown = true, headers = {}) {
   response.writeHead(status, { ...responseSecurity, connection: 'close', 'content-type': 'application/problem+json',
-    [functionCallHeaders.id]: callId, ...headers, ...(outcomeUnknown && { [functionOutcomeHeader]: 'unknown' }) })
+    ...headers, ...(callId !== undefined && { [functionCallHeaders.id]: callId,
+      ...(outcomeUnknown && { [functionOutcomeHeader]: 'unknown' }) }) })
   response.end(JSON.stringify({
     type: functionProblemType + suffix, title, status, code: 'function.' + suffix, detail, traceId: callId, outcomeUnknown,
   }))
@@ -378,13 +387,16 @@ function checkedPersonCaller(value) {
     return undefined
   }
 }
-function validSessionCall(headers) {
+const publicCallerHeader = callerHeader({ kind: 'public', via: 'public' })
+
+function validSessionCall(headers, publicCall) {
   if (!(headers instanceof Headers)) return false
   const timeout = Number(headers.get(functionCallHeaders.timeout))
   return checkedPass.test(headers.get(functionCallHeaders.pass) ?? '')
     && /^[0-9a-f]{32}$/u.test(headers.get(functionCallHeaders.id) ?? '')
     && Number.isSafeInteger(timeout) && timeout >= 1 && timeout <= maxPageFunctionTimeoutSeconds * 1000
-    && checkedPersonCaller(headers.get(functionCallHeaders.caller)) !== undefined
+    && (publicCall ? headers.get(functionCallHeaders.caller) === publicCallerHeader
+      : checkedPersonCaller(headers.get(functionCallHeaders.caller)) !== undefined)
     && answerTraceContext.test(headers.get('traceparent') ?? '')
 }
 const isReservedFunctionRequestHeader = name => isCallHeader(name) || name === functionOutcomeHeader
@@ -402,7 +414,10 @@ const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length
 // browser in or out. The binding's outcome header travels with the answer.
 // Every answer gets nosniff.
 const unpassedAnswerHeaders = new Set(['connection', 'content-encoding', 'content-length', 'keep-alive', 'proxy-connection',
-  'registry-session-answer', 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
+  'registry-session-answer', 'registry-function-product-refused', 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
+const visitorHeaders = new Set(['authorization', 'cookie', 'forwarded', 'user-agent', 'traceparent', 'tracestate', 'baggage',
+  'x-request-id', 'x-forwarded-for', 'x-real-ip', 'b3', 'grpc-trace-bin'])
+const isVisitorHeader = name => visitorHeaders.has(name) || name.startsWith('x-b3-') || name.startsWith('x-envoy-')
 const sessionCookies = new Set(['__host-registry-session', 'registry-session', '__host-registry-signin', 'registry-signin'])
 const namespacedSessionCookie = /^registry-(?:session|signin)-[0-9a-f]{32}$/u
 const browserIssuerCookie = /^rstack_dev_session_[0-9a-f]{32}$/u
@@ -421,13 +436,24 @@ function functionAnswerHeaders(headers, callId) {
   return result
 }
 
-function functionRequestHeaders(request, machineCall) {
+function publicAnswerHeaders(headers) {
+  const result = { ...responseSecurity }
+  for (const [name, value] of headers) {
+    if (!unpassedAnswerHeaders.has(name) && !isVisitorHeader(name) && !name.startsWith('registry-') && name !== 'cache-control') {
+      result[name] = value
+    }
+  }
+  return result
+}
+
+function functionRequestHeaders(request, machineCall, publicCall) {
   const headers = new Headers()
   const raw = request.rawHeaders
   const cookies = []
   for (let index = 0; index < raw.length; index += 2) {
     const name = raw[index].toLowerCase()
     const value = raw[index + 1]
+    if (publicCall && isVisitorHeader(name)) continue
     if (name === 'cookie') {
       if (machineCall) continue
       for (const pair of value.split(';')) {
@@ -626,6 +652,9 @@ export async function startPreviewGateway({
     return module
   }
   const policy = previewPolicy(preview)
+  if (session === undefined && policy.publicFunctions.size) {
+    throw new Error('Public preview functions require Registry Session.')
+  }
   // A page caller waits at most 60 seconds. Longer calls are for machine callers, which reach the host directly.
   if ([...policy.functions].some(name => initialTimeoutFor(name) > maxPageFunctionTimeoutSeconds * 1000)) {
     throw new Error("Expected each page function's timeout as whole milliseconds up to 60 seconds.")
@@ -719,6 +748,8 @@ export async function startPreviewGateway({
 
   async function relayGeneration(request, response, name, callId, below, query, generation, machineCall, run, sessionCall, pageDeadline) {
     generations?.warn()
+    const publicCall = !machineCall && ((generation?.policy ?? policy).publicFunctions?.has(name) ?? false)
+    const responseCallId = publicCall ? undefined : callId
     const limits = generation?.functionLimits ?? functionLimits
     const bodyLimit = Object.hasOwn(limits, name) ? limits[name].bodyBytes : defaultFunctionBodyBytes
     const checkedTimeout = sessionCall === undefined ? Infinity : Number(sessionCall.get(functionCallHeaders.timeout))
@@ -734,7 +765,7 @@ export async function startPreviewGateway({
       (pageDeadline ?? Infinity) - now))
     const deadline = now + timeout
     const verifiedCaller = sessionCall === undefined ? undefined : checkedPersonCaller(sessionCall.get(functionCallHeaders.caller))
-    const pageCallerKey = machineCall ? undefined : sessionCall === undefined
+    const pageCallerKey = publicCall ? 'public' : machineCall ? undefined : sessionCall === undefined
       ? callerKey : verifiedCaller && personCallerKey(verifiedCaller.person)
     if (!machineCall && pageCallerKey === undefined) {
       if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 503)
@@ -742,7 +773,7 @@ export async function startPreviewGateway({
       return
     }
     if (timeout < 1) {
-      sendFunctionProblem(response, 504, callId, functionTimeout, false)
+      sendFunctionProblem(response, 504, responseCallId, functionTimeout, false)
       if (sessionCall !== undefined) await session.release(sessionCall.get(functionCallHeaders.pass), 504)
       return
     }
@@ -751,7 +782,7 @@ export async function startPreviewGateway({
       if (performance.now() >= deadline) throw new DOMException('The call deadline passed.', 'TimeoutError')
     }
     const replyRetryable = (status, problem, outcomeUnknown = true) => {
-      sendFunctionProblem(response, machineCall ? 503 : status, callId, problem, outcomeUnknown,
+      sendFunctionProblem(response, machineCall ? 503 : status, responseCallId, problem, outcomeUnknown,
         machineCall ? { 'retry-after': '1' } : {})
     }
     let body
@@ -774,7 +805,7 @@ export async function startPreviewGateway({
       }
       if (late) return
       if (!(error instanceof RequestError) || error.status !== 413) throw error
-      sendFunctionProblem(response, 413, callId, bodyTooLarge, false)
+      sendFunctionProblem(response, 413, responseCallId, bodyTooLarge, false)
       return
     } finally {
       if (abortUpload) signal.removeEventListener('abort', abortUpload)
@@ -800,7 +831,7 @@ export async function startPreviewGateway({
       if (localPass) passes.end(pass)
       else await session.release(pass, status)
     }
-    const headers = functionRequestHeaders(request, machineCall)
+    const headers = functionRequestHeaders(request, machineCall, publicCall)
     if (functionKey) headers.set('x-registry-preview-function', functionKey)
     if (generation) headers.set(previewGenerationHeader, String(generation.id))
     headers.set('x-registry-preview-origin', origin)
@@ -848,7 +879,7 @@ export async function startPreviewGateway({
       const refused = upstream === undefined && error?.cause?.code === 'ECONNREFUSED'
       const mayHaveStarted = dispatched && !refused
       if (late) {
-        log('Function ' + name + ' call ' + callId + ' did not answer in time.')
+        if (!publicCall) log('Function ' + name + ' call ' + callId + ' did not answer in time.')
         replyRetryable(504, functionTimeout, mayHaveStarted)
         if (!mayHaveStarted) await releaseNotStarted(504)
         return
@@ -860,20 +891,20 @@ export async function startPreviewGateway({
       if (error instanceof AnswerTooLarge) unanswerable = ['its answer exceeds 4 MiB.', answerTooLarge]
       else if (undecodable(error)) unanswerable = ['its answer could not be decoded.', answerUndecodable]
       if (unanswerable !== undefined) {
-        log('Function ' + name + ' call ' + callId + ': ' + unanswerable[0])
-        sendFunctionProblem(response, 500, callId, unanswerable[1])
+        if (!publicCall) log('Function ' + name + ' call ' + callId + ': ' + unanswerable[0])
+        sendFunctionProblem(response, 500, responseCallId, unanswerable[1])
         return
       }
-      log('Function ' + name + ' call ' + callId + ' could not complete.')
+      if (!publicCall) log('Function ' + name + ' call ' + callId + ' could not complete.')
       if (refused) {
-        sendFunctionProblem(response, 503, callId, functionNotStarted, false, { 'retry-after': '1' })
+        sendFunctionProblem(response, 503, responseCallId, functionNotStarted, false, { 'retry-after': '1' })
         return
       }
       replyRetryable(502, functionUpstreamFailed, mayHaveStarted)
       return
     }
     if (upstream.headers.get(previewNotStartedHeader) === '1') await releaseNotStarted(upstream.status)
-    response.writeHead(upstream.status, functionAnswerHeaders(upstream.headers, callId)).end(answer)
+    response.writeHead(upstream.status, publicCall ? publicAnswerHeaders(upstream.headers) : functionAnswerHeaders(upstream.headers, callId)).end(answer)
   }
 
   // Forwards one product call a function made with its pass, from the
@@ -1003,11 +1034,15 @@ export async function startPreviewGateway({
     const generation = functionPrefix ? generations?.current() : undefined
     const functionPolicy = generation?.policy ?? policy
     const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
+    const publicCall = !machineRoute && (functionPolicy.publicFunctions?.has(name) ?? false)
+    const publicOriginAllowed = (headers['registry-client'] === undefined || headers['registry-client'] === 'page')
+      && (headers.origin === undefined || headers.origin === origin)
+      && (headers['sec-fetch-site'] === undefined || headers['sec-fetch-site'] === 'same-origin')
     // A page function's deadline starts here, before Session admission.
     const pageDeadline = functionPrefix === pageFunctionPrefix && functionPolicy.functions.has(name)
       ? arrived + (generation?.functionTimeouts[name] ?? initialTimeoutFor(name)) : undefined
     // Session's own deadline answer has no checked call ID yet, so it names a fresh one.
-    const sendAdmissionTimeout = () => sendFunctionProblem(response, 504, newCallId(), functionTimeout, false)
+    const sendAdmissionTimeout = () => sendFunctionProblem(response, 504, publicCall ? undefined : newCallId(), functionTimeout, false)
     const foreignOrigin = headers.origin !== undefined && headers.origin !== origin
     const pageFunctionWrite = csrfMethods.has(method)
       && (rawPath === pageFunctionPrefix || rawPath.startsWith(pageFunctionPrefix + '/'))
@@ -1016,7 +1051,7 @@ export async function startPreviewGateway({
       return
     }
     let selectedFunctionActor
-    if (session !== undefined && functionPrefix === pageFunctionPrefix) {
+    if (session !== undefined && functionPrefix === pageFunctionPrefix && !publicCall) {
       if (!cleanFunctionPath(rawPath)) {
         sendSessionProblem(response, 403, ['refused', 'Forbidden'])
         return
@@ -1060,9 +1095,16 @@ export async function startPreviewGateway({
     const assetType = files?.get(rawPath)?.type
     const publicAsset = !devUi && method === 'GET' && rawPath !== '/' && !isApi
       && !scopedSessionPage(rawPath) && assetType !== undefined && assetType !== 'text/html; charset=utf-8'
+    if (publicCall && (!publicOriginAllowed || !cleanFunctionPath(rawPath)
+      || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== origin))) {
+      sendError(response, 403, 'Invalid public function request')
+      return
+    }
+    const check = sessionRequest(liveRoute?.target)
+    if (publicCall) check.headers.delete('cookie')
     const sessionChecked = session === undefined || publicAsset
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')
-      ? undefined : await session.check(sessionRequest(liveRoute?.target), { deadline: pageDeadline })
+      ? undefined : await session.check(check, { deadline: pageDeadline })
     if (sessionChecked?.kind === 'expired') {
       sendAdmissionTimeout()
       return
@@ -1070,11 +1112,11 @@ export async function startPreviewGateway({
     if (sessionChecked?.kind === 'answer') {
       if (functionPrefix === pageFunctionPrefix) {
         if (sessionChecked.pass !== undefined) await session.release(sessionChecked.pass, sessionChecked.response.status)
-        if (!sessionChecked.response.headers.has(functionCallHeaders.id)) {
+        if (!publicCall && !sessionChecked.response.headers.has(functionCallHeaders.id)) {
           response.setHeader(functionCallHeaders.id, newCallId())
         }
       }
-      await sendFetchResponse(response, sessionChecked.response)
+      await sendFetchResponse(response, sessionChecked.response, publicCall)
       return
     }
     const checkedHeaders = sessionChecked?.headers
@@ -1173,10 +1215,10 @@ export async function startPreviewGateway({
         return
       }
     }
-    if (headers['registry-client'] !== 'page'
+    if (!publicCall && (headers['registry-client'] !== 'page'
       || foreignOrigin
       || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
-      || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== origin)) {
+      || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== origin))) {
       if (functionPrefix) {
         response.setHeader(functionCallHeaders.id, newCallId())
         sendSessionProblem(response, 403)
@@ -1193,7 +1235,7 @@ export async function startPreviewGateway({
       // Every answer to the call names it, its refusals and failures included,
       // as the session service names each function call it decides on, so a
       // page can report the call.
-      if (session !== undefined && !validSessionCall(checkedHeaders)) {
+      if (session !== undefined && !validSessionCall(checkedHeaders, publicCall)) {
         await session.release(checkedHeaders?.get(functionCallHeaders.pass), 503)
         sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
         return
@@ -1204,13 +1246,13 @@ export async function startPreviewGateway({
         sendSessionProblem(response, 503, ['unavailable', 'Session service unavailable'])
         return
       }
-      response.setHeader(functionCallHeaders.id, callId)
+      if (!publicCall) response.setHeader(functionCallHeaders.id, callId)
       // Session admission can span a code reload. Select again immediately
       // before relayFunction synchronously leases the generation, and confirm
       // the selected build still admits the checked function and actor.
       const dispatchGeneration = generations?.current()
       const dispatchPolicy = dispatchGeneration?.policy ?? policy
-      if (!applicationOrigin || !dispatchPolicy.functions.has(name)) {
+      if (!applicationOrigin || !dispatchPolicy.functions.has(name) || (dispatchPolicy.publicFunctions?.has(name) ?? false) !== publicCall) {
         if (session !== undefined) await session.release(checkedHeaders.get(functionCallHeaders.pass), 404)
         sendSessionProblem(response, 404, ['not-found', 'Not found'])
         return
@@ -1220,14 +1262,14 @@ export async function startPreviewGateway({
       // refuses the others before it mints a pass.
       const selectedActor = session === undefined ? signedIn : selectedFunctionActor
       const admitted = dispatchPolicy.functionActors.get(name)
-      if ((moduleRoutes !== undefined && session.callActor(checkedHeaders) !== selectedActor)
-        || (admitted !== undefined && !admitted.has(selectedActor))) {
+      if (!publicCall && ((moduleRoutes !== undefined && session.callActor(checkedHeaders) !== selectedActor)
+        || (admitted !== undefined && !admitted.has(selectedActor)))) {
         if (session !== undefined) await session.release(checkedHeaders.get(functionCallHeaders.pass), 403)
         sendSessionProblem(response, 403)
         return
       }
       const serviceMapping = dispatchGeneration?.functionServiceProducts ?? functionServiceProducts
-      if (session !== undefined && Object.hasOwn(serviceMapping, name)) {
+      if (session !== undefined && !publicCall && Object.hasOwn(serviceMapping, name)) {
         const caller = checkedPersonCaller(checkedHeaders.get(functionCallHeaders.caller))
         // Local claimants historically used the actor alias as their sign-in kind.
         if (caller.person.signInKind === 'preview') {

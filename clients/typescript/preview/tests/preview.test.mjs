@@ -1908,6 +1908,20 @@ test('an actors preview supplies only the checked Proposal authors', () => {
   assert.match(generationError('').message, /Preview client generation failed/u)
 })
 
+test('a public preview function generates only its service product binding', () => {
+  const plan = {
+    product: { id: 'permits', member: 'permits', project: '/project', profile: null },
+    preview: { functions: ['search', 'staff'], publicFunctions: ['search'] },
+    functionProducts: { search: [], staff: [] },
+    functionServiceProducts: { search: { role: 'public-search', products: ['permits'] } },
+  }
+  const args = generatorArguments(plan, '/staged')
+  const values = flag => args.flatMap((arg, index) => arg === flag ? [args[index + 1]] : [])
+  assert.deepEqual(values('--preview-function'), ['staff'])
+  assert.deepEqual(values('--preview-public-function'), ['search'])
+  assert.deepEqual(values('--preview-service-function'), ['search=permits:breg'])
+})
+
 test('an actors preview builds when only a service function can file a Proposal', async t => {
   const breg = { get: ['/v1/proposals/{recordId}'] }
   const build = await buildFunctionFixture(t, {
