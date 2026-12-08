@@ -303,7 +303,7 @@ pub(super) struct AuthoredSession {
     pub(super) digest: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct MachineCaller {
     pub(super) kind: String,
     pub(super) role: Option<LocalId>,
@@ -371,6 +371,39 @@ impl BuildPlan {
     ) -> impl Iterator<Item = &FunctionServiceProducts> {
         self.page_functions()
             .filter_map(|function| self.function_service_products.get(&function.id))
+    }
+
+    pub(super) fn active_session_service_keys(
+        &self,
+        registered: &SessionServiceKeyRefs,
+    ) -> Result<SessionServiceKeyRefs> {
+        let mut active = SessionServiceKeyRefs::new();
+        for authority in self.page_service_authorities() {
+            let existing = registered
+                .get(&authority.role)
+                .context("the function needs a service role the running issuer did not register")?;
+            let assigned = active.entry(authority.role.clone()).or_default();
+            for product in &authority.products {
+                let key = existing.get(product).context(
+                    "the function needs a service product the running issuer did not register",
+                )?;
+                assigned.insert(product.clone(), key.clone());
+            }
+        }
+        Ok(active)
+    }
+
+    pub(super) fn same_session_wiring(&self, candidate: &Self, native: &plan::Plan) -> bool {
+        let person_products = |build: &Self| {
+            build
+                .session_products(native)
+                .into_iter()
+                .map(|(id, entry)| (id.to_string(), entry.key().to_owned()))
+                .collect::<BTreeSet<_>>()
+        };
+        self.machine_callers == candidate.machine_callers
+            && self.function_connection_names() == candidate.function_connection_names()
+            && person_products(self) == person_products(candidate)
     }
 
     pub(super) fn local_service_authorities(

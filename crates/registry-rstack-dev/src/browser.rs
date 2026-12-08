@@ -277,6 +277,7 @@ pub(super) struct BrowserServer {
     expires: Arc<AtomicU64>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
+    preview_state: Option<Weak<BrowserState>>,
     _issuer: Option<Arc<Issuer>>,
     _esignet_issuer: Option<Arc<EsignetIssuer>>,
 }
@@ -330,6 +331,35 @@ pub(super) fn check_preview_subjects<'a>(
 }
 
 impl BrowserServer {
+    pub(super) fn clear_preview_sign_ins(&self) -> Result<()> {
+        let state = self
+            .preview_state
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .context("missing running preview issuer")?;
+        state
+            .sessions
+            .lock()
+            .map_err(|_| anyhow::anyhow!("cannot clear preview issuer sessions"))?
+            .clear();
+        state
+            .pending
+            .lock()
+            .map_err(|_| anyhow::anyhow!("cannot clear pending preview sign-ins"))?
+            .clear();
+        state
+            .codes
+            .lock()
+            .map_err(|_| anyhow::anyhow!("cannot clear preview authorization codes"))?
+            .clear();
+        *state
+            .refresh
+            .lock()
+            .map_err(|_| anyhow::anyhow!("cannot clear preview refresh grants"))? =
+            RefreshStore::default();
+        Ok(())
+    }
+
     pub(super) fn alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
     }
@@ -601,8 +631,8 @@ impl BrowserServer {
             .route("/revoke", axum::routing::post(revoke))
             .route("/logout", get(logout))
             .layer(DefaultBodyLimit::max(FORM_LIMIT))
-            .with_state(state);
-        Self::spawn(
+            .with_state(Arc::clone(&state));
+        let mut server = Self::spawn(
             listener,
             origin,
             expires,
@@ -611,7 +641,12 @@ impl BrowserServer {
             "browser issuer",
             Some(issuer),
             None,
-        )
+        )?;
+        server.preview_state = state
+            .allowed_actors
+            .is_some()
+            .then(|| Arc::downgrade(&state));
+        Ok(server)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -693,6 +728,7 @@ impl BrowserServer {
             expires,
             shutdown: Some(shutdown_tx),
             thread: Some(thread),
+            preview_state: None,
             _issuer: issuer,
             _esignet_issuer: esignet_issuer,
         })

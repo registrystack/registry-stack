@@ -1,4 +1,7 @@
-use super::{external_breg, plan, read_json, write_private, ProductRunner, RunInput};
+use super::{
+    browser::BrowserServer, external_breg, plan, preview::BuildPlan,
+    products::SessionPreviewUpdate, read_json, write_private, ProductRunner, RunInput,
+};
 use anyhow::{ensure, Context, Result};
 use registry_platform_config::{SecretProvider, SecretReference};
 use registry_platform_yaml::{LocalId, Reader};
@@ -9,6 +12,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const POINTER: &str = "functions-generation.json";
@@ -51,6 +55,8 @@ struct WatchState {
     attempted: u64,
     restart_needed: Option<String>,
     build_error: Option<BuildDiagnostic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<SessionActivation>,
 }
 
 impl WatchState {
@@ -60,9 +66,23 @@ impl WatchState {
             attempted: 1,
             restart_needed: None,
             build_error: None,
+            session: None,
         }
     }
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionActivation {
+    generation: u64,
+    runtime_config: PathBuf,
+    activated_at: u64,
+    unsandboxed_functions: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("could not restore the Session preview: {0}")]
+pub(super) struct SessionRestartFailed(#[source] anyhow::Error);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,9 +113,25 @@ pub(super) fn add_status(root: &Path, report: &mut Value) -> Result<()> {
         return Ok(());
     }
     let state: WatchState = read_json(&file, 64 * 1024)?;
-    let receipt = receipt(root)?;
-    let generation = receipt.as_ref().map_or(1, |receipt| receipt.generation);
-    let last_reload = receipt.as_ref().and_then(|receipt| receipt.last_reload);
+    let base = state
+        .session
+        .as_ref()
+        .map_or(1, |session| session.generation);
+    let receipt = receipt(root)?.filter(|receipt| receipt.generation >= base);
+    let generation = receipt.as_ref().map_or(base, |receipt| receipt.generation);
+    let last_reload = receipt
+        .as_ref()
+        .and_then(|receipt| receipt.last_reload)
+        .or_else(|| state.session.as_ref().map(|session| session.activated_at));
+    if let Some(session) = &state.session {
+        report["runtimeConfigs"]["session"] = json!(session.runtime_config);
+        if let Some(substitutions) = report["substitutions"].as_array_mut() {
+            substitutions.retain(|entry| entry != super::PREVIEW_SANDBOX_SUBSTITUTION);
+        }
+        if session.unsandboxed_functions {
+            super::add_substitution(report, super::PREVIEW_SANDBOX_SUBSTITUTION);
+        }
+    }
     let mut status =
         json!({"watching": state.enabled, "generation": generation, "lastReload": last_reload});
     let restart_needed = state.restart_needed.is_some();
@@ -328,6 +364,24 @@ fn session_declaration_pending(active_digest: &str, edited_digest: &str) -> bool
     edited_digest.strip_prefix("sha256:") != Some(active_digest)
 }
 
+fn session_function_edit(before: &Value, after: &Value) -> bool {
+    if before["functions"] == after["functions"]
+        || without(before, &["functions"]) != without(after, &["functions"])
+    {
+        return false;
+    }
+    let previous = before["functions"].as_object();
+    after["functions"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .all(|(name, function)| {
+            previous
+                .and_then(|functions| functions.get(name))
+                .is_none_or(|old| without(old, &["limits"]) == without(function, &["limits"]))
+        })
+}
+
 fn service_for_reload<'a>(
     live: &'a Value,
     edited: Option<&'a Value>,
@@ -455,9 +509,10 @@ fn build_diagnostic(log: &str, files: &BTreeSet<PathBuf>) -> BuildDiagnostic {
     BuildDiagnostic::generic()
 }
 
-fn reload_input_changed(before: &Snapshot, after: &Snapshot) -> bool {
+fn reload_input_changed(before: &Snapshot, after: &Snapshot, session_file: Option<&Path>) -> bool {
     before.iter().chain(after).any(|(path, _)| {
         !matches!(path.to_str(), Some("dev.yaml" | "service.yaml"))
+            && session_file != Some(path.as_path())
             && before.get(path) != after.get(path)
     })
 }
@@ -480,9 +535,23 @@ pub(super) struct Watcher {
     declaration_error: Option<BuildDiagnostic>,
     inputs: BTreeSet<PathBuf>,
     secrets: BTreeSet<PathBuf>,
+    session_file: Option<PathBuf>,
     snapshot: Snapshot,
     pending: Option<(u64, Value, Instant)>,
+    session_plan: Option<Arc<BuildPlan>>,
+    refused_declaration: Option<String>,
     next_poll: Instant,
+}
+
+struct Candidate {
+    generation: u64,
+    service: Value,
+    replacement: Option<Box<SessionReplacement>>,
+}
+
+struct SessionReplacement {
+    build: BuildPlan,
+    secrets: Option<BTreeMap<LocalId, SecretReference>>,
 }
 
 impl Watcher {
@@ -504,6 +573,17 @@ impl Watcher {
             );
         }
         let ui = &preview.plan.ui;
+        let session_file = preview
+            .plan
+            .authored_session
+            .as_ref()
+            .map(|session| {
+                session
+                    .file
+                    .strip_prefix(&input.project)
+                    .map(Path::to_owned)
+            })
+            .transpose()?;
         let page = if input.strict || ui.dev.is_none() {
             Some((
                 ui.project.strip_prefix(&input.project)?.to_owned(),
@@ -524,8 +604,11 @@ impl Watcher {
             declaration_error: None,
             inputs: BTreeSet::new(),
             secrets: BTreeSet::new(),
+            session_file,
             snapshot: BTreeMap::new(),
             pending: None,
+            session_plan: None,
+            refused_declaration: None,
             next_poll: Instant::now() + POLL,
         };
         watcher.set_secret_paths(
@@ -554,6 +637,7 @@ impl Watcher {
             .into_iter()
             .chain(self.inputs.iter().map(PathBuf::as_path))
             .chain(self.secrets.iter().map(PathBuf::as_path))
+            .chain(self.session_file.as_deref())
         {
             if safe_relative(path) {
                 watch_file(project, path, &mut files)?;
@@ -606,7 +690,8 @@ impl Watcher {
     pub(super) fn poll(
         &mut self,
         input: &RunInput,
-        products: &ProductRunner<'_>,
+        products: &mut ProductRunner<'_>,
+        browser: Option<&BrowserServer>,
         run_deadline: Instant,
     ) -> Result<()> {
         if Instant::now() < self.next_poll {
@@ -669,9 +754,14 @@ impl Watcher {
         }
         // The build may add imports. Keep the pre-build snapshot of files
         // already watched so a save during the build is seen on the next poll.
-        let reload_input_changed = reload_input_changed(&self.snapshot, &snapshot);
-        let service_declaration_changed =
-            self.snapshot.get(Path::new("service.yaml")) != snapshot.get(Path::new("service.yaml"));
+        let reload_input_changed =
+            reload_input_changed(&self.snapshot, &snapshot, self.session_file.as_deref());
+        let service_declaration_changed = self.snapshot.get(Path::new("service.yaml"))
+            != snapshot.get(Path::new("service.yaml"))
+            || self
+                .session_file
+                .as_ref()
+                .is_some_and(|path| self.snapshot.get(path) != snapshot.get(path));
         let mut tracked = self.snapshot.keys().cloned().collect::<BTreeSet<_>>();
         tracked.extend(snapshot.keys().cloned());
         let previous = std::mem::replace(&mut self.snapshot, snapshot);
@@ -695,7 +785,66 @@ impl Watcher {
         self.snapshot
             .extend(post.into_iter().filter(|(path, _)| !tracked.contains(path)));
         match result {
-            Ok(Some((generation, service))) => {
+            Ok(Some(Candidate {
+                generation,
+                service,
+                replacement: Some(replacement),
+            })) => {
+                let active = receipt(&self.root)?
+                    .map_or(1, |receipt| receipt.generation)
+                    .max(
+                        self.state
+                            .session
+                            .as_ref()
+                            .map_or(1, |session| session.generation),
+                    );
+                let browser = browser.context("missing preview issuer for Session replacement")?;
+                let directory = self.root.join(format!("generation-{generation}"));
+                let update = SessionPreviewUpdate {
+                    build: &replacement.build,
+                    directory: &directory,
+                    secrets: replacement.secrets.as_ref(),
+                    generation,
+                    active_generation: active,
+                };
+                match products
+                    .replace_session_preview(update, browser, run_deadline)
+                    .map_err(SessionRestartFailed)?
+                {
+                    Some(runtime_config) => {
+                        self.host = replacement.build.serves_functions();
+                        self.session_plan = Some(Arc::new(replacement.build));
+                        self.service = service;
+                        self.refused_declaration = None;
+                        self.state.session = Some(SessionActivation {
+                            generation,
+                            runtime_config,
+                            activated_at: super::clock().map_err(SessionRestartFailed)?,
+                            unsandboxed_functions: self.host
+                                && super::preview_runs_without_sandbox(&self.root)
+                                    .map_err(SessionRestartFailed)?,
+                        });
+                        self.state.attempted = generation;
+                        self.state.restart_needed = None;
+                        self.build_error = None;
+                        self.refresh_diagnostic();
+                        write_state(&self.root, &self.state).map_err(SessionRestartFailed)?;
+                    }
+                    None => {
+                        self.refused_declaration =
+                            Some(format!("sha256:{}", replacement.build.declaration_digest));
+                        self.publish(generation, Some(BuildDiagnostic {
+                            message: "Registry Session could not load the edited preview. The previous generation is ready. Inspect the owner-only Session and application logs.".to_owned(),
+                            ..BuildDiagnostic::generic()
+                        }))?;
+                    }
+                }
+            }
+            Ok(Some(Candidate {
+                generation,
+                service,
+                replacement: None,
+            })) => {
                 if self.publish(generation, None).is_err() {
                     return self.publish_failure(BuildDiagnostic::generic());
                 }
@@ -718,15 +867,20 @@ impl Watcher {
         run_deadline: Instant,
         reload_input_changed: bool,
         service_declaration_changed: bool,
-    ) -> std::result::Result<Option<(u64, Value)>, BuildDiagnostic> {
+    ) -> std::result::Result<Option<Candidate>, BuildDiagnostic> {
         let (dev, _) = read_authored(&input.project, "dev.yaml")
             .map_err(|error| authored_failure("dev.yaml", &error))?;
         let (service_bytes, service_digest) =
             read_authored_bytes(&input.project, "service.yaml")
                 .map_err(|error| authored_failure("service.yaml", &error))?;
-        let preview = input.session_binary.as_ref().and(input.preview.as_ref());
+        let session_plan = self.session_plan.clone();
+        let preview = input
+            .session_binary
+            .as_ref()
+            .and(input.preview.as_ref())
+            .map(|preview| session_plan.as_deref().unwrap_or(&preview.plan));
         let session_pending = preview.is_some_and(|preview| {
-            session_declaration_pending(&preview.plan.declaration_digest, &service_digest)
+            session_declaration_pending(&preview.declaration_digest, &service_digest)
         });
         let service = match parse_authored("service.yaml", &service_bytes) {
             Ok(service) => {
@@ -740,12 +894,18 @@ impl Watcher {
             Err(error) => return Err(authored_failure("service.yaml", &error)),
         };
         self.refresh_diagnostic();
+        let replace_session = session_pending
+            && (service_declaration_changed
+                || self.refused_declaration.as_ref() != Some(&service_digest))
+            && service
+                .as_ref()
+                .is_some_and(|service| session_function_edit(&self.service, service));
         let session_restart = preview.and_then(|preview| {
             if let Some(service) = service.as_ref() {
                 session_declaration_restart(
                     &self.service,
                     service,
-                    &preview.plan.declaration_digest,
+                    &preview.declaration_digest,
                     &service_digest,
                     &input.run_id,
                 )
@@ -753,11 +913,14 @@ impl Watcher {
                 Some(invalid_session_declaration_restart(&input.run_id))
             }
         });
+        let using_live_declaration = session_pending && !replace_session;
         let pinned_service =
-            service_for_reload(&self.service, service.as_ref(), session_pending).clone();
+            service_for_reload(&self.service, service.as_ref(), using_live_declaration).clone();
         let dev_restart = dev_wiring(&dev) != dev_wiring(&self.dev);
         let restart = if dev_restart {
             Some("restart needed: development preview wiring changed".to_owned())
+        } else if replace_session {
+            None
         } else {
             session_restart.or_else(|| {
                 service
@@ -775,13 +938,17 @@ impl Watcher {
             }
         } else {
             self.state.restart_needed = None;
-            if preview.is_some() && service_declaration_changed && !reload_input_changed {
+            if preview.is_some()
+                && service_declaration_changed
+                && !reload_input_changed
+                && !replace_session
+            {
                 self.refresh_diagnostic();
                 write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
                 return Ok(None);
             }
         }
-        if !self.host && self.page.is_none() {
+        if !self.host && self.page.is_none() && !replace_session {
             // A forwarded page with no functions has nothing to rebuild.
             self.refresh_diagnostic();
             write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
@@ -794,7 +961,7 @@ impl Watcher {
             })?;
         let refs = settings.secrets.as_ref();
         self.set_secret_paths(refs);
-        let rebuilt = if session_pending {
+        let rebuilt = if using_live_declaration {
             None
         } else {
             Some(
@@ -808,21 +975,30 @@ impl Watcher {
                     .map_err(|error| authored_failure("service.yaml", &error))?,
             )
         };
-        let build = if session_pending {
-            &input
-                .preview
-                .as_ref()
-                .expect("a pending Session declaration has a checked preview")
-                .plan
+        let build = if using_live_declaration {
+            preview.expect("a pending Session declaration has a checked preview")
         } else {
             rebuilt
                 .as_ref()
                 .expect("a reload without a pending Session declaration has a rebuilt plan")
         };
-        if !session_pending && format!("sha256:{}", build.declaration_digest) != service_digest {
+        if !using_live_declaration
+            && format!("sha256:{}", build.declaration_digest) != service_digest
+        {
             self.next_poll = Instant::now();
             self.snapshot.clear();
             return Ok(None);
+        }
+        if replace_session
+            && !preview
+                .expect("a replacement has an active Session preview")
+                .same_session_wiring(build, &input.plan)
+        {
+            self.refused_declaration = Some(service_digest);
+            return Err(BuildDiagnostic {
+                message: "The edited functions change product audiences, machine callers or connections. Stop the run and start it again to change that wiring.".to_owned(),
+                ..BuildDiagnostic::generic()
+            });
         }
         let generation = self.state.attempted + 1;
         let directory = self.root.join(format!("generation-{generation}"));
@@ -838,7 +1014,19 @@ impl Watcher {
             });
         }
         if products
-            .build_generation(build, &directory, generation, run_deadline, session_pending)
+            .build_generation(
+                build,
+                &directory,
+                generation,
+                run_deadline,
+                using_live_declaration.then(|| {
+                    self.state
+                        .session
+                        .as_ref()
+                        .map_or(1, |session| session.generation)
+                }),
+                replace_session,
+            )
             .is_err()
         {
             let log = fs::File::open(products.generation_log(generation))
@@ -868,7 +1056,16 @@ impl Watcher {
             write_private(&directory.join(format!("secret-{name}")), &bytes)
                 .map_err(|_| BuildDiagnostic::generic())?;
         }
-        Ok(Some((generation, pinned_service)))
+        Ok(Some(Candidate {
+            generation,
+            service: pinned_service,
+            replacement: replace_session.then(|| {
+                Box::new(SessionReplacement {
+                    build: rebuilt.expect("a replacement has a rebuilt plan"),
+                    secrets: settings.secrets,
+                })
+            }),
+        }))
     }
 
     fn publish_failure(&mut self, error: BuildDiagnostic) -> Result<()> {

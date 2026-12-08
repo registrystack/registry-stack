@@ -54,6 +54,7 @@ fn status_reports_a_pending_restart_and_its_current_diagnostic_together() {
                 line: 2,
                 message: "yaml.flow-sequence.unclosed".into(),
             }),
+            session: None,
         },
     )
     .unwrap();
@@ -158,7 +159,7 @@ fn declaration_saves_are_not_reload_inputs_but_code_pages_and_secret_values_are(
             .as_mut()
             .unwrap()
             .length = 2;
-        assert!(!reload_input_changed(&before, &after));
+        assert!(!reload_input_changed(&before, &after, None));
     }
     for input in [
         "functions/draft/index.ts",
@@ -172,7 +173,10 @@ fn declaration_saves_are_not_reload_inputs_but_code_pages_and_secret_values_are(
             .as_mut()
             .unwrap()
             .length = 2;
-        assert!(reload_input_changed(&before, &after), "missed {input}");
+        assert!(
+            reload_input_changed(&before, &after, None),
+            "missed {input}"
+        );
     }
 }
 
@@ -303,6 +307,7 @@ fn status_keeps_the_acknowledged_generation_on_a_failed_build() {
                 line: 7,
                 message: "TS1005".into(),
             }),
+            session: None,
         },
     )
     .unwrap();
@@ -329,6 +334,7 @@ fn status_keeps_the_acknowledged_generation_on_a_failed_build() {
             attempted: 3,
             restart_needed: None,
             build_error: None,
+            session: None,
         },
     )
     .unwrap();
@@ -339,6 +345,37 @@ fn status_keeps_the_acknowledged_generation_on_a_failed_build() {
         .as_str()
         .unwrap()
         .contains("3"));
+}
+
+#[test]
+fn status_reports_the_rebound_session_and_generation_together() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("session-runtime-5.yaml");
+    write_state(
+        root.path(),
+        &WatchState {
+            attempted: 5,
+            session: Some(SessionActivation {
+                generation: 5,
+                runtime_config: runtime.clone(),
+                activated_at: 300,
+                unsandboxed_functions: false,
+            }),
+            ..WatchState::new(true)
+        },
+    )
+    .unwrap();
+    write_private(
+        &root.path().join(RECEIPT),
+        br#"{"generation":4,"attempted":4,"lastReload":299,"startupFailed":false}"#,
+    )
+    .unwrap();
+    let mut report =
+        json!({"status":"ready", "runtimeConfigs":{"session":"original-session.yaml"}});
+    add_status(root.path(), &mut report).unwrap();
+    assert_eq!(report["runtimeConfigs"]["session"], json!(runtime));
+    assert_eq!(report["functionReload"]["generation"], 5);
+    assert_eq!(report["functionReload"]["lastReload"], 300);
 }
 
 #[test]
@@ -401,14 +438,18 @@ fn a_post_build_scan_error_keeps_watching_and_retries_the_candidate() {
     products.capture_preview_project().unwrap();
     let mut watcher = Watcher::start(&root, &input).unwrap().unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
-    let poll = |watcher: &mut Watcher| {
+    let mut poll = |watcher: &mut Watcher| {
         watcher.next_poll = Instant::now();
-        watcher.poll(&input, &products, deadline)
+        watcher.poll(&input, &mut products, None, deadline)
     };
 
     // The pinned declaration still serves while function code can be rebuilt.
     // The new import is discovered in the artifact, after the first scan.
-    fs::write(&service, "functions: {draft: {limits: {timeout: 3s}}}\n").unwrap();
+    fs::write(
+        &service,
+        "# Pending formatting edit\nfunctions: {draft: {}}\n",
+    )
+    .unwrap();
     fs::write(&code, "first updated function").unwrap();
     symlink("imports", project.join("imports")).unwrap();
     let outcome = poll(&mut watcher);

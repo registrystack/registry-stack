@@ -614,15 +614,23 @@ export async function configure({ artifact, deployment, runFile }) {
 export async function checkRuntimeConfig(configFile, artifact) {
   if (!configFile || !isAbsolute(configFile)) throw new Error('Expected the prepared preview configuration path.')
   const config = await readJson(configFile)
+  const generation = basePreviewGeneration(configFile)
   const checked = await configure({
     artifact,
     deployment: join(artifactDirectory, 'service.yaml'),
-    runFile: join(dirname(configFile), 'application-run.json'),
+    runFile: join(dirname(configFile), generation === 1 ? 'application-run.json' : `application-run-${generation}.json`),
   })
   if (!isDeepStrictEqual(config, checked)) {
     throw new Error('The prepared preview configuration differs from the active run.')
   }
   return checked
+}
+
+export function basePreviewGeneration(configFile) {
+  const suffix = /\/application-host-([1-9][0-9]*)\.json$/u.exec(configFile)?.[1]
+  const generation = suffix === undefined ? 1 : Number(suffix)
+  if (!Number.isSafeInteger(generation)) throw new Error('Invalid prepared preview generation.')
+  return generation
 }
 
 // All secrets in a generation are newly staged. There is no fallback to a

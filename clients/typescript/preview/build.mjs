@@ -182,13 +182,16 @@ async function stagePreview(plan, directory, buildPage, generation) {
     }
     await checkedSource(project, path)
   }
-  // A pending Session declaration uses the run's original staged bytes.
+  // A pending Session declaration uses the active Session build's staged bytes.
   // The source tree still supplies the function and page inputs above.
   let declarationFile = serviceFile
   if (plan.useLiveDeclaration === true) {
     if (!generation) throw new Error('Only a preview reload can use the live declaration.')
     const run = await realpath(dirname(directory))
-    declarationFile = await checkedSource(run, join(run, 'application-preview', 'service.yaml'))
+    const active = plan.liveDeclarationGeneration ?? 1
+    if (!Number.isSafeInteger(active) || active < 1) throw new Error('Invalid live declaration generation.')
+    const artifact = active === 1 ? 'application-preview' : 'generation-' + active
+    declarationFile = await checkedSource(run, join(run, artifact, 'service.yaml'))
     if (!(await lstat(declarationFile)).isFile()) {
       throw new Error('The run needs its original service declaration.')
     }

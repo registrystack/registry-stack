@@ -250,6 +250,158 @@ async function signIn(context, origin, alias) {
   return page
 }
 
+async function previewSessionRestarts({ browserModule, project, start, dev, failNextStart }) {
+  const file = join(project, 'service.yaml')
+  const before = await readFile(file, 'utf8')
+  const withoutFunctions = before.replace(/^functions:\n[\s\S]*?(?=^roles:\n)/mu, '')
+  assert.notEqual(withoutFunctions, before)
+  await writeFile(file, withoutFunctions)
+  const devFile = join(project, 'dev.yaml')
+  const devBefore = await readFile(devFile, 'utf8')
+  await writeFile(devFile, devBefore.replace(/  secrets:\n    reload-value: [^\n]+\n/u, ''))
+  await writeFile(join(project, 'web', 'src', 'page.ts'), 'document.title = "Session restart"\n')
+  await writeFile(join(project, 'functions', 'session-probe', 'index.ts'), `import { defineFunction } from '../../generated/server.js'
+export default defineFunction('session-probe', async (_request, ctx) => {
+  const { items } = await ctx.asCaller.businesses.list('business', { accessProfile: 'business-registrar' })
+  return Response.json({ caller: ctx.caller, records: items.length })
+})
+`)
+  const serviceWithFunction = timeout => withoutFunctions.replace('\nroles:\n', `
+functions:
+  session-probe:
+    asCaller: [businesses]
+    limits: { timeoutSeconds: ${timeout} }
+    callers:
+      page:
+        roles: [registrar]
+roles:
+`)
+
+  const { chromium } = await import(pathToFileURL(browserModule).href)
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM })
+  let run
+  try {
+    const first = await start(project)
+    run = first.run_id
+    const origin = loopback(first.application)
+    const context = await browser.newContext()
+    let page = await signIn(context, origin, 'registrar')
+    const call = () => page.evaluate(async key => {
+      const response = await fetch('/api/functions/session-probe', {
+        method: 'POST', headers: { Accept: 'application/json', 'Idempotency-Key': key, 'Registry-Client': 'page' },
+      })
+      return { status: response.status, body: await response.json().catch(() => null) }
+    }, randomUUID())
+    const productPath = '/registry/businesses/v1/records/businesses?accessProfile=business-registrar'
+    const assertProductRead = async () => {
+      const result = await page.evaluate(async path => {
+        const response = await fetch(path, { headers: { Accept: 'application/json', 'Registry-Client': 'page' } })
+        return { status: response.status, body: await response.json() }
+      }, productPath)
+      assert.equal(result.status, 200, 'The same-origin product read must remain available.')
+      assert.ok(result.body.items.length > 0)
+    }
+    const assertFunction = async () => {
+      const { status, body } = await call()
+      assert.equal(status, 200)
+      assert.equal(body.caller.person.claims.rstack_dev_actor, 'registrar')
+      assert.ok(body.records > 0, 'The signed product read through the function must succeed.')
+    }
+    async function signInAgain() {
+      const stale = await requestJson(context, origin, '/session/me')
+      assert.equal(stale.status, 401, 'Session must reject a cookie from before restart.')
+      assert.equal(stale.body.code, 'session.expired')
+      await page.close()
+      page = await signIn(context, origin, 'registrar')
+      await assertProductRead()
+    }
+    async function statusWhen(predicate, reason) {
+      const deadline = Date.now() + 25_000
+      do {
+        const status = await dev('status', run)
+        if (status.status === 'ready') {
+          assert.equal(status.application, first.application)
+          if (predicate(status.functionReload)) return status
+        }
+        await wait(150)
+      } while (Date.now() <= deadline)
+      assert.fail(reason)
+    }
+    async function published(after, timeout) {
+      const status = await statusWhen(
+        reload => reload?.generation > after && !reload.restartNeeded && !reload.buildError,
+        `A declaration edit did not publish a ready generation after ${after}.`,
+      )
+      const runtime = JSON.parse(await readFile(status.runtimeConfigs.session, 'utf8'))
+      if (timeout === undefined) {
+        assert.equal(runtime.functions, undefined)
+        assert.equal(runtime.passCheckListener, undefined)
+      } else {
+        assert.deepEqual(Object.keys(runtime.functions.entries), ['session-probe'])
+        assert.equal(runtime.functions.entries['session-probe'].timeoutSeconds, timeout)
+      }
+      return status.functionReload.generation
+    }
+
+    assert.equal((await call()).status, 404)
+    await assertProductRead()
+
+    await writeFile(file, serviceWithFunction(2))
+    const added = await published(1, 2)
+    await signInAgain()
+    await assertFunction()
+
+    await writeFile(file, serviceWithFunction(3))
+    const limited = await published(added, 3)
+    await signInAgain()
+    await assertFunction()
+
+    const entry = join(project, 'functions', 'session-probe', 'index.ts')
+    const source = await readFile(entry, 'utf8')
+    const hotCode = source.replace('records: items.length', 'records: items.length, codeReloaded: true')
+    assert.notEqual(hotCode, source)
+    await writeFile(entry, hotCode)
+    const hot = await published(limited, 3)
+    assert.equal((await call()).body.codeReloaded, true)
+    assert.equal((await requestJson(context, origin, '/session/me')).status, 200)
+
+    await writeFile(file, serviceWithFunction(0))
+    await statusWhen(
+      reload => reload?.generation === hot && reload.buildError,
+      'An invalid declaration did not leave the current generation ready.',
+    )
+    assert.equal((await requestJson(context, origin, '/session/me')).status, 200)
+    await assertFunction()
+
+    await writeFile(failNextStart, '1\n', { mode: 0o600 })
+    await writeFile(file, serviceWithFunction(4))
+    const restored = await statusWhen(
+      reload => reload?.generation === hot && /previous generation is ready/u.test(reload.buildError?.message ?? ''),
+      'A failed Session launch did not restore the last ready generation.',
+    )
+    const restoredRuntime = JSON.parse(await readFile(restored.runtimeConfigs.session, 'utf8'))
+    assert.equal(restoredRuntime.functions.entries['session-probe'].timeoutSeconds, 3)
+    await signInAgain()
+    await assertFunction()
+    assert.equal((await call()).body.codeReloaded, true)
+
+    await writeFile(file, withoutFunctions)
+    await published(hot)
+    await signInAgain()
+    assert.equal((await call()).status, 404)
+    const stopped = await dev('stop', run, '--clean')
+    assert.equal(stopped.status, 'stopped')
+    run = undefined
+    await assert.rejects(fetch(origin, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
+  } finally {
+    try {
+      await browser.close()
+    } finally {
+      if (run !== undefined) await dev('stop', run, '--clean')
+    }
+  }
+}
+
 async function browserPageAsServiceProbe(browser, report) {
   assert.equal(report.status, 'ready')
   assert.equal(report.previewActors, undefined)
@@ -446,10 +598,18 @@ async function browserSessionProbe(browser, first, second, auditFile) {
   }
 }
 
+function reportResults(results) {
+  const failures = results.filter(result => result.result === 'failed')
+  console.log(JSON.stringify(results))
+  assert.equal(failures.length, 0, `${failures.length} Session preview probes failed: ${failures.map(result => result.name).join(', ')}`)
+}
+
 async function main() {
   const inputs = process.argv.slice(2)
+  const restartOnly = inputs.at(-1) === '--restart-only'
+  if (restartOnly) inputs.pop()
   assert.ok(inputs.length === 6 && inputs.every(isAbsolute),
-    'Usage: node service-preview-session-probes.mjs /absolute/rstack /absolute/registry-session /absolute/bregctl /absolute/breg /absolute/playwright/index.mjs /absolute/client.tgz')
+    'Usage: node service-preview-session-probes.mjs /absolute/rstack /absolute/registry-session /absolute/bregctl /absolute/breg /absolute/playwright/index.mjs /absolute/client.tgz [--restart-only]')
   const [rstack, session, bregctl, breg, browserModule, clientTarball] = inputs
   for (const file of [rstack, session, bregctl, breg, browserModule, clientTarball]) {
     assert.ok((await stat(file)).isFile(), `Required probe input is not a file: ${file}`)
@@ -469,17 +629,20 @@ async function main() {
   const firstProject = join(scratch, 'first', 'business-registration')
   const secondProject = join(scratch, 'second', 'business-registration')
   const serviceProject = join(scratch, 'as-service', 'business-registration')
+  const restartProject = join(scratch, 'restart', 'business-registration')
+  const failNextStart = join(scratch, 'fail-next-session')
   await Promise.all([
     mkdir(dirname(firstProject), { recursive: true, mode: 0o700 }),
     mkdir(dirname(secondProject), { recursive: true, mode: 0o700 }),
     mkdir(dirname(serviceProject), { recursive: true, mode: 0o700 }),
+    mkdir(dirname(restartProject), { recursive: true, mode: 0o700 }),
     mkdir(state, { mode: 0o700 }),
     mkdir(installRoot, { mode: 0o700 }),
   ])
   await Promise.all([
-    writeFixture(firstProject, archive),
-    writeFixture(secondProject, archive),
-    writeFixture(serviceProject, archive, { pageAsService: true }),
+    writeFixture(restartProject, archive),
+    ...(restartOnly ? [] : [writeFixture(firstProject, archive), writeFixture(secondProject, archive),
+      writeFixture(serviceProject, archive, { pageAsService: true })]),
   ])
 
   // macOS removes DYLD_* variables at protected executable boundaries. Carry the
@@ -503,10 +666,37 @@ exec ${shellQuote(bregctl)} "$@"
   }
   delete env.RSTACK_DEV_DATABASE_URL
   delete env.RSTACK_DEV_DATABASE_CA
+  const sessionLauncher = join(scratch, 'session-for-restarts')
+  const occupyListener = join(scratch, 'occupy-session-listener.mjs')
+  await writeFile(occupyListener, `import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+
+const [binary, ...args] = process.argv.slice(2)
+const config = JSON.parse(await readFile(args.at(-1), 'utf8'))
+const address = new URL('http://' + config.listener.bind)
+const blocker = createServer()
+blocker.listen(Number(address.port), '127.0.0.1')
+await once(blocker, 'listening')
+const [exit] = await once(spawn(binary, args, { stdio: 'inherit' }), 'exit')
+blocker.close()
+process.exitCode = exit ?? 1
+`)
+  await writeFile(sessionLauncher, `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$#" -eq 4 && "$3" == --runtime-config && -f ${shellQuote(failNextStart)} ]]; then
+  mv ${shellQuote(failNextStart)} ${shellQuote(failNextStart + '.consumed')}
+  exec ${shellQuote(process.execPath)} ${shellQuote(occupyListener)} ${shellQuote(session)} "$@"
+fi
+exec ${shellQuote(session)} "$@"
+`, { mode: 0o700 })
   const globalFlags = ['--install-root', installRoot]
-  const dev = async (...args) => JSON.parse((await command(
-    rstack, [...globalFlags, 'dev', ...args, '--format', 'json'], { env },
+  const runDev = launchEnv => async (...args) => JSON.parse((await command(
+    rstack, [...globalFlags, 'dev', ...args, '--format', 'json'], { env: launchEnv },
   )).stdout)
+  const dev = runDev(env)
+  const restartDev = runDev({ ...env, RSTACK_SESSION_BIN: sessionLauncher })
   const runs = []
   const results = []
   const probe = async (name, action) => {
@@ -521,13 +711,17 @@ exec ${shellQuote(bregctl)} "$@"
   let setupComplete = false
 
   try {
+    await probe('Session declaration restarts keep one origin and restore the last good generation', () =>
+      previewSessionRestarts({ browserModule, project: restartProject,
+        start: project => restartDev('start', project, '--ttl', '5m'), dev: restartDev, failNextStart }))
+    setupComplete = true
+    if (restartOnly) return results
     const firstReport = await dev('start', firstProject, '--ttl', '5m')
     runs.push(firstReport.run_id)
     const secondReport = await dev('start', secondProject, '--ttl', '5m')
     runs.push(secondReport.run_id)
     const serviceReport = await dev('start', serviceProject, '--ttl', '5m')
     runs.push(serviceReport.run_id)
-    setupComplete = true
     const first = loopback(firstReport.application)
     const second = loopback(secondReport.application)
     assert.notEqual(first.origin, second.origin)
@@ -591,18 +785,18 @@ exec ${shellQuote(bregctl)} "$@"
       assert.match(checked.stdout + checked.stderr, /platform\.posture\./u)
     })
 
+    const pendingComment = '# This edit leaves the function inventory and limits alone.\n'
     await probe('a pending Session declaration keeps active code, page and secret reloads', async () => {
       const file = join(firstProject, 'service.yaml')
       const before = await readFile(file, 'utf8')
-      const changed = before.replace('\n  session-probe:\n', '\n  session-probe:\n    limits: { timeoutSeconds: 3 }\n')
-      assert.notEqual(changed, before, 'The fixture no longer contains the page function.')
+      const changed = pendingComment + before
       await writeFile(file, changed)
       async function generation(expected, edit) {
         const deadline = Date.now() + 12_000
         do {
           const { functionReload: reload } = await dev('status', firstReport.run_id)
           if (reload?.restartNeeded && reload.generation === expected) {
-            assert.match(reload.restartNeeded, /service\.yaml changed \(session-probe limits changed\)/u)
+            assert.match(reload.restartNeeded, /service\.yaml changed \(formatting or comments changed\)/u)
             assert.match(reload.restartNeeded, /running preview still serves the previous declarations/u)
             assert.ok(reload.restartNeeded.includes('rstack dev stop ' + firstReport.run_id))
             return
@@ -629,11 +823,8 @@ exec ${shellQuote(bregctl)} "$@"
     await probe('a malformed pending declaration keeps pinned reloads and unrelated diagnostics', async () => {
       const serviceFile = join(firstProject, 'service.yaml')
       const service = await readFile(serviceFile, 'utf8')
-      const original = service.replace(
-        '\n  session-probe:\n    limits: { timeoutSeconds: 3 }\n',
-        '\n  session-probe:\n',
-      )
-      assert.notEqual(original, service, 'The valid pending declaration was not present.')
+      assert.ok(service.startsWith(pendingComment), 'The valid pending declaration was not present.')
+      const original = service.slice(pendingComment.length)
       await writeFile(serviceFile, original)
 
       async function statusWhen(check, failure) {
@@ -734,13 +925,11 @@ exec ${shellQuote(bregctl)} "$@"
     }
   }
 
-  const failures = results.filter(result => result.result === 'failed')
-  console.log(JSON.stringify(results))
-  assert.equal(failures.length, 0, `${failures.length} Session preview probes failed: ${failures.map(result => result.name).join(', ')}`)
+  return results
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(error => {
+  main().then(reportResults).catch(error => {
     console.error(error.message)
     process.exitCode = 1
   })
