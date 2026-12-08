@@ -90,11 +90,8 @@ export function generatorArguments(plan, staged) {
   ]
 }
 
-export function generationError(stderr, actors) {
+export function generationError(stderr) {
   const diagnostic = stderr.trim()
-  if (actors && /has Proposals, so the service description needs authorProfiles/u.test(diagnostic)) {
-    return new Error(diagnostic + '\nA preview of a register with Proposals needs an actor with a BReg Proposal start route and profile that permits it.')
-  }
   if (/cannot start Proposals/u.test(diagnostic)) {
     return new Error(diagnostic + '\nSelect a preview actor whose BReg profile can start Proposals.')
   }
@@ -106,7 +103,7 @@ async function runGenerator(plan, staged) {
     await runFile(process.execPath, generatorArguments(plan, staged),
       { cwd: staged, timeout: 90_000, maxBuffer: 1024 * 1024 })
   } catch (error) {
-    throw generationError(String(error.stderr ?? ''), plan.preview.actors !== undefined)
+    throw generationError(String(error.stderr ?? ''))
   }
 }
 
