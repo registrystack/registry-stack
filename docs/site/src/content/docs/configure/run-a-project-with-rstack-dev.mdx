@@ -845,7 +845,8 @@ You need:
   and needs network access. If you cannot use Docker, run your own server and read
   [Use a PostgreSQL server you run](#use-a-postgresql-server-you-run).
 - `curl`.
-- A checkout of Registry Stack at the release you installed, for the example projects.
+- A Registry Stack checkout with the example you plan to run.
+  Use the tag for your installed release when that tag includes the example.
 
 Evidence, Render, and Discovery can run on their own without a database or Docker.
 
@@ -908,15 +909,20 @@ Unset the variables named in the error to use the managed release.
 | Render | `RSTACK_RENDER_BIN` | `RSTACK_RENDER_BIN` |
 | Discovery | `RSTACK_DISCOVERYCTL_BIN` | `RSTACK_DISCOVERY_BIN` |
 
-On macOS, source `scripts/cargo-runtime-library-path.sh` in your current shell and use
-`registry_cargo_build "$PWD"` in place of `cargo build` with the same build arguments.
+On macOS, use `registry_cargo_build` for builds that produce a dynamic AWS-LC FIPS library, including the combined Evidence build.
+Use Python 3.9 or later and source `scripts/cargo-runtime-library-path.sh` in your current shell.
+Replace `cargo build` with `registry_cargo_build "$PWD"` and keep the build arguments.
+Use `cargo build` for plain builds, such as standalone `registry-rstack` and `registry-discovery` builds.
 The helper uses Cargo's build messages to find the exact AWS-LC FIPS library directory and
 exports `DYLD_FALLBACK_LIBRARY_PATH` for direct execution in that shell.
+If the helper reports zero or multiple outputs for a dynamic FIPS build, follow the recovery steps under
+[Build a portable macOS archive](#build-a-portable-macos-archive).
 If you see `Library not loaded` after opening another shell, run the helper there too.
 Installed releases carry their required libraries.
 
 {/* Evidence: scripts/cargo-runtime-library-path.sh, registry_cargo_build(), DYLD_FALLBACK_LIBRARY_PATH;
-    scripts/cargo_runtime_library_path.py, resolve_aws_lc_fips_artifacts(). */}
+    scripts/cargo_runtime_library_path.py, resolve_aws_lc_fips_artifacts();
+    release/scripts/build-release-native-platform.sh, stage(). */}
 
 The development runner is the `crates/registry-rstack-dev` crate. Each supported product CLI links
 it behind a hidden subcommand, and `rstack dev` runs it through the CLI of the plan's first product
@@ -987,8 +993,8 @@ Stop the run, then interrupt the synthetic source in its terminal.
 
 #### Build a portable macOS archive
 
-On Apple silicon, use the macOS command-line developer tools, the checkout's Rust toolchain
-with the `aarch64-apple-darwin` target, Python 3, CMake, and Go.
+On Apple silicon, you need the macOS command-line developer tools, Python 3.9 or later, CMake, and Go.
+Use the checkout's Rust toolchain with the `aarch64-apple-darwin` target.
 Run these commands from the Stack source root.
 Use a fresh Cargo target directory to avoid reusing libraries compiled with a different
 deployment target, then set the macOS minimum before Cargo builds the executable and its
@@ -1152,8 +1158,10 @@ Add `--clean` to stop and delete the managed volume and project state.
 
 Use the `lookup-only-directory` example to try a governed Base Registry Engine (BReg)
 lookup from a service without running a user interface.
-Copy `products/breg/examples/lookup-only-directory` from the checkout matching
-your installed version. The example uses the run-scoped client credential exchange.
+Copy `products/breg/examples/lookup-only-directory` from the Registry Stack source.
+Before a numbered release includes the example, use the `main` checkout that contains it.
+For a release that includes the example, use its matching tag.
+The example uses the run-scoped client credential exchange.
 Run these commands from the directory containing the copy. You need Docker and the BReg component.
 
 ```sh test-skip="requires Docker and the matching lookup-only BReg example"
@@ -1162,11 +1170,13 @@ rstack --format json dev start ./lookup-only-directory > lookup-run.json
 rstack dev status ./lookup-only-directory
 ```
 
-`check` validates the plan and the role bindings. `start` first runs BReg's native fixture in
-`tests/journeys.yaml`, then runs the HTTP journey in `dev-journeys.yaml` against the live
-registry. Check that the `lookup-only-directory` scenario passed and that project status
-lists the run ID. The HTTP journey creates one synthetic record as `seed`, resolves it as
-`lookup`, and checks that the lookup identity receives `404` for list and `403` for create.
+`check` validates the plan and the role bindings.
+On a fresh start, `start` runs BReg's native fixture in `tests/journeys.yaml` before it activates the registry.
+It then runs the HTTP journey in `dev-journeys.yaml` against the live registry.
+Check that the `lookup-only-directory` scenario passed and that project status lists the run ID.
+A retained restart can report `skipped` for a journey that already passed with the same definition.
+The HTTP journey creates one synthetic record as `seed`, resolves it as `lookup`, and checks
+that the lookup identity receives `404` for list and `403` for create.
 
 - `service.yaml` connects the seed and lookup roles to separate BReg access profiles.
 - `dev.yaml` assigns the roles to two distinct test identities. `lookup` uses the
@@ -1207,7 +1217,9 @@ rstack dev stop RUN_ID
     products/breg/examples/lookup-only-directory/tests/journeys.yaml;
     crates/registry-rstack-dev/src/bindings.rs report_client_credentials, issue_token;
     crates/registry-rstack-dev/src/roles.rs rstack.dev.invalid-role-assignment;
-    crates/registry-rstack-dev/src/products.rs schemaTestPeople. */}
+    crates/registry-rstack-dev/src/products.rs activate_breg, schemaTestPeople;
+    crates/registry-rstack-dev/src/lib.rs worker;
+    docs/site/README.md. */}
 
 ### Other products on their own
 
