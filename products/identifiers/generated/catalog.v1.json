@@ -5922,7 +5922,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/job-runtime.v1alpha1.schema.json",
-        "sha256": "fd12314109d5ecacf116c9489f928fdb22dc7a5459c79096005b0d887f34d2d2",
+        "sha256": "27ec80ced88e8d9330bb1daf2c30e7dba9e2c3e70d8ecf56ec66f4e65fae7af6",
         "mediaType": "application/schema+json"
       }
     },
@@ -6102,7 +6102,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/runtime.v1alpha1.schema.json",
-        "sha256": "114aa69242ef4bda35c5ebdf71530fd9551b5b365890ef8a440d1df23db7028e",
+        "sha256": "ddc8306d3aceb891e7e6c3c56ef634d8f0bb8b999b69bc3a99eddb890cce5ba9",
         "mediaType": "application/schema+json"
       }
     },
@@ -6498,7 +6498,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
-        "sha256": "90007227c20e14ebca23d4a0e4436a2e6c75270128007a04c11a7ac7defda129",
+        "sha256": "cf409d6fb1b01eba1d5d7f7d79ec1c8e3837298b52d0813803b1faea24310e4c",
         "mediaType": "application/schema+json"
       }
     },
@@ -6606,7 +6606,7 @@
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
-        "sha256": "95b06e38f6c2d7db82cc1aadab9679d6b452b5033249d7b361af1a0bc0948b18",
+        "sha256": "4a7a262fffa9ff5ddaca980043e7bbb993015c8c33f929fef57804cc786cbc35",
         "mediaType": "application/schema+json"
       }
     },
@@ -6656,11 +6656,11 @@
       "description": "Registry Coordinator runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/runtime.rs",
-        "sha256": "ed75c3f4c669b6149964af160b3b79f933fe59c46cca830ee1af549b4c69bd22"
+        "sha256": "0e4dccb8960746bfe177c4fb0573e47a983097ea9baf18912ade489912e7052a"
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "f750a01949e0c74e1d4be23df23d8c78be2e561f1017ae6cbf9b5b8b15ec5128",
+        "sha256": "8941fbcf57ea0b8aedbb09e39fd94ff3d8d1f8005a9560556bfe68f1dd70cf2e",
         "mediaType": "application/schema+json"
       }
     },
@@ -6822,7 +6822,7 @@
       },
       "artifact": {
         "path": "products/documents/generated/runtime/runtime.schema.json",
-        "sha256": "493af8d7b9a450903138e999f63142e128807e50cfb7a27f429269b50cc013d2",
+        "sha256": "4c14b0459b2eae094d0118e343f6d00d9eb26336878d57e9b35aaab38d5d009e",
         "mediaType": "application/schema+json"
       }
     },
@@ -7074,7 +7074,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/store-provision.schema.json",
-        "sha256": "961639d976875967842004e6e98a0b3e41a7ebd4612f4f7b55aed602ba2a4fe7",
+        "sha256": "c33a1f31702ffa1c36683434368528624ab8dc6fb815ba66293e7fc3bdacba85",
         "mediaType": "application/schema+json"
       }
     },
@@ -7236,7 +7236,7 @@
       },
       "artifact": {
         "path": "products/messaging/generated/runtime/runtime.schema.json",
-        "sha256": "f950af9d9b58006890d657dfd910722ec268e71b9beabc18eede9ab521d0b85a",
+        "sha256": "57932d70c51abc1b09bced5bcff5174b24bf1be5a27633b258eaadd393a1c129",
         "mediaType": "application/schema+json"
       }
     },
@@ -7740,7 +7740,7 @@
       },
       "artifact": {
         "path": "products/scheduling/generated/runtime/runtime.schema.json",
-        "sha256": "cbcef9c994e7f822c5b3385ed621777cbb1dc27467852943d18ecee04f965839",
+        "sha256": "dbc3c8e48709ce59bc0193fc7602db9a33732842b50ceeaaebd860ec9e0ed74c",
         "mediaType": "application/schema+json"
       }
     },
