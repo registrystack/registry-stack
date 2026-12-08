@@ -298,12 +298,14 @@ impl JourneySessions {
         let issuer_cookie = session
             .issuer_cookie
             .context("missing the run issuer's journey cookie")?;
-        let issuer = self
+        let mut request = self
             .http
             .get(logout)
-            .header(header::COOKIE, &*issuer_cookie)
-            .send()
-            .await?;
+            .header(header::COOKIE, &*issuer_cookie);
+        if config.gateway_upstream.is_some() {
+            request = request.header("sec-fetch-site", "same-origin");
+        }
+        let issuer = request.send().await?;
         ensure!(
             issuer.status() == StatusCode::SEE_OTHER,
             "the run issuer did not sign out a journey person"

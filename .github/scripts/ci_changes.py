@@ -463,6 +463,7 @@ SERVICE_PREVIEW_INPUTS = (
     "clients/typescript/preview/**",
     "products/platform/examples/service-previews/**",
     "products/platform/scripts/service-preview-public-functions.mjs",
+    "products/platform/fixtures/service-preview-loopback/**",
     "products/platform/scripts/service-preview-session-probes.mjs",
     "products/platform/scripts/test-service-previews.mjs",
     "products/platform/scripts/sync-preview-static-types.mjs",

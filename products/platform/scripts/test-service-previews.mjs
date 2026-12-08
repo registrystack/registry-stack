@@ -78,6 +78,40 @@ function loopback(value) {
   return url
 }
 
+// Stabilize only per-run values in the bytes emitted by the three writers.
+export async function previewRuntimeSnapshot(root) {
+  const names = ['session-runtime.json', 'application-run.json', 'application-host.json']
+  const files = await Promise.all(names.map(name => readFile(join(root, name), 'utf8')))
+  const [session, run, host] = files.map(file => JSON.parse(file))
+  const runId = run.runId
+  assert.match(runId, /^[a-f0-9]{32}$/u)
+  assert.equal(session.cookieNamespace, runId)
+  assert.equal(host.runId, runId)
+  assert.equal(session.secretProviders.file.root, root)
+  const bundle = run.preview.bundleDigest
+  assert.match(bundle, /^[a-f0-9]{64}$/u)
+  assert.equal(host.preview.bundleDigest, bundle)
+  const ports = new Map([
+    run.origin, run.breg.baseUrl, session.issuer.id, run.preview.session.publicOrigin,
+    run.preview.session.checkOrigin, run.preview.session.passCheckOrigin,
+    'http://127.0.0.1:' + run.preview.functionHost.port,
+  ].map((value, index) => [loopback(value).port, String(41001 + index)]))
+  assert.equal(ports.size, 7)
+  const snapshot = files.map(file => file
+    .replaceAll(JSON.stringify(root).slice(1, -1), '/run/preview')
+    .replaceAll(runId, '0123456789abcdef0123456789abcdef')
+    .replaceAll(`"bundleDigest":"${bundle}"`, `"bundleDigest":"${'0'.repeat(64)}"`)
+    .replace(/(?<=127\.0\.0\.1:|"port":)\d+(?=[",/}])/gu, port => ports.get(port) ?? port))
+  return names.map((name, index) => [name, Buffer.from(snapshot[index])])
+}
+
+export async function checkPreviewRuntimeSnapshot(root) {
+  for (const [name, actual] of await previewRuntimeSnapshot(root)) {
+    const expected = await readFile(new URL('../fixtures/service-preview-loopback/' + name, import.meta.url))
+    assert.ok(actual.equals(expected), `Loopback preview changed the bytes of ${name}.`)
+  }
+}
+
 async function readPrivateOrigin(marker) {
   const file = await open(marker, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
@@ -2036,7 +2070,8 @@ async function main() {
     const exported = await exportPreview({
       rstack, devArgs, env, project: businessProject, copy: businessCopy, medical: medicalProject, scratch,
     })
-    const medical = await runProject(medicalProject, 'renew', renewal)
+    const medical = await runProject(medicalProject, 'renew', renewal, !managed && !process.env.RSTACK_PREVIEW_EXAMPLES_DIR
+      ? report => checkPreviewRuntimeSnapshot(dirname(report.logs)) : undefined)
     const claimProject = await installProject('business-registration', 'business-claim')
     await seedBusinessClaim(claimProject)
     const registered = await runProject(businessProject, 'register-business', business)

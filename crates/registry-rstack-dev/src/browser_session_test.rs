@@ -249,24 +249,172 @@ async fn product_read(
 #[test]
 #[ignore = "requires the released v0.53.0 executable via REGISTRY_SESSION_BIN"]
 fn released_session_signs_in_refreshes_and_revokes_at_the_run_issuer() {
-    run_session_journey("0.53.0", None, false);
+    run_session_journey("0.53.0", None);
 }
 
 #[test]
 #[ignore = "requires the current executable via REGISTRY_SESSION_BIN"]
 fn preview_session_renews_after_access_expiry_and_revokes_on_sign_out() {
-    run_session_journey(env!("CARGO_PKG_VERSION"), Some(RUN_ID), false);
+    run_session_journey(env!("CARGO_PKG_VERSION"), Some(RUN_ID));
 }
 
 #[test]
 #[ignore = "requires REGISTRY_SESSION_BIN and installed TypeScript client dependencies"]
 fn public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway() {
-    run_session_journey(env!("CARGO_PKG_VERSION"), Some(RUN_ID), true);
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("run");
+    crate::private_directory(&root).unwrap();
+    let artifact = scratch.path().join("preview");
+    fs::create_dir(&artifact).unwrap();
+    fs::create_dir(artifact.join("public")).unwrap();
+    fs::write(artifact.join("public/index.html"), "<p>Preview</p>").unwrap();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/typescript");
+    fs::copy(
+        source.join("package.json"),
+        scratch.path().join("package.json"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        source.join("node_modules"),
+        scratch.path().join("node_modules"),
+    )
+    .unwrap();
+    for entry in fs::read_dir(source.join("preview")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path().extension().is_some_and(|ext| ext == "mjs") {
+            fs::copy(entry.path(), artifact.join(entry.file_name())).unwrap();
+        }
+    }
+    fs::copy(
+        source.join("preview/static-types.json"),
+        artifact.join("static-types.json"),
+    )
+    .unwrap();
+    let service = artifact.join("service.yaml");
+    fs::write(&service, "synthetic browser fixture\n").unwrap();
+    let digest = registry_platform_config::sha256_uri(&fs::read(&service).unwrap());
+    let digest = digest.strip_prefix("sha256:").unwrap();
+    let routes = json!({"get": [RECORDS], "post": [RECORDS]});
+    let policy = json!({"page": "/", "functions": [], "actors": {"person": {"breg": routes}}});
+    let product = json!({"id": "registry", "member": "registry", "project": ".", "audience": AUDIENCE,
+        "profile": "directory-editor"});
+    fs::write(
+        artifact.join("manifest.json"),
+        serde_json::to_vec(&json!({
+            "version": crate::preview::VERSION, "declarationDigest": digest, "product": product,
+            "preview": policy, "staticOutput": "public", "functions": [],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let issuer_listener = loopback();
+    let issuer_origin = format!("http://{}", issuer_listener.local_addr().unwrap());
+    let product_listener = loopback();
+    let product_origin = format!("http://{}", product_listener.local_addr().unwrap());
+    let node = Command::new("node")
+        .args(["-p", "process.execPath"])
+        .output()
+        .unwrap();
+    assert!(node.status.success());
+    let node = String::from_utf8(node.stdout).unwrap();
+    let input: RunInput = serde_json::from_value(json!({
+        "run_id": RUN_ID, "project": artifact, "application_node": node.trim(),
+        "session_binary": std::env::var("REGISTRY_SESSION_BIN").expect("absolute path to registry-session"),
+        "public_origin": crate::parse_public_origin(PUBLIC_ORIGIN).unwrap(),
+        "preview": {"helper": artifact.join("configure.mjs"), "plan": {
+            "file": service, "workspaceRoot": artifact, "ui": {"project": ".", "output": "public"},
+            "functions": {}, "functionProducts": {}, "preview": policy, "machineFunctions": [],
+            "product": product, "declarationDigest": digest
+        }},
+        "ttl_seconds": 1800,
+        "plan": {"issuer": issuer_origin,
+            "personAudience": AUDIENCE,
+            "products": [{"product": "breg", "project": ".", "audience": AUDIENCE}],
+            "people": {"person": {"subject": SUBJECT, "client": PREVIEW_PERSON_CLIENT,
+                "displayName": "Test Person",
+                "grants": {"breg": {"profile": "directory-editor", "scopes": [SCOPE],
+                    "claims": {"registry_actor_kind": "human", "jurisdiction": "zone-a",
+                        "registry_purpose": "directory-administration"}}}}},
+            "journeyFile": "dev-journeys.yaml",
+            "preview": {"actor": "person", "page": "/", "breg": routes}},
+        "schema_people": [],
+        "breg_authority": {"principal": "registry_principal", "purpose": true,
+            "requires_postgis": false, "encrypts_fields": false, "named_clients": []},
+        "casework_principals": {}, "binaries": {}
+    })).unwrap();
+    let terminate = AtomicBool::new(false);
+    let mut runner =
+        crate::products::ProductRunner::new(Arc::new(input), &root, &terminate).unwrap();
+    let issuer = Arc::new(Issuer::create(&root).unwrap());
+    let jwk = serde_json::from_value(issuer.public_jwks()["keys"][0].clone()).unwrap();
+    let server = runner
+        .prepare_preview_browser(issuer_listener, issuer)
+        .unwrap();
+    let authorization = crate::preview::PreviewAuthorization {
+        single: None,
+        actors: BTreeMap::new(),
+        services: BTreeMap::new(),
+    };
+    let urls = BTreeMap::from([("breg".to_owned(), product_origin)]);
+    let prepared = runner
+        .prepare_application(&urls, Some((&artifact, &authorization)))
+        .unwrap();
+    let upstream = runner
+        .start_session_preview(prepared, &urls)
+        .unwrap()
+        .origin;
+    let document: Value =
+        serde_json::from_slice(&fs::read(root.join(crate::session_run::RUNTIME_FILE)).unwrap())
+            .unwrap();
+    let check = format!("http://{}", document["checkListener"].as_str().unwrap());
+    assert_eq!(document["publicOrigin"], PUBLIC_ORIGIN);
+    server.activate(clock().unwrap() + 1800);
+    product_listener.set_nonblocking(true).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let discovery = http
+            .get(format!("{issuer_origin}/.well-known/openid-configuration"))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(discovery["issuer"], document["issuer"]["id"]);
+        for (discovered, configured) in [
+            ("authorization_endpoint", "authorization"),
+            ("end_session_endpoint", "endSession"),
+            ("token_endpoint", "token"),
+            ("jwks_uri", "jwks"),
+            ("revocation_endpoint", "revocation"),
+        ] {
+            assert_eq!(discovery[discovered], document["issuer"][configured]);
+        }
+        public_gateway_journey(
+            &http,
+            product_listener,
+            &upstream,
+            &check,
+            &issuer_origin,
+            &jwk,
+        )
+        .await;
+    });
+    runner.stop().unwrap();
 }
 
 const PUBLIC_ORIGIN: &str = "https://preview.example.test";
 
-fn run_session_journey(expected_version: &str, namespace: Option<&str>, public_preview: bool) {
+fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
     let preview = namespace.is_some();
     let binary =
         std::env::var_os("REGISTRY_SESSION_BIN").expect("absolute path to registry-session");
@@ -288,26 +436,10 @@ fn run_session_journey(expected_version: &str, namespace: Option<&str>, public_p
     let check_listener = loopback();
     let public_address = public_listener.local_addr().unwrap();
     let check_address = check_listener.local_addr().unwrap();
-    let session_upstream = format!("http://{public_address}");
-    let public = if public_preview {
-        PUBLIC_ORIGIN.to_owned()
-    } else {
-        session_upstream.clone()
-    };
-    let browser_issuer = if public_preview {
-        format!("{public}{}", crate::session_run::ISSUER_PREFIX)
-    } else {
-        origin.clone()
-    };
-    let module_prefix = if public_preview {
-        "/registry/registry/"
-    } else {
-        "/api/registry/"
-    };
+    let public = format!("http://{public_address}");
     let secret = Zeroizing::new(random_id().unwrap());
     let input: RunInput = serde_json::from_value(json!({
         "run_id": RUN_ID, "project": "/project",
-        "public_origin": public_preview.then_some(PUBLIC_ORIGIN),
         "ttl_seconds": 1800,
         "plan": {"issuer": origin,
             "personAudience": AUDIENCE,
@@ -417,8 +549,8 @@ secretProviders:
     root: '{}'
 issuer:
   id: {origin}
-  authorization: {browser_issuer}/authorize
-  endSession: {browser_issuer}/logout
+  authorization: {origin}/authorize
+  endSession: {origin}/logout
   token: {relay_origin}/token
   revocation: {relay_origin}/revoke
   jwks: {origin}/jwks
@@ -426,7 +558,7 @@ personAudience: {AUDIENCE}
 modules:
   - id: registry
     product: breg
-    prefix: {module_prefix}
+    prefix: /api/registry/
     audience: person
 pages:
   - prefix: /staff/
@@ -477,41 +609,6 @@ audit:
         })
         .await
         .expect("released Session started");
-
-        if public_preview {
-            server.activate(clock().unwrap() + 1800);
-            let discovery = http
-                .get(format!("{origin}/.well-known/openid-configuration"))
-                .send()
-                .await
-                .unwrap()
-                .json::<Value>()
-                .await
-                .unwrap();
-            assert_eq!(discovery["issuer"], origin);
-            assert_eq!(
-                discovery["authorization_endpoint"],
-                format!("{browser_issuer}/authorize")
-            );
-            assert_eq!(
-                discovery["end_session_endpoint"],
-                format!("{browser_issuer}/logout")
-            );
-            assert_eq!(discovery["token_endpoint"], format!("{origin}/token"));
-            assert_eq!(discovery["jwks_uri"], format!("{origin}/jwks"));
-            assert_eq!(discovery["revocation_endpoint"], format!("{origin}/revoke"));
-            public_gateway_journey(
-                &http,
-                scratch.path(),
-                &session_upstream,
-                &check,
-                &origin,
-                &jwk,
-            )
-            .await;
-            relay_task.abort();
-            return;
-        }
 
         // Give the initial access token a short real expiry. After code exchange,
         // use the normal run end for the refresh test, while retaining the signed exp.
@@ -671,18 +768,13 @@ audit:
 
 async fn public_gateway_journey(
     http: &reqwest::Client,
-    scratch: &std::path::Path,
-    session_upstream: &str,
+    product: TcpListener,
+    upstream: &str,
     check: &str,
     issuer: &str,
     jwk: &PublicJwk,
 ) {
-    use std::io::{BufRead, BufReader};
-
-    let product = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .unwrap();
-    let product_origin = format!("http://{}", product.local_addr().unwrap());
+    let product = tokio::net::TcpListener::from_std(product).unwrap();
     let verifier_issuer = issuer.to_owned();
     let product_jwk = jwk.clone();
     let records = move |headers: HeaderMap| {
@@ -700,52 +792,6 @@ async fn public_gateway_journey(
     let router = Router::new().route(RECORDS, get(records.clone()).post(records));
     let product_task = tokio::spawn(async move { axum::serve(product, router).await.unwrap() });
 
-    let public_directory = scratch.join("public");
-    fs::create_dir(&public_directory).unwrap();
-    fs::write(public_directory.join("index.html"), "<p>Preview</p>").unwrap();
-    let preview =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/typescript/preview");
-    let script = r#"
-const [directory, publicDirectory, sessionUpstream, checkOrigin, issuerUpstream, breg, publicOrigin, runId, records] = process.argv.slice(1)
-const { startPreviewGateway } = await import(directory + '/gateway.mjs')
-const { createSessionGateway } = await import(directory + '/session-gateway.mjs')
-const products = { registry: { origin: breg, kind: 'breg', actorProfiles: { person: 'directory-editor' } } }
-const session = createSessionGateway({
-    publicOrigin: sessionUpstream, checkOrigin, products, actorProfiles: { person: 'directory-editor' },
-    sessionCookieNames: ['registry-session-' + runId, 'registry-signin-' + runId],
-})
-const gateway = await startPreviewGateway({
-    origin: null, publicOrigin, issuerUpstream, runId, port: 0, productId: 'registry', breg, publicDirectory,
-    session, sessionProducts: products,
-    preview: { page: '/', functions: [], actors: { person: { breg: { get: [records], post: [records] } } } },
-})
-console.log(gateway.origin)
-"#;
-    let mut gateway = ChildProcess(
-        Command::new("node")
-            .args(["--input-type=module", "--eval", script])
-            .arg(preview)
-            .arg(public_directory)
-            .args([
-                session_upstream,
-                check,
-                issuer,
-                &product_origin,
-                PUBLIC_ORIGIN,
-                RUN_ID,
-                RECORDS,
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap(),
-    );
-    let mut upstream = String::new();
-    BufReader::new(gateway.0.stdout.take().unwrap())
-        .read_line(&mut upstream)
-        .unwrap();
-    let upstream = upstream.trim();
-    assert!(upstream.starts_with("http://127.0.0.1:"));
     let browser = |method, path: &str| {
         http.request(method, format!("{upstream}{path}"))
             .header(header::HOST, "preview.example.test")
@@ -769,7 +815,7 @@ console.log(gateway.origin)
         }
     };
 
-    let start = browser(Method::GET, "/session/sign-in?return=%2Fstaff%2F")
+    let start = browser(Method::GET, "/session/sign-in?return=%2F")
         .send()
         .await
         .unwrap();
@@ -779,6 +825,7 @@ console.log(gateway.origin)
     let authorize = path_on_public_origin(&start);
     let picker = browser(Method::GET, &authorize).send().await.unwrap();
     assert_eq!(picker.status(), StatusCode::OK);
+    assert_eq!(picker.headers()[header::REFERRER_POLICY], "same-origin");
     let page = picker.text().await.unwrap();
     let action = format!("{}/authorize", crate::session_run::ISSUER_PREFIX);
     assert!(page.contains(&format!("action=\"{action}\"")));
@@ -844,7 +891,18 @@ console.log(gateway.origin)
         .unwrap();
     assert_eq!(sign_out.status(), StatusCode::SEE_OTHER);
     secure(&sign_out);
+    for site in [None, Some("cross-site"), Some("none")] {
+        let mut request = browser(Method::GET, &path_on_public_origin(&sign_out))
+            .header(header::COOKIE, &**issuer_cookie);
+        if let Some(site) = site {
+            request = request.header("sec-fetch-site", site);
+        }
+        let refused = request.send().await.unwrap();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(refused.headers().get(header::SET_COOKIE).is_none());
+    }
     let logout = browser(Method::GET, &path_on_public_origin(&sign_out))
+        .header("sec-fetch-site", "same-origin")
         .header(header::COOKIE, &**issuer_cookie)
         .send()
         .await
@@ -872,7 +930,7 @@ console.log(gateway.origin)
             check_origin: check.to_owned(),
             issuer_origin: issuer.to_owned(),
             external: false,
-            sign_in_return: "/staff/".to_owned(),
+            sign_in_return: "/".to_owned(),
             casework_prefix: "/registry/registry/".to_owned(),
             casework_rewrite: None,
             run_id: RUN_ID.to_owned(),

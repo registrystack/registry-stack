@@ -81,10 +81,11 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
 ### Development previews behind a proxy
 
 The experimental `rstack dev start --public-origin` option lets a TLS proxy expose a shared Session development preview.
-The proxy controls who can reach the synthetic identity picker. Anyone it admits can select any identity the run offers.
+The TLS proxy handles the browser's cookies for the public origin. The proxy operator must limit access because any admitted visitor can sign in as any enabled synthetic person.
 Restrict proxy access to your intended collaborators and use synthetic data.
 Forward to the preview gateway only. Keep the Session listeners and issuer back-channel endpoints private.
 Session uses secure host-only cookies on this HTTPS origin.
+Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header. The gateway refuses the navigation when that header is absent.
 
 {/* Evidence: crates/registry-session/src/config.rs endpoint_findings;
     crates/registry-session/src/cookies.rs BrowserCookie;

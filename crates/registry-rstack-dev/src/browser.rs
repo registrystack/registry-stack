@@ -1542,10 +1542,12 @@ async fn authorize(
         },
     );
     drop(pending);
-    let prefix = if state.input.public_origin.is_some() {
-        super::session_run::ISSUER_PREFIX
+    // A no-referrer policy makes the browser submit an opaque Origin.
+    // The HTTPS picker needs its own origin on the form POST.
+    let (prefix, referrer_policy) = if state.input.public_origin.is_some() {
+        (super::session_run::ISSUER_PREFIX, "same-origin")
     } else {
-        ""
+        ("", "no-referrer")
     };
     let page = format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Choose a test person</title><style>{AUTHORIZATION_STYLE}</style></head><body><main class=\"card\"><p class=\"kicker\">Development preview</p><h1>Choose a test person</h1><p class=\"intro\">Use a synthetic identity to explore this local application.</p><form method=\"post\" action=\"{prefix}/authorize\"><input type=\"hidden\" name=\"transaction\" value=\"{}\"><fieldset><legend>Available identities</legend><div class=\"choices\">{}</div><button type=\"submit\">Sign in</button></fieldset></form></main></body></html>", escape_html(&transaction), choices);
     let callback_origin = authorization.redirect.origin().ascii_serialization();
@@ -1556,7 +1558,7 @@ async fn authorize(
         [
             (header::CACHE_CONTROL, "no-store".to_owned()),
             (header::CONTENT_SECURITY_POLICY, content_security_policy),
-            (header::REFERRER_POLICY, "no-referrer".to_owned()),
+            (header::REFERRER_POLICY, referrer_policy.to_owned()),
         ],
         Html(page),
     )

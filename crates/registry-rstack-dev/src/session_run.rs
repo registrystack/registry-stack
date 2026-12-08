@@ -215,40 +215,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loopback_session_runtime_keeps_its_serialized_form() {
-        let runtime = SessionRuntime {
-            run_id: "0123456789abcdef0123456789abcdef",
-            application_origin: "http://127.0.0.1:41000",
-            issuer: "http://127.0.0.1:41001",
-            public: "127.0.0.1:41002".parse().unwrap(),
-            check: "127.0.0.1:41003".parse().unwrap(),
-            pass: None,
-            person_audience: "urn:test:people",
-            modules: &[],
-            scopes: &["registry:read".to_owned()],
-            functions: None,
-            review: None,
-            function_gateway: None,
-        };
-        let bytes = serde_json::to_string(&runtime.document(Path::new("/run/preview"))).unwrap();
-        assert_eq!(
-            bytes,
-            concat!(
-                r#"{"apiVersion":"id.registrystack.org/formats/platform/session-runtime/v1alpha1","#,
-                r#""audit":{"hashKeyRef":"secret:file/session-audit-key","path":"/run/preview/session-audit.jsonl"},"#,
-                r#""checkListener":"127.0.0.1:41003","cookieNamespace":"0123456789abcdef0123456789abcdef","#,
-                r#""issuer":{"authorization":"http://127.0.0.1:41001/authorize","endSession":"http://127.0.0.1:41001/logout","#,
-                r#""id":"http://127.0.0.1:41001","jwks":"http://127.0.0.1:41001/jwks","revocation":"http://127.0.0.1:41001/revoke","#,
-                r#""token":"http://127.0.0.1:41001/token"},"kind":"PlatformSessionRuntimeConfig","#,
-                r#""listener":{"bind":"127.0.0.1:41002","tlsTermination":"development-loopback"},"#,
-                r#""me":{"claims":["sub","name","rstack_dev_actor"]},"modules":[],"pages":[{"prefix":"/","signIn":"preview"}],"#,
-                r#""personAudience":"urn:test:people","publicOrigin":"http://127.0.0.1:41000","secretProviders":{"file":{"root":"/run/preview"}},"#,
-                r#""signIns":{"preview":{"clientId":"rstack-preview","clientSecretRef":"secret:file/session-client-secret","scopes":["registry:read"]}}}"#,
-            )
-        );
-    }
-
-    #[test]
     fn a_casework_review_runtime_names_the_real_session_and_gateway_topology() {
         let modules = [
             SessionModule {

@@ -280,12 +280,13 @@ preview.example.test {
 Use a name that resolves to your proxy and a certificate that your collaborators' browsers trust.
 For this example, clients need to trust the proxy's internal CA.
 Open the **Application** address from the run output and select a test person to sign in.
-Control access at the proxy before sharing the URL. Anyone with access can choose an enabled test person.
+The TLS proxy handles the browser's cookies for the public origin. Whoever operates the proxy must limit who can reach it. The person picker lets any admitted visitor sign in as any enabled synthetic person.
 
 The gateway serves browser-facing issuer pages under `/_rstack/issuer/`.
 The issuer identifier and token, revocation and key endpoints use the run's loopback issuer.
 The public origin is configured at startup. The gateway checks the Host and Origin headers against the configured address. Forwarded headers do not set that address.
 The option supports the shared Session preview with the run's built-in development issuer. Standalone applications and eSignet stand-in sign-in are unsupported.
+Issuer sign-out requires the browser's `Sec-Fetch-Site: same-origin` header. The gateway refuses the navigation when that header is absent.
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs check_public_preview_mode, parse_public_origin;
     crates/registry-rstack-dev/src/session_run.rs SessionRuntime;

@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { gzipSync } from 'node:zlib'
 import { browserProduct, startPreviewGateway } from '../gateway.mjs'
 import { createSessionPassForwarder } from '../gateway.mjs'
 import { createCallPasses, functionDoorHeaders, startCallListener } from '../call-pass.mjs'
@@ -21,10 +22,25 @@ test('a configured HTTPS preview accepts only its public browser origin and the 
   await writeFile(join(publicDirectory, 'index.html'), '<p>Preview</p>')
   const publicOrigin = 'https://preview.example.test'
   const issuer = await listen(t, (request, response) => {
-    response.writeHead(200).end(request.url)
+    if (request.url === '/logout') {
+      response.writeHead(303, { location: 'https://preview.example.test/session/signed-out' }).end()
+      return
+    }
+    if (request.url.startsWith('/authorize?redirect=')) {
+      response.writeHead(303, { location: new URL(request.url, 'http://127.0.0.1').searchParams.get('redirect') }).end()
+      return
+    }
+    if (request.url === '/authorize?oversize=1') {
+      response.writeHead(200, { 'content-encoding': 'gzip' }).end(gzipSync('a'.repeat(4 * 1024 * 1024 + 1)))
+      return
+    }
+    response.writeHead(200, {
+      'set-cookie': ['rstack_dev_session_' + runId + '=opaque; Secure', 'unrelated=opaque'],
+      'x-private-fixture': 'value',
+    }).end(request.url)
   })
   const gateway = await startPreviewGateway({
-    origin: null, publicOrigin, issuerUpstream: issuer.origin, publicDirectory, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
+    origin: null, publicOrigin, issuerUpstream: issuer.origin, runId, publicDirectory, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
     session: { async check() { return { kind: 'answer', response: new Response(null, { status: 401 }) } } },
     sessionProducts: { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' } },
     preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
@@ -51,12 +67,32 @@ test('a configured HTTPS preview accepts only its public browser origin and the 
   assert.equal(await write({ origin: publicOrigin }), 404)
   assert.equal(await write({ referer: publicOrigin + '/' }), 404)
   assert.equal(await write({ referer: 'http://preview.example.test/' }), 403)
+  assert.equal(await write({ referer: ['https://preview.example.test/', 'https://preview.example.test/'] }), 403)
+  assert.equal(await write({ referer: 'https://user@preview.example.test/' }), 403)
+  assert.equal(await write({ referer: 'https://PREVIEW.example.test:443/' }), 404)
+  const logout = headers => send('GET', '/_rstack/issuer/logout', {
+    host: 'preview.example.test', ...headers,
+  })
+  assert.equal(await logout({}), 403)
+  assert.equal(await logout({ 'sec-fetch-site': 'cross-site' }), 403)
+  assert.equal(await logout({ 'sec-fetch-site': 'none' }), 403)
+  assert.equal(await logout({ 'sec-fetch-site': 'same-origin' }), 303)
+  assert.equal(issuer.calls.filter(call => call.url === '/logout').length, 1)
+
   assert.equal(await write({ origin: gateway.origin }), 403)
   assert.equal(await send('POST', '/_rstack/issuer/authorize', { host: 'preview.example.test' }), 403)
   const issuerRequest = path => fetch(gateway.origin + '/_rstack/issuer' + path, {
-    headers: { host: 'preview.example.test' },
+    headers: { host: 'preview.example.test' }, redirect: 'manual',
   })
-  assert.equal(await (await issuerRequest('/authorize?state=fixture')).text(), '/authorize?state=fixture')
+  const picker = await issuerRequest('/authorize?state=fixture')
+  assert.equal(await picker.text(), '/authorize?state=fixture')
+  assert.equal(picker.headers.get('x-private-fixture'), null)
+  assert.deepEqual(picker.headers.getSetCookie(), ['rstack_dev_session_' + runId + '=opaque; Secure'])
+  for (const destination of ['http://127.0.0.1/session/callback', publicOrigin + '/other']) {
+    assert.equal((await issuerRequest('/authorize?redirect=' + encodeURIComponent(destination))).status, 502)
+  }
+  assert.equal((await issuerRequest('/authorize?redirect=' + encodeURIComponent(publicOrigin + '/session/callback?state=fixture'))).status, 303)
+  assert.equal((await issuerRequest('/authorize?oversize=1')).status, 502)
   for (const path of ['/token', '/jwks', '/revoke', '/%61uthorize']) {
     assert.equal((await issuerRequest(path)).status, 404)
   }
