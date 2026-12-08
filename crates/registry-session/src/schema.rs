@@ -45,6 +45,17 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         "if": {"required": ["match"], "properties": {"match": {"const": "exact"}}},
         "then": {"properties": {"prefix": {"pattern": "^/$"}}}
     }]);
+    runtime["$defs"]["PageConfig"]["oneOf"] = json!([
+        {
+            "required": ["signIn"],
+            "properties": {"public": {"const": false}}
+        },
+        {
+            "required": ["public"],
+            "properties": {"public": {"const": true}},
+            "not": {"required": ["signIn"]}
+        }
+    ]);
     let sign_in = &mut runtime["properties"]["signIns"]["additionalProperties"];
     sign_in["oneOf"] = json!([
         {"required": ["clientSecretRef"]},
@@ -204,10 +215,30 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     ]);
     let function =
         &mut runtime["$defs"]["FunctionsConfig"]["properties"]["entries"]["additionalProperties"];
-    function["allOf"] = json!([{
-        "if": {"properties": {"callers": {"required": ["page"]}}},
-        "then": {"properties": {"timeoutSeconds": {"maximum": 60}}}
-    }]);
+    function["allOf"] = json!([
+        {
+            "if": {"properties": {"callers": {"required": ["page"]}}},
+            "then": {"properties": {"timeoutSeconds": {"maximum": 60}}}
+        },
+        {
+            "if": {"properties": {"callers": {"required": ["public"]}}},
+            "then": {
+                "required": ["asService"],
+                "properties": {
+                    "timeoutSeconds": {"maximum": 60},
+                    "asCaller": {"maxItems": 0},
+                    "asService": {"properties": {"products": {"minItems": 1}}},
+                    "callers": {
+                        "not": {"required": ["page"]},
+                        "properties": {
+                            "machine": {"maxItems": 0},
+                            "coordinator": {"maxItems": 0}
+                        }
+                    }
+                }
+            }
+        }
+    ]);
     // A function's prefix is its own path, which has no closing /.
     function["properties"]["prefix"] = json!({
         "description": "The path the function is reached at: /api/functions/ followed by its id, without a closing /. It holds that path and the paths below it.",
@@ -268,14 +299,19 @@ fn route_inventory_schema() -> Value {
                 "type": "array", "maxItems": 64, "uniqueItems": true,
                 "items": {
                     "type": "object", "additionalProperties": false,
-                    "required": ["prefix", "signIn"],
+                    "required": ["prefix"],
+                    "oneOf": [
+                        {"required": ["signIn"], "not": {"required": ["public"]}},
+                        {"required": ["public"], "not": {"required": ["signIn"]}}
+                    ],
                     "if": {"required": ["match"]},
                     "then": {"properties": {"prefix": {"pattern": "^/$"}}},
                     "else": {"properties": {"prefix": {"minLength": 2}}},
                     "properties": {
                         "prefix": {"type": "string", "maxLength": 256, "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))*$"},
                         "match": {"const": "exact", "description": "Present for an exact match of the root path /. Omit this member for a prefix match."},
-                        "signIn": id
+                        "signIn": id,
+                        "public": {"const": true}
                     }
                 }
             },
@@ -289,6 +325,7 @@ fn route_inventory_schema() -> Value {
                         "id": id,
                         "prefix": {"type": "string", "maxLength": 256, "pattern": "^/api/functions/[A-Za-z0-9._:~-]+$"},
                         "signIns": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": id},
+                        "public": {"const": true},
                         "modules": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": id}
                     }
                 }

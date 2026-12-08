@@ -92,6 +92,84 @@ const peerDispatch = (method, statusCode = 204, headers) => {
 }
 `
 
+test('a public binding uses service authority, suppresses request logs, and reports product refusals', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-public-function', 'find',
+    '--preview-service-function', 'find=licence-registry:breg')
+  assert.equal(result.status, 0, result.stderr)
+  runScript(`
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { join } from 'node:path'
+const { defineFunction } = await import(join(process.argv[2], 'server.js'))
+${callFixtures}
+const ended = []
+const swaps = []
+const server = createServer((request, response) => {
+  if (request.url === '/registry-call-pass') {
+    ended.push(request.headers)
+    response.writeHead(204).end()
+  } else {
+    swaps.push(request.headers)
+    response.writeHead(403, { 'content-type': 'application/problem+json' }).end(JSON.stringify({
+      type: 'https://id.registrystack.org/problems/breg/profile-refused', title: 'Forbidden', status: 403,
+      code: 'breg.profile-refused',
+    }))
+  }
+})
+server.listen(0, '127.0.0.1')
+await once(server, 'listening')
+try {
+  const caller = { kind: 'public', via: 'public' }
+  const handler = defineFunction('find', async (request, ctx) => {
+    assert.deepEqual(ctx.caller, caller)
+    assert.equal(request.headers.get('cookie'), null)
+    assert.equal(request.headers.get('user-agent'), null)
+    assert.equal('asCaller' in ctx, false)
+    ctx.log.info('visitor input')
+    if (new URL(request.url).search === '?product') {
+      await ctx.asService.licences.list('licence', {
+        accessProfile: 'licence-holder', where: { holderId: '00000000-0000-4000-8000-000000000001' },
+      })
+    }
+    return new Response('local result', { status: 422, headers: {
+      'set-cookie': 'forged=test', 'cache-control': 'public, max-age=60', 'traceparent': 'visitor-trace',
+    } })
+  })
+  const request = suffix => new Request('https://app.example/api/functions/find' + suffix, {
+    headers: platformHeaders({ 'registry-call-caller': encode(caller), cookie: 'visitor=fixture',
+      'user-agent': 'visitor-agent' }),
+  })
+  const host = hostCall({ productsUrl: '127.0.0.1:' + server.address().port })
+  const local = await handler.handle(request(''), host)
+  const remote = await handler.handle(request('?product'), host)
+  const hostRemapped = await handler.handle(request(''), { ...host, publicResponseStatus: Promise.resolve(500) })
+  assert.equal(local.status, 422)
+  assert.equal(await local.text(), 'local result')
+  assert.equal(remote.status, 403)
+  assert.equal((await remote.json()).traceId, undefined)
+  assert.equal(await hostRemapped.text(), 'local result')
+  for (const answer of [local, remote]) {
+    assert.equal(answer.headers.get('cache-control'), 'no-store')
+    for (const header of ['set-cookie', 'traceparent', 'registry-call-id', 'registry-function-outcome']) {
+      assert.equal(answer.headers.get(header), null, header)
+    }
+  }
+  for (let attempt = 0; ended.length < 3 && attempt < 40; attempt++) await settle()
+  assert.equal(swaps.length, 1)
+  assert.equal(swaps[0]['registry-function-authority'], 'service')
+  assert.equal(swaps[0]['registry-declaration-digest'], host.declarationDigest)
+  assert.equal(swaps[0].authorization, 'Bearer ' + pass)
+  assert.deepEqual(ended.map(record => [record['registry-function-status'], record['registry-function-product-refused']]).sort(),
+    [['403', 'true'], ['422', undefined], ['500', undefined]])
+  assert.deepEqual(logs, [])
+} finally {
+  server.close()
+}
+`, compile())
+})
+
 test('the generated binding hands each function its own typed manifest connections', t => {
   const { generated, generate, compile } = previewProject(t)
   assert.equal(generate('--author-profile', 'licences=licence-holder').status, 0)
@@ -2483,7 +2561,8 @@ assert.deepEqual(releases, ['500', '500', '500'])
 
 test('the binding decodes every caller header emitted by Session', t => {
   const { generate, compile } = previewProject(t)
-  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew',
+    '--preview-public-function', 'find', '--preview-service-function', 'find=licence-registry:breg')
   assert.equal(result.status, 0, result.stderr)
   const compiled = compile()
   const fixture = fileURLToPath(new URL('../../../crates/registry-session/tests/fixtures/caller-headers.json', import.meta.url))
@@ -2495,11 +2574,13 @@ const { defineFunction } = await import(new URL('server.js', pathToFileURL(proce
 const callers = JSON.parse(await readFile(process.argv[3], 'utf8'))
 globalThis.fetch = async () => new Response(null, { status: 204 })
 const renew = defineFunction('renew', (_request, ctx) => Response.json(ctx.caller))
+const find = defineFunction('find', (_request, ctx) => Response.json(ctx.caller))
 for (const [name, { decoded, header }] of Object.entries(callers)) {
-  const request = new Request('http://127.0.0.1/api/functions/renew', {
+  const target = name === 'public' ? find : renew
+  const request = new Request('http://127.0.0.1/api/functions/' + target.name, {
     headers: platformHeaders({ 'registry-call-caller': header }),
   })
-  const answer = await renew.handle(request, hostCall())
+  const answer = await target.handle(request, hostCall())
   assert.equal(answer.status, 200, name)
   assert.deepEqual(await answer.json(), decoded, name)
 }
@@ -2515,6 +2596,7 @@ test('the handler receives valid future via values for person and service caller
     "import type { Caller } from './server.js'",
     'export function disposition(caller: Caller) {',
     "  if (caller.kind === 'person') return caller.via === 'webhook' ? caller.person.subject : caller.via",
+    "  if (caller.kind === 'public') return caller.via",
     "  if (caller.via === 'coordinator') return caller.clientId",
     "  return caller.via === 'robot' || caller.via === 'schedule' ? caller.via : null",
     '}',

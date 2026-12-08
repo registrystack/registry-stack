@@ -82,6 +82,12 @@ pub(crate) const MACHINE_REMOVES: &str =
 /// swap, with the call id as its trace id. It replaces any the caller sent.
 pub const TRACEPARENT_HEADER: &str = "traceparent";
 
+/// Pass check response marker for the private gateway's logging policy.
+pub(crate) const PUBLIC_PASS_HEADER: &str = "registry-public-pass";
+
+/// On release, the reviewed host saw a refusal from the product.
+pub(crate) const PRODUCT_REFUSED_HEADER: &str = "registry-function-product-refused";
+
 /// Which of the function's declared authorities a swap acts under:
 /// `caller` or `service`. Sent by the function's binding to the pass door.
 pub const FUNCTION_AUTHORITY_HEADER: &str = "registry-function-authority";

@@ -17,7 +17,7 @@ import { MAXIMUM_MANIFEST_BYTES, parseYamlManifestHeader, type YamlManifestHeade
 
 const packageRoot = dirname(realpathSync(fileURLToPath(packageFile)))
 const usage = 'Usage: registry-generate --register member=/path/to/project [--register member=/other/project] '
-  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] [--preview [--preview-function id[=product:kind,...]] [--preview-machine-function id] [--preview-service-function id=product:kind,...] ...] --output service.ts'
+  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] [--preview [--preview-function id[=product:kind,...]] [--preview-machine-function id] [--preview-public-function id] [--preview-service-function id=product:kind,...] ...] --output service.ts'
 
 function assignment(value: string): [string, string] {
   const equal = value.indexOf('=')
@@ -177,6 +177,7 @@ function generateProject(): void {
     preview: { type: 'boolean' },
     'preview-function': { type: 'string', multiple: true },
     'preview-machine-function': { type: 'string', multiple: true },
+    'preview-public-function': { type: 'string', multiple: true },
     'preview-service-function': { type: 'string', multiple: true },
     'preview-function-secret': { type: 'string', multiple: true },
     'preview-function-connections': { type: 'string', multiple: true },
@@ -218,10 +219,11 @@ function generateProject(): void {
   const output = resolve(values.output)
   const pageFunctions = values['preview-function'] ?? []
   const machineOnlyFunctions = values['preview-machine-function'] ?? []
+  const publicFunctions = values['preview-public-function'] ?? []
   const serviceFunctions = values['preview-service-function'] ?? []
   const functionSecrets = values['preview-function-secret'] ?? []
   const functionConnections = values['preview-function-connections'] ?? []
-  if (!values.preview && pageFunctions.length + machineOnlyFunctions.length + serviceFunctions.length
+  if (!values.preview && pageFunctions.length + machineOnlyFunctions.length + publicFunctions.length + serviceFunctions.length
     + functionSecrets.length + functionConnections.length > 0) {
     throw new Error('Preview function options require --preview.')
   }
@@ -246,12 +248,14 @@ function generateProject(): void {
     return products
   }
   const previewFunctions: Record<string, PreviewFunction> = Object.create(null)
-  for (const [value, page] of [...pageFunctions.map(value => [value, true] as const),
-    ...machineOnlyFunctions.map(value => [value, false] as const)]) {
+  for (const [value, caller] of [...pageFunctions.map(value => [value, 'page'] as const),
+    ...machineOnlyFunctions.map(value => [value, 'machine'] as const),
+    ...publicFunctions.map(value => [value, 'public'] as const)]) {
+    const page = caller === 'page'
     const [id = '', declared] = value.split(/=(.*)/su)
     if (!/^[a-z][a-z0-9_-]{0,63}$/u.test(id) || (!page && declared !== undefined)) throw new Error('Invalid preview function ID.')
     if (Object.hasOwn(previewFunctions, id)) throw new Error('Duplicate preview function ID: ' + id)
-    previewFunctions[id] = { page, products: parseProducts(id, declared) }
+    previewFunctions[id] = { page, public: caller === 'public', products: parseProducts(id, declared) }
   }
   for (const value of serviceFunctions) {
     const [id = '', declared] = value.split(/=(.*)/su)

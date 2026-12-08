@@ -21,6 +21,7 @@ export const functionDoorHeaders = Object.freeze({
   declarationDigest: 'registry-declaration-digest',
   bundleDigest: 'registry-bundle-digest',
   status: 'registry-function-status',
+  productRefused: 'registry-function-product-refused',
 })
 
 // Only the session service's check sets a header whose name starts with this

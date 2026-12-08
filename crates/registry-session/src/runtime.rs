@@ -206,8 +206,18 @@ impl Service {
                 .layer(posture_mark(posture))
         });
         let calls = checker.live_calls();
+        if let Some(public_calls) = calls.public_calls.clone() {
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(REAP_INTERVAL);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    ticker.tick().await;
+                    public_calls.flush(false).await;
+                }
+            });
+        }
         let app = Arc::new(App {
-            global_sign_in: limiter(config.rate_limits.global_sign_in)?,
+            global_sign_in: checker.unsigned_limiter(),
             per_person: limiter(config.rate_limits.per_person)?,
             config,
             store: store.clone(),

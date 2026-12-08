@@ -150,6 +150,15 @@ pub enum PassHolder {
         /// Coordinator's validated run fields.
         run: Option<RunCorrelation>,
     },
+    /// An unsigned visitor. Only the exact function's service authority
+    /// and declaration apply.
+    Public { declaration: String },
+}
+
+impl PassHolder {
+    pub(crate) fn is_public(&self) -> bool {
+        matches!(self, Self::Public { .. })
+    }
 }
 
 /// Coordinator run fields carried through the pass's end.
@@ -238,7 +247,7 @@ impl PassGrant {
     fn session(&self) -> Option<SessionKey> {
         match &self.holder {
             PassHolder::Person { session, .. } => Some(*session),
-            PassHolder::Service { .. } => None,
+            PassHolder::Service { .. } | PassHolder::Public { .. } => None,
         }
     }
 }
@@ -291,6 +300,7 @@ pub struct EndedPass {
     pub status: Option<u16>,
     /// The bundle digest the release sent.
     pub bundle_digest: Option<String>,
+    pub product_refused: bool,
 }
 
 /// What the host sent with a release, for the pass's end record only.
@@ -298,6 +308,7 @@ pub struct EndedPass {
 pub struct Release {
     pub status: Option<u16>,
     pub bundle_digest: Option<String>,
+    pub product_refused: bool,
 }
 
 /// Where the table hands each pass it lets go.
@@ -416,6 +427,7 @@ impl Held {
             swaps,
             status: release.status,
             bundle_digest: release.bundle_digest,
+            product_refused: release.product_refused,
         }
     }
 }
@@ -661,6 +673,14 @@ impl PassTable {
         self.lookup_counting(pass, None)
     }
 
+    /// Identify the logging policy without renewing or reaping the pass.
+    pub(crate) fn public_holder(&self, pass: &str) -> Option<bool> {
+        self.inner()
+            .grants
+            .get(&digest(pass))
+            .map(|held| held.grant.holder.is_public())
+    }
+
     /// [`PassTable::lookup`] for a swap to `product`: a pass the table still
     /// knows that no longer works counts the swap as refused.
     #[must_use]
@@ -748,6 +768,7 @@ impl PassTable {
         }
         held.state = State::Released(release);
         let session = held.grant.session();
+        let public = held.grant.holder.is_public();
         inner.released += 1;
         if let Some(session) = session {
             if let Some(keys) = inner.per_session.get_mut(&session) {
@@ -757,7 +778,7 @@ impl PassTable {
                 }
             }
         }
-        if inner.released > self.maximum_live {
+        if public || inner.released > self.maximum_live {
             let ended = inner.end(&key, Ended::Released);
             drop(inner);
             self.emit(ended.into_iter().collect());

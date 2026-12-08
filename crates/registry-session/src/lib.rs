@@ -20,6 +20,7 @@ pub mod offline;
 pub mod pages;
 pub mod pass;
 mod public;
+mod public_calls;
 pub mod revoker;
 pub mod route_value;
 pub mod runtime;

@@ -6,8 +6,10 @@ const utf8 = new TextEncoder()
 type KeyCaller =
   | { readonly kind: 'person'; readonly person: { readonly issuer: string; readonly subject: string } }
   | { readonly kind: 'service'; readonly via: string; readonly clientId: string; readonly role: string | null }
+  | { readonly kind: 'public' }
 
 export function functionCallerKey(caller: KeyCaller): string {
+  if (caller.kind === 'public') return JSON.stringify(['public'])
   return caller.kind === 'person'
     ? JSON.stringify(['person', caller.person.issuer, caller.person.subject])
     : JSON.stringify(['service', caller.via, caller.clientId, caller.role])

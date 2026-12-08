@@ -220,7 +220,7 @@ pub struct RuntimeConfig {
     pub person_audience: Option<ResourceUri>,
     /// The products and host modules a page calls, each under one path prefix.
     pub modules: UniqueIdList<ModuleConfig>,
-    /// The page routes that need a session of one kind.
+    /// The public and signed page routes.
     pub pages: Vec<PageConfig>,
     /// The service functions and the bounds on their call passes. A call to
     /// a function gets a call pass, never a product token.
@@ -435,7 +435,7 @@ impl ModuleConfig {
     }
 }
 
-/// A page route: pages under the prefix need a session of one kind.
+/// A page route: pages under the prefix are public or need a session of one kind.
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -450,8 +450,16 @@ pub struct PageConfig {
     /// Use exact with the root path /. Omit this member for prefix matching.
     #[serde(default, rename = "match")]
     pub match_mode: PageMatch,
-    /// The kind of session the pages need.
-    pub sign_in: LocalId,
+    /// The kind of session a signed page needs.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "LocalId", skip_serializing_if = "Option::is_none")
+    )]
+    pub sign_in: Option<LocalId>,
+    /// Serve this page without a session.
+    #[serde(default)]
+    pub public: bool,
     /// The host's cluster the gateway forwards the pages to. Required when the
     /// file has a `gateway` block.
     #[serde(default)]
@@ -460,6 +468,12 @@ pub struct PageConfig {
         schemars(with = "UpstreamConfig", skip_serializing_if = "Option::is_none")
     )]
     pub upstream: Option<UpstreamConfig>,
+}
+
+impl PageConfig {
+    pub(crate) fn admits(&self, kind: &str) -> bool {
+        self.sign_in.as_ref().is_some_and(|id| id.as_str() == kind)
+    }
 }
 
 /// The gateway's view of the service and of the host it sits in front of.
@@ -2257,7 +2271,15 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
         }
     }
     for (index, page) in config.pages.iter().enumerate() {
-        if !declared(&page.sign_in) {
+        if page.public == page.sign_in.is_some() {
+            findings.push(Finding::new(
+                "platform.session-runtime.page-mode",
+                &format!("/pages/{index}"),
+                "a page requires exactly one mode",
+                "Declare signIn or set public to true.",
+            ));
+        }
+        if page.sign_in.as_ref().is_some_and(|kind| !declared(kind)) {
             findings.push(Finding::new(
                 "platform.session-runtime.undeclared-sign-in-kind",
                 &format!("/pages/{index}/signIn"),
@@ -2270,10 +2292,7 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
         let kind = sign_in.id.as_str();
         let pointer = format!("/signIns/{}", escape_pointer_segment(kind));
         let reaches = config.modules.iter().any(|module| module.admits(kind))
-            || config
-                .pages
-                .iter()
-                .any(|page| page.sign_in.as_str() == kind)
+            || config.pages.iter().any(|page| page.admits(kind))
             || config
                 .functions()
                 .iter()
@@ -3037,12 +3056,8 @@ audit:
         let config = RuntimeConfig::load(&path, TEST_PRODUCTION)
             .expect("an exact root page can be hosted beside functions")
             .config;
-        assert!(
-            matches!(config.route("/"), Some(Route::Page(page)) if page.sign_in.as_str() == "citizen")
-        );
-        assert!(
-            matches!(config.route("/staff/"), Some(Route::Page(page)) if page.sign_in.as_str() == "staff")
-        );
+        assert!(matches!(config.route("/"), Some(Route::Page(page)) if page.admits("citizen")));
+        assert!(matches!(config.route("/staff/"), Some(Route::Page(page)) if page.admits("staff")));
         assert!(matches!(
             config.route("/api/registry/v1/registry"),
             Some(Route::Module(_))
@@ -3767,6 +3782,24 @@ audit:
     }
 
     #[test]
+    fn public_mode_pages_require_exactly_one_mode() {
+        let public = document().replace(
+            "  - prefix: /staff/\n",
+            "  - prefix: /directory/\n    public: true\n  - prefix: /staff/\n",
+        );
+        let config = load(&public).expect("a public page may sit beside signed pages");
+        assert!(matches!(config.route("/directory/"), Some(Route::Page(_))));
+        for mode in [
+            "",
+            "    public: false\n",
+            "    public: true\n    signIn: citizen\n",
+        ] {
+            let invalid = public.replace("    public: true\n", mode);
+            refused(&invalid, &code("page-mode"), "/pages/1");
+        }
+    }
+
+    #[test]
     fn two_equal_prefixes_are_refused_across_modules_and_pages() {
         refused(
             &document().replace("/api/documents/", "/api/registry/"),
@@ -4090,7 +4123,7 @@ audit:
         assert_eq!(module("/api/casework/tasks"), "casework");
         assert!(matches!(
             config.route("/api/casework/docs/a.html"),
-            Some(Route::Page(page)) if page.sign_in.as_str() == "staff"
+            Some(Route::Page(page)) if page.admits("staff")
         ));
         assert!(matches!(config.route("/apply/form"), Some(Route::Page(_))));
         assert!(config.route("/api/registry").is_none());

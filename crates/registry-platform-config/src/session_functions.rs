@@ -248,6 +248,12 @@ impl SessionFunction {
             .is_some_and(|page| page.sign_ins.iter().any(|allowed| allowed.as_str() == kind))
     }
 
+    /// Whether this function admits an unsigned public call.
+    #[must_use]
+    pub fn is_public(&self) -> bool {
+        self.callers.public.is_some()
+    }
+
     pub fn has_machine_caller(&self) -> bool {
         !self.callers.machine.is_empty() || !self.callers.coordinator.is_empty()
     }
@@ -374,11 +380,24 @@ pub struct FunctionCallers {
         schemars(with = "PageCaller", skip_serializing_if = "Option::is_none")
     )]
     pub page: Option<PageCaller>,
+    /// The public, without a session or bearer identity. Write `{}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "PublicCaller", skip_serializing_if = "Option::is_none")
+    )]
+    pub public: Option<PublicCaller>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub machine: Vec<MachineCaller>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coordinator: Vec<CoordinatorCaller>,
 }
+
+/// A public caller supplies no identity.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PublicCaller {}
 
 /// A listed bearer client and its role. Omit the role for the default client.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

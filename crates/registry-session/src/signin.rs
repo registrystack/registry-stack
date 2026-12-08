@@ -71,7 +71,7 @@ fn return_target<G>(app: &App<G>, query: Option<&str>) -> Option<(String, String
         return None;
     }
     match app.config.route(path)? {
-        Route::Page(page) => Some((value.clone(), page.sign_in.as_str().to_owned())),
+        Route::Page(page) => Some((value.clone(), page.sign_in.as_ref()?.as_str().to_owned())),
         Route::Module(_) | Route::Function(_) => None,
     }
 }
@@ -868,7 +868,7 @@ mod tests {
             store: store.clone(),
             grants: issuer.clone(),
             journal: journal.clone(),
-            global_sign_in: limiter(6000, 600),
+            global_sign_in: Arc::new(limiter(6000, 600)),
             per_person: limiter(6000, 600),
         });
         Fixture {

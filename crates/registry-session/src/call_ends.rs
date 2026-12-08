@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 
 use crate::journal::Journal;
 use crate::pass::{EndedPass, PassTable};
+use crate::public_calls::PublicCalls;
 
 /// Writes the ends of passes, and knows how many writes are still running.
 pub struct CallEnds {
@@ -75,6 +76,7 @@ impl CallEnds {
 pub struct LiveCalls {
     pub(crate) passes: Arc<PassTable>,
     pub(crate) ends: Option<Arc<CallEnds>>,
+    pub(crate) public_calls: Option<Arc<PublicCalls>>,
 }
 
 impl LiveCalls {
@@ -93,9 +95,22 @@ impl LiveCalls {
             return;
         };
         for pass in ended {
+            if self
+                .public_calls
+                .as_ref()
+                .is_some_and(|calls| calls.record_end(&pass))
+            {
+                continue;
+            }
             ends.record(pass);
         }
-        if tokio::time::timeout(within, ends.settled()).await.is_err() {
+        let settle = async {
+            ends.settled().await;
+            if let Some(calls) = &self.public_calls {
+                calls.flush(true).await;
+            }
+        };
+        if tokio::time::timeout(within, settle).await.is_err() {
             tracing::error!(
                 "the service stopped before the end of every function call was audited"
             );

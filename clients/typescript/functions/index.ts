@@ -41,6 +41,8 @@ export interface HostCall {
   readonly declarationDigest: string
   readonly serviceId: string
   readonly limits: { readonly timeoutSeconds: number; readonly bodyBytes: number }
+  /** The status the host actually sends after collecting a public response. */
+  readonly publicResponseStatus?: Promise<number>
   log(line: Record<string, unknown>): void
   readonly dev?: { readonly showErrors: true }
 }
@@ -73,6 +75,7 @@ type TestClients = Record<string, Record<string, (...args: unknown[]) => unknown
 export interface GenericFunctionContext {
   readonly caller: { kind: 'person'; via: string; person: { subject: string; issuer: string; signInKind: string; claims: Record<string, unknown> } }
     | { kind: 'service'; via: string; role: string | null; clientId: string }
+    | { kind: 'public'; via: 'public' }
   readonly asCaller: TestClients
   readonly asService: TestClients
   readonly secrets: Readonly<Record<string, string>>

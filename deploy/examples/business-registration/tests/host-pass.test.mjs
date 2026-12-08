@@ -52,6 +52,15 @@ const functionModule = name => `
       ['content-type', 'text/plain'],
       ['x-function-note', 'kept'],
     ] }),
+    public: () => new Response('kept', { headers: [
+      ['set-cookie', 'forged=test'],
+      ['cache-control', 'public, max-age=60'],
+      ['registry-call-id', '${callId}'],
+      ['registry-function-outcome', 'unknown'],
+      ['x-envoy-upstream-service-time', '27'],
+      ['traceparent', 'visitor-trace'],
+      ['x-function-note', 'kept'],
+    ] }),
     redirect: () => new Response(null, { status: 303, headers: { location: route + '/done' } }),
     exact: () => new Response(new Uint8Array(${limit})),
     past: () => new Response(new Uint8Array(${limit} + 1)),
@@ -177,6 +186,41 @@ test("a function's answer reaches the caller as the function gave it, its own co
   const redirect = await call(host, '/api/functions/register-business', { headers: { 'x-test-answer': 'redirect' } })
   assert.equal(redirect.status, 303)
   assert.equal(redirect.headers.get('location'), '/api/functions/register-business/done')
+})
+
+test('public responses are no-store and the host emits no request logs', async t => {
+  const host = await start(t, await fixture(t), { report: undefined })
+  const stdout = t.mock.method(console, 'log', () => {})
+  const stderr = t.mock.method(console, 'error', () => {})
+  const route = '/api/functions/register-business'
+  const headers = {
+    'registry-call-caller': Buffer.from(JSON.stringify({ kind: 'public', via: 'public' })).toString('base64url'),
+    cookie: 'visitor=synthetic-cookie',
+    'x-forwarded-for': '192.0.2.55',
+  }
+  const answer = await call(host, route, { headers: { ...headers, 'x-test-answer': 'public' } })
+  assert.equal(answer.status, 200)
+  assert.equal(answer.headers.get('cache-control'), 'no-store')
+  assert.equal(answer.headers.get('x-function-note'), 'kept')
+  for (const header of ['set-cookie', 'registry-call-id', 'registry-function-outcome',
+    'traceparent', 'x-envoy-upstream-service-time']) {
+    assert.equal(answer.headers.get(header), null, header)
+  }
+  assert.equal(await answer.text(), 'kept')
+  assert.equal(await globalThis.referenceHandled[0].host.publicResponseStatus, 200)
+  const failed = await call(host, route, { headers: { ...headers, 'x-test-answer': 'throw' } })
+  assert.equal(failed.headers.get('cache-control'), 'no-store')
+  assert.equal((await failed.json()).traceId, undefined)
+  const tooLarge = await call(host, route, { headers: { ...headers, 'x-test-answer': 'past' } })
+  assert.equal(tooLarge.status, 500)
+  assert.equal(await globalThis.referenceHandled[2].host.publicResponseStatus, 500)
+  const log = await call(host, route, { headers: { ...headers, 'x-test-answer': 'log' } })
+  assert.equal(log.status, 204)
+  const received = new Map(globalThis.referenceHandled[0].headers)
+  assert.equal(received.has('cookie'), false)
+  assert.equal(received.has('x-forwarded-for'), false)
+  assert.equal(stdout.mock.calls.length, 0)
+  assert.equal(stderr.mock.calls.length, 0)
 })
 
 test('the reference host relays the function outcome header only on answers', async t => {

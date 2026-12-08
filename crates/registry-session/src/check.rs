@@ -23,6 +23,7 @@ use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use registry_platform_httputil::BearerToken;
+use registry_platform_ratelimit::token_bucket::{TokenBucketConfig, TokenBucketLimiter};
 use tokio::sync::{OwnedMutexGuard, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
@@ -37,6 +38,7 @@ use crate::cookies::BrowserCookie;
 use crate::grants::{GrantError, Grants};
 use crate::journal::{Action, CallFacts, Journal, Outcome};
 use crate::pass::{BootId, MintError, Pass, PassGrant, PassHolder, PassProduct, PassTable};
+use crate::public_calls::{PublicCalls, PublicOutcome};
 use crate::store::{
     random_token, well_formed_token, Access, CheckedAccess, Live, SessionKey, Store,
 };
@@ -113,6 +115,7 @@ pub struct CallHeaders {
     /// [`crate::wire::TRACEPARENT_HEADER`]'s value.
     traceparent: String,
     machine: Option<machine_door::MachineHeaders>,
+    public: bool,
 }
 
 impl std::fmt::Debug for CallHeaders {
@@ -221,6 +224,8 @@ impl Decision {
                     HeaderName::from_static("x-envoy-auth-headers-to-remove"),
                     HeaderValue::from_static(if call.machine.is_some() {
                         crate::wire::MACHINE_REMOVES
+                    } else if call.public {
+                        "authorization,cookie,forwarded,user-agent,x-forwarded-for,x-request-id,tracestate,baggage"
                     } else {
                         "authorization"
                     }),
@@ -293,6 +298,8 @@ struct Inner<G> {
     journal: Option<Arc<Journal>>,
     /// Where the end of each call's pass is written, with a journal.
     ends: Option<Arc<CallEnds>>,
+    public_calls: Option<Arc<PublicCalls>>,
+    unsigned: Arc<TokenBucketLimiter>,
     /// The live call passes.
     passes: Arc<PassTable>,
     service_tokens: Option<crate::service_tokens::ServiceTokens>,
@@ -327,6 +334,7 @@ impl<G: Grants> Checker<G> {
         }
         let passes = Arc::new(passes);
         store.attach_passes(passes.clone());
+        let unsigned = Arc::new(unsigned_limiter(&config));
         Self {
             inner: Arc::new(Inner {
                 config,
@@ -334,6 +342,8 @@ impl<G: Grants> Checker<G> {
                 grants,
                 journal: None,
                 ends: None,
+                public_calls: None,
+                unsigned,
                 passes,
                 service_tokens: None,
                 refresh_permits: Semaphore::new(MAXIMUM_CONCURRENT_REFRESHES),
@@ -361,10 +371,23 @@ impl<G: Grants> Checker<G> {
             Arc::get_mut(&mut self.inner).expect("a checker is configured before it is cloned");
         let ends = CallEnds::new(journal.clone());
         let sink = ends.clone();
-        inner
-            .passes
-            .on_end(Box::new(move |ended| sink.record(ended)));
+        let public_calls = inner
+            .config
+            .functions()
+            .iter()
+            .any(FunctionConfig::is_public)
+            .then(|| PublicCalls::new(journal.clone(), inner.store.clock()));
+        let public = public_calls.clone();
+        inner.passes.on_end(Box::new(move |ended| {
+            if let Some(counts) = &public {
+                if counts.record_end(&ended) {
+                    return;
+                }
+            }
+            sink.record(ended);
+        }));
         inner.ends = Some(ends);
+        inner.public_calls = public_calls;
         inner.journal = Some(journal);
         self
     }
@@ -386,7 +409,12 @@ impl<G: Grants> Checker<G> {
         LiveCalls {
             passes: self.inner.passes.clone(),
             ends: self.inner.ends.clone(),
+            public_calls: self.inner.public_calls.clone(),
         }
+    }
+
+    pub(crate) fn unsigned_limiter(&self) -> Arc<TokenBucketLimiter> {
+        self.inner.unsigned.clone()
     }
 
     /// The call passes the check mints and the pass door swaps.
@@ -426,6 +454,21 @@ impl<G: Grants> Checker<G> {
         let Some(route) = route else {
             return Decision::Refused;
         };
+        match route {
+            Route::Page(page) if page.public => {
+                if *method != Method::GET && *method != Method::HEAD {
+                    return Decision::Refused;
+                }
+                return match self.admit_unsigned_public().await {
+                    Ok(()) => Decision::allow(None),
+                    Err(answer) => answer,
+                };
+            }
+            Route::Function(function) if function.is_public() => {
+                return self.public_function_call(function, headers).await;
+            }
+            _ => {}
+        }
         let label = match route {
             Route::Module(module) => module.id.as_str(),
             Route::Page(_) => "page",
@@ -524,7 +567,7 @@ impl<G: Grants> Checker<G> {
             };
         };
         match route {
-            Route::Page(page) if live.kind == page.sign_in.as_str() => Decision::allow(None),
+            Route::Page(page) if page.admits(&live.kind) => Decision::allow(None),
             Route::Page(_) => sign_in(original),
             Route::Module(module) => self.module_call(module, &key, &live, deadline).await,
             Route::Function(function) => {
@@ -676,8 +719,90 @@ impl<G: Grants> Checker<G> {
             timeout_milliseconds: remaining,
             traceparent,
             machine: None,
+            public: false,
         }))
     }
+
+    async fn public_function_call(
+        &self,
+        function: &FunctionConfig,
+        headers: &HeaderMap,
+    ) -> Decision {
+        let inner = &self.inner;
+        let (Some(declaration), Some(counts), Some(service)) = (
+            inner.config.declaration_digest(),
+            &inner.public_calls,
+            crate::pass::PassService::declared(function),
+        ) else {
+            return Decision::Unavailable;
+        };
+        let refuse = |decision, outcome| {
+            counts.record(function.id.as_str(), declaration, outcome);
+            decision
+        };
+        if !public_function_entry(headers, &inner.config.origin()) {
+            return refuse(Decision::Refused, PublicOutcome::RefusedAtAdmission);
+        }
+        if let Err(answer) = self.admit_unsigned_public().await {
+            return refuse(answer, PublicOutcome::RefusedAtAdmission);
+        }
+        if !counts.ready().await {
+            return refuse(Decision::Unavailable, PublicOutcome::Failed);
+        }
+        let (Ok(call_id), Ok(span)) = (random_call_id(), random_hex(8)) else {
+            return refuse(Decision::Unavailable, PublicOutcome::Failed);
+        };
+        let lifetime = Duration::from_secs(u64::from(function.timeout_seconds.get()));
+        let grant = PassGrant {
+            holder: PassHolder::Public {
+                declaration: declaration.to_owned(),
+            },
+            function: function.id.as_str().to_owned(),
+            as_caller: Vec::new(),
+            as_service: Some(service),
+            call_id: call_id.clone(),
+            deadline: inner.passes.now() + lifetime,
+        };
+        let pass = match inner.passes.mint(grant) {
+            Ok(pass) => pass,
+            Err(MintError::Busy) => {
+                return refuse(Decision::Busy, PublicOutcome::RefusedAtAdmission)
+            }
+            Err(MintError::Random(_)) => {
+                return refuse(Decision::Unavailable, PublicOutcome::Failed)
+            }
+        };
+        let Some(remaining) = inner.passes.finish_admission(&pass) else {
+            // A pass that expired in the table has already counted as failed.
+            return Decision::Unavailable;
+        };
+        Decision::Call(Box::new(CallHeaders {
+            pass,
+            traceparent: format!("00-{call_id}-{span}-01"),
+            call_id,
+            caller: URL_SAFE_NO_PAD.encode(br#"{"kind":"public","via":"public"}"#),
+            timeout_milliseconds: remaining,
+            machine: None,
+            public: true,
+        }))
+    }
+
+    async fn admit_unsigned_public(&self) -> Result<(), Decision> {
+        crate::public::App::<G>::admit(&self.inner.unsigned, "public")
+            .await
+            .map_err(|wait| Decision::RateLimited {
+                retry_after: wait.as_secs() + u64::from(wait.subsec_nanos() > 0),
+            })
+    }
+}
+
+fn unsigned_limiter(config: &RuntimeConfig) -> TokenBucketLimiter {
+    let rate = config.rate_limits.global_sign_in;
+    TokenBucketLimiter::new(TokenBucketConfig {
+        requests_per_minute: rate.requests_per_minute.get(),
+        burst: rate.burst.get(),
+    })
+    .expect("validated limits have a positive rate and burst")
 }
 
 /// A function call refused for a known caller: journaled before the answer
@@ -1004,9 +1129,18 @@ fn same_origin_page_call(headers: &HeaderMap, origin: &str) -> bool {
 /// set neither a custom header nor its own `Origin` without a preflight the
 /// service never answers.
 fn function_entry(headers: &HeaderMap, origin: &str) -> bool {
-    single_header(headers, CLIENT_HEADER) == Ok(Some("page"))
-        && single_header(headers, ORIGIN_HEADER)
-            .is_ok_and(|value| value.is_none_or(|v| v == origin))
+    single_header(headers, CLIENT_HEADER) == Ok(Some("page")) && function_origin(headers, origin)
+}
+
+fn public_function_entry(headers: &HeaderMap, origin: &str) -> bool {
+    matches!(
+        single_header(headers, CLIENT_HEADER),
+        Ok(None | Some("page"))
+    ) && function_origin(headers, origin)
+}
+
+fn function_origin(headers: &HeaderMap, origin: &str) -> bool {
+    single_header(headers, ORIGIN_HEADER).is_ok_and(|value| value.is_none_or(|v| v == origin))
         && single_header(headers, FETCH_SITE_HEADER)
             .is_ok_and(|value| value.is_none_or(|v| v == "same-origin"))
 }
@@ -2673,6 +2807,191 @@ pub(crate) mod tests {
         reply.header("registry-call-pass").expect("a call pass")
     }
 
+    #[tokio::test]
+    async fn unsigned_public_page_and_function_do_not_inherit_the_cookie() {
+        let lines = AuditLines::default();
+        let runtime = crate::config::functions_tests::with_public_function().replace(
+            "pages:\n",
+            "    signed:\n      prefix: /api/functions/signed\n      callers: {page: {signIns: [citizen]}}\npages:\n  - prefix: /find/\n    public: true\n",
+        );
+        let harness = Harness::with_functions(&runtime, &lines);
+        let traceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01";
+        let cookie = harness.cookie_header(&harness.sign_in("citizen"));
+        let public_path = "/check/api/functions/renew";
+        let signed_path = "/check/api/functions/signed";
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/caller-headers.json")).unwrap();
+        let public = &fixture["public"];
+        let reply = harness.call("GET", "/check/find/business", &[]).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.authorization(), None);
+        assert_eq!(reply.header("location"), None);
+        assert_eq!(
+            harness
+                .call("POST", "/check/find/business", &[])
+                .await
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        let outside = harness
+            .call(
+                "POST",
+                public_path,
+                &[
+                    ("registry-client", "page"),
+                    ("origin", "https://other.example"),
+                ],
+            )
+            .await;
+        assert_problem(&outside, StatusCode::FORBIDDEN, "session.refused");
+        assert_eq!(outside.header("registry-call-id"), None);
+        for headers in [
+            vec![("registry-client", "page")],
+            vec![
+                ("registry-client", "page"),
+                ("cookie", &cookie),
+                ("traceparent", traceparent),
+                ("authorization", "Bearer visitor-supplied"),
+            ],
+        ] {
+            let reply = harness.call("POST", public_path, &headers).await;
+            assert_eq!(reply.status, StatusCode::OK);
+            assert_eq!(reply.authorization(), None);
+            assert_ne!(reply.header("traceparent"), Some(traceparent));
+            assert_eq!(
+                reply.header("registry-call-caller"),
+                public["header"].as_str()
+            );
+            let caller: Value = serde_json::from_slice(
+                &URL_SAFE_NO_PAD
+                    .decode(reply.header("registry-call-caller").expect("caller"))
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(caller, public["decoded"]);
+            let crate::pass::Lookup::Live(pass) = harness.checker.passes().lookup(pass_of(&reply))
+            else {
+                panic!("expected a live public pass");
+            };
+            assert!(pass.as_caller.is_empty());
+            assert_eq!(pass.as_service.as_ref().expect("service").role, "lookup");
+        }
+        let signed = harness
+            .call("POST", signed_path, &[("registry-client", "page")])
+            .await;
+        assert_problem(&signed, StatusCode::UNAUTHORIZED, "session.expired");
+        let signed = harness
+            .call(
+                "POST",
+                signed_path,
+                &[("registry-client", "page"), ("cookie", &cookie)],
+            )
+            .await;
+        assert_eq!(signed.status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn unsigned_public_admission_uses_a_separate_bucket_and_audit_counts() {
+        let lines = AuditLines::default();
+        let runtime = crate::config::functions_tests::with_public_function()
+            .replace("pages:\n", "pages:\n  - prefix: /find/\n    public: true\n")
+            .replace(
+                "\nsignIns:\n",
+                "\nrateLimits:\n  globalSignIn: {requestsPerMinute: 1, burst: 2}\nsignIns:\n",
+            );
+        let harness = Harness::with_functions(&runtime, &lines);
+        let route = "/check/api/functions/renew";
+        for _ in 0..2 {
+            let reply = harness
+                .call(
+                    "POST",
+                    &format!("{route}?query=visitor-input"),
+                    &[
+                        ("registry-client", "page"),
+                        ("user-agent", "visitor-agent"),
+                        ("x-forwarded-for", "192.0.2.55"),
+                    ],
+                )
+                .await;
+            assert_eq!(reply.status, StatusCode::OK);
+            harness.checker.passes().release_with(
+                pass_of(&reply),
+                crate::pass::Release {
+                    status: Some(200),
+                    ..Default::default()
+                },
+            );
+        }
+        let limited = harness
+            .call("POST", route, &[("registry-client", "page")])
+            .await;
+        assert_problem(
+            &limited,
+            StatusCode::TOO_MANY_REQUESTS,
+            "session.rate-limited",
+        );
+        assert_eq!(limited.header("registry-call-id"), None);
+        assert_eq!(
+            harness.call("GET", "/check/find/page", &[]).await.status,
+            StatusCode::TOO_MANY_REQUESTS,
+        );
+        let app = crate::public::App {
+            config: harness.config.clone(),
+            store: harness.store.clone(),
+            grants: harness.issuer.clone(),
+            journal: lines.journal(&harness.config),
+            global_sign_in: harness.checker.unsigned_limiter(),
+            per_person: super::unsigned_limiter(&harness.config),
+        };
+        assert!(app.admit_sign_in().await.is_ok());
+        assert!(app.admit_sign_in().await.is_ok());
+        assert!(app.admit_sign_in().await.is_err());
+        assert!(lines.text().is_empty());
+        harness
+            .checker
+            .live_calls()
+            .end_all(Duration::from_secs(2))
+            .await;
+        let entries: Vec<Value> = lines
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("audit entry"))
+            .collect();
+        assert_eq!(entries.len(), 2);
+        let mut totals = std::collections::BTreeMap::new();
+        for entry in &entries {
+            let record = entry["record"].as_object().expect("public count record");
+            let keys: std::collections::BTreeSet<_> = record.keys().map(String::as_str).collect();
+            assert_eq!(
+                keys,
+                [
+                    "windowStart",
+                    "windowEnd",
+                    "function",
+                    "declarationDigest",
+                    "outcome",
+                    "count"
+                ]
+                .into_iter()
+                .collect()
+            );
+            assert_eq!(record["function"], "renew");
+            assert_eq!(
+                record["declarationDigest"],
+                harness.config.declaration_digest().unwrap()
+            );
+            assert_eq!(
+                record["windowEnd"].as_i64().unwrap() - record["windowStart"].as_i64().unwrap(),
+                60
+            );
+            totals.insert(
+                record["outcome"].as_str().unwrap(),
+                record["count"].as_u64().unwrap(),
+            );
+        }
+        assert_eq!(totals, [("refused-at-admission", 1), ("served", 2)].into());
+    }
+
     /// A flood of anonymous or malformed function calls adds nothing to the
     /// audit journal, so it cannot fill the audit disk: only a known
     /// caller's call is journaled.
@@ -3842,6 +4161,7 @@ pub(crate) mod tests {
                 timeout_milliseconds: 10,
                 traceparent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".to_owned(),
                 machine: None,
+                public: false,
             })),
             Decision::Busy,
             Decision::CallEnded,
