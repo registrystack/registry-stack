@@ -881,15 +881,27 @@ mod tests {
             .await;
         assert_eq!(released.status, StatusCode::NO_CONTENT);
         assert_eq!(released.header(PUBLIC_PASS_HEADER), Some("true"));
-        let failed = admit().await;
-        let pass = failed.header("registry-call-pass").expect("public pass");
-        assert_eq!(
-            harness
-                .release(pass, &[(FUNCTION_STATUS_HEADER, "500")])
-                .await
-                .status,
-            StatusCode::NO_CONTENT,
-        );
+
+        // A handler can catch a product refusal. The host still sends the
+        // refusal marker together with whatever final status it can deliver.
+        let product_refusal = (PRODUCT_REFUSED_HEADER, "true");
+        let completions: &[&[(&str, &str)]] = &[
+            &[(FUNCTION_STATUS_HEADER, "200"), product_refusal],
+            &[(FUNCTION_STATUS_HEADER, "302"), product_refusal],
+            &[(FUNCTION_STATUS_HEADER, "404")],
+            &[(FUNCTION_STATUS_HEADER, "500")],
+            &[(FUNCTION_STATUS_HEADER, "500"), product_refusal],
+            &[product_refusal],
+        ];
+        for headers in completions {
+            let admitted = admit().await;
+            assert_eq!(admitted.status, StatusCode::OK);
+            let pass = admitted.header("registry-call-pass").expect("public pass");
+            assert_eq!(
+                harness.release(pass, headers).await.status,
+                StatusCode::NO_CONTENT,
+            );
+        }
         assert!(lines.text().is_empty());
         harness.clock.advance(std::time::Duration::from_secs(60));
         harness
@@ -904,11 +916,11 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).expect("audit entry"))
             .collect();
-        assert_eq!(collected.len(), 2);
-        assert_eq!(collected[0]["record"]["outcome"], "refused-by-product");
-        assert_eq!(collected[1]["record"]["outcome"], "failed");
-        for entry in collected {
-            assert_eq!(entry["record"]["count"], 1);
+        let expected = [("served", 2), ("refused-by-product", 1), ("failed", 4)];
+        assert_eq!(collected.len(), expected.len(), "{collected:?}");
+        for (entry, (outcome, count)) in collected.iter().zip(expected) {
+            assert_eq!(entry["record"]["outcome"], outcome);
+            assert_eq!(entry["record"]["count"], count);
             assert_eq!(entry["record"]["declarationDigest"], DECLARATION);
         }
     }

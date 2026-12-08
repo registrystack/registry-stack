@@ -99,15 +99,10 @@ impl PublicCalls {
         let PassHolder::Public { declaration } = &ended.holder else {
             return false;
         };
-        let outcome = if ended.product_refused {
-            PublicOutcome::RefusedByProduct
-        } else if ended
-            .status
-            .is_some_and(|status| (200..400).contains(&status))
-        {
-            PublicOutcome::Served
-        } else {
-            PublicOutcome::Failed
+        let outcome = match ended.status {
+            Some(200..=399) => PublicOutcome::Served,
+            Some(400..=499) if ended.product_refused => PublicOutcome::RefusedByProduct,
+            _ => PublicOutcome::Failed,
         };
         self.record(&ended.function, declaration, outcome);
         true

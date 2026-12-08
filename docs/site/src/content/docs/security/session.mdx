@@ -203,6 +203,9 @@ A sign-in cookie leaves the public function's authority unchanged.
 Session counts function requests that reach its check listener and writes one record per outcome, function, declaration, and UTC minute.
 Each record contains the start and end as Unix seconds, function ID, declaration digest, outcome, and count.
 The outcomes are `served`, `refused-at-admission`, `refused-by-product`, and `failed`.
+A delivered 2xx or 3xx counts as `served`, including a response from a function that handled a product refusal.
+A delivered 4xx with the product refusal marker counts as `refused-by-product`.
+Other pass completions count as `failed`.
 The generated gateway and reference host omit public requests from access logs.
 They discard visitor trace headers on public function calls. Function responses carry `Cache-Control: no-store` and a restricted set of response headers.
 Products keep their read audits under the public service identity.
@@ -213,7 +216,7 @@ Products keep their read audits under the public service identity.
     crates/registry-session/src/check.rs public_function_call, unsigned_public_page_and_function_do_not_inherit_the_cookie, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
     crates/registry-session/tests/functions.rs a_public_get_needs_no_client_marker_and_reaches_only_its_service_identity;
     crates/registry-session/src/check/pass_door.rs swap_live, swap_service;
-    crates/registry-session/src/public_calls.rs PublicCalls, PublicCount;
+    crates/registry-session/src/public_calls.rs PublicCalls, PublicCount, record_end;
     crates/registry-session/src/gateway.rs public_routes_hide_response_headers_and_are_left_out_of_the_access_logs;
     deploy/examples/business-registration/host.mjs publicAnswer, runFunction. */}
 
