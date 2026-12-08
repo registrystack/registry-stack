@@ -90,6 +90,19 @@ recordTypes:
         minimumLength: 1
         maximumLength: 100
         classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+      - id: number
+        type: string
+        required: true
+        minimumLength: 8
+        maximumLength: 32
+        classification: internal
+        generate: {{type: sequence, prefix: "SEQ-", minimumDigits: 4, scope: [jurisdiction]}}
       - id: code
         type: string
         required: true
@@ -107,8 +120,8 @@ recordTypes:
         - recordType: entry
           operations: [create, get]
           rowBoundaries: unrestricted
-          readableFields: [name, code]
-          writableFields: [name]
+          readableFields: [name, jurisdiction, number, code]
+          writableFields: [name, jurisdiction]
 """,
         encoding="utf-8",
     )
@@ -122,8 +135,8 @@ journeys:
         recordType: entry
         accessProfile: editor
         claims: {{principal: fixture-editor, scopes: ["{SCOPE}"]}}
-        request: {{type: create, data: {{name: schema test}}}}
-        expect: {{outcome: success, status: 201, fields: {{name: schema test}}}}
+        request: {{type: create, data: {{name: schema test, jurisdiction: north}}}}
+        expect: {{outcome: success, status: 201, fields: {{name: schema test, jurisdiction: north, number: SEQ-0001}}}}
 """,
         encoding="utf-8",
     )
@@ -271,19 +284,32 @@ def provision(container, database, restore=None):
     )
 
 
-def native_record(port, token, record_id=None):
+def native_record(port, token, record_id=None, *, jurisdiction=None, idempotency_key=None):
     url = f"http://127.0.0.1:{port}/v1/records/entries"
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    body = None
     if record_id is None:
-        headers["Idempotency-Key"] = "retained-fixture"
+        assert jurisdiction and idempotency_key
+        headers["Idempotency-Key"] = idempotency_key
+        body = json.dumps(
+            {"data": {"name": "retained synthetic record", "jurisdiction": jurisdiction}}
+        ).encode()
     request = urllib.request.Request(
         url if record_id is None else f"{url}/{record_id}",
-        data=b'{"data":{"name":"retained synthetic record"}}' if record_id is None else None,
+        data=body,
         headers=headers,
     )
     with urllib.request.urlopen(request, timeout=3) as response:
         assert response.status == (201 if record_id is None else 200)
         return json.load(response)["data"]
+
+
+def assert_generated_identifiers(record, jurisdiction, number):
+    domain = record["domainData"]
+    assert domain["jurisdiction"] == jurisdiction, "the Record did not retain its scope"
+    assert domain["number"] == number, f"{jurisdiction} did not allocate {number}"
+    code = domain["code"]
+    assert code.startswith("REF-") and len(code) == 12, "invalid random identifier"
 
 
 @contextlib.contextmanager
@@ -377,9 +403,8 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     old_config = runtime(root, f"r{release}_old", postgres_port, baseline, port)
     ctl(legacy[0], "apply", "--runtime-config", old_config, "--package", baseline, "--initial")
     with serving(legacy[1], old_config, port):
-        written = native_record(port, token)
-    code = written["domainData"]["code"]
-    assert code.startswith("REF-") and len(code) == 12
+        written = native_record(port, token, jurisdiction="north", idempotency_key="retained-fixture")
+    assert_generated_identifiers(written, "north", "SEQ-0001")
     dump = run("docker", "exec", container, "pg_dump", "-U", "postgres", f"r{release}_old")
     provision(container, f"r{release}_restored", restore=dump)
     restored = runtime(root, f"r{release}_restored", postgres_port, baseline, port)
@@ -478,6 +503,7 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
         ] == digest(baseline)
     ctl(candidate[0], "apply", *activation)
     active = runtime(root, f"r{release}_restored", postgres_port, successor, port)
+    ctl(candidate[0], "verify", "--runtime-config", active)
     # The original fixture server is retired. Claim the logical restore before serving it.
     ctl(
         candidate[0],
@@ -491,10 +517,19 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
         assert status["activePackageDigest"] == digest(successor)
         assert status["maintenanceStatus"] == "ready"
         retained = native_record(port, token, written["recordId"])
-    for field in ("recordId", "revisionId", "domainData"):
-        assert retained[field] == written[field], field
+        for field in ("recordId", "revisionId", "domainData"):
+            assert retained[field] == written[field], field
+        # A new scope starts independently, while the retained scope continues.
+        for jurisdiction, number in (("south", "SEQ-0001"), ("north", "SEQ-0002"), ("south", "SEQ-0002")):
+            created = native_record(
+                port, token, jurisdiction=jurisdiction, idempotency_key=f"successor-{jurisdiction}-{number}"
+            )
+            assert_generated_identifiers(created, jurisdiction, number)
     model = "an unchanged model" if release_only else "one optional field added"
-    print(f"v{predecessor_version} to v{candidate_version} passed with {model} and retained Record code")
+    print(
+        f"v{predecessor_version} to v{candidate_version} passed with {model}, "
+        "retained identifiers and independent scoped sequences"
+    )
     print(f"  predecessor {digest(baseline)}")
     print(f"  successor   {digest(successor)}")
     print(f"  baseline fingerprint drift finding: {baseline_fingerprint_drift}")

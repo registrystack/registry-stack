@@ -2489,5 +2489,53 @@ class GateWiringTest(unittest.TestCase):
             self.assertTrue(required in page, f"api-stability page lacks {required!r}")
 
 
+class ReleasedBregPredecessorsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        script = ROOT / "products/breg/scripts/test-released-predecessors.py"
+        spec = importlib.util.spec_from_file_location("released_breg_predecessors", script)
+        assert spec and spec.loader
+        cls.rehearsal = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.rehearsal)
+
+    def test_fixture_carries_random_and_scoped_sequence_generators(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = self.rehearsal.fixture(Path(directory))
+            registry = MODULE.load_yaml(project / "registry.yaml")
+            journey = MODULE.load_yaml(project / "tests/journeys.yaml")["journeys"][0]["steps"][0]
+        fields = {field["id"]: field for field in registry["recordTypes"]["entry"]["fields"]}
+        self.assertEqual(fields["code"]["generate"], {"type": "random", "prefix": "REF-", "length": 8})
+        self.assertEqual(
+            fields["number"]["generate"],
+            {"type": "sequence", "prefix": "SEQ-", "minimumDigits": 4, "scope": ["jurisdiction"]},
+        )
+        self.assertTrue(fields["jurisdiction"]["required"])
+        self.assertIn("jurisdiction", journey["request"]["data"])
+        self.assertEqual(journey["expect"]["fields"]["number"], "SEQ-0001")
+
+    def test_native_records_use_the_requested_scope_and_distinct_receipt_keys(self) -> None:
+        requests = []
+
+        def respond(request, *, timeout):
+            requests.append(request)
+            response = io.StringIO('{"data": {}}')
+            response.status = 201 if request.get_method() == "POST" else 200
+            return response
+
+        with unittest.mock.patch.object(self.rehearsal.urllib.request, "urlopen", side_effect=respond):
+            self.rehearsal.native_record(1234, "fixture", jurisdiction="south", idempotency_key="south-first")
+            self.rehearsal.native_record(1234, "fixture", jurisdiction="north", idempotency_key="north-second")
+            self.rehearsal.native_record(1234, "fixture", "record")
+        for request, jurisdiction, key in zip(
+            requests[:2], ("south", "north"), ("south-first", "north-second"), strict=True
+        ):
+            self.assertEqual(request.get_method(), "POST")
+            self.assertEqual(json.loads(request.data)["data"]["jurisdiction"], jurisdiction)
+            self.assertEqual(request.get_header("Idempotency-key"), key)
+        self.assertEqual(requests[2].get_method(), "GET")
+        self.assertTrue(requests[2].full_url.endswith("/entries/record"))
+        self.assertIsNone(requests[2].get_header("Idempotency-key"))
+
+
 if __name__ == "__main__":
     unittest.main()
