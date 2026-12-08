@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: discover-definitions
+    steps:
+      - id: list-definitions
+        product: evidence
+        as: caller
+        method: GET
+        path: /v1/evidence-definitions
+        expect:
+          status: 200
+          json:
+            /audience: urn:example:audience:standalone-app
+            /definitions/0/requirement: urn:example:requirement:adult-status:v1

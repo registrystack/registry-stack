@@ -512,6 +512,98 @@ fn flow_and_empty_project_collections_import_without_partial_entries() {
     }
 }
 
+#[test]
+fn whole_document_flow_collection_ends_at_its_brace_even_after_a_comment() {
+    let header = format!(
+        r#""apiVersion": "{}", "kind": "{}", "untouched": "keep this # }}""#,
+        registry_evidence_authoring::project::PROJECT_API_VERSION,
+        registry_evidence_authoring::project::PROJECT_KIND,
+    );
+    let expect =
+        registry_platform_yaml::Expect::one(&registry_evidence_authoring::project::PROJECT);
+    let reader = || registry_platform_yaml::Reader::new("evidence.yaml");
+    let replacement = json!({"updated": {"interface": "assertion-derive/v1"}});
+    for (old_value, suffix, strict_json) in [
+        (
+            r#"{"old":{"interface":"assertion-derive/v1"}}"#,
+            "}\n",
+            true,
+        ),
+        (
+            "{old: {interface: assertion-derive/v1}, # inside the map }\n}",
+            "\n}\n",
+            false,
+        ),
+    ] {
+        let prefix = format!("{{{header}, \"derivations\": ");
+        let project = format!("{prefix}{old_value}{suffix}");
+        let document = reader().read(project.as_bytes(), &expect).unwrap();
+        let edited =
+            replace_project_sections(&project, &document, [("/derivations", &replacement)])
+                .unwrap();
+        reader().read(edited.as_bytes(), &expect).unwrap();
+        assert_eq!(edited, format!("{prefix}{replacement}{suffix}"));
+        if strict_json {
+            assert!(serde_json::from_str::<Value>(&edited).is_ok(), "{edited}");
+        }
+    }
+}
+
+#[test]
+fn source_update_changes_a_whole_document_flow_map_and_leaves_no_ops_byte_identical() {
+    let fixture = Fixture::new();
+    let original = fixture.export("original", "lookup", "v1", &[]);
+    let lock = ProjectLock::acquire(&fixture.project).unwrap();
+    assert!(!accepted(
+        &lock,
+        std::slice::from_ref(&original),
+        BTreeMap::new()
+    ));
+
+    let path = fixture.project.join("evidence.yaml");
+    let bytes = fs::read(&path).unwrap();
+    let mut before = registry_evidence_authoring::project::read_project("evidence.yaml", &bytes)
+        .unwrap()
+        .document
+        .to_json_value();
+    let sources = before.as_object_mut().unwrap().remove("sources").unwrap();
+    let owned = sources
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, source)| format!("    {}: {source}, # reviewed Source }}", json!(name)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let unowned = serde_json::to_string_pretty(&before).unwrap();
+    let prefix = unowned.strip_suffix('}').unwrap().trim_end();
+    let authored = format!("{prefix},\n  \"sources\": {{\n{owned}\n  }}\n}}\n");
+    fs::write(&path, &authored).unwrap();
+    crate::authoring::validate_source_artifact_graph(&fixture.project).unwrap();
+
+    assert!(accepted(&lock, &[original], BTreeMap::new()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), authored);
+
+    let next = fixture.export(
+        "next",
+        "lookup",
+        "v2",
+        &[("sources/lookup.yaml", "second revision\n")],
+    );
+    let mut candidate = prepare(&lock, std::slice::from_ref(&next), &BTreeMap::new()).unwrap();
+    candidate
+        .validate(crate::authoring::validate_source_artifact_graph)
+        .unwrap();
+    candidate.apply(&lock).unwrap();
+    let edited = fs::read_to_string(&path).unwrap();
+    let mut after: Value = serde_json::from_str(&edited).unwrap();
+    let updated_sources = after.as_object_mut().unwrap().remove("sources").unwrap();
+    assert_ne!(updated_sources["lookup"]["pack"], sources["lookup"]["pack"]);
+    assert_eq!(after, before);
+
+    assert!(accepted(&lock, &[next], BTreeMap::new()));
+    assert_eq!(fs::read_to_string(path).unwrap(), edited);
+}
+
 /// The next import state holding one Source fragment per `(sourceId, Function
 /// ids)` pair, each fragment shaped as export normalization writes it.
 fn fragment_state(fragments: &[(&str, &[&str])]) -> State {
@@ -699,6 +791,48 @@ fn moved_exports_and_reordered_inventory_are_true_no_ops() {
     .unwrap();
     assert!(accepted(&lock, &[moved], BTreeMap::new()));
     assert_eq!(fs::read(fixture.project.join(STATE_PATH)).unwrap(), state);
+}
+
+#[test]
+fn source_update_names_the_private_import_state_directory_and_preserves_its_baseline() {
+    let fixture = Fixture::new();
+    let original = fixture.export("original", "lookup", "v1", &[]);
+    let lock = ProjectLock::acquire(&fixture.project).unwrap();
+    assert!(!accepted(&lock, &[original], BTreeMap::new()));
+    let baseline_path = fixture.project.join(STATE_PATH);
+    let baseline = fs::read(&baseline_path).unwrap();
+    let project_path = fixture.project.join("evidence.yaml");
+    let authored = fs::read(&project_path).unwrap();
+    let import_directory = baseline_path.parent().unwrap();
+    fs::set_permissions(import_directory, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let next = fixture.export(
+        "next",
+        "lookup",
+        "v2",
+        &[("sources/lookup.yaml", "second revision\n")],
+    );
+    let mut candidate = prepare(&lock, &[next], &BTreeMap::new()).unwrap();
+    assert!(!candidate.report().no_op);
+    candidate.validate(|_| Ok(())).unwrap();
+    let error = candidate
+        .apply(&lock)
+        .expect_err("the copied state is too broadly readable");
+    let report = crate::authored::report_in(&error).expect("operator-facing directory refusal");
+    let diagnostic = &report.diagnostics()[0];
+    assert_eq!(diagnostic.code, "evidence.source-import.state-directory");
+    assert_eq!(
+        diagnostic.source.as_ref().unwrap().file,
+        ".evidence/source-imports"
+    );
+    assert!(
+        diagnostic.message.contains("0700"),
+        "{}",
+        report.render_human()
+    );
+    assert_eq!(fs::read(baseline_path).unwrap(), baseline);
+    assert_eq!(fs::read(project_path).unwrap(), authored);
+    assert!(!fixture.project.join(JOURNAL_PATH).exists());
 }
 
 #[test]

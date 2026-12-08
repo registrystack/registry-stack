@@ -539,6 +539,28 @@ def verify_evidence_alone(root, bin_dir):
         source.terminate()
         source.wait(timeout=10)
 
+    # Discovery uses the caller's authority without reaching the synthetic
+    # data source. Run the separate authored journey after stopping the source.
+    plan_path = checkout / "dev.yaml"
+    plan = yaml.safe_load(plan_path.read_text())
+    plan["journeyFile"] = "dev-discovery-journeys.yaml"
+    plan_path.write_text(yaml.safe_dump(plan, sort_keys=False))
+    report = dev(bin_dir, env, checkout, "start", "--strict", ".")
+    run = report["run_id"]
+    try:
+        [journey] = report["scenarios"]
+        assert journey["id"] == "discover-definitions" and journey["result"] == "passed", journey
+        [step] = journey["steps"]
+        assert step["id"] == "list-definitions" and step["status"] == 200, step
+        assert report["database"] == {"mode": "none"}, report
+    finally:
+        stopped = dev(bin_dir, env, checkout, "stop", run)
+    assert stopped["status"] == "stopped", stopped
+    assert_nothing_listening(bin_dir, report["products"].values())
+    nothing_left_behind(state)
+    assert not called.exists(), "Evidence discovery called Docker"
+    print("evidence discovery returned the caller's definitions with the source stopped")
+
 
 MESSAGING = STACK / "products/messaging/examples/starter"
 

@@ -1096,6 +1096,42 @@ acceptances:
         assert!(!human.contains("registry source"));
     }
     #[test]
+    fn check_distinguishes_derivation_outside_snapshot_from_missing_file() {
+        let temporary = tempfile::tempdir().unwrap();
+        let project = temporary.path();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/evidence/examples/standalone");
+        copy_tree(&source, project);
+        check(project, None, false, false, crate::DEFAULT_POSTURE).unwrap();
+
+        let file = project.join("evidence.yaml");
+        let authored = fs::read_to_string(&file).unwrap();
+        let original = "functions/derive-adult-status.rhai";
+        let outside = "derive-adult-status.rhai";
+        fs::rename(project.join(original), project.join(outside)).unwrap();
+
+        for (reference, code, advice) in [
+            (outside, "evidence.project.asset-layout", "functions/"),
+            (original, "evidence.project.asset-path", "missing"),
+        ] {
+            fs::write(&file, authored.replacen(original, reference, 1)).unwrap();
+            let error = check(project, None, false, false, crate::DEFAULT_POSTURE).unwrap_err();
+            let report = error.downcast_ref::<Report>().unwrap();
+            let diagnostic = &report.diagnostics()[0];
+            assert_eq!(diagnostic.code, code, "{}", report.render_human());
+            assert_eq!(diagnostic.path, "/derivations/derive-adult-status/source");
+            assert_eq!(
+                diagnostic.source.as_ref().unwrap().file,
+                file.to_string_lossy()
+            );
+            assert!(
+                report.render_human().contains(advice),
+                "{}",
+                report.render_human()
+            );
+        }
+    }
+    #[test]
     fn check_reports_project_reader_errors_at_the_authored_file() {
         let temporary = tempfile::tempdir().unwrap();
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))

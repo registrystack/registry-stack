@@ -31,11 +31,21 @@ evidencectl keygen signing --output-dir .generated/secrets
 evidencectl keygen secret --output .generated/secrets/audit-hmac-key
 evidencectl keygen secret --output .generated/secrets/subject-binding-hmac-key
 evidencectl keygen token --output .generated/secrets/synthetic-source-token
-evidencectl check . --target local-target.yaml
-evidencectl test . --target local-target.yaml
+evidencectl check . --target local-target.yaml --posture development
+evidencectl test . --target local-target.yaml --posture development
 evidencectl explain . --target local-target.yaml
 evidencectl types . --language typescript --output .generated/evidence.ts
 ```
+
+To exercise definition discovery by itself, use a copy that includes
+`dev-discovery-journeys.yaml`. If you used `evidencectl init --starter`, copy
+that file from the standalone example. Set `journeyFile: dev-discovery-journeys.yaml`
+in the copy's `dev.yaml` and run `rstack dev start .` with the source stopped.
+`Journey discover-definitions passed` means the authorized caller received its
+available Evidence request definitions from `GET /v1/evidence-definitions`.
+The journey checks the audience and the adult-status requirement. Stop this
+run with `rstack dev stop RUN_ID`, then restore `journeyFile: dev-journeys.yaml`
+to run the assertion journey below.
 
 In another terminal, run the source from the same directory:
 
@@ -98,7 +108,7 @@ Production uses the same complete grants with production transport and signer
 requirements.
 
 ```sh
-evidencectl package . --target local-target.yaml --output ../evidence-candidate
+evidencectl package . --target local-target.yaml --posture development --output ../evidence-candidate
 ```
 
 The candidate contains `bundle/`, `runtime.yaml`, and `compiled-authority.yaml`.

@@ -349,7 +349,7 @@ pub(crate) fn run_fixtures(
             Vec::new()
         }
         .into_iter()
-        .chain(check_outcome.diagnostics.into_iter().map(|diagnostic| {
+        .chain(check_outcome.diagnostics.iter().map(|diagnostic| {
             serde_json::to_value(diagnostic).expect("native diagnostic serializes")
         }))
         .chain(reader_warnings)
@@ -366,11 +366,12 @@ pub(crate) fn run_fixtures(
             },
             Some(declared),
         )?;
-    } else if args.junit {
-        print_diagnostics(&report, true);
-        crate::junit::print(args.command, &report)?;
     } else {
-        print_diagnostics(&report, false);
+        let check_diagnostics = Report::new(check_outcome.diagnostics);
+        print_diagnostics(&report, &check_diagnostics, args.junit);
+        if args.junit {
+            crate::junit::print(args.command, &report)?;
+        }
     }
 
     Ok(if overall_passed {
@@ -836,11 +837,15 @@ fn evaluated_cases(stdout: &str) -> Option<usize> {
 /// XML document; in human mode it is the entire report and goes to stdout.
 /// Under `--format json` nothing is printed here: the JSON report carries the
 /// same steps.
-fn print_diagnostics(report: &RunReport, to_stderr: bool) {
+fn print_diagnostics(report: &RunReport, check_diagnostics: &Report, to_stderr: bool) {
     let mut lines = Vec::new();
     lines.push(step_line("check", report.check.passed));
     if !report.check.passed {
-        lines.extend(indented(report.check.stderr.as_deref()));
+        if check_diagnostics.diagnostics().is_empty() {
+            lines.extend(indented(report.check.stderr.as_deref()));
+        } else {
+            lines.extend(indented(Some(&check_diagnostics.render_human())));
+        }
     }
     for fixture in &report.fixtures {
         let mut line = step_line(&fixture.path, fixture.passed);

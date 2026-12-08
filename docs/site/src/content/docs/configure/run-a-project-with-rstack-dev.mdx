@@ -1003,8 +1003,8 @@ no BReg binary present.
 
 Evidence runs on its own too, and it needs no database and no Docker. The
 `products/evidence/examples/standalone` example lists only Evidence and asks it for an adult-status
-assertion as one test person. Evidence reads a data source, so start the example's synthetic source
-in its own terminal, in the copy of the example:
+assertion as one test person. For the assertion journey, start the synthetic source in its own
+terminal in the copy of the example.
 
 ```sh test-skip="needs a Registry Stack source checkout and Evidence installed"
 python3 serve-source.py --port 8081
@@ -1023,6 +1023,10 @@ uses your `local-target.yaml` and the authority it names. The run packages the p
 its authority and starts `evidence serve` inside the run directory. It never writes to your project.
 `rstack dev stop RUN_ID` removes everything. [Evidence on its own](#evidence-on-its-own) has the
 details.
+
+To check discovery alone, set `journeyFile: dev-discovery-journeys.yaml` in the copy's `dev.yaml`
+and start the run with the synthetic source stopped. `Journey discover-definitions passed` confirms
+that the authenticated caller can read its available definitions through `GET /v1/evidence-definitions`.
 
 Messaging runs without contacting a real provider. For each provider in the project's
 `messaging.yaml`, the run starts a sink on loopback: Mailpit in a labelled Docker container for an
@@ -1055,6 +1059,8 @@ The human report prints the same facts.
     crates/registry-rstack-dev/src/sinks.rs;
     products/casework/examples/standalone-decision/dev.yaml;
     products/evidence/examples/standalone/dev.yaml;
+    products/evidence/examples/standalone/dev-discovery-journeys.yaml;
+    products/platform/scripts/test-rstack-dev.py verify_evidence_alone;
     products/messaging/examples/starter/dev.yaml. */}
 
 ## Run several products together

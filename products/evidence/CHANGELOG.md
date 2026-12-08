@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Evidence authoring names Derivation scripts outside the snapshot layout,
+  shows structured fixture preflight refusals in human reports, and names the
+  owner-only Source import directory and mode. Source updates handle a closing
+  brace after a trailing inline comment in YAML flow mappings. The standalone
+  example includes a requester-scoped definition discovery journey.
+
 - BREAKING: Evidence runtime YAML and authored codelists use
   `id.registrystack.org/formats/evidence/runtime/v1` and
   `id.registrystack.org/formats/evidence/codelist/v1`. Migrate the runtime header

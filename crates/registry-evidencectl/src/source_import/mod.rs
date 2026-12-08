@@ -791,7 +791,7 @@ fn replace_project_sections<const N: usize>(
             let mut end = byte_offset(original, value_span.end)?;
             let flow_mapping = original.as_bytes().get(value_start) == Some(&b'{');
             if flow_mapping {
-                end = flow_mapping_end(original, end, flow_project);
+                end = flow_mapping_end(original, value_start, end, flow_project);
             }
             if flow_project {
                 return Ok((value_start, end, serde_json::to_string(value)?));
@@ -836,10 +836,16 @@ fn replace_project_sections<const N: usize>(
 }
 
 /// A flow mapping with a trailing comma may have its reader span end at
-/// that comma's token (including its inline comment). In a block project a
-/// subsequent closing brace can only belong to this already validated value.
-fn flow_mapping_end(original: &str, end: usize, flow_project: bool) -> usize {
-    if flow_project && original[..end].ends_with('}') {
+/// that comma's token, including an inline comment. In a flow project an
+/// adjoining brace can close either this mapping or its parent. Reuse the
+/// reader to tell whether the span already holds a complete mapping.
+fn flow_mapping_end(original: &str, start: usize, end: usize, flow_project: bool) -> usize {
+    if flow_project
+        && original[..end].ends_with('}')
+        && registry_platform_yaml::Reader::new("evidence.yaml")
+            .scan(&original.as_bytes()[start..end])
+            .is_ok()
+    {
         return end;
     }
     let mut rest = &original[end..];

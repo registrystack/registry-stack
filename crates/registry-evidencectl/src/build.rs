@@ -353,7 +353,7 @@ pub(crate) fn compile_with_target(
     // snapshot, even if an editor replaces the original path during delegation.
     let snapshot = crate::project_snapshot::capture_project(project)?;
     let authority = if let Some(target_model) = &target.normalized_target {
-        let (project_model, _) = crate::normalized::read(snapshot.root())
+        let (project_model, _) = crate::normalized::read_snapshot(&snapshot)
             .map_err(|error| crate::authored::project_refusal(error, snapshot.root(), project))?;
         if target_model.project != project_model.project.id {
             return Err(TargetDocumentDiagnostic {
