@@ -1399,7 +1399,7 @@ impl BRegMetadata {
                 .ok_or_else(|| selection_error(BRegMetadataSelectionErrorKind::UnboundSource))?,
             expected_profile,
         )
-        .map_err(|_| selection_error(BRegMetadataSelectionErrorKind::ContractMismatch))
+        .map_err(selection_error)
     }
     /// Promote only an explicitly advertised Proposal collection grant.
     pub fn select_proposals(
@@ -1416,7 +1416,7 @@ impl BRegMetadata {
             &self.revision,
             expected_profile,
         )
-        .map_err(|_| selection_error(BRegMetadataSelectionErrorKind::ContractMismatch))
+        .map_err(selection_error)
     }
     /// Parse runtime metadata v2 bytes using duplicate-key detection and
     /// resource bounds before interpreting known members. Unknown object

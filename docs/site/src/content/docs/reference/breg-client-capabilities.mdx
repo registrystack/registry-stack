@@ -103,6 +103,8 @@ selected from it:
 A binding ties the call to the client's origin, the package revision, the profile, the route, and
 the request contract. It exposes nothing and grants nothing the server would not already allow.
 When the metadata does not offer the operation, selection fails with kind `metadata-selection`.
+When an advertised Proposal list or get descriptor does not grant your profile the read,
+selection returns `metadata-selection` with code `profile-mismatch`.
 
 Upgrade the client and server together: an older client's strict decoder can reject metadata a
 newer server adds, even for operations the application never calls.

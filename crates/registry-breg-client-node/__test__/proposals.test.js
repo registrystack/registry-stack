@@ -87,6 +87,12 @@ test('proposal object methods preserve exact bodies and refuse JSON strings befo
     const client = new BaseRegistryClient({baseUrl: `http://127.0.0.1:${server.address().port}/tenant/`});
     const contract = await client.registryContract('author');
     assert.deepEqual(contract.proposalActions, metadata.proposals.actions);
+    for (const select of ['selectProposals', 'selectProposalGet']) {
+      assert.throws(
+        () => contract[select]('reviewer'),
+        error => error.kind === 'metadata-selection' && error.code === 'profile-mismatch',
+      );
+    }
     assert.equal(contract.actions[0].subjectInput, 'address');
     assert.deepEqual(contract.actions[0].writableInputs, ['address']);
     assert.deepEqual(contract.actions[0].attachments, metadata.actions[0].attachments);
