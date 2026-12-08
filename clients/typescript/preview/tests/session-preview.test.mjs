@@ -15,6 +15,53 @@ const runId = '00000000000040008000000000000123'
 const sessionCookie = 'registry-session-' + runId + '=opaque'
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
 
+test('a configured HTTPS preview accepts only its public browser origin and the two expected hosts', async t => {
+  const publicDirectory = await mkdtemp(join(tmpdir(), 'registry-public-preview-'))
+  t.after(() => rm(publicDirectory, { recursive: true }))
+  await writeFile(join(publicDirectory, 'index.html'), '<p>Preview</p>')
+  const publicOrigin = 'https://preview.example.test'
+  const issuer = await listen(t, (request, response) => {
+    response.writeHead(200).end(request.url)
+  })
+  const gateway = await startPreviewGateway({
+    origin: null, publicOrigin, issuerUpstream: issuer.origin, publicDirectory, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
+    session: { async check() { return { kind: 'answer', response: new Response(null, { status: 401 }) } } },
+    sessionProducts: { permits: { origin: 'http://127.0.0.1:9', kind: 'breg' } },
+    preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
+  })
+  t.after(() => gateway.close())
+
+  const send = (method, path, headers) => new Promise((resolve, reject) => {
+    const request = httpRequest(gateway.origin + path, { method, headers }, response => {
+      response.resume()
+      resolve(response.statusCode)
+    })
+    request.on('error', reject).end()
+  })
+  const read = (host, origin) => send('GET', '/registry/permits/v1/records', {
+    host, origin, 'registry-client': 'page',
+    forwarded: 'host=preview.example.test;proto=https', 'x-forwarded-host': 'preview.example.test',
+  })
+  assert.equal(await read('preview.example.test', publicOrigin), 401)
+  assert.equal(await read(new URL(gateway.origin).host, publicOrigin), 401)
+  assert.equal(await read('foreign.example.test', publicOrigin), 403)
+  assert.equal(await read('preview.example.test', 'http://preview.example.test'), 403)
+  assert.equal(await read('preview.example.test', gateway.origin), 403)
+  const write = headers => send('POST', '/api/functions/missing', { host: 'preview.example.test', ...headers })
+  assert.equal(await write({ origin: publicOrigin }), 404)
+  assert.equal(await write({ referer: publicOrigin + '/' }), 404)
+  assert.equal(await write({ referer: 'http://preview.example.test/' }), 403)
+  assert.equal(await write({ origin: gateway.origin }), 403)
+  assert.equal(await send('POST', '/_rstack/issuer/authorize', { host: 'preview.example.test' }), 403)
+  const issuerRequest = path => fetch(gateway.origin + '/_rstack/issuer' + path, {
+    headers: { host: 'preview.example.test' },
+  })
+  assert.equal(await (await issuerRequest('/authorize?state=fixture')).text(), '/authorize?state=fixture')
+  for (const path of ['/token', '/jwks', '/revoke', '/%61uthorize']) {
+    assert.equal((await issuerRequest(path)).status, 404)
+  }
+})
+
 test('direct browser product routing selects only the primary BReg register', () => {
   const primary = { kind: 'breg' }
   const secondary = { kind: 'breg' }
@@ -1241,7 +1288,7 @@ test('Session route-checks live WebSockets and refuses private or invalid paths 
       }).end()
       return
     }
-    if (request.url === '/check/?token=native') {
+    if (['/check/?token=native', '/check/?token=proxied'].includes(request.url)) {
       response.writeHead(200, {
         'x-envoy-auth-headers-to-remove': 'cookie,authorization,registry-source-authorization',
       }).end()
@@ -1276,9 +1323,16 @@ test('Session route-checks live WebSockets and refuses private or invalid paths 
     preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
   })
   t.after(() => native.close())
-  const upgrade = (origin, path, cookie, protocol) => new Promise((resolve, reject) => {
-    const request = httpRequest(origin + path, { headers: {
-      connection: 'Upgrade', upgrade: 'websocket', origin, ...(cookie && { cookie }),
+  const publicOrigin = 'https://preview.example.test'
+  const proxied = await startPreviewGateway({
+    origin: null, publicOrigin, port: 0, productId: 'permits', breg: 'http://127.0.0.1:9',
+    devUiUrl: new URL(uiOrigin), session,
+    preview: { page: '/', functions: [], actors: { applicant: { breg: {} } } },
+  })
+  t.after(() => proxied.close())
+  const upgrade = (upstream, path, cookie, protocol, origin = upstream, host = new URL(upstream).host) => new Promise((resolve, reject) => {
+    const request = httpRequest(upstream + path, { headers: {
+      host, connection: 'Upgrade', upgrade: 'websocket', origin, ...(cookie && { cookie }),
       authorization: 'Bearer browser-forged',
       'sec-websocket-key': randomBytes(16).toString('base64'), 'sec-websocket-version': '13',
       ...(protocol && { 'sec-websocket-protocol': protocol }),
@@ -1302,12 +1356,16 @@ test('Session route-checks live WebSockets and refuses private or invalid paths 
   assert.equal((await upgrade(gateway.origin, '/source/v1/records', sessionCookie, 'vite-hmr')).status, 403)
   assert.equal((await upgrade(gateway.origin, '/src/%invalid', sessionCookie, 'vite-hmr')).status, 403)
   assert.deepEqual(await upgrade(native.origin, '/?token=native', sessionCookie, 'vite-hmr'), { status: 101, protocol: 'vite-hmr' })
+  assert.deepEqual(await upgrade(proxied.origin, '/?token=proxied', sessionCookie, 'vite-hmr', publicOrigin, 'preview.example.test'), { status: 101, protocol: 'vite-hmr' })
+  assert.equal((await upgrade(proxied.origin, '/', sessionCookie, 'vite-hmr', proxied.origin, 'preview.example.test')).status, 403)
+  assert.equal((await upgrade(proxied.origin, '/', sessionCookie, 'vite-hmr', publicOrigin, 'foreign.example.test')).status, 403)
   assert.deepEqual(sessionPeer.calls.map(call => [call.url, call.headers.cookie, call.headers.authorization]), [
     ['/check/?token=unsigned', undefined, undefined], ['/check/?token=reviewer', sessionCookie, undefined],
     ['/check/socket', sessionCookie, undefined], ['/check/hmr', sessionCookie, undefined],
     ['/check/apply/hmr', sessionCookie, undefined], ['/check/?token=native', sessionCookie, undefined],
+    ['/check/?token=proxied', sessionCookie, undefined],
   ])
-  assert.deepEqual(upgrades.map(request => request.url), ['/?token=reviewer', '/?token=native'])
+  assert.deepEqual(upgrades.map(request => request.url), ['/?token=reviewer', '/?token=native', '/?token=proxied'])
   for (const request of upgrades) {
     assert.equal(request.headers.cookie, undefined)
     assert.equal(request.headers.authorization, undefined)

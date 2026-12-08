@@ -240,7 +240,7 @@ function checkSession(artifact, run) {
   const allowedKeys = [
     'publicOrigin', 'checkOrigin', 'passCheckOrigin', 'reviewCheckOrigin',
     'actorProfiles', 'products', 'serviceProducts', 'reviewRelay', 'functionDoor',
-    'moduleRoutes', 'pagePrefixes', 'callerActors',
+    'moduleRoutes', 'pagePrefixes', 'callerActors', 'browserOrigin', 'issuerUpstream',
   ]
   const aliases = artifact.preview.actors === undefined
     ? [artifact.preview.actor].filter(alias => typeof alias === 'string')
@@ -256,7 +256,14 @@ function checkSession(artifact, run) {
       return undefined
     }
   }
-  const origins = ['publicOrigin', 'checkOrigin', 'passCheckOrigin', 'reviewCheckOrigin']
+  const browser = typeof session?.browserOrigin === 'string' ? URL.parse(session.browserOrigin) : null
+  if (session?.browserOrigin !== undefined || session?.issuerUpstream !== undefined) {
+    if (browser?.protocol !== 'https:' || browser.origin !== session.browserOrigin
+      || sessionOrigin(session.issuerUpstream) === undefined || session.moduleRoutes !== undefined) {
+      throw new Error('An HTTPS preview needs a canonical browser origin and its run-local issuer.')
+    }
+  }
+  const origins = ['publicOrigin', 'checkOrigin', 'passCheckOrigin', 'reviewCheckOrigin', 'issuerUpstream']
     .filter(name => session?.[name] !== undefined).map(name => sessionOrigin(session[name]))
   const needsPass = artifact.preview.functions.length > 0
   const review = session?.reviewRelay
