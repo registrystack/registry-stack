@@ -212,14 +212,15 @@ async fn setup_with(
         )
         .unwrap(),
     );
-    let cursors = Arc::new(
-        CursorCodec::new(Zeroizing::new(vec![0x63; 32]), Duration::from_secs(300)).unwrap(),
-    );
+    let mut cursor_key = Zeroizing::new(vec![0; 32]);
+    getrandom::fill(cursor_key.as_mut_slice()).expect("generate a test cursor key");
+    let cursors = Arc::new(CursorCodec::new(cursor_key, Duration::from_secs(300)).unwrap());
     let pool = database.runtime_config.build_pool().unwrap();
     let lock = RegistryLockKey::derive(PACKAGE).unwrap();
     let timeout = Duration::from_secs(2);
-    let audit =
-        database.audit(AuditProfile::production_from_secret_bytes(vec![0x52; 32].into()).unwrap());
+    let mut audit_key = Zeroizing::new(vec![0; 32]);
+    getrandom::fill(audit_key.as_mut_slice()).expect("generate a test audit key");
+    let audit = database.audit(AuditProfile::production_from_secret_bytes(audit_key).unwrap());
     let reads = PostgresRecordReadService::new(
         pool.clone(),
         registry.clone(),
