@@ -43,8 +43,9 @@ occupied by the link; choose another unused, non-symbolic-link name under the re
 
 ## What you need
 
-- **PostgreSQL 17 or newer**, reached over TLS, with two login roles: a migration role that owns
-  the schema and applies packages, and a runtime role the serving process uses. A project with a
+- **PostgreSQL 17 or newer**, reached over verified TLS by default. It needs two login roles: a
+  migration role that owns the schema and applies packages, and a runtime role the serving
+  process uses. A project with a
   `crs84-polygon` field always needs PostGIS 3.5 or newer. A `crs84-point` field needs PostGIS only
   when an access profile grants bbox queries. `bregctl provision` creates the roles, the database, the
   schemas, and the extensions from an administrator's credentials. `breg` and `apply` create none
@@ -199,10 +200,19 @@ schema cannot tell you:
   `databaseId` in the database, and every later `plan`, `apply`, and startup refuses a file that
   names another. `instanceId` stamps every webhook event this runtime captures, so keep it stable
   while deliveries are pending.
-- **`database`** names the two connection URLs and the two roles. The runtime requires TLS on both
-  connections and verifies the server's certificate and host name. `caBundleRef`
-  names PEM root certificates to trust in place of the platform roots, for a server whose
-  certificate a private authority issued; omit it when a public authority issued it.
+- **`database`** names the two connection URLs and the two roles. By default
+  (`transport: verified-tls`), the runtime requires TLS on both connections. It verifies the
+  server's certificate and host name. `caBundleRef` names PEM root certificates to trust in place of the
+  platform roots, for a server whose certificate a private authority issued; omit it when a public
+  authority issued it. The one plaintext exception accepted in production is
+  `transport: loopback-plaintext`, which you must write explicitly. It connects without TLS. Every
+  host in both URLs must then be a Unix socket, a numeric loopback address such as `127.0.0.1` or
+  `::1`, or `localhost` resolving only to loopback addresses. Any other host is
+  refused with `platform.database.transport-host-mismatch`. `localhost` is looked up once at
+  startup and the pool dials only the checked addresses. Use it only when PostgreSQL shares the
+  runtime's host or network namespace. `caBundleRef` has no effect under it.
+  `private-network-plaintext` requires development posture. See the
+  [configuration reference](../../reference/breg-configuration/#how-to-read-the-tables).
 - **`package.root`** is the package directory `package` published. Once you have the package,
   you may add `package.expectedDigest` with the reported package digest, and startup then refuses
   any other package at that path.
@@ -226,6 +236,8 @@ the metrics listener in [Scrape metrics](../breg-monitor/#scrape-metrics).
 {/* Evidence: crates/registry-breg/src/runtime_config.rs, RuntimeConfig, database_connection_config_for(),
     RuntimeConfig::verify_package_envelope, RawWasmExecutionConfig, the assertionIssuers schema;
     crates/registry-breg/src/postgres/config.rs, require_tls_config_with_roots_pem();
+    crates/registry-platform-config/src/blocks.rs, DatabaseTransport, check_database_hosts();
+    crates/registry-breg/tests/runtime_config.rs, production_loopback_database_transport_refuses_non_loopback_endpoints;
     crates/registry-breg/src/task_grant/config.rs, TaskGrantStatusRegistry::activate;
     crates/registry-platform-oidc/src/lib.rs, assertion_issuers. */}
 
@@ -253,11 +265,13 @@ carries reserved characters. The user in each URL must equal the role the file n
 `database.roles`.
 With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
 set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
-hostname and refuses `verify-ca`. A plaintext transport refuses `require` and `verify-full`.
-Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep
-the configured plaintext transport.
+hostname and refuses `verify-ca`. With `database.transport: loopback-plaintext`, omit `sslmode`
+or set it to `disable`. The runtime refuses `require` and `verify-full` with
+`platform.database.sslmode-transport-mismatch`. Set the transport to `verified-tls` to use TLS,
+or remove `sslmode` from the URL to keep the configured plaintext transport.
 
-{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
+{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url;
+    crates/registry-platform-config/src/blocks.rs, DatabaseUrlError. */}
 
 In a container platform that injects secrets as environment variables, declare
 `secretProviders.environment` and write `secret:env/<NAME>` instead.
@@ -289,11 +303,18 @@ Its JSON report includes the resolved `posture` and its source.
 The `admin-url` file holds one PostgreSQL URL for that administrator, for example
 `postgresql://admin:PASSWORD@db.example.org:5432/postgres`. The administrator needs `CREATEROLE`
 and `CREATEDB` and does not need to be a superuser. To pass the URL in an environment variable
-instead, use `--admin-url-env NAME`. By default the connection requires TLS and verifies the server
-certificate against `database.caBundleRef` or the platform roots. When the runtime file sets
-`database.transport: loopback-plaintext`, `provision` connects in plaintext to a loopback host
-(`127.0.0.1`, `::1`, or `localhost` resolving only to loopback) with `sslmode` omitted or `disable`.
+instead, use `--admin-url-env NAME`. The administrator connection follows `database.transport`.
+By default it requires TLS and verifies the server certificate chain and host name against
+`database.caBundleRef` or the platform roots. The URL may omit `sslmode` or set it to `require`
+or `verify-full`. When the runtime file sets `database.transport: loopback-plaintext`, `provision`
+connects in plaintext. The administrator URL must then name one TCP host, either a numeric loopback
+address such as `127.0.0.1` or `::1` or `localhost` resolving only to loopback addresses. Its
+`sslmode` must be omitted or `disable`. A Unix socket is not accepted for the administrator URL.
+`provision` refuses `private-network-plaintext`: use `--print-sql` instead.
 The command never prints the administrator URL or a password.
+
+{/* Evidence: crates/registry-platform-provision/src/admin.rs, admin_config_with_resolver(),
+    AdminConfigError; crates/registry-platform-provision/src/cli.rs, provision_transport(). */}
 
 The administrator URL must name the same host and port as the two product URLs, or `provision`
 refuses it as `platform.provision.target-mismatch`. It must also name a database other than the
