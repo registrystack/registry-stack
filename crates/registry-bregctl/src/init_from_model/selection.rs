@@ -72,6 +72,9 @@ pub(crate) struct Selection {
     #[serde(skip_deserializing, default = "kind")]
     pub kind: String,
     pub model: ModelName,
+    /// Omit this member for ordinary mutable Record derivation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<DerivationMode>,
     /// The model version the selection was written against. When present it
     /// must equal the embedded snapshot's declared version label. Several
     /// revisions of the model can share one version label, so this alone does
@@ -173,11 +176,33 @@ pub(crate) struct EntitySelection {
 pub(crate) struct PropertySelection {
     /// The property's name in the model.
     pub name: String,
-    /// For a property whose range is another concept: the selected entity the
-    /// reference points at. Required only when more than one selected entity
-    /// fits the range.
+    /// The selected Record type a class or URI property references. A URI
+    /// property requires an explicit target to become a local reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// Whether a Record or Action needs a value for this property.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+    /// An alternative to embedding or referencing the property's value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub representation: Option<PropertyRepresentation>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum DerivationMode {
+    /// Record permissions already issued under a jurisdiction-bound policy.
+    IssuedPermission,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum PropertyRepresentation {
+    /// Carry a single Organization or Location's absolute URI as bounded text.
+    /// The derived BReg string holds 1 to 2048 characters.
+    Uri,
 }
 
 /// How one enumeration of the model is carried, overriding the size rule.

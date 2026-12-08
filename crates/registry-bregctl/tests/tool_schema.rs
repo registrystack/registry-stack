@@ -6,14 +6,14 @@
 //! The generated tool schemas accept each format's committed example and
 //! refuse the shapes the reader refuses.
 
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use jsonschema::{Draft, JSONSchema};
 use registry_breg::migration_plan::read_migration_descriptor;
 use registry_bregctl::tool_schema::documents;
 use serde_json::{json, Value};
 
-/// Each generated schema and the committed minimal example of its format.
+/// Each generated schema and the committed examples that exercise its format.
 const EXAMPLES: &[(&str, &str)] = &[
     (
         "journeys.v1.schema.json",
@@ -26,6 +26,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     (
         "model-selection.v1.schema.json",
         "crates/registry-linkml/publicschema/starters/household.yaml",
+    ),
+    (
+        "model-selection.v1.schema.json",
+        "products/breg/examples/formats/issued-permission-selection.yaml",
     ),
     (
         "example-scenarios.v1alpha1.schema.json",
@@ -69,7 +73,15 @@ fn example(path: &str) -> Value {
 #[test]
 fn every_committed_example_satisfies_its_generated_schema() {
     let documents = documents().expect("the tool schemas generate");
-    assert_eq!(documents.len(), EXAMPLES.len());
+    let generated = documents
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>();
+    let covered = EXAMPLES
+        .iter()
+        .map(|(file, _)| *file)
+        .collect::<BTreeSet<_>>();
+    assert_eq!(generated, covered);
     for (file, path) in EXAMPLES {
         let schema = compile(&documents[*file]);
         let instance = example(path);

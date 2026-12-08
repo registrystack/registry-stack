@@ -268,16 +268,29 @@ fn usage_failure(diagnostic: Diagnostic) -> FailureReport {
 /// just written and the profiles it declares.
 fn next_steps(destination: &Path, plan: &resolve::Plan) -> Vec<String> {
     let readme = destination.join("README.md");
-    let mut steps = vec![
+    let check = if plan.issued_permissions {
+        "bregctl check --deny-warnings"
+    } else {
+        "bregctl check"
+    };
+    let review = if plan.issued_permissions {
         format!(
-            "read {}, then run 'bregctl check {}'",
-            readme.display(),
-            destination.display()
-        ),
+            "review the recorder and reader scopes, purposes and verified jurisdiction boundary in {} before using the registry",
+            destination.join("registry.yaml").display()
+        )
+    } else {
         format!(
             "review the generated access profiles; their required scopes and purposes bound whole-collection access, and {} says where to add row boundaries when callers need row-level separation",
             readme.display()
+        )
+    };
+    let mut steps = vec![
+        format!(
+            "read {}, then run '{check} {}'",
+            readme.display(),
+            destination.display()
         ),
+        review,
     ];
     let unlinked = plan.unlinked_entities();
     if !unlinked.is_empty() {
@@ -293,9 +306,14 @@ fn next_steps(destination: &Path, plan: &resolve::Plan) -> Vec<String> {
             readme.display()
         ));
     }
+    let start = if plan.issued_permissions {
+        "rstack dev start --strict"
+    } else {
+        "rstack dev start"
+    };
     steps.extend([
         format!(
-            "review {} and run 'rstack dev start {}' to serve the registry locally",
+            "review {} and run '{start} {}' to serve the registry locally",
             destination.join("dev.yaml").display(),
             destination.display()
         ),

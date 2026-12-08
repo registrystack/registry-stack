@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- PublicSchema selections can require properties, bind URI relationships to
+  local Records, and carry Organization or Location URIs as bounded text.
+  Derived fields inherit their Record classification unless model sensitivity
+  raises it. Opt in to `mode: issued-permission` for create-only Records,
+  jurisdiction-bound recording Actions and reads, and matching local journeys.
+
 - BReg checks `requesterClients` against the issuer entries that can reach
   each access profile. On upgrade, a deployment that lists a client only
   on an entry that cannot reach its profile now fails startup. Move or add

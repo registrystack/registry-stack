@@ -3428,6 +3428,20 @@ jobs:
             -p registry-breg --features registry-breg/runtime \
             -p registry-bregctl -p registry-rstack --bins
 
+      - name: Verify the PublicSchema issued-permission journeys
+        if: matrix.shard == '1/2'
+        shell: bash
+        env:
+          RSTACK_BIN: ${{ github.workspace }}/target/debug/rstack
+          BREG_BIN: ${{ github.workspace }}/target/debug/breg
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          cargo test --locked -p registry-bregctl --test publicschema_issued_permissions \
+            -- --ignored --exact generated_native_and_http_journeys_record_and_conceal_issued_permissions \
+            | tee "${RUNNER_TEMP}/publicschema-issued-permission.log"
+          grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/publicschema-issued-permission.log"
+
       - name: Verify retained BReg development lifecycle
         if: matrix.shard == '2/2'
         shell: bash

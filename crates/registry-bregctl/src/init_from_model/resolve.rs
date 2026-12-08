@@ -21,7 +21,8 @@ use registry_platform_yaml::{lookalike_local_id_pairs, DisplayText};
 use serde_json::{json, Value};
 
 use super::selection::{
-    EntitySelection, PropertySelection, ReportingSelection, Selection, VocabularyMode,
+    DerivationMode, EntitySelection, PropertySelection, ReportingSelection, Selection,
+    VocabularyMode,
 };
 use crate::diagnostic;
 
@@ -35,7 +36,15 @@ const STRING_MAX_LENGTH: u32 = 255;
 const CODE_MAX_LENGTH: u32 = 64;
 /// The longest code a closed vocabulary accepts, which is the compiler's bound.
 const VOCABULARY_CODE_MAX_LENGTH: u32 = 128;
-const URI_MAX_LENGTH: u32 = 2048;
+pub(super) const URI_MAX_LENGTH: u32 = 2048;
+pub(super) const JURISDICTION: &str = "jurisdiction";
+// One ordinary fixture journey can hold 128 steps: create, get and list
+// for each Record type.
+pub(super) const FIXTURE_MAX_STEPS_PER_JOURNEY: usize = 128;
+pub(super) const ENTITY_JOURNEY_STEPS: usize = 3;
+// The Stack journey allows 32 steps. Reserve two creates per Record type
+// and six steps for the confinement and final readback checks.
+const ISSUED_PERMISSION_MAX_RECORD_TYPES: usize = (32 - 6) / 2;
 const IDENTIFIER_MAX_LENGTH: u32 = 64;
 const LIST_MAX_ITEMS: u32 = 50;
 const LIST_MAX_BYTES: u32 = 4096;
@@ -131,6 +140,7 @@ pub(crate) struct Plan {
     pub model: ModelFacts,
     pub entities: Vec<PlannedEntity>,
     pub reporting: Option<PlannedReporting>,
+    pub issued_permissions: bool,
     /// The closed vocabularies at least one field draws from, in identifier
     /// order.
     pub vocabularies: Vec<PlannedVocabulary>,
@@ -158,6 +168,10 @@ pub(crate) struct PlannedReportingRecord {
 }
 
 impl Plan {
+    pub(super) fn creation_order(&self) -> Vec<&PlannedEntity> {
+        creation_order(&self.entities).expect("the resolved plan can seed every required reference")
+    }
+
     /// The entities no reference field connects to another entity, in plan
     /// order. Empty when the plan has one entity, since there is nothing to
     /// link it to.
@@ -289,9 +303,8 @@ pub(crate) struct PlannedEntity {
     pub title: Text,
     pub description: Text,
     pub classification: Classification,
-    /// The field that identifies a record: always generated, always required,
-    /// always unique, because the model has no identifying property of its
-    /// own and a registry needs one before its first record.
+    /// The required, unique identifying field added by the derivation. The
+    /// caller supplies its value.
     pub identifier: PlannedField,
     pub fields: Vec<PlannedField>,
 }
@@ -327,6 +340,7 @@ pub(crate) struct PlannedField {
 pub(crate) enum FieldKind {
     Boolean,
     String { min_length: u32, max_length: u32 },
+    Uri,
     Int64,
     Decimal { precision: u8, scale: u8 },
     Date,
@@ -424,6 +438,23 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
             "/recordTypes",
             "a selection names at least one concept",
         ));
+    }
+    let issued_permissions = selection.mode == Some(DerivationMode::IssuedPermission);
+    if issued_permissions {
+        if selection.reporting.is_some() {
+            return Err(diagnostic(
+                "init.selection.issued-permission-reporting",
+                "/reporting",
+                "issued-permission projects use a jurisdiction-bound reader. Omit whole-collection reporting.",
+            ));
+        }
+        if selection.entities.len() > ISSUED_PERMISSION_MAX_RECORD_TYPES {
+            return Err(diagnostic(
+                "init.selection.issued-permission-size",
+                "/recordTypes",
+                "select at most 13 Record types so the generated proof fits one Stack journey",
+            ));
+        }
     }
 
     let mut index = Vec::new();
@@ -528,16 +559,22 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
     let mut entities = Vec::new();
     let mut enums = EnumUse::default();
     for (position, (entity, entry)) in selection.entities.iter().zip(&index).enumerate() {
-        entities.push(resolve_entity(
-            &entity_pointer(position),
+        let path = entity_pointer(position);
+        let mut planned = resolve_entity(
+            &path,
             entity,
             entry,
             model,
             &index,
             &vocabulary_modes,
             &mut enums,
-        )?);
+        )?;
+        if issued_permissions {
+            add_jurisdiction(&mut planned, &path)?;
+        }
+        entities.push(planned);
     }
+    validate_required_reference_journeys(&entities, issued_permissions)?;
     for (name, mode) in &vocabulary_modes {
         let path = &vocabulary_pointers[name];
         if !enums.drawn.contains(name) {
@@ -610,10 +647,96 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
         model: facts,
         entities,
         reporting,
+        issued_permissions,
         vocabularies,
         classification_ceiling,
         connectors,
     })
+}
+
+fn add_jurisdiction(entity: &mut PlannedEntity, path: &str) -> Result<(), Diagnostic> {
+    if entity.all_fields().any(|field| field.id == JURISDICTION) {
+        return Err(diagnostic(
+            "init.selection.issued-permission-field",
+            path,
+            "issued-permission mode adds its own jurisdiction field for the verified claim. Choose a different identifying field or omit the conflicting property.",
+        ));
+    }
+    entity.fields.push(PlannedField {
+        id: JURISDICTION.to_owned(),
+        property: JURISDICTION.to_owned(),
+        concept_uri: None,
+        title: Text::new(),
+        description: Text::new(),
+        classification: entity.classification,
+        required: true,
+        kind: FieldKind::String {
+            min_length: 1,
+            max_length: 64,
+        },
+    });
+    Ok(())
+}
+
+/// Prefer to place all reference targets first. Optional references can be
+/// omitted when breaking a cycle, but every required reference needs a
+/// previously captured Record.
+fn creation_order(entities: &[PlannedEntity]) -> Option<Vec<&PlannedEntity>> {
+    let mut placed = BTreeSet::new();
+    let mut waiting: Vec<_> = entities.iter().collect();
+    let mut ordered = Vec::new();
+    while !waiting.is_empty() {
+        let ready = |entity: &&PlannedEntity, required_only| {
+            entity.fields.iter().all(|field| match &field.kind {
+                FieldKind::Reference { target } => {
+                    placed.contains(target.as_str())
+                        || (!field.required && (required_only || target == &entity.id))
+                }
+                _ => true,
+            })
+        };
+        let position = waiting
+            .iter()
+            .position(|entity| ready(entity, false))
+            .or_else(|| waiting.iter().position(|entity| ready(entity, true)))?;
+        let entity = waiting.remove(position);
+        placed.insert(entity.id.as_str());
+        ordered.push(entity);
+    }
+    Some(ordered)
+}
+
+fn validate_required_reference_journeys(
+    entities: &[PlannedEntity],
+    issued_permissions: bool,
+) -> Result<(), Diagnostic> {
+    let ordered = creation_order(entities).ok_or_else(|| {
+        diagnostic(
+            "init.selection.required-reference-cycle",
+            "/recordTypes",
+            "the generated journeys cannot create the first Record in a required reference cycle. Make one reference optional.",
+        )
+    })?;
+    if !issued_permissions {
+        // The ordinary native fixture splits long selections across journeys,
+        // and a capture belongs to the journey that created it.
+        for chunk in ordered.chunks(FIXTURE_MAX_STEPS_PER_JOURNEY / ENTITY_JOURNEY_STEPS) {
+            if chunk.iter().any(|entity| {
+                entity.fields.iter().any(|field| {
+                    field.required
+                        && matches!(&field.kind, FieldKind::Reference { target }
+                            if !chunk.iter().any(|candidate| candidate.id == *target))
+                })
+            }) {
+                return Err(diagnostic(
+                    "init.selection.required-reference-journey",
+                    "/recordTypes",
+                    "a required reference crosses generated native journeys. Reduce the selection or author the required dependency in the native project.",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn resolve_reporting(
@@ -759,7 +882,7 @@ fn resolve_entity(
             "en".to_owned(),
             "The code that identifies a record in this registry; supplied by the caller when the record is created, unique within the entity.".to_owned(),
         )]),
-        classification: Classification::Internal,
+        classification,
         required: true,
         kind: FieldKind::String {
             min_length: 1,
@@ -807,12 +930,26 @@ fn resolve_entity(
                     ),
                 )
             })?;
-        if property.target.is_some() && !matches!(slot.range, Range::Class(_)) {
+        if property.representation.is_some()
+            && (property.target.is_some()
+                || slot.multivalued
+                || !matches!(&slot.range, Range::Class(range)
+                    if fits_range(model, range, "Organization") || fits_range(model, range, "Location")))
+        {
+            return Err(diagnostic(
+                "init.selection.property-representation",
+                &format!("{property_path}/representation"),
+                "write representation: uri only for a single Organization or Location property without a local target",
+            ));
+        }
+        if property.target.is_some()
+            && !matches!(&slot.range, Range::Class(_))
+            && !matches!(&slot.range, Range::Type(name) if name == "uri" && !slot.multivalued)
+        {
             return Err(diagnostic(
                 "init.selection.property-target",
                 &property_path,
-                "`target` names the selected entity a reference points at, and this property does \
-                 not hold records of a concept; remove `target`",
+                "target requires a class-valued property or a single URI property",
             ));
         }
         let ResolvedKind {
@@ -861,7 +998,8 @@ fn resolve_entity(
         }
         let classification = slot_classification(model, class, slot)
             .map_err(|error| convention_error(&property_path, &error))?
-            .max(floor);
+            .max(floor)
+            .max(classification);
         fields.push(PlannedField {
             id,
             property: slot.name.clone(),
@@ -869,7 +1007,7 @@ fn resolve_entity(
             title: labels(slot),
             description: descriptions(slot.description.as_deref(), &slot.annotations),
             classification,
-            required: false,
+            required: property.required,
             kind,
         });
     }
@@ -912,10 +1050,25 @@ fn field_kind(
     index: &[EntityIndex],
     vocabulary_modes: &BTreeMap<String, VocabularyMode>,
 ) -> Result<ResolvedKind, String> {
+    if property.representation.is_some() {
+        return Ok(ResolvedKind::with_property_sensitivity(FieldKind::Uri));
+    }
     let kind = match &slot.range {
         Range::Type(name) => {
+            if let Some(target) = &property.target {
+                return index
+                    .iter()
+                    .find(|entry| &entry.id == target)
+                    .map(|entry| {
+                        ResolvedKind::with_property_sensitivity(FieldKind::Reference {
+                            target: entry.id.clone(),
+                        })
+                    })
+                    .ok_or_else(|| "target must name a selected Record type by its id".to_owned());
+            }
             if let Some(bespoke) = publicschema::bespoke_type(slot) {
-                return bespoke_kind(bespoke, slot.multivalued).map(ResolvedKind::internal);
+                return bespoke_kind(bespoke, slot.multivalued)
+                    .map(ResolvedKind::with_property_sensitivity);
             }
             let scalar = scalar_kind(name)?;
             if slot.multivalued {
@@ -972,7 +1125,7 @@ fn field_kind(
                     .iter()
                     .find(|entry| &entry.id == target)
                     .map(|entry| {
-                        ResolvedKind::internal(FieldKind::Reference {
+                        ResolvedKind::with_property_sensitivity(FieldKind::Reference {
                             target: entry.id.clone(),
                         })
                     })
@@ -1021,7 +1174,7 @@ fn field_kind(
             }
         }
     };
-    Ok(ResolvedKind::internal(kind))
+    Ok(ResolvedKind::with_property_sensitivity(kind))
 }
 
 /// A field type together with the lowest classification the field may carry
@@ -1034,10 +1187,10 @@ struct ResolvedKind {
 
 impl ResolvedKind {
     /// A field whose classification is left to its own annotation.
-    fn internal(kind: FieldKind) -> Self {
+    fn with_property_sensitivity(kind: FieldKind) -> Self {
         Self {
             kind,
-            classification: Classification::Internal,
+            classification: Classification::Public,
         }
     }
 }
@@ -1087,6 +1240,8 @@ pub(crate) fn property_support(
     let property = PropertySelection {
         name: slot.name.clone(),
         target: None,
+        required: false,
+        representation: None,
     };
     field_kind(model, slot, &property, &index, &BTreeMap::new()).map(|_| ())
 }
@@ -1250,7 +1405,7 @@ fn value_object_schema(model: &Model, class: &ClassDef) -> Result<InlineObject, 
 fn object_schema(model: &Model, class: &ClassDef) -> Option<InlineObject> {
     let slots = model.induced_slots(&class.name).ok()?;
     let mut properties = serde_json::Map::new();
-    let mut classification = Classification::Internal;
+    let mut classification = Classification::Public;
     for slot in slots {
         let item = match &slot.range {
             Range::Type(name) => {
@@ -1299,7 +1454,7 @@ fn slot_classification(
     Ok(
         match publicschema::sensitivity_in_class(model, class, slot)? {
             Some(Sensitivity::Sensitive | Sensitivity::Restricted) => Classification::Restricted,
-            None => Classification::Internal,
+            None => Classification::Public,
         },
     )
 }

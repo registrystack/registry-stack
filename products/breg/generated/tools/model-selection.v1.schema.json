@@ -1,5 +1,10 @@
 {
   "$defs": {
+    "DerivationMode": {
+      "const": "issued-permission",
+      "description": "Record permissions already issued under a jurisdiction-bound policy.",
+      "type": "string"
+    },
     "DisplayText": {
       "description": "Human-readable display text. Bidirectional embedding, override, and isolate controls, byte-order marks, line and paragraph separators, and Unicode noncharacters are refused; multilingual joiners and direction marks remain valid.",
       "not": {
@@ -53,6 +58,11 @@
       "description": "The PublicSchema reference model embedded in this binary.",
       "type": "string"
     },
+    "PropertyRepresentation": {
+      "const": "uri",
+      "description": "Carry a single Organization or Location's absolute URI as bounded text.\nThe derived BReg string holds 1 to 2048 characters.",
+      "type": "string"
+    },
     "PropertySelection": {
       "additionalProperties": false,
       "description": "One property of the concept that becomes a field.",
@@ -61,8 +71,16 @@
           "description": "The property's name in the model.",
           "type": "string"
         },
+        "representation": {
+          "$ref": "#/$defs/PropertyRepresentation",
+          "description": "An alternative to embedding or referencing the property's value."
+        },
+        "required": {
+          "description": "Whether a Record or Action needs a value for this property.",
+          "type": "boolean"
+        },
         "target": {
-          "description": "For a property whose range is another concept: the selected entity the\nreference points at. Required only when more than one selected entity\nfits the range.",
+          "description": "The selected Record type a class or URI property references. A URI\nproperty requires an explicit target to become a local reference.",
           "type": "string"
         }
       },
@@ -182,6 +200,10 @@
       "const": "BRegModelSelection",
       "description": "The kind of document this file is.",
       "type": "string"
+    },
+    "mode": {
+      "$ref": "#/$defs/DerivationMode",
+      "description": "Omit this member for ordinary mutable Record derivation."
     },
     "model": {
       "$ref": "#/$defs/ModelName"

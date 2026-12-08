@@ -13,7 +13,12 @@ use std::fmt::Write as _;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::resolve::{Classification, FieldKind, Plan, PlannedEntity, PlannedField, Text};
+mod issued_permissions;
+
+use super::resolve::{
+    FieldKind, Plan, PlannedField, Text, ENTITY_JOURNEY_STEPS, FIXTURE_MAX_STEPS_PER_JOURNEY,
+    URI_MAX_LENGTH,
+};
 use super::selection::Selection;
 use crate::{FIXTURE_JOURNEYS_PATH, INIT_RUNTIME_EXAMPLE};
 
@@ -31,22 +36,24 @@ const RUNTIME_EXAMPLE_PLACEHOLDER: &str = "generic-registry";
 
 /// Every file of the project, keyed by its path inside the destination.
 pub(crate) fn render(plan: &Plan, selection: &Selection) -> BTreeMap<String, Vec<u8>> {
+    let (native_journeys, stack_journeys) = if plan.issued_permissions {
+        issued_permissions::journeys(plan)
+    } else {
+        (journeys(plan), development_journeys(plan))
+    };
     BTreeMap::from([
         ("README.md".to_owned(), readme(plan).into_bytes()),
         ("registry.yaml".to_owned(), registry(plan).into_bytes()),
         ("dev.yaml".to_owned(), development_plan(plan).into_bytes()),
         ("service.yaml".to_owned(), service_roles(plan).into_bytes()),
-        (
-            "dev-journeys.yaml".to_owned(),
-            development_journeys(plan).into_bytes(),
-        ),
+        ("dev-journeys.yaml".to_owned(), stack_journeys.into_bytes()),
         (
             "runtime.example.yaml".to_owned(),
             runtime_example(plan).into_bytes(),
         ),
         (
             FIXTURE_JOURNEYS_PATH.to_owned(),
-            journeys(plan).into_bytes(),
+            native_journeys.into_bytes(),
         ),
         (
             SELECTION_PATH.to_owned(),
@@ -72,17 +79,21 @@ fn development_plan(plan: &Plan) -> String {
     yaml.line(0, "audiences:");
     yaml.entry(1, "breg", &format!("urn:example:{}", plan.registry_id));
     yaml.line(0, "people:");
-    let callers = [
-        Some((OPERATOR_PROFILE, operator_principal(plan))),
-        plan.reporting
-            .is_some()
-            .then(|| (READER_PROFILE, reader_principal(plan))),
-    ];
-    for (profile, subject) in callers.into_iter().flatten() {
-        yaml.block_key(1, profile);
-        yaml.entry(2, "subject", &subject);
-        yaml.entry(2, "client", profile);
-        yaml.string_list(2, "roles", &[profile]);
+    if plan.issued_permissions {
+        issued_permissions::development_people(&mut yaml);
+    } else {
+        let callers = [
+            Some((OPERATOR_PROFILE, operator_principal(plan))),
+            plan.reporting
+                .is_some()
+                .then(|| (READER_PROFILE, reader_principal(plan))),
+        ];
+        for (profile, subject) in callers.into_iter().flatten() {
+            yaml.block_key(1, profile);
+            yaml.entry(2, "subject", &subject);
+            yaml.entry(2, "client", profile);
+            yaml.string_list(2, "roles", &[profile]);
+        }
     }
     yaml.line(0, "journeyFile: dev-journeys.yaml");
     yaml.finish()
@@ -98,13 +109,23 @@ fn service_roles(plan: &Plan) -> String {
     );
     yaml.entry(0, "kind", registry_platform_config::service_roles::KIND);
     yaml.line(0, "roles:");
-    let profiles = [
-        Some(OPERATOR_PROFILE),
-        plan.reporting.is_some().then_some(READER_PROFILE),
-    ];
+    let profiles = if plan.issued_permissions {
+        [
+            Some(issued_permissions::RECORDER_PROFILE),
+            Some(READER_PROFILE),
+        ]
+    } else {
+        [
+            Some(OPERATOR_PROFILE),
+            plan.reporting.is_some().then_some(READER_PROFILE),
+        ]
+    };
     for profile in profiles.into_iter().flatten() {
         yaml.block_key(1, profile);
         yaml.line(2, "actorKind: service");
+        if plan.issued_permissions {
+            yaml.string_list(2, "claims", &[super::resolve::JURISDICTION]);
+        }
         yaml.line(2, "accessProfiles:");
         yaml.string_list(3, "breg", &[profile]);
     }
@@ -136,62 +157,30 @@ fn development_journeys(plan: &Plan) -> String {
     yaml.finish()
 }
 
-/// The fields classified above their entity, which `check` reports as
-/// `breg.access.profile-higher-classification` for every profile reading them.
-/// This mixes two distinct causes: a field the model marks sensitive inside
-/// an entity that is not `restricted`, and an ordinarily `internal` field
-/// (the generated identifier, or a property the model does not mark
-/// sensitive) sitting inside an entity the selection classified `public`.
-/// [`sensitive_elevated_fields`] and [`public_mismatch_fields`] split the two
-/// apart so a reader is told which is which.
-pub(crate) fn elevated_fields(plan: &Plan) -> Vec<(&PlannedEntity, &PlannedField)> {
-    plan.entities
+/// The fields whose model sensitivity raises their classification above the
+/// Record's. BReg reports a finding on the generated profile that reads them.
+fn sensitive_note(plan: &Plan) -> Option<String> {
+    let sensitive = plan
+        .entities
         .iter()
         .flat_map(|entity| {
             entity
-                .all_fields()
+                .fields
+                .iter()
                 .filter(move |field| field.classification > entity.classification)
-                .map(move |field| (entity, field))
+                .map(move |field| format!("`{}.{}`", entity.id, field.id))
         })
-        .collect()
-}
-
-/// The elevated fields the model itself marks sensitive: the ones classified
-/// `restricted`, a classification the derivation never assigns on its own.
-pub(super) fn sensitive_elevated_fields<'a>(
-    elevated: &[(&'a PlannedEntity, &'a PlannedField)],
-) -> Vec<(&'a PlannedEntity, &'a PlannedField)> {
-    elevated
-        .iter()
-        .copied()
-        .filter(|(_, field)| field.classification == Classification::Restricted)
-        .collect()
-}
-
-/// The elevated fields that are not model-sensitive: the generated
-/// identifier or an ordinary property, carrying the derivation's default
-/// `internal` classification, elevated only because the selection
-/// classified their entity `public`.
-pub(super) fn public_mismatch_fields<'a>(
-    elevated: &[(&'a PlannedEntity, &'a PlannedField)],
-) -> Vec<(&'a PlannedEntity, &'a PlannedField)> {
-    elevated
-        .iter()
-        .copied()
-        .filter(|(_, field)| field.classification != Classification::Restricted)
-        .collect()
-}
-
-/// The sentence naming the fields the model marks sensitive inside an entity
-/// that is not `restricted`, or `None` when there are none.
-fn sensitive_note(plan: &Plan) -> Option<String> {
-    let elevated = elevated_fields(plan);
-    let sensitive = sensitive_elevated_fields(&elevated);
+        .collect::<Vec<_>>();
     if sensitive.is_empty() {
         return None;
     }
-    let names = names_of(&sensitive);
+    let names = sensitive.join(", ");
     let model = plan.model.display_name;
+    let profile = if plan.issued_permissions {
+        READER_PROFILE
+    } else {
+        OPERATOR_PROFILE
+    };
     let (noun, pronoun) = if sensitive.len() == 1 {
         ("the field", "it")
     } else {
@@ -200,35 +189,9 @@ fn sensitive_note(plan: &Plan) -> Option<String> {
     Some(format!(
         "`check` also reports `breg.access.profile-higher-classification` for {names}: {model} \
          marks {noun} sensitive, so the derivation classified {pronoun} `restricted` inside \
-         an entity that is not, and `{OPERATOR_PROFILE}` reads {pronoun} anyway. Keep the \
+         a differently classified Record type, and `{profile}` reads {pronoun}. Keep the \
          finding as a reminder of what that profile discloses, or raise the entity's \
          classification in {SELECTION_PATH} and derive again."
-    ))
-}
-
-/// The sentence naming the fields that are elevated only because their
-/// entity is classified `public` while the field itself carries the
-/// derivation's ordinary `internal` default, or `None` when there are none.
-fn public_mismatch_note(plan: &Plan) -> Option<String> {
-    let elevated = elevated_fields(plan);
-    let mismatched = public_mismatch_fields(&elevated);
-    if mismatched.is_empty() {
-        return None;
-    }
-    let (subject, sit, carry, pronoun) = if mismatched.len() == 1 {
-        ("it", "sits", "carries", "it")
-    } else {
-        ("they", "sit", "carry", "them")
-    };
-    Some(format!(
-        "`check` also reports `breg.access.profile-higher-classification` for {}: {subject} \
-         {sit} in an entity the selection classified `public`, but {subject} still {carry} \
-         the derivation's ordinary `internal` classification, since {} does not mark \
-         {pronoun} sensitive, so `{OPERATOR_PROFILE}` reads {pronoun} anyway. Keep the \
-         finding as a reminder of what that profile discloses, or lower the entity's \
-         classification in {SELECTION_PATH} if these fields should be public too.",
-        names_of(&mismatched),
-        plan.model.display_name,
     ))
 }
 
@@ -318,7 +281,15 @@ fn registry(plan: &Plan) -> String {
     yaml.line(2, "display:");
     yaml.entry(3, "label", title);
     yaml.line(0, "manifestProjection:");
-    yaml.entry(1, "accessProfile", OPERATOR_PROFILE);
+    yaml.entry(
+        1,
+        "accessProfile",
+        if plan.issued_permissions {
+            READER_PROFILE
+        } else {
+            OPERATOR_PROFILE
+        },
+    );
     yaml.entry(
         1,
         "classificationCeiling",
@@ -461,7 +432,14 @@ fn registry(plan: &Plan) -> String {
         yaml.block_key(1, &entity.id);
         yaml.entry(2, "primaryDataset", id);
         yaml.entry(2, "route", &entity.route);
-        yaml.line(2, "mutationMode: mutable");
+        yaml.line(
+            2,
+            if plan.issued_permissions {
+                "mutationMode: create-only"
+            } else {
+                "mutationMode: mutable"
+            },
+        );
         yaml.entry(2, "classification", entity.classification.as_str());
         yaml.line(2, "fields:");
         for field in entity.all_fields() {
@@ -487,6 +465,14 @@ fn registry(plan: &Plan) -> String {
     }
     yaml.blank();
 
+    if plan.issued_permissions {
+        issued_permissions::registry_sections(&mut yaml, plan);
+        if let Some(note) = sensitive_note(plan) {
+            yaml.comment(0, &note);
+        }
+        return yaml.finish();
+    }
+
     yaml.comment(
         0,
         "A token selects one profile per request, and that profile decides everything the \
@@ -499,9 +485,6 @@ fn registry(plan: &Plan) -> String {
          create; use a separate patch permission if those fields must not change.",
     );
     if let Some(note) = sensitive_note(plan) {
-        yaml.comment(0, &note);
-    }
-    if let Some(note) = public_mismatch_note(plan) {
         yaml.comment(0, &note);
     }
     yaml.line(0, "accessProfiles:");
@@ -572,6 +555,11 @@ fn field_source(yaml: &mut Yaml, indent: usize, field: &PlannedField) {
                 yaml.line(indent + 1, &format!("minimumLength: {min_length}"));
             }
             yaml.line(indent + 1, &format!("maximumLength: {max_length}"));
+        }
+        FieldKind::Uri => {
+            yaml.line(indent + 1, "type: string");
+            yaml.line(indent + 1, "minimumLength: 1");
+            yaml.line(indent + 1, &format!("maximumLength: {URI_MAX_LENGTH}"));
         }
         FieldKind::Int64 => yaml.line(indent + 1, "type: int64"),
         FieldKind::Decimal { precision, scale } => {
@@ -647,22 +635,10 @@ fn runtime_example(plan: &Plan) -> String {
         .replace(RUNTIME_EXAMPLE_PLACEHOLDER, &plan.registry_id)
 }
 
-/// The journeys `bregctl test` and `rstack dev` replay: one record per
-/// entity created by the operator, read back, and listed, then each
-/// non-restricted collection listed by the reader.
 /// The fixture grammar's identifier bound, mirroring the private
 /// `MAX_IDENTIFIER_BYTES` in `crates/registry-breg/src/fixtures.rs`: a
 /// journey, step, or capture id holds at most this many bytes.
 const FIXTURE_ID_MAX_BYTES: usize = 64;
-
-/// The fixture grammar's step bound, mirroring the private
-/// `MAX_STEPS_PER_JOURNEY` in `crates/registry-breg/src/fixtures.rs`: a
-/// journey declares at most this many steps.
-const FIXTURE_MAX_STEPS_PER_JOURNEY: usize = 128;
-
-/// The steps one entity contributes to the operator's part of a journey:
-/// create, get, and list.
-const ENTITY_JOURNEY_STEPS: usize = 3;
 
 /// A journey, step, or capture id built from `prefix` and `name`, held to
 /// the stable-id grammar `crates/registry-breg/src/fixtures.rs` applies to
@@ -744,7 +720,7 @@ fn journeys(plan: &Plan) -> String {
     let mut created: BTreeSet<&str> = BTreeSet::new();
     open_journey(&mut yaml, journey_index);
 
-    for entity in creation_order(plan) {
+    for entity in plan.creation_order() {
         if steps_in_journey + ENTITY_JOURNEY_STEPS > FIXTURE_MAX_STEPS_PER_JOURNEY {
             journey_index += 1;
             steps_in_journey = 0;
@@ -839,32 +815,6 @@ fn operator_claims(yaml: &mut Yaml, plan: &Plan) {
     yaml.line(5, "purpose: registry-operations");
 }
 
-/// The entities in an order that places a reference's target before the
-/// entity carrying it, wherever the references allow one; a cycle is broken
-/// at the first entity still waiting.
-fn creation_order(plan: &Plan) -> Vec<&PlannedEntity> {
-    let mut ordered: Vec<&PlannedEntity> = Vec::new();
-    let mut placed: BTreeSet<&str> = BTreeSet::new();
-    let mut waiting: Vec<&PlannedEntity> = plan.entities.iter().collect();
-    while !waiting.is_empty() {
-        let position = waiting
-            .iter()
-            .position(|entity| {
-                entity.fields.iter().all(|field| match &field.kind {
-                    FieldKind::Reference { target } => {
-                        target == &entity.id || placed.contains(target.as_str())
-                    }
-                    _ => true,
-                })
-            })
-            .unwrap_or(0);
-        let entity = waiting.remove(position);
-        placed.insert(entity.id.as_str());
-        ordered.push(entity);
-    }
-    ordered
-}
-
 /// The YAML of an example value for `field` in a create request, or `None`
 /// when the field is a reference whose target has no record yet.
 fn example_value(
@@ -883,6 +833,7 @@ fn example_value(
             };
             json!(value.chars().take(*max_length as usize).collect::<String>())
         }
+        FieldKind::Uri => json!(format!("https://example.invalid/{}", field.id)),
         FieldKind::Int64 => json!(1),
         FieldKind::Decimal { .. } => json!("1.5"),
         FieldKind::Date => json!("2024-01-01"),
@@ -1148,9 +1099,9 @@ fn readme(plan: &Plan) -> String {
     );
     let _ = writeln!(
         out,
-        "- Each selected property became a field of the same name in kebab case. A text \
-         property is a bounded `string`; a number is `int64` or `decimal`; a date, a \
-         timestamp, and a boolean keep their type."
+        "- Each selected property became a field of the same name in kebab case. Text is a \
+         bounded `string` and numbers are `int64` or `decimal`. Dates, timestamps and \
+         booleans keep their type. Set `required: true` on a selected property to require a value."
     );
     let _ = writeln!(
         out,
@@ -1175,10 +1126,17 @@ fn readme(plan: &Plan) -> String {
     );
     let _ = writeln!(
         out,
-        "- A property {model} marks as sensitive or restricted is classified `restricted`, and \
-         so is a `structured` field whose inline value carries such a property, since the \
-         field holds the value whole; every other field, and every entity, is `internal`. The \
+        "- Fields inherit the Record classification, which defaults to `internal`. This includes \
+         the caller-supplied identifying code. A property {model} marks as sensitive or restricted \
+         is `restricted`, including a structured field that contains such a property. The \
          Registry Manifest projection's ceiling is the highest classification present."
+    );
+    let _ = writeln!(
+        out,
+        "- An explicit `target` on a single URI property selects a local Record reference. \
+         Use `representation: uri` to carry a single Organization or Location's absolute URI as \
+         bounded text. The selection validates the representation. The native Record uses BReg's \
+         string rules, with a limit of 1 to {URI_MAX_LENGTH} characters. The URI is inert data."
     );
     let _ = writeln!(
         out,
@@ -1191,43 +1149,61 @@ fn readme(plan: &Plan) -> String {
     let _ = writeln!(out);
     let _ = writeln!(out, "## Access profiles");
     let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "- `{OPERATOR_PROFILE}` may create, read, list, and patch every entity and every \
-         field. It is the default profile used by `tests/journeys.yaml`."
-    );
-    if plan.reporting.is_some() {
+    if plan.issued_permissions {
         let _ = writeln!(
             out,
-            "- `{READER_PROFILE}` may read and list the Record types and fields named in \
-             `reporting` in `{SELECTION_PATH}`."
+            "- `recorder` invokes the immediate Action for each create-only Record type. \
+             A verified `jurisdiction` claim must match the new Record and each linked Record."
+        );
+        let _ = writeln!(
+            out,
+            "- `{READER_PROFILE}` may get or list Records in its verified jurisdiction. Both \
+             grants have explicit scopes and purposes."
+        );
+        let _ = writeln!(
+            out,
+            "\nThe sample actors and claim values in `dev.yaml` are synthetic. Review authority \
+             values, source-reference fields, permitted fields and issuer claim mapping in the \
+             native project before any production use."
         );
     } else {
         let _ = writeln!(
             out,
-            "- To generate a reporting profile, add `reporting` to a selection with the \
-             purpose and exact fields the reader needs."
+            "- `{OPERATOR_PROFILE}` may create, read, list, and patch every entity and every \
+             field. It is the default profile used by `tests/journeys.yaml`."
+        );
+        if plan.reporting.is_some() {
+            let _ = writeln!(
+                out,
+                "- `{READER_PROFILE}` may read and list the Record types and fields named in \
+                 `reporting` in `{SELECTION_PATH}`."
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "- To generate a reporting profile, add `reporting` to a selection with the \
+                 purpose and exact fields the reader needs."
+            );
+        }
+        let _ = writeln!(
+            out,
+            "\nThe generated profiles bind whole-collection access to explicit scopes and purposes. If \
+             separate callers within a profile must see different rows, add `rowBoundaries` \
+             for the field that carries the registry's tenant or jurisdiction before packaging."
         );
     }
-    let _ = writeln!(
-        out,
-        "\nThe generated profiles bind whole-collection access to explicit scopes and purposes. If \
-         separate callers within a profile must see different rows, add `rowBoundaries` \
-         for the field that carries the registry's tenant or jurisdiction before packaging."
-    );
-    let _ = writeln!(
-        out,
-        "\nThis model-derived project declares no lookup or lookup grant. To add \
-         Evidence later, start the development run and run `bregctl prepare-source . --run-id RUN_ID` to \
-         select the existing unique identifier, readable facts, explicit row scope, and a \
-         dedicated client. It previews that bounded policy successor, `--apply` prepares it, and \
-         the next `rstack dev` activates it while retaining records. Then add the source to an \
-         Evidence project with `bregctl generate evidence-source` and `evidencectl source import`."
-    );
-    if let Some(note) = sensitive_note(plan) {
-        let _ = writeln!(out, "\n{note}");
+    if !plan.issued_permissions {
+        let _ = writeln!(
+            out,
+            "\nThis model-derived project declares no lookup or lookup grant. To add \
+             Evidence later, start the development run and run `bregctl prepare-source . --run-id RUN_ID` to \
+             select the existing unique identifier, readable facts, explicit row scope, and a \
+             dedicated client. It previews that bounded policy successor, `--apply` prepares it, and \
+             the next `rstack dev` activates it while retaining records. Then add the source to an \
+             Evidence project with `bregctl generate evidence-source` and `evidencectl source import`."
+        );
     }
-    if let Some(note) = public_mismatch_note(plan) {
+    if let Some(note) = sensitive_note(plan) {
         let _ = writeln!(out, "\n{note}");
     }
     let _ = writeln!(out);
@@ -1240,11 +1216,19 @@ fn readme(plan: &Plan) -> String {
         "| `registry.yaml` | The registry project: identity, catalogue projection, \
          vocabularies, entities, and access profiles. |"
     );
-    let _ = writeln!(
-        out,
-        "| `tests/journeys.yaml` | The requests `bregctl test` and `rstack dev` replay: one \
-         record per entity created, read, and listed. |"
-    );
+    if plan.issued_permissions {
+        let _ = writeln!(
+            out,
+            "| `tests/journeys.yaml` | Native schema-test requests that check recording, concealment, refusal and readback. |\n\
+             | `dev-journeys.yaml` | The same proof over the HTTP service that `rstack dev` starts. |"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "| `tests/journeys.yaml` | The requests `bregctl test` and `rstack dev` replay: one \
+             record per entity created, read, and listed. |"
+        );
+    }
     let _ = writeln!(
         out,
         "| `dev.yaml` | Local callers and the journey file for `rstack dev`. |\n| `service.yaml` | Roles and their Registry access profiles. |"
@@ -1262,14 +1246,25 @@ fn readme(plan: &Plan) -> String {
     let _ = writeln!(out);
     let _ = writeln!(out, "## Next steps");
     let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "1. Run `bregctl check .` and read the findings; the ones named above are expected."
-    );
-    let _ = writeln!(
-        out,
-        "2. Review `dev.yaml` and run `rstack dev start .` to serve the registry locally."
-    );
+    if plan.issued_permissions {
+        let _ = writeln!(
+            out,
+            "1. Run `bregctl check --deny-warnings .` and resolve any findings."
+        );
+        let _ = writeln!(
+            out,
+            "2. Review `dev.yaml` and run `rstack dev start --strict .` to rehearse and serve the registry locally."
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "1. Run `bregctl check .` and read the findings; the ones named above are expected."
+        );
+        let _ = writeln!(
+            out,
+            "2. Review `dev.yaml` and run `rstack dev start .` to serve the registry locally."
+        );
+    }
     let _ = writeln!(
         out,
         "3. Adjust the fields: tighten a length, add `required: true` where a record cannot \
@@ -1303,6 +1298,7 @@ fn describe(kind: &FieldKind) -> String {
                 format!("string, up to {max_length} characters")
             }
         }
+        FieldKind::Uri => format!("URI carried as a string, 1 to {URI_MAX_LENGTH} characters"),
         FieldKind::Int64 => "int64".to_owned(),
         FieldKind::Decimal { precision, scale } => {
             format!("decimal, precision {precision}, scale {scale}")
@@ -1449,15 +1445,6 @@ impl Yaml {
     }
 }
 
-/// `entity.field` pairs, comma-joined, for a sentence naming elevated fields.
-fn names_of(fields: &[(&PlannedEntity, &PlannedField)]) -> String {
-    fields
-        .iter()
-        .map(|(entity, field)| format!("`{}.{}`", entity.id, field.id))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// Words YAML reads as a boolean or null rather than a string.
 const RESERVED_WORDS: &[&str] = &[
     "true", "false", "null", "yes", "no", "on", "off", "y", "n", "~",
@@ -1498,7 +1485,7 @@ mod tests {
     use registry_breg::fixtures::validate_fixture_journeys;
     use registry_linkml::publicschema;
 
-    use super::super::resolve::{resolve, ModelFacts};
+    use super::super::resolve::{resolve, Classification, ModelFacts, PlannedEntity};
     use super::*;
     use crate::{compile, ProfileArg};
 
@@ -1805,10 +1792,9 @@ recordTypes:
                 ),
             ]
         );
-        let elevated = elevated_fields(&plan);
-        assert!(elevated
-            .iter()
-            .any(|(entity, field)| entity.id == "person" && field.id == "marital-status"));
+        assert!(sensitive_note(&plan)
+            .expect("sensitive fields appear in the generated help")
+            .contains("`person.marital-status`"));
         validate_fixture_journeys(&files[FIXTURE_JOURNEYS_PATH], &authoring)
             .unwrap_or_else(|error| panic!("{error}"));
     }
@@ -1866,6 +1852,7 @@ recordTypes:
             model,
             entities,
             reporting: None,
+            issued_permissions: false,
             vocabularies: Vec::new(),
             classification_ceiling: Classification::Internal,
             connectors: Vec::new(),
@@ -1874,6 +1861,7 @@ recordTypes:
             api_version: super::super::selection::API_VERSION.to_owned(),
             kind: super::super::selection::KIND.to_owned(),
             model: super::super::selection::ModelName::Publicschema,
+            mode: None,
             model_version: None,
             model_revision: None,
             registry: super::super::selection::RegistrySelection {
@@ -1981,16 +1969,17 @@ recordTypes:
     }
 
     #[test]
-    fn a_public_entitys_ordinary_fields_are_told_apart_from_ones_the_model_marks_sensitive() {
+    fn a_public_records_fields_inherit_classification_until_model_sensitivity_raises_it() {
         let (mut plan, _) = synthetic_plan(1);
         plan.entities[0].classification = Classification::Public;
+        plan.entities[0].identifier.classification = Classification::Public;
         plan.entities[0].fields.push(PlannedField {
             id: "name".to_owned(),
             property: "name".to_owned(),
             concept_uri: None,
             title: Text::from([("en".to_owned(), "Name".to_owned())]),
             description: Text::new(),
-            classification: Classification::Internal,
+            classification: Classification::Public,
             required: false,
             kind: FieldKind::String {
                 min_length: 1,
@@ -2012,25 +2001,10 @@ recordTypes:
         });
         plan.classification_ceiling = Classification::Restricted;
 
-        // The identifier and `name` are elevated only because the entity is
-        // `public`; `note` is elevated because the model marks it sensitive.
-        let elevated = elevated_fields(&plan);
-        assert_eq!(elevated.len(), 3, "{elevated:?}");
-        let sensitive = sensitive_elevated_fields(&elevated);
-        assert_eq!(
-            sensitive
-                .iter()
-                .map(|(_, field)| &field.id)
-                .collect::<Vec<_>>(),
-            vec!["note"]
-        );
-        let mismatched = public_mismatch_fields(&elevated);
-        let mut mismatched_ids: Vec<&str> = mismatched
-            .iter()
-            .map(|(_, field)| field.id.as_str())
-            .collect();
-        mismatched_ids.sort_unstable();
-        assert_eq!(mismatched_ids, vec!["entity-0-code", "name"]);
+        let note = sensitive_note(&plan).expect("the sensitive field is explained");
+        assert!(note.contains("`entity-0.note`"), "{note}");
+        assert!(!note.contains("`entity-0.name`"), "{note}");
+        assert!(!note.contains("`entity-0.entity-0-code`"), "{note}");
 
         // A wrapped `#` comment breaks a long sentence across lines, so
         // compare against the flattened text rather than the raw one.
@@ -2042,16 +2016,12 @@ recordTypes:
         };
         let registry_text = flatten(&registry(&plan));
         assert!(
-            registry_text.contains("an entity the selection classified `public`"),
-            "{registry_text}"
-        );
-        assert!(
             registry_text.contains("Test Model marks the field sensitive"),
             "{registry_text}"
         );
         let readme_text = flatten(&readme(&plan));
         assert!(
-            readme_text.contains("an entity the selection classified `public`"),
+            readme_text.contains("Test Model marks the field sensitive"),
             "{readme_text}"
         );
     }
@@ -2382,7 +2352,8 @@ recordTypes:
     #[test]
     fn creation_order_places_targets_before_their_references() {
         let (plan, _) = starter_plan("household");
-        let order: Vec<&str> = creation_order(&plan)
+        let order: Vec<&str> = plan
+            .creation_order()
             .iter()
             .map(|entity| entity.id.as_str())
             .collect();
