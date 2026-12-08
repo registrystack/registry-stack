@@ -3,14 +3,15 @@
 """Rehearse the forward state path from the previous release to this source.
 
 The rehearsal downloads the previous release's published Evidence, Messaging,
-and BReg binaries and authenticates them as release/VERIFY.md describes. Evidence
-continues the predecessor's installed deployment and checks its authority and
-audit while verifying a signed disclosure. The v0.48.0 transition retains
-authority and audit byte-for-byte and proves an initial activation and signed
-disclosure in a separate production deployment. Messaging continues its
+BReg and Casework binaries and authenticates them as release/VERIFY.md describes.
+Evidence continues the predecessor's installed deployment and checks its
+authority and audit while verifying a signed disclosure. The v0.48.0 transition
+retains authority and audit byte-for-byte and proves an initial activation and
+signed disclosure in a separate production deployment. Messaging continues its
 database and both audit streams and checks that retained views still agree and
 no table lost a row. BReg applies a tested successor to the active sealed
-predecessor and reads a Record written before the upgrade.
+predecessor and reads a Record written before the upgrade. Casework checks the
+active package, a retained pending Review request and its reviewer task.
 A product the previous release did not ship, or whose contract starts at a
 new baseline, has no supported state to carry forward. Its leg is omitted and
 the report says why. The forward state path started at 0.42.0 with Evidence's
@@ -1739,12 +1740,15 @@ def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new
         expect_status(f"Casework {method} {path}", status, response, expected)
         return response
 
-    def retained(request_id: str, task_id: str) -> tuple[Any, dict[str, Any]]:
-        result = call("GET", f"/v1/review-requests/{request_id}/result",
-                      "requester", "casework:request", 202)
+    def retained(request_id: str, task_id: str) -> tuple[dict[str, Any], Any, dict[str, Any]]:
+        request_path = f"/v1/review-requests/{request_id}"
+        request = call("GET", request_path, "requester", "casework:request", 200)
+        if request["requestId"] != request_id or request["lifecycle"] != "reviewing":
+            raise RehearsalError("Casework did not serve the expected pending Review request")
+        result = call("GET", request_path + "/result", "requester", "casework:request", 202)
         task = call("GET", f"/v1/review-tasks/{task_id}", "staff", "casework:staff", 200)
         # Newer Casework versions add presentation fields to ReviewTask.
-        return result, {key: task[key] for key in ("taskId", "requestId", "revision", "state")}
+        return request, result, {key: task[key] for key in ("taskId", "requestId", "revision", "state")}
 
     ready = origin + "/ready"
     service = Service(old, "casework", [*runtime, "serve"], work / "casework-from.log", ready)

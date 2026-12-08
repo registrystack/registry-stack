@@ -1055,8 +1055,9 @@ starting release activates its standalone review package, accepts a review
 request, and serves the pending reviewer task. The candidate must plan against
 the same package and role-bound database. It applies the package only if the
 plan has pending schema migrations. The rehearsal checks the activation
-history and verifies that the candidate serves the same request, result, and
-pending task.
+history and compares the Review request view before and after the upgrade. It
+checks that the result endpoint returns HTTP 202 while the review is pending
+and compares the pending task's identity, revision and state.
 
 With `--casework-v053-migration`, the rehearsal also downloads and verifies the
 published v0.53.0 Casework binaries, then creates a separate disposable

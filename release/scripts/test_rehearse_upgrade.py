@@ -14,6 +14,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -922,6 +923,58 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
 
 class CaseworkUpgradeTest(unittest.TestCase):
     DIGEST = "sha256:" + "a" * 64
+
+    def test_refuses_a_changed_request_even_when_result_and_task_are_retained(self) -> None:
+        old, new = unittest.mock.Mock(), unittest.mock.Mock()
+        old.run_json.side_effect = [
+            {"packageDigest": self.DIGEST},
+            {"activation": {"active": {"packageDigest": self.DIGEST}, "roleMode": "split"}},
+        ]
+        keys = unittest.mock.Mock()
+        keys.rsa_jwk.return_value = {}
+        keys.mint.return_value = "synthetic-token"
+        postgres = unittest.mock.Mock()
+        postgres.ca_file.read_bytes.return_value = b"test CA"
+        postgres.url.return_value = postgres.admin_url.return_value = "synthetic database URL"
+        postgres.row_counts.return_value = {"public.review_requests": 1}
+        project = {"trustedProducers": {"requester": {"issuer": "https://example.test",
+                                                      "subject": "requester"}}}
+        request = {"requestId": "request-1", "lifecycle": "reviewing", "requesterReference": "original"}
+        task = {"taskId": "task-1", "requestId": "request-1", "revision": 1, "state": "open"}
+        review_requests = "/v1/review-requests"
+        request_path = f"{review_requests}/{request['requestId']}"
+        responses = {
+            ("POST", "/v1/directory/bootstrap"): (200, {}, {}),
+            ("POST", review_requests): (201, {}, {"requestId": request["requestId"]}),
+            ("GET", request_path + "/result"): (202, {}, None),
+            ("GET", "/v1/review-tasks"): (200, {}, {"items": [task]}),
+            ("GET", f"/v1/review-tasks/{task['taskId']}"): (200, {}, task),
+        }
+        running = None
+        request_reads = []
+
+        def serve(side, *_args):
+            nonlocal running
+            running = side
+            return unittest.mock.Mock()
+
+        def http(method, url, **_kwargs):
+            route = (method, urlsplit(url).path)
+            if route == ("GET", request_path):
+                request_reads.append(running)
+                current = request if running is old else {**request, "requesterReference": "changed"}
+                return 200, {}, current
+            return responses[route]
+
+        patch = unittest.mock.patch.object
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch(MODULE, "load_yaml", return_value=project), \
+                patch(MODULE, "advance_casework_schema", return_value={}), \
+                patch(MODULE, "Service", side_effect=serve), \
+                patch(MODULE, "http", side_effect=http), \
+                self.assertRaisesRegex(Error, "retained Review request"):
+            MODULE.rehearse_casework(Path(temporary), keys, postgres, old, new, {})
+        self.assertEqual(request_reads, [old, new])
 
     def test_applies_migration_203_to_the_same_active_package(self) -> None:
         original = {"activationId": "before", "packageDigest": self.DIGEST}
