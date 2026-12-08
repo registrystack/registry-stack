@@ -281,14 +281,51 @@ test('the preview generator reserves every connection-prefixed secret name', t =
   }
 })
 
-test('server-side Proposal intake generates a page without author-bound helpers', t => {
-  const { generated, generateFrom } = previewProject(t)
+test('server-side Proposal intake keeps page and Function reads without a start helper', t => {
+  const { generated, generateFrom, compile } = previewProject(t)
   const facility = fileURLToPath(new URL('../../../products/breg/generated/facility/generated/openapi.json', import.meta.url))
   const result = generateFrom(facility, '--preview-function', 'file-correction',
     '--preview-service-function', 'file-correction=licence-registry:breg')
   assert.equal(result.status, 0, result.stderr)
-  assert.doesNotMatch(readFileSync(join(generated, 'service.ts'), 'utf8'), /proposalCommands|proposalsAs/u)
-  assert.match(readFileSync(join(generated, 'server.ts'), 'utf8'), /"file-correction"/u)
+  const typed = join(generated, 'reader.ts')
+  writeFileSync(typed, [
+    'import { createRegistryClient } from "./service.js"',
+    'import { createRegistryServerClient } from "./server.js"',
+    'for (const client of [createRegistryClient(), createRegistryServerClient({ baseUrl: "https://app.example", token: () => "" })]) {',
+    '  const reads = client.licences.proposalsAs("facility-correction-applier")',
+    '  void reads.get("proposal-id")',
+    '  // @ts-expect-error Proposal start belongs to the service Function.',
+    '  void reads.start',
+    '  // @ts-expect-error This profile cannot read Proposals.',
+    '  void client.licences.proposalsAs("facility-reader")',
+    '}',
+  ].join('\n'))
+  runScript(String.raw`
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const generated = pathToFileURL(process.argv[2] + '/')
+globalThis.location = { origin: 'https://app.example' }
+const calls = []
+globalThis.fetch = async url => {
+  calls.push(new URL(url))
+  return Response.json({ items: [] })
+}
+const { createRegistryClient } = await import(new URL('service.js', generated))
+const { createRegistryServerClient } = await import(new URL('server.js', generated))
+for (const { licences } of [createRegistryClient(), createRegistryServerClient({
+  baseUrl: 'https://app.example', token: () => 'fixture-token',
+})]) {
+  const reads = licences.proposalsAs('facility-correction-applier')
+  assert.equal(typeof reads.get, 'function')
+  assert.equal('start' in reads, false)
+  assert.deepEqual(await reads.list(), { items: [], nextCursor: null })
+  assert.throws(() => licences.proposalsAs('facility-reader'), TypeError)
+}
+assert.deepEqual(calls.map(url => [url.pathname, url.searchParams.get('accessProfile')]), [
+  ['/registry/licence-registry/v1/proposals', 'facility-correction-applier'],
+  ['/v1/proposals', 'facility-correction-applier'],
+])
+`, compile(typed))
 })
 
 test('preview generation splits page and function bindings and keeps request credentials out of handlers', t => {
