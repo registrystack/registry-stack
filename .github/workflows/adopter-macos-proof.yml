@@ -74,7 +74,7 @@ jobs:
           record_raw_artifacts() {
             local raw="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/evidencectl"
             local loads crypto
-            lipo -verify_arch arm64 "$raw"
+            lipo "$raw" -verify_arch arm64
             loads="$(otool -L "$raw")"
             printf '%s\n' "$loads" >&2
             crypto="$(awk '$1 ~ /^@rpath\/libaws_lc_fips_[[:alnum:]_]+_crypto[.]dylib$/ {
@@ -107,7 +107,7 @@ jobs:
             [[ -f "$extracted/${crypto#@loader_path/}" ]]
             cmp "$PWD/THIRD_PARTY_NOTICES" "$extracted/THIRD_PARTY_NOTICES"
             for file in "$binary" "$extracted"/libaws_lc_fips_*.dylib; do
-              lipo -verify_arch arm64 "$file"
+              lipo "$file" -verify_arch arm64
               codesign --verify --strict --verbose=2 "$file"
             done
             shasum -a 256 "$archive_dir/$asset_name.tar.gz"
