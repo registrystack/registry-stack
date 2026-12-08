@@ -851,7 +851,7 @@ fn compiled_subject_registry(guarded: bool) -> CompiledRegistry {
         json!(["name", "email", "jurisdiction", "applicant"]);
     if guarded {
         source["actions"]["register-contact"]["execution"]["proposal"]["submitGuards"] = json!({
-            "identity":[{"id":"applicant-identity","display":{"label":"Applicant identity"}}]
+            "identity":[{"id":"applicant-identity","label":"Applicant identity"}]
         });
         source["accessProfiles"]["directory-editor"]["permissions"]["proposals"][0]["attests"] =
             json!([{"guard":"applicant-identity","sourceLabel":"National eID"}]);
