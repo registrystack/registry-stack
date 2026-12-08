@@ -683,6 +683,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 }),
                 machine: None,
                 coordinator: false,
+                public: false,
             },
             limits: limits(10),
         }
@@ -704,6 +705,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 page: Some(PageCallers { roles: Vec::new() }),
                 machine: None,
                 coordinator: false,
+                public: false,
             },
             limits: limits(10),
         }
@@ -727,6 +729,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                     roles: vec![id("intake")]
                 }),
                 coordinator: false,
+                public: false,
             },
             limits: limits(20),
         }
@@ -746,6 +749,7 @@ fn a_function_map_compiles_its_products_callers_identity_secrets_and_limits() {
                 page: None,
                 machine: Some(MachineCallers { roles: Vec::new() }),
                 coordinator: false,
+                public: false,
             },
             limits: limits(900),
         }
@@ -775,6 +779,7 @@ fn an_empty_declaration_is_a_page_function_of_any_person_that_reaches_no_product
                 page: Some(PageCallers { roles: Vec::new() }),
                 machine: None,
                 coordinator: false,
+                public: false,
             },
             limits: limits(DEFAULT_FUNCTION_TIMEOUT_SECONDS),
         }
@@ -1400,6 +1405,75 @@ fn every_dangling_or_mistyped_function_reference_is_reported_in_one_run() {
 }
 
 #[test]
+fn public_mode_accepts_a_function_with_its_own_service_role() {
+    let plan = function_plan(
+        "functions:
+  review-inbox:
+    callers: {public: {}}
+    asService: {role: intake, products: [permits]}
+  apply-for-permit:
+    callers: {page: {roles: [officer]}}
+",
+    )
+    .expect("a public function can use a dedicated service identity");
+    let function = compiled(&plan, "review-inbox");
+    assert!(function.callers.public);
+    assert!(function.callers.page.is_none());
+    assert!(function.callers.machine.is_none());
+    assert!(!function.callers.coordinator);
+    assert!(function.as_caller.is_empty());
+    assert_eq!(
+        function.as_service.as_ref().map(|service| &service.role),
+        Some(&id("intake"))
+    );
+}
+
+#[test]
+fn public_mode_refuses_other_callers_and_requires_a_dedicated_service_role() {
+    for (text, code, path) in [
+        (
+            "    callers: {public: {}, page: {}}\n    asService: {role: intake, products: [permits]}\n",
+            "rstack.service.function-public-caller",
+            "/functions/review-inbox/callers/public",
+        ),
+        (
+            "    callers: {public: {}, machine: {}}\n    asService: {role: intake, products: [permits]}\n",
+            "rstack.service.function-public-caller",
+            "/functions/review-inbox/callers/public",
+        ),
+        (
+            "    callers: {public: {}}\n",
+            "rstack.service.function-public-service-required",
+            "/functions/review-inbox/callers/public",
+        ),
+        (
+            "    callers: {public: {}}\n    asCaller: [permits]\n    asService: {role: intake, products: [permits]}\n",
+            "rstack.service.function-as-caller-without-person",
+            "/functions/review-inbox/asCaller",
+        ),
+        (
+            "    callers: {public: {}}\n    asService: {role: intake, products: [permits]}\n  apply-for-permit:\n    callers: {page: {roles: [officer]}}\n    asService: {role: intake, products: [permits]}\n",
+            "rstack.service.function-public-role-shared",
+            "/functions/review-inbox/asService/role",
+        ),
+        (
+            "    callers: {public: {}}\n    asService: {role: intake, products: [permits]}\n  apply-for-permit:\n    callers: {machine: {roles: [intake]}}\n",
+            "rstack.service.function-public-role-shared",
+            "/functions/review-inbox/asService/role",
+        ),
+    ] {
+        let report = function_plan(&format!("functions:\n  review-inbox:\n{text}"))
+            .err()
+            .expect("an invalid public declaration is refused");
+        assert!(
+            codes_and_paths(&report).contains(&(code.to_owned(), path.to_owned())),
+            "{:?}",
+            report.diagnostics()
+        );
+    }
+}
+
+#[test]
 fn a_function_that_acts_as_a_service_must_name_its_callers() {
     let diagnostic = refusal(
         function_plan(
@@ -1576,6 +1650,7 @@ fn coordinator_and_machine_callers_need_no_roles() {
             page: None,
             machine: None,
             coordinator: true,
+            public: false,
         }
     );
     assert_eq!(

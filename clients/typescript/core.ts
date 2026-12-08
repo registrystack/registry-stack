@@ -50,8 +50,8 @@ export function hasUnknownFunctionOutcome(value: string | null | undefined): boo
 /**
  * The headers a function's binding sends to the gateway's internal listener beside the pass: the
  * authority a product call acts with (`caller` or `service`), the digest of the declaration and of
- * the bundle the function was built from, and, on the release call, the status the function
- * answered. A caller sends these to a check, so their names cannot start with `registry-call-`. The
+ * the bundle the function was built from, and, on release, the function status and a public
+ * product refusal when one occurred. A caller sends these to a check, so their names cannot start with `registry-call-`. The
  * local preview keeps a copy its tests hold equal to this one.
  */
 export const functionDoorHeaders = Object.freeze({
@@ -59,6 +59,7 @@ export const functionDoorHeaders = Object.freeze({
   declarationDigest: 'registry-declaration-digest',
   bundleDigest: 'registry-bundle-digest',
   status: 'registry-function-status',
+  productRefused: 'registry-function-product-refused',
 } as const)
 
 export interface ClientOptions {

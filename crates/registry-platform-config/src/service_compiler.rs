@@ -8,6 +8,7 @@ pub use crate::service_roles::{API_VERSION as SERVICE_API_VERSION, FORMAT as SER
 use crate::{
     identity_facts::ActorKind,
     service_roles::{roles_from_document, ServiceRoles},
+    session_functions::PublicCaller,
     AuthoredExpressions,
 };
 use registry_platform_yaml::{
@@ -217,11 +218,17 @@ pub struct ManifestConnection {
 #[cfg_attr(
     feature = "schema",
     derive(schemars::JsonSchema),
-    schemars(extend("minProperties" = 1))
+    schemars(extend(
+        "minProperties" = 1,
+        "if" = {"required": ["public"]},
+        "then" = {"maxProperties": 1}
+    ))
 )]
 struct CallersDeclaration {
     /// A signed-in person on a page of this service.
     page: Option<PageCallersDeclaration>,
+    /// Anyone, without sign-in. Write `{}` and use a dedicated service role.
+    public: Option<PublicCaller>,
     /// Machine clients of this service. With no roles, only the service's generated caller client may call. With roles, only clients holding one of those roles may call. Use callers.coordinator for Coordinator.
     machine: Option<MachineCallersDeclaration>,
     /// Every Coordinator project of this service. Write `{}`.
@@ -407,6 +414,7 @@ pub struct CompiledServiceIdentity {
 pub struct CompiledCallers {
     /// `None` when no page may call it.
     pub page: Option<PageCallers>,
+    pub public: bool,
     pub machine: Option<MachineCallers>,
     /// Every Coordinator project of the service may call it.
     pub coordinator: bool,
@@ -1370,6 +1378,7 @@ fn resolve_functions(
                 }
                 CompiledCallers {
                     page: Some(PageCallers { roles: Vec::new() }),
+                    public: false,
                     machine: None,
                     coordinator: false,
                 }
@@ -1377,6 +1386,7 @@ fn resolve_functions(
             Some(callers) => {
                 findings.reserved("/callers/webhook", callers.webhook.is_some());
                 if callers.page.is_none()
+                    && callers.public.is_none()
                     && callers.machine.is_none()
                     && callers.coordinator.is_none()
                     && callers.webhook.is_none()
@@ -1385,8 +1395,30 @@ fn resolve_functions(
                         "/callers",
                         "rstack.service.function-callers-required",
                         "callers names no caller.",
-                        "Declare page, machine or coordinator under callers, or remove callers to let any signed-in person call it from a page.",
+                        "Declare public, page, machine or coordinator under callers, or remove callers to let any signed-in person call it from a page.",
                     );
+                }
+                if callers.public.is_some() {
+                    if callers.page.is_some()
+                        || callers.machine.is_some()
+                        || callers.coordinator.is_some()
+                        || callers.webhook.is_some()
+                    {
+                        findings.add(
+                            "/callers/public",
+                            "rstack.service.function-public-caller",
+                            "A public function cannot declare another caller kind.",
+                            "Keep only public under callers.",
+                        );
+                    }
+                    if declaration.as_service.is_none() {
+                        findings.add(
+                            "/callers/public",
+                            "rstack.service.function-public-service-required",
+                            "A public function requires its own service authority.",
+                            "Declare asService with a role used only by public functions.",
+                        );
+                    }
                 }
                 if callers.coordinator.is_some() && !has_coordinator {
                     findings.add(
@@ -1420,6 +1452,7 @@ fn resolve_functions(
                             )
                             .unwrap_or_default(),
                     }),
+                    public: callers.public.is_some(),
                     coordinator: callers.coordinator.is_some(),
                 }
             }
@@ -1462,18 +1495,24 @@ fn resolve_functions(
                 "Keep perCaller at or below total. They default to 8 and 32.",
             );
         }
-        if callers.page.is_some() && timeout_seconds > MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS {
+        if (callers.page.is_some() || callers.public)
+            && timeout_seconds > MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS
+        {
             findings.add(
                 "/limits/timeoutSeconds",
                 "rstack.service.function-limit-range",
-                "timeoutSeconds must be between 1 and 60 when a page may call the function.",
-                "Lower timeoutSeconds to 60 or less, or remove the page caller.",
+                if callers.public {
+                    "timeoutSeconds must be between 1 and 60 for a public function."
+                } else {
+                    "timeoutSeconds must be between 1 and 60 when a page may call the function."
+                },
+                "Lower timeoutSeconds to 60 or less, or use a machine or Coordinator caller.",
             );
         }
 
         // A function acts as its caller only for a person.
-        if callers.page.is_none()
-            && (callers.machine.is_some() || callers.coordinator)
+        if (callers.public
+            || (callers.page.is_none() && (callers.machine.is_some() || callers.coordinator)))
             && !as_caller.is_empty()
         {
             findings.add(
@@ -1522,6 +1561,16 @@ fn resolve_functions(
                 .filter(|role| role.actor_kind == ActorKind::Service);
             let mut products_as_service = Vec::new();
             for (index, product) in findings.products("/asService/products", &names, products) {
+                if callers.public
+                    && !matches!(product.kind, ProductKind::Breg | ProductKind::Scheduling)
+                {
+                    findings.add(
+                        &format!("/asService/products/{index}"),
+                        "rstack.service.function-public-product",
+                        "Only BReg and Scheduling support public reads.",
+                        "Remove the product from the public function's authority.",
+                    );
+                }
                 if let Some(role) = role {
                     if !role.access_profiles.contains_key(product.kind.as_str()) {
                         findings.add(
@@ -1559,6 +1608,38 @@ fn resolve_functions(
                 total,
             },
         });
+    }
+    let non_public_roles: BTreeSet<_> = compiled
+        .iter()
+        .filter(|function| !function.callers.public)
+        .flat_map(|function| {
+            function
+                .as_service
+                .iter()
+                .map(|identity| &identity.role)
+                .chain(
+                    function
+                        .callers
+                        .machine
+                        .iter()
+                        .flat_map(|machine| machine.roles.iter()),
+                )
+        })
+        .collect();
+    for function in compiled.iter().filter(|function| function.callers.public) {
+        if function
+            .as_service
+            .as_ref()
+            .is_some_and(|identity| non_public_roles.contains(&identity.role))
+        {
+            findings.function = format!("/functions/{}", function.id);
+            findings.add(
+                "/asService/role",
+                "rstack.service.function-public-role-shared",
+                "A role used by a public function may only be used by public functions.",
+                "Create a dedicated role for public functions.",
+            );
+        }
     }
     findings.function.clear();
     for name in connections

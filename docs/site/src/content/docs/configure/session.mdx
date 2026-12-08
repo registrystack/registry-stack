@@ -697,6 +697,20 @@ Session and the chart reject these keys and direct you to `sourceReads`.
 
 ## Configure access logs
 
+For an Envoy connection manager that serves a public page or function, use the generated Session access logs.
+Disable request tracing and router access logs.
+The generated logs omit public requests.
+Session records public function counts per minute in its audit destination.
+An abrupt stop can lose a pending minute.
+Public pages and functions use a separate bucket with the limits configured under `rateLimits.globalSignIn`.
+Apply per-client limits, bot controls, denial-of-service protection and geographic restrictions at your ingress.
+
+{/* Evidence: crates/registry-session/src/gateway/verify.rs verify_manager;
+    crates/registry-session/src/gateway.rs public_access_log;
+    crates/registry-session/src/check.rs admit_unsigned_public;
+    crates/registry-session/src/public_calls.rs PublicCalls. */}
+
+For connection managers serving signed routes, you can configure additional access logs.
 If you enable access logs, give each listener `access_log`, connection manager `access_log`, and router `upstream_log` entry an explicit inline format.
 Use an unfiltered `envoy.access_loggers.file` logger with `log_format.json_format` or `log_format.text_format_source.inline_string`.
 Keep the format to literals and stream statistics, as in the example below. The assembly verifier refuses credential headers, external text format sources, `%CEL(...)%`, `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` and `%FILE_CONTENT(...)%`.

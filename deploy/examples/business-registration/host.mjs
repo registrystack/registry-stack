@@ -617,7 +617,7 @@ function requestedFunction(request, modules) {
 }
 
 function timeoutAnswer(caller, callId, outcomeUnknown) {
-  const retryable = caller !== 'page'
+  const retryable = caller === 'machine' || caller === 'coordinator'
   return problem(retryable ? 503 : 504, 'timeout', 'Function timed out',
     'The function did not answer in time.', callId, { outcomeUnknown, headers: retryable ? { 'retry-after': '1' } : {} })
 }
@@ -626,8 +626,10 @@ const bodyless = method => method === 'GET' || method === 'HEAD'
 
 // Stops a function's answer stream without waiting for it, since its cancel callback may never
 // settle. A stream that fails to stop is reported apart from the answer, with no error text.
-function stopAnswer(stream) {
-  stream.cancel().catch(() => { console.error('The reference host could not stop a function answer.') })
+function stopAnswer(stream, publicCall) {
+  stream.cancel().catch(() => {
+    if (!publicCall) console.error('The reference host could not stop a function answer.')
+  })
 }
 
 class AnswerTooLarge extends Error {}
@@ -715,10 +717,11 @@ async function functionAnswer(response, method, requestCallId, caller, scrub) {
     throw new TypeError('A function answers with a Response of status 200 to 599.')
   }
   const answerCallId = response.headers.get('registry-call-id')
-  const callId = callIdHex.test(answerCallId ?? '') ? answerCallId : requestCallId
+  const publicCall = caller === 'public'
+  const callId = publicCall ? undefined : (callIdHex.test(answerCallId ?? '') ? answerCallId : requestCallId)
   let body = null
   if (emptyStatuses.has(response.status) || method === 'HEAD') {
-    if (response.body !== null) stopAnswer(response.body)
+    if (response.body !== null) stopAnswer(response.body, publicCall)
   } else {
     let bytes
     try {
@@ -745,25 +748,27 @@ async function functionAnswer(response, method, requestCallId, caller, scrub) {
 
 // The answer to a call the host will not start, from the function's own module, so a caller
 // gets one body shape. If the module cannot give it, the host answers in the same shape.
-function notStartedAnswer(module, request, callId) {
+function notStartedAnswer(module, request, callId, publicCall) {
   try {
-    const answer = module.notStarted(request)
+    const headers = publicCall ? new Headers(request.headers) : undefined
+    headers?.delete('registry-call-id')
+    const answer = module.notStarted(headers === undefined ? request : new Request(request, { headers }))
     if (answer instanceof Response) return answer
-    console.error('A function module answered a call it did not start with no Response.')
+    if (!publicCall) console.error('A function module answered a call it did not start with no Response.')
   } catch {
-    console.error('A function module could not answer a call it did not start.')
+    if (!publicCall) console.error('A function module could not answer a call it did not start.')
   }
   return problem(503, 'not-started', 'Function not started', 'The function host did not start this call.', callId,
     { outcomeUnknown: false, headers: { 'retry-after': '1' } })
 }
 
 // A declined call need not wait on the functions door. The release has its own timeout.
-async function releaseDeclinedCall(module, request, call, status) {
+async function releaseDeclinedCall(module, request, call, status, publicCall) {
   try {
     // A bundle compiled before this hook was added still relies on pass expiry.
     await module.releaseNotStarted?.(request, call, status)
   } catch {
-    console.error('The reference host could not release a declined function call.')
+    if (!publicCall) console.error('The reference host could not release a declined function call.')
   }
 }
 
@@ -793,30 +798,51 @@ function functionCaller(headers) {
       const clientId = typeof identity.clientId === 'string' ? identity.clientId : null
       return { via: identity.via, key: JSON.stringify(['service', clientId]) }
     }
+    if (identity?.kind === 'public' && identity.via === 'public' && Object.keys(identity).length === 2) {
+      return { via: 'public', key: 'public' }
+    }
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
   }
   return fallback
 }
 
+// Only reviewed response content and ordinary response headers leave a public call.
+function publicAnswer(response) {
+  const headers = new Headers(response.headers)
+  for (const name of [...headers.keys()]) {
+    if (name.startsWith('registry-') || name.startsWith('x-envoy-')
+      || ['authorization', 'set-cookie', 'traceparent', 'tracestate', 'baggage', 'x-request-id'].includes(name)) headers.delete(name)
+  }
+  headers.set('cache-control', 'no-store')
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+
 // One call at its public URL, with the headers the listener hands on. A slot covers reading
 // the request body and collecting the answer, including an answer that reaches its deadline.
 async function runFunction(host, name, request, { via: caller, key }, arrivedAt) {
+  const publicCall = caller === 'public'
   const { headers } = request
-  const callId = headers.get('registry-call-id')
+  const callId = publicCall ? undefined : headers.get('registry-call-id')
   const url = new URL(request.url)
   const forwarded = body => new Request(host.publicOrigin + url.pathname + url.search, {
     method: request.method, headers, body, signal: request.signal, duplex: 'half',
   })
   const module = host.modules.get(name)
-  const { call, scrub } = host.calls.get(name)
+  const { call: hostCall, scrub } = host.calls.get(name)
+  let publicStatus
+  const call = publicCall ? Object.freeze({ ...hostCall, log: () => {},
+    publicResponseStatus: new Promise(resolve => { publicStatus = resolve }),
+  }) : hostCall
   const state = host.concurrency.get(name)
   const callerInFlight = state.callers.get(key) ?? 0
   if (host.draining || state.inFlight >= state.limits.total || callerInFlight >= state.limits.perCaller) {
     const declined = forwarded(null)
-    const answered = notStartedAnswer(module, declined, callId)
-    void releaseDeclinedCall(module, declined, call, answered.status)
-    host.outcome(name, caller, answered.status)
+    const response = notStartedAnswer(module, declined, callId, publicCall)
+    const answered = publicCall ? publicAnswer(response) : response
+    publicStatus?.(answered.status)
+    void releaseDeclinedCall(module, declined, call, answered.status, publicCall)
+    if (!publicCall) host.outcome(name, caller, answered.status)
     return host.draining ? lastOnConnection(answered) : answered
   }
   state.callers.set(key, callerInFlight + 1)
@@ -834,7 +860,7 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
         const left = Math.ceil(arrivedAt + Number(timeout) - performance.now())
         if (left <= 0) {
           answered = timeoutAnswer(caller, callId, false)
-          void releaseDeclinedCall(module, live, call, answered.status)
+          void releaseDeclinedCall(module, live, call, answered.status, publicCall)
         } else {
           live.headers.set('registry-call-timeout', String(left))
         }
@@ -848,9 +874,14 @@ async function runFunction(host, name, request, { via: caller, key }, arrivedAt)
       answered = problem(500, 'failed', 'Function failed', 'The function failed before it answered.', callId,
         { outcomeUnknown: dispatched })
     }
-    host.outcome(name, caller, answered.status)
+    if (publicCall) {
+      answered = publicAnswer(answered)
+      publicStatus(answered.status)
+    }
+    else host.outcome(name, caller, answered.status)
     return host.draining ? lastOnConnection(answered) : answered
   } finally {
+    publicStatus?.(500)
     const left = state.callers.get(key) - 1
     if (left === 0) state.callers.delete(key)
     else state.callers.set(key, left)
@@ -868,12 +899,17 @@ async function gatewayCall(request, host) {
   // The binding's outcome header is answer metadata.
   request.headers.delete(functionOutcomeHeader)
   const caller = functionCaller(request.headers)
+  const publicCall = caller.via === 'public'
+  if (publicCall) {
+    for (const name of ['authorization', 'cookie', 'forwarded', 'user-agent', 'x-forwarded-for',
+      'x-request-id', 'traceparent', 'tracestate', 'baggage']) request.headers.delete(name)
+  }
   const name = requestedFunction(request, host.modules)
   if (!name || forbiddenMethods.has(request.method)) {
     const status = name ? 405 : 404
-    if (name) void releaseDeclinedCall(host.modules.get(name), request, host.calls.get(name).call, status)
-    host.outcome(name, caller.via, status)
-    return hostAnswer(status)
+    if (name) void releaseDeclinedCall(host.modules.get(name), request, host.calls.get(name).call, status, publicCall)
+    if (!publicCall) host.outcome(name, caller.via, status)
+    return publicCall ? publicAnswer(hostAnswer(status)) : hostAnswer(status)
   }
   return runFunction(host, name, request, caller, arrivedAt)
 }

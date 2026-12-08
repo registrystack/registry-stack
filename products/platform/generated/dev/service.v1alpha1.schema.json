@@ -12,6 +12,11 @@
     "CallersDeclaration": {
       "additionalProperties": false,
       "description": "Who may invoke a function. Declare at least one caller.",
+      "if": {
+        "required": [
+          "public"
+        ]
+      },
       "minProperties": 1,
       "properties": {
         "coordinator": {
@@ -25,7 +30,14 @@
         "page": {
           "$ref": "#/$defs/PageCallersDeclaration",
           "description": "A signed-in person on a page of this service."
+        },
+        "public": {
+          "$ref": "#/$defs/PublicCaller",
+          "description": "Anyone, without sign-in. Write `{}` and use a dedicated service role."
         }
+      },
+      "then": {
+        "maxProperties": 1
       },
       "type": "object"
     },
@@ -286,6 +298,11 @@
       "required": [
         "path"
       ],
+      "type": "object"
+    },
+    "PublicCaller": {
+      "additionalProperties": false,
+      "description": "A public caller supplies no identity.",
       "type": "object"
     },
     "ServiceIdentityDeclaration": {

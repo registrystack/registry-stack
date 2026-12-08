@@ -32,6 +32,13 @@
     },
     "header": "eyJjbGllbnRJZCI6InBlcm1pdHMtZnVuY3Rpb25zLWNhbGxlciIsImtpbmQiOiJzZXJ2aWNlIiwicm9sZSI6bnVsbCwidmlhIjoibWFjaGluZSJ9"
   },
+  "public": {
+    "decoded": {
+      "kind": "public",
+      "via": "public"
+    },
+    "header": "eyJraW5kIjoicHVibGljIiwidmlhIjoicHVibGljIn0"
+  },
   "coordinator": {
     "decoded": {
       "kind": "service",

@@ -118,6 +118,57 @@ fn bearer(page: &Page) -> &str {
 }
 
 #[tokio::test]
+async fn a_public_get_needs_no_client_marker_and_reaches_only_its_service_identity() {
+    let sink = AuditSink::default();
+    let harness = service_started_with(&sink, false, |text| {
+        text.replace(
+            "      asService:\n        role: lookup\n        products: [{product: permits, module: breg}, {product: casework, module: casework}]\n",
+            "",
+        )
+        .replace(
+            "  entries:\n",
+            "  entries:\n    browse:\n      prefix: /api/functions/browse\n      callers: {public: {}}\n      asService: {role: lookup, products: [{product: permits, module: breg}]}\n",
+        )
+    }).await;
+    let url = format!("{}/check/api/functions/browse", harness.check);
+    let response = harness.http.get(&url).send().await.expect("public GET");
+    let answer = support::page(response).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let pass = answer.header("registry-call-pass").expect("public pass");
+    assert_eq!(answer.header("authorization"), None);
+    assert_eq!(
+        answer.header("registry-call-caller"),
+        Some("eyJraW5kIjoicHVibGljIiwidmlhIjoicHVibGljIn0")
+    );
+    let caller_swap = harness
+        .door("GET", "/pass/products/permits/v1/records", Some(pass))
+        .await;
+    assert_eq!(caller_swap.status, StatusCode::FORBIDDEN);
+    let unrelated = harness.service_swap(pass, "casework/v1/records").await;
+    assert_eq!(unrelated.status, StatusCode::FORBIDDEN);
+    let service_swap = harness.service_swap(pass, "permits/v1/records").await;
+    assert_eq!(service_swap.status, StatusCode::OK);
+    assert_eq!(audience_of(bearer(&service_swap)), PERSON_AUDIENCE);
+    assert_eq!(service_swap.header("registry-public-pass"), Some("true"));
+    assert_eq!(service_swap.header("traceparent"), None);
+    for (header, value) in [
+        ("origin", "https://other.example"),
+        ("sec-fetch-site", "cross-site"),
+        ("registry-client", "machine"),
+    ] {
+        let refused = harness
+            .http
+            .get(&url)
+            .header(header, value)
+            .send()
+            .await
+            .expect("refusal");
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert!(!refused.headers().contains_key("registry-call-pass"));
+    }
+}
+
+#[tokio::test]
 async fn an_expired_page_function_session_returns_a_problem_without_redirecting() {
     let clock = TestClock::new();
     let harness = Harness::start_with(Options {

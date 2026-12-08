@@ -26,8 +26,8 @@ use registry_platform_yaml::LocalId;
 use serde::Deserialize;
 
 use super::{
-    block_finding, clean_prefix, prefix_holds, Finding, GatewayAddress, RuntimeConfig,
-    SESSION_PREFIX,
+    block_finding, clean_prefix, prefix_holds, Finding, GatewayAddress, ModuleProduct,
+    RuntimeConfig, SESSION_PREFIX,
 };
 
 /// The path on the internal door at which a function host gives back a pass
@@ -399,13 +399,16 @@ fn one_function(
     base: &str,
     findings: &mut Vec<Finding>,
 ) {
-    if function.callers.page.is_some()
+    if function.is_public() {
+        public_findings(config, function, base, findings);
+    }
+    if (function.callers.page.is_some() || function.is_public())
         && function.timeout_seconds.get() > MAXIMUM_PAGE_FUNCTION_SECONDS
     {
         findings.push(Finding::new(
             "config.out-of-range",
             &format!("{base}/timeoutSeconds"),
-            "a function with a page caller has a timeout of at most 60 seconds",
+            "a function with a page or public caller has a timeout of at most 60 seconds",
             "Set timeoutSeconds to an integer from 1 to 60.",
         ));
     }
@@ -563,7 +566,8 @@ fn one_function(
         }
     }
     let Some(page) = &function.callers.page else {
-        if function.has_machine_caller() && function.as_caller.is_empty() {
+        if (function.has_machine_caller() || function.is_public()) && function.as_caller.is_empty()
+        {
             return;
         }
         findings.push(Finding::new(
@@ -591,6 +595,98 @@ fn one_function(
                 "Declare the kind under signIns, or name a declared kind.",
             ));
         }
+    }
+}
+
+fn public_findings(
+    config: &RuntimeConfig,
+    function: &SessionFunction,
+    base: &str,
+    findings: &mut Vec<Finding>,
+) {
+    if function.callers.page.is_some() || function.has_machine_caller() {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-public-caller",
+            &format!("{base}/callers/public"),
+            "a public function cannot declare another caller kind",
+            "Keep only public under callers.",
+        ));
+    }
+    if !function.as_caller.is_empty() {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-public-caller",
+            &format!("{base}/asCaller"),
+            "a public function has no caller identity",
+            "Remove asCaller and declare the dedicated service authority under asService.",
+        ));
+    }
+    let Some(service) = &function.as_service else {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-public-service-required",
+            &format!("{base}/callers/public"),
+            "a public function requires its own service authority",
+            "Declare asService with a role used only by public functions.",
+        ));
+        return;
+    };
+    if service.products.is_empty() {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-public-service-required",
+            &format!("{base}/asService/products"),
+            "a public function needs at least one product to read",
+            "List the products the public role reaches.",
+        ));
+    }
+    for (index, pair) in service.products.iter().enumerate() {
+        if !config.modules.iter().any(|module| {
+            module.id == pair.module
+                && matches!(
+                    module.product,
+                    Some(ModuleProduct::Breg | ModuleProduct::Scheduling)
+                )
+        }) {
+            findings.push(Finding::new(
+                "platform.session-runtime.function-public-product",
+                &format!("{base}/asService/products/{index}"),
+                "only BReg and Scheduling support public reads",
+                "Remove the product from the public function's authority.",
+            ));
+        }
+    }
+    let client = config.functions.as_ref().and_then(|block| {
+        block
+            .service_identities
+            .iter()
+            .find(|identity| identity.role == service.role)
+            .map(|identity| &identity.client_id)
+    });
+    let shared = config
+        .functions()
+        .iter()
+        .filter(|other| !other.is_public())
+        .any(|other| {
+            other
+                .as_service
+                .as_ref()
+                .is_some_and(|authority| authority.role == service.role)
+                || other
+                    .callers
+                    .machine
+                    .iter()
+                    .any(|entry| entry.role.as_ref() == Some(&service.role))
+                || other.machine_clients().any(|id| Some(id) == client)
+        })
+        || config
+            .sign_ins
+            .iter()
+            .any(|kind| Some(&kind.client_id) == client);
+    if shared {
+        findings.push(Finding::new(
+            "platform.session-runtime.function-public-role-shared",
+            &format!("{base}/asService/role"),
+            "a public function's role and issuer client are reserved for public functions",
+            "Use a dedicated role and issuer client for public functions.",
+        ));
     }
 }
 
@@ -1345,6 +1441,65 @@ pub(crate) mod tests {
                  module: documents}]\n      callers:\n        page:\n          \
                  signIns: [citizen]\npages:\n",
             )
+    }
+
+    pub(crate) fn with_public_function() -> String {
+        with_service_scope_map("{permits: [records:lookup]}")
+            .replace(
+                "      asCaller: [{product: permits, module: breg}, {product: documents, module: documents}]\n",
+                "",
+            )
+            .replace(
+                "      callers:\n        page:\n          signIns: [citizen]\n",
+                "      callers: {public: {}}\n",
+            )
+    }
+
+    #[test]
+    fn public_mode_accepts_a_function_with_its_own_service_identity() {
+        let config = load(&with_public_function()).expect("a dedicated public function loads");
+        assert_eq!(config.functions().len(), 1);
+        assert!(config.functions()[0].is_public());
+        assert!(!config.functions()[0].admits_page("citizen"));
+        assert!(config.functions()[0].as_caller.is_empty());
+    }
+
+    #[test]
+    fn public_mode_rejects_mixed_authority_and_shared_roles() {
+        let runtime = with_public_function();
+        for (invalid, suffix, pointer) in [
+            (
+                runtime.replace("callers: {public: {}}", "callers: {public: {}, page: {signIns: [citizen]}}"),
+                "function-public-caller",
+                "/functions/entries/renew/callers/public",
+            ),
+            (
+                runtime.replace(
+                    "      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\n",
+                    "",
+                ),
+                "function-public-service-required",
+                "/functions/entries/renew/callers/public",
+            ),
+            (
+                runtime.replace(
+                    "      callers:",
+                    "      asCaller: [{product: permits, module: breg}]\n      callers:",
+                ),
+                "function-public-caller",
+                "/functions/entries/renew/asCaller",
+            ),
+            (
+                runtime.replace(
+                    "pages:\n",
+                    "    signed:\n      prefix: /api/functions/signed\n      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\n      callers: {page: {signIns: [citizen]}}\npages:\n",
+                ),
+                "function-public-role-shared",
+                "/functions/entries/renew/asService/role",
+            ),
+        ] {
+            found(&invalid, &code(suffix), pointer);
+        }
     }
 
     #[test]

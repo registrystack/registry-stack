@@ -180,6 +180,7 @@ struct Expected {
     internal_filters: Vec<Value>,
     /// With a function, the generated access log for the function routes.
     access_log: Vec<Value>,
+    public_routes: bool,
 }
 
 impl Expected {
@@ -317,6 +318,11 @@ impl Expected {
                 .transpose()?
                 .map(items)
                 .unwrap_or_default(),
+            public_routes: config.pages.iter().any(|page| page.public)
+                || config
+                    .functions()
+                    .iter()
+                    .any(crate::config::FunctionConfig::is_public),
             internal_listener,
             review_listener,
         })
@@ -1157,7 +1163,10 @@ pub fn write_verified_route_inventory(
         .pages
         .iter()
         .map(|page| {
-            let mut item = json!({"prefix": page.prefix, "signIn": page.sign_in.as_str()});
+            let mut item = match &page.sign_in {
+                Some(kind) => json!({"prefix": page.prefix, "signIn": kind.as_str()}),
+                None => json!({"prefix": page.prefix, "public": true}),
+            };
             if page.match_mode == PageMatch::Exact {
                 item["match"] = json!(page.match_mode);
             }
@@ -1180,12 +1189,16 @@ pub fn write_verified_route_inventory(
                     modules.push(pair.module.as_str());
                 }
             }
-            json!({
+            let mut route = json!({
                 "id": function.id.as_str(),
                 "prefix": function.prefix(),
                 "signIns": callers,
                 "modules": modules,
-            })
+            });
+            if function.is_public() {
+                route["public"] = json!(true);
+            }
+            route
         })
         .collect();
     let mut projection = json!({"modules": modules, "pages": pages});
@@ -2345,6 +2358,23 @@ fn page_overlaps_prefix(page: &PageConfig, prefix: &str) -> bool {
 
 fn verify_manager(expected: &Expected, manager: &Value, findings: &mut Vec<String>) {
     verify_chain(expected, manager, findings);
+    if expected.public_routes {
+        if array(manager, "access_log")
+            .iter()
+            .any(|log| !expected.access_log.contains(log))
+            || mentions(manager, "upstream_log")
+        {
+            findings.push(
+                "a manager serving public routes may use only the generated Session access logs, which exclude public requests"
+                    .to_owned(),
+            );
+        }
+        if manager.get("tracing").is_some() {
+            findings.push(
+                "a manager serving public routes must have request tracing disabled".to_owned(),
+            );
+        }
+    }
     for upgrade in array(manager, "upgrade_configs") {
         if upgrade.get("filters").is_some() {
             findings.push(format!(
@@ -3440,7 +3470,9 @@ mod tests {
 
     use super::*;
     use crate::config::tests::TEST_PRODUCTION;
-    use crate::gateway::tests::{files, fragment_of, functions_fixture_text, sequence, FIXTURE};
+    use crate::gateway::tests::{
+        files, fragment_of, functions_fixture_text, public_fixture_text, sequence, FIXTURE,
+    };
 
     const MANAGER: &str = "/static_resources/listeners/0/filter_chains/0/filters/0/typed_config";
 
@@ -4078,6 +4110,23 @@ end
                 ["leak"] = json!(field);
             function_refuses(&document, "access_log references a credential");
         }
+    }
+
+    #[test]
+    fn public_routes_refuse_a_host_log_without_the_public_exclusion() {
+        let runtime = public_fixture_text();
+        let mut document = assembled_from(&runtime);
+        verified_against(&runtime, &document).expect("a public assembly uses the generated logs");
+        manager(&mut document)["access_log"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("filter");
+        let Err(GatewayError::Assembled(findings)) = verified_against(&runtime, &document) else {
+            panic!("a public assembly cannot log individual public requests");
+        };
+        assert!(findings
+            .iter()
+            .any(|finding| finding.contains("exclude public requests")));
     }
 
     /// The route that sends a path no function holds to the check is held

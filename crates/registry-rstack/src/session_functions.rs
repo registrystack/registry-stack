@@ -13,9 +13,9 @@ use registry_platform_config::service_compiler::{
 use registry_platform_config::service_roles::{roles_from_document, ServiceRoles};
 use registry_platform_config::session_functions::{
     CoordinatorCaller, FunctionCallers, MachineCaller, PageCaller, PageMatch, PassCaps,
-    ProductModule, ResourceUri, ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity,
-    SessionFunction, SessionFunctionsBlock, SessionModule, SessionView, FUNCTIONS_PREFIX,
-    MACHINE_FUNCTIONS_PREFIX, SESSION_PREFIX, SESSION_RUNTIME_FORMAT,
+    ProductModule, PublicCaller, ResourceUri, ServiceAuthority, ServiceCallsPerPerson,
+    ServiceIdentity, SessionFunction, SessionFunctionsBlock, SessionModule, SessionView,
+    FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, SESSION_PREFIX, SESSION_RUNTIME_FORMAT,
 };
 use registry_platform_config::{AuthoredExpressions, SecretProvider};
 use registry_platform_yaml::{
@@ -482,6 +482,7 @@ impl Generation<'_> {
                 .expect("checked by the compiler"),
             callers: FunctionCallers {
                 page,
+                public: function.callers.public.then_some(PublicCaller {}),
                 machine,
                 coordinator,
             },

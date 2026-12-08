@@ -206,6 +206,10 @@
         "page": {
           "$ref": "#/$defs/PageCallerConfig",
           "description": "A page of the service, with the person's session cookie."
+        },
+        "public": {
+          "$ref": "#/$defs/PublicCaller",
+          "description": "The public, without a session or bearer identity. Write `{}`."
         }
       },
       "type": "object"
@@ -252,6 +256,52 @@
                       "maximum": 60
                     }
                   }
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "callers": {
+                      "required": [
+                        "public"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "asCaller": {
+                      "maxItems": 0
+                    },
+                    "asService": {
+                      "properties": {
+                        "products": {
+                          "minItems": 1
+                        }
+                      }
+                    },
+                    "callers": {
+                      "not": {
+                        "required": [
+                          "page"
+                        ]
+                      },
+                      "properties": {
+                        "coordinator": {
+                          "maxItems": 0
+                        },
+                        "machine": {
+                          "maxItems": 0
+                        }
+                      }
+                    },
+                    "timeoutSeconds": {
+                      "maximum": 60
+                    }
+                  },
+                  "required": [
+                    "asService"
+                  ]
                 }
               }
             ],
@@ -764,7 +814,7 @@
           }
         }
       ],
-      "description": "A page route: pages under the prefix need a session of one kind.",
+      "description": "A page route: pages under the prefix are public or need a session of one kind.",
       "else": {
         "properties": {
           "upstream": {
@@ -783,6 +833,33 @@
           }
         }
       },
+      "oneOf": [
+        {
+          "properties": {
+            "public": {
+              "const": false
+            }
+          },
+          "required": [
+            "signIn"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "signIn"
+            ]
+          },
+          "properties": {
+            "public": {
+              "const": true
+            }
+          },
+          "required": [
+            "public"
+          ]
+        }
+      ],
       "properties": {
         "match": {
           "$ref": "#/$defs/PageMatch",
@@ -804,9 +881,14 @@
           ],
           "description": "The path prefix the pages sit under: it starts with `/`. Ending with\n`/`, it holds the paths below it; without, also that exact path."
         },
+        "public": {
+          "default": false,
+          "description": "Serve this page without a session.",
+          "type": "boolean"
+        },
         "signIn": {
           "$ref": "#/$defs/LocalId",
-          "description": "The kind of session the pages need."
+          "description": "The kind of session a signed page needs."
         },
         "upstream": {
           "$ref": "#/$defs/UpstreamConfig",
@@ -814,8 +896,7 @@
         }
       },
       "required": [
-        "prefix",
-        "signIn"
+        "prefix"
       ],
       "then": {
         "properties": {
@@ -972,6 +1053,11 @@
         "signingKeyRef",
         "scopes"
       ],
+      "type": "object"
+    },
+    "PublicCaller": {
+      "additionalProperties": false,
+      "description": "A public caller supplies no identity.",
       "type": "object"
     },
     "RateLimitConfig": {
@@ -1688,7 +1774,7 @@
       "type": "array"
     },
     "pages": {
-      "description": "The page routes that need a session of one kind.",
+      "description": "The public and signed page routes.",
       "items": {
         "$ref": "#/$defs/PageConfig"
       },

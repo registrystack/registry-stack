@@ -154,6 +154,27 @@ fn generated_functions(service: &str, session: &Value, receipt: &Value) -> Value
         .clone()
 }
 
+#[test]
+fn projects_a_public_function_without_signed_caller_authority() {
+    let service = SERVICE
+        .replace("breg: [read, renew], coordinator: [run]", "breg: [read]")
+        .replace(
+            "    callers:\n      page: {roles: [clerk]}\n      machine: {roles: [scheduler]}\n      coordinator: {}\n    asCaller: [permits]\n",
+            "    callers: {public: {}}\n",
+        );
+    let mut identity = receipt(&service);
+    identity.pointer_mut(PRODUCT_BINDING).unwrap()["accessProfiles"] = json!(["read"]);
+    identity.pointer_mut(PRODUCT_BINDING).unwrap()["scopes"] = json!(["permits:read"]);
+    let functions = generated_functions(&service, &session(), &identity);
+    let function = &functions["entries"]["renewal"];
+    assert_eq!(function["callers"], json!({"public": {}}));
+    assert_eq!(function["asCaller"], json!([]));
+    assert_eq!(
+        function["asService"],
+        json!({"role": "reader", "products": [{"product": "permits", "module": "registry"}]}),
+    );
+}
+
 fn assert_refusal(output: Output, code: &str, pointer: &str) {
     let error = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(1), "{code}: {error}");

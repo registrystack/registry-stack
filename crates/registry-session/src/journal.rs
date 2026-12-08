@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use registry_platform_audit::{
-    AuditError, AuditKeyHasher, AuditRequest, AuditUnavailable, AuditWriter,
+    AuditEntry, AuditError, AuditKeyHasher, AuditRequest, AuditUnavailable, AuditWriter,
 };
 use serde_json::{json, Map, Value};
 
@@ -53,6 +53,8 @@ pub enum JournalError {
     NotReady,
     #[error("a journal timestamp could not be written")]
     Time,
+    #[error("public calls use the aggregate journal")]
+    PublicCall,
 }
 
 const AUDIT_SCHEMA: &str = "registry-session-audit/v1";
@@ -261,6 +263,7 @@ impl CallFacts {
         let door = match ended.holder {
             crate::pass::PassHolder::Person { .. } => "cookie",
             crate::pass::PassHolder::Service { .. } => "machine",
+            crate::pass::PassHolder::Public { .. } => return Self(Map::new()),
         };
         let mut facts = Self::call(&ended.function, &ended.call_id, door)
             .with("ended", ended.ended.as_str())
@@ -504,6 +507,24 @@ impl Journal {
         .map(drop)
     }
 
+    pub(crate) async fn record_public_count(
+        &self,
+        record: &crate::public_calls::PublicCount<'_>,
+    ) -> Result<(), JournalError> {
+        let writer = self.writer().await.ok_or(JournalError::NotReady)?;
+        let correlation = crate::store::random_token().map_err(|_| JournalError::Random)?;
+        let entry = AuditEntry::response(
+            "registry-session-public-audit/v1",
+            correlation,
+            json!(record),
+        );
+        if let Err(error) = writer.append(entry).await {
+            self.fault.note();
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     pub(crate) async fn record_holder(
         &self,
         action: Action,
@@ -535,6 +556,7 @@ impl Journal {
                     .respond(outcome, reason, None)
                     .await
             }
+            PassHolder::Public { .. } => Err(JournalError::PublicCall),
         }
     }
 
@@ -989,6 +1011,7 @@ mod tests {
                 )],
                 status: Some(201),
                 bundle_digest: None,
+                product_refused: false,
             })
             .await
             .expect("end");

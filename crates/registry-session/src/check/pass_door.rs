@@ -37,7 +37,7 @@ use crate::pass::{Lookup, PassGrant, PassHolder, Release};
 use crate::wire::{ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, TRACEPARENT_HEADER};
 use crate::wire::{
     BUNDLE_DIGEST_HEADER, DECLARATION_DIGEST_HEADER, FUNCTION_AUTHORITY_HEADER,
-    FUNCTION_STATUS_HEADER, SOURCE_PROFILE_HEADER,
+    FUNCTION_STATUS_HEADER, PRODUCT_REFUSED_HEADER, PUBLIC_PASS_HEADER, SOURCE_PROFILE_HEADER,
 };
 
 /// The path prefix the internal listener adds to the original path.
@@ -56,6 +56,8 @@ const SERVICE_AUTHORITY: &str = "service";
 /// The headers the gateway removes from a swapped call before it goes on.
 const SWAP_REMOVES: &str = "cookie,registry-function-authority,\
                             registry-declaration-digest,registry-bundle-digest";
+const PUBLIC_SWAP_REMOVES: &str = "cookie,registry-function-authority,registry-declaration-digest,\
+    registry-bundle-digest,traceparent,tracestate,baggage,x-request-id,user-agent,x-forwarded-for,forwarded";
 
 /// What the door decided for one request.
 #[derive(Debug)]
@@ -66,7 +68,7 @@ enum Answer {
     /// It holds the token itself, so no allow leaves the door without one.
     Swapped {
         token: BearerToken,
-        traceparent: String,
+        traceparent: Option<String>,
     },
     /// 204: the pass was given back.
     Released,
@@ -85,13 +87,19 @@ impl Answer {
                 // What the binding sent is for the door alone.
                 headers.insert(
                     axum::http::HeaderName::from_static("x-envoy-auth-headers-to-remove"),
-                    axum::http::HeaderValue::from_static(SWAP_REMOVES),
+                    axum::http::HeaderValue::from_static(if traceparent.is_some() {
+                        SWAP_REMOVES
+                    } else {
+                        PUBLIC_SWAP_REMOVES
+                    }),
                 );
-                headers.insert(
-                    axum::http::HeaderName::from_static(TRACEPARENT_HEADER),
-                    axum::http::HeaderValue::from_str(&traceparent)
-                        .expect("a traceparent is hex and dashes"),
-                );
+                if let Some(traceparent) = traceparent {
+                    headers.insert(
+                        axum::http::HeaderName::from_static(TRACEPARENT_HEADER),
+                        axum::http::HeaderValue::from_str(&traceparent)
+                            .expect("a traceparent is hex and dashes"),
+                    );
+                }
                 response
             }
             Self::Released => {
@@ -148,7 +156,7 @@ fn swapped(allowed: Decision, call_id: &str) -> Answer {
     match super::random_hex(8) {
         Ok(span) => Answer::Swapped {
             token,
-            traceparent: format!("00-{call_id}-{span}-01"),
+            traceparent: Some(format!("00-{call_id}-{span}-01")),
         },
         Err(error) => {
             tracing::error!(%error, "the operating system random source failed");
@@ -243,6 +251,8 @@ impl<G: Grants> Checker<G> {
                 Release {
                     status: function_status(headers),
                     bundle_digest: bundle_digest(headers).map(str::to_owned),
+                    product_refused: single_header(headers, PRODUCT_REFUSED_HEADER)
+                        == Ok(Some("true")),
                 },
             );
             return Answer::Released;
@@ -328,21 +338,29 @@ impl<G: Grants> Checker<G> {
         let refused = SwapRefusal::REFUSED;
         // Read after the lookup, so an ended pass says so whatever the host
         // sent.
-        if (service && grant.as_service.is_none())
-            || (!service && authority != Ok(Some(CALLER_AUTHORITY)))
-        {
+        let allowed = match authority {
+            Ok(Some(SERVICE_AUTHORITY)) => grant.as_service.is_some(),
+            Ok(Some(CALLER_AUTHORITY)) => !grant.holder.is_public(),
+            _ => false,
+        };
+        if !allowed {
             return self.refuse_swap(grant, facts, refused).await;
         }
         // The bundle was built from the declaration the runtime file was
         // generated from, or the call is refused.
-        let expected = config.declaration_digest();
+        let expected = match &grant.holder {
+            PassHolder::Public { declaration } => Some(declaration.as_str()),
+            _ => config.declaration_digest(),
+        };
         let sent = single_header(headers, DECLARATION_DIGEST_HEADER);
         if expected.is_none() || sent != Ok(expected) {
-            tracing::warn!(
-                expected = expected.unwrap_or("none"),
-                sent = sent_digest(sent),
-                "a pass swap was refused: the declaration digest differs"
-            );
+            if !grant.holder.is_public() {
+                tracing::warn!(
+                    expected = expected.unwrap_or("none"),
+                    sent = sent_digest(sent),
+                    "a pass swap was refused: the declaration digest differs"
+                );
+            }
             let mismatch = SwapRefusal {
                 outcome: Outcome::Refused,
                 problem: ProblemKind::DeclarationMismatch,
@@ -431,7 +449,9 @@ impl<G: Grants> Checker<G> {
             return self.refuse_swap(grant, facts, unavailable).await;
         };
         if !journal.ready().await {
-            tracing::error!("a service swap was refused: the audit journal is not ready");
+            if !grant.holder.is_public() {
+                tracing::error!("a service swap was refused: the audit journal is not ready");
+            }
             return (Answer::Decided(Decision::Unavailable), Counted::Refused);
         }
         if let Err(refusal) = self.swap_liveness(grant, pass) {
@@ -463,6 +483,15 @@ impl<G: Grants> Checker<G> {
         };
         if let Err(refusal) = self.swap_liveness(grant, pass) {
             return self.refuse_swap(grant, facts, refusal).await;
+        }
+        if grant.holder.is_public() {
+            return (
+                Answer::Swapped {
+                    token,
+                    traceparent: None,
+                },
+                Counted::Ok,
+            );
         }
         self.record_swap(grant, pass, facts, Decision::allow(Some(token)))
             .await
@@ -496,6 +525,9 @@ impl<G: Grants> Checker<G> {
         facts: CallFacts,
         refusal: SwapRefusal,
     ) -> (Answer, Counted) {
+        if grant.holder.is_public() {
+            return (Answer::Decided(refusal.answer), Counted::Refused);
+        }
         let answer = match self
             .journal_swap(
                 grant,
@@ -630,11 +662,25 @@ async fn pass_handler<G: Grants>(State(checker): State<Checker<G>>, request: Req
         .uri()
         .path_and_query()
         .map_or("", |target| target.as_str());
+    let public_functions = checker.inner.public_calls.is_some();
+    let public = public_functions
+        && presented_pass(request.headers())
+            .and_then(|pass| checker.inner.passes.public_holder(pass))
+            .unwrap_or(true);
     let answer = checker
         .decide_pass(request.method(), target, request.headers())
         .await;
-    tracing::info!(outcome = answer.outcome(), "pass check");
-    answer.into_response()
+    if !public {
+        tracing::info!(outcome = answer.outcome(), "pass check");
+    }
+    let mut response = answer.into_response();
+    if public_functions {
+        response.headers_mut().insert(
+            PUBLIC_PASS_HEADER,
+            axum::http::HeaderValue::from_static(if public { "true" } else { "false" }),
+        );
+    }
+    response
 }
 
 #[cfg(test)]
@@ -776,6 +822,100 @@ mod tests {
                 ],
             )
             .await
+        }
+    }
+
+    #[tokio::test]
+    async fn unsigned_public_pass_stays_on_its_service_declaration_and_counts_its_end() {
+        let lines = AuditLines::default();
+        let runtime = crate::config::functions_tests::with_public_function();
+        let harness = Harness::with_functions(&runtime, &lines);
+        let admit = || {
+            harness.call(
+                "POST",
+                "/check/api/functions/renew",
+                &[("registry-client", "page")],
+            )
+        };
+        let admitted = admit().await;
+        assert_eq!(admitted.status, StatusCode::OK);
+        let pass = admitted.header("registry-call-pass").expect("public pass");
+        let bearer = format!("Bearer {pass}");
+        for (target, authority, declaration, status) in [
+            (
+                "/pass/products/permits/records",
+                "caller",
+                DECLARATION,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "/pass/products/casework/records",
+                "service",
+                DECLARATION,
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "/pass/products/permits/records",
+                "service",
+                &"e".repeat(64),
+                StatusCode::CONFLICT,
+            ),
+        ] {
+            let reply = harness
+                .door(
+                    "GET",
+                    target,
+                    &[
+                        ("authorization", &bearer),
+                        (FUNCTION_AUTHORITY_HEADER, authority),
+                        (DECLARATION_DIGEST_HEADER, declaration),
+                    ],
+                )
+                .await;
+            assert_eq!(reply.status, status);
+            assert_eq!(reply.authorization(), None);
+            assert_eq!(reply.header(PUBLIC_PASS_HEADER), Some("true"));
+        }
+        let released = harness
+            .release(
+                pass,
+                &[
+                    (FUNCTION_STATUS_HEADER, "403"),
+                    (PRODUCT_REFUSED_HEADER, "true"),
+                ],
+            )
+            .await;
+        assert_eq!(released.status, StatusCode::NO_CONTENT);
+        assert_eq!(released.header(PUBLIC_PASS_HEADER), Some("true"));
+        let failed = admit().await;
+        let pass = failed.header("registry-call-pass").expect("public pass");
+        assert_eq!(
+            harness
+                .release(pass, &[(FUNCTION_STATUS_HEADER, "500")])
+                .await
+                .status,
+            StatusCode::NO_CONTENT,
+        );
+        assert!(lines.text().is_empty());
+        harness.clock.advance(std::time::Duration::from_secs(60));
+        harness
+            .checker
+            .live_calls()
+            .public_calls
+            .unwrap()
+            .flush(false)
+            .await;
+        let collected: Vec<Value> = lines
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("audit entry"))
+            .collect();
+        assert_eq!(collected.len(), 2);
+        assert_eq!(collected[0]["record"]["outcome"], "refused-by-product");
+        assert_eq!(collected[1]["record"]["outcome"], "failed");
+        for entry in collected {
+            assert_eq!(entry["record"]["count"], 1);
+            assert_eq!(entry["record"]["declarationDigest"], DECLARATION);
         }
     }
 
@@ -1856,6 +1996,7 @@ mod tests {
             timeout_milliseconds: 7,
             traceparent: "trace-shown".to_owned(),
             machine: None,
+            public: false,
         };
         let printed = format!("{headers:?}");
         assert!(printed.contains("call-id-shown"), "{printed}");

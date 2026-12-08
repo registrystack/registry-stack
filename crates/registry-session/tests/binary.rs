@@ -913,6 +913,21 @@ fn envoy_validates_the_generated_standalone_configuration_with_a_function() {
     }
 }
 
+#[test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+fn envoy_validates_the_generated_standalone_configuration_with_a_public_function() {
+    let runtime = functions_unix_standalone_runtime()
+        .replace(
+            "functions:\n  declarationDigest:",
+            "functions:\n  serviceId: permits\n  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n  declarationDigest:",
+        )
+        .replace(
+            "pages:\n",
+            "    find:\n      prefix: /api/functions/find\n      callers: {public: {}}\n      asService:\n        role: lookup\n        products: [{product: permits, module: breg}]\npages:\n  - prefix: /find/\n    public: true\n    upstream: {cluster: pages}\n",
+        );
+    validate_functions_standalone(&runtime);
+}
+
 /// Validate the standalone configuration for `runtime_text` in the pinned
 /// Envoy.
 fn validate_functions_standalone(runtime_text: &str) {

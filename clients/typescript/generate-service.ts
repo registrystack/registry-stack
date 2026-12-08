@@ -411,6 +411,8 @@ export function generatePreviewRoutes(functions: readonly string[]): string {
 export interface PreviewFunction {
   /** Whether a person's page calls the function. Only such a function acts as its caller. */
   page: boolean
+  /** Visitors may call it without signing in. */
+  public?: boolean
   /** The products the function acts on as its caller: each product reference, with its kind. */
   products: Readonly<Record<string, string>>
   /** Products the function reaches under its declared service identity. */
@@ -444,11 +446,12 @@ export type FunctionPerson = {
   readonly claims: Readonly<Record<string, unknown>>
 }
 type FutureCallerVia = string & Record<never, never>
-/** Who called: a person or a service. Each kind can gain more ways to call. */
+/** Who called the function. */
 export type Caller =
   | { readonly kind: "person"; readonly via: "page" | FutureCallerVia; readonly person: FunctionPerson }
   | { readonly kind: "service"; readonly via: "machine" | "coordinator" | FutureCallerVia;
       readonly role: string | null; readonly clientId: string }
+  | { readonly kind: "public"; readonly via: "public" }
 export type FunctionLog = (message: string) => void
 type CallContext = {
   /** Who called. */
@@ -482,7 +485,9 @@ type CallContext = {
  * What a handler gets beside the request. A function a person's page calls also gets
  * asCaller: one client per product it declares, acting as the person who called.
  */
-export type FunctionContext<N extends FunctionName> = Omit<CallContext, "secrets" | "connections">
+export type FunctionContext<N extends FunctionName> = Omit<CallContext, "secrets" | "connections" | "caller">
+  & { readonly caller: Declared<N>["public"] extends true
+    ? Extract<Caller, { kind: "public" }> : Exclude<Caller, { kind: "public" }> }
   & (Declared<N>["page"] extends true ? { readonly asCaller: CallerClients<N> } : Record<never, never>)
   & (keyof Declared<N>["serviceProducts"] extends never ? Record<never, never> : { readonly asService: ServiceClients<N> })
   & { readonly secrets: Readonly<Record<Declared<N>["secrets"][number], string>> }
@@ -618,6 +623,9 @@ function readCaller(value: string | null): Caller | undefined {
     && (caller.role === null || isFact(caller.role)) && isFact(caller.clientId)) {
     return Object.freeze({ kind: "service", via: caller.via, role: caller.role, clientId: caller.clientId })
   }
+  if (caller.kind === "public" && caller.via === "public" && exactly(caller, ["kind", "via"])) {
+    return Object.freeze({ kind: "public", via: "public" })
+  }
   return undefined
 }
 
@@ -637,12 +645,14 @@ function isPrivateBrowserCookieName(name: string): boolean {
 }
 
 // Strip platform credentials and headers, and headers owned by the connection.
-function handlerHeaders(headers: Headers, page: boolean): Headers {
+const visitorHeaders = ["forwarded", "user-agent", "x-forwarded-for", "x-request-id", "traceparent", "tracestate", "baggage"]
+
+function handlerHeaders(headers: Headers, page: boolean, publicCall: boolean): Headers {
   const connection = connectionNames(headers)
   const kept = new Headers()
   for (const [name, value] of headers) {
     if (name === "authorization" || name.startsWith("registry-") || name.startsWith("x-envoy-")
-      || hopByHop.includes(name) || connection.includes(name)) continue
+      || hopByHop.includes(name) || connection.includes(name) || publicCall && visitorHeaders.includes(name)) continue
     if (name === "cookie") {
       if (page) {
         const cookies = value.split(/[;,]/u).map(pair => pair.trim()).filter(pair =>
@@ -654,6 +664,16 @@ function handlerHeaders(headers: Headers, page: boolean): Headers {
     kept.append(name, value)
   }
   return kept
+}
+
+function protectPublicAnswer(answer: Response): Response {
+  const headers = answer.headers
+  for (const name of [...headers.keys()]) {
+    if (name.startsWith("registry-") || name.startsWith("x-envoy-")
+      || name === "authorization" || name === "set-cookie" || visitorHeaders.includes(name)) headers.delete(name)
+  }
+  headers.set("cache-control", "no-store")
+  return answer
 }
 
 // Keep the handler's ordinary headers and cookies. Write the call ID and outcome here, and
@@ -695,8 +715,9 @@ const doorProblems = {
 type DoorProblem = keyof typeof doorProblems
 type FailedSwap = { kind: DoorProblem; retryAfter: string }
 
-function hostLog(host: HostCall, name: string, callId: string | undefined): CallContext["log"] {
+function hostLog(host: HostCall, name: string, callId: string | undefined, publicCall = false): CallContext["log"] {
   const write = (level: string): FunctionLog => message => {
+    if (publicCall) return
     const text = host.dev?.showErrors === true ? diagnosticScrubber(host, false)(String(message)) : String(message)
     for (const line of text.split(/\r?\n/u)) host.log({ level, function: name, callId, message: line })
   }
@@ -986,12 +1007,15 @@ function doorAt(address: string): Door {
 
 function notStarted(request: Request): Response {
   const id = request.headers.get(functionCallHeaders.id)
-  return problem(503, "not-started", "Function not started", "The function did not start this call. Try again.",
-    id !== null && callIdPattern.test(id) ? id : undefined, false, { "retry-after": "1" })
+  const publicCall = readCaller(request.headers.get(functionCallHeaders.caller))?.kind === "public"
+  const answer = problem(503, "not-started", "Function not started", "The function did not start this call. Try again.",
+    !publicCall && id !== null && callIdPattern.test(id) ? id : undefined, false, { "retry-after": "1" })
+  return publicCall ? protectPublicAnswer(answer) : answer
 }
 
-async function releasePass(name: string, callId: string, pass: string, host: HostCall, status: number): Promise<void> {
-  const log = hostLog(host, name, callId)
+async function releasePass(name: string, callId: string, pass: string, host: HostCall, status: number,
+    publicCall: boolean, productRefused = false): Promise<void> {
+  const log = hostLog(host, name, callId, publicCall)
   try {
     const door = doorAt(host.productsUrl)
     const ending = await sendDoorRequest(door, callId, door.base + "/registry-call-pass", {
@@ -999,6 +1023,7 @@ async function releasePass(name: string, callId: string, pass: string, host: Hos
       headers: {
         authorization: "Bearer " + pass, [functionDoorHeaders.bundleDigest]: host.bundleDigest,
         [functionDoorHeaders.status]: String(status),
+        ...(productRefused && { [functionDoorHeaders.productRefused]: "true" }),
       },
       signal: AbortSignal.timeout(2_000), redirect: "error",
     })
@@ -1105,22 +1130,29 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   const read = (header: string) => request.headers.get(header)
   const id = read(functionCallHeaders.id)
   const callId = id !== null && callIdPattern.test(id) ? id : undefined
-  const log = hostLog(host, name, callId)
   const timeout = read(functionCallHeaders.timeout)
   const caller = readCaller(read(functionCallHeaders.caller))
+  const publicCall = declared.public || caller?.kind === "public"
+  const visitorId = publicCall ? undefined : callId
+  const log = hostLog(host, name, callId, publicCall)
   const pass = read(functionCallHeaders.pass)
+  const unavailable = () => {
+    const answer = problem(500, "failed", "Function failed", "The function could not run this call.", visitorId, false)
+    return publicCall ? protectPublicAnswer(answer) : answer
+  }
   let door: Door
   try {
     door = doorAt(host.productsUrl)
   } catch (error) {
     log.error(exceptionMessage(host, "The host's productsUrl is invalid", error))
-    return problem(500, "failed", "Function failed", "The function could not run this call.", callId, false)
+    return unavailable()
   }
-  // A person's call always comes with the credential its clients act with. A service's call may not.
+  // A person or visitor needs a pass. A service caller may have no products.
   if (callId === undefined || timeout === null || !timeLeftPattern.test(timeout) || caller === undefined
-    || (pass !== null && !passPattern.test(pass)) || (caller.kind === "person" && pass === null)) {
+    || declared.public !== (caller.kind === "public")
+    || (pass !== null && !passPattern.test(pass)) || (caller.kind !== "service" && pass === null)) {
     log.error("The call came without the platform's call headers, so the function did not run.")
-    return problem(500, "failed", "Function failed", "The function could not run this call.", callId, false)
+    return unavailable()
   }
   const expiresAt = arrivedAt + Number(timeout)
   const remaining = () => Math.max(0, expiresAt - performance.now())
@@ -1139,8 +1171,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   const outcomeUnknown = () => connectionReads > 0 || dispatch.writes > 0 || dispatch.pending > 0 ||
     dispatch.outboundMarked || work.length > 0
   const writeActivity = () => connectionReads + dispatch.writeStarts + work.length
-  const suppliedKey = read("idempotency-key")
-  const callKey = suppliedKey || (caller.kind === "person" ? callId : undefined)
+  const suppliedKey = publicCall ? null : read("idempotency-key")
+  const callKey = suppliedKey || (caller.kind !== "service" ? callId : undefined)
   const callerKey = functionCallerKey(caller)
   const idempotencyKey: CallContext["idempotencyKey"] = (label, ...parts) => {
     if (callKey === undefined) throw new TypeError("Deriving an idempotency key for this call requires an Idempotency-Key header.")
@@ -1159,6 +1191,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     return supplied ?? idempotencyKey("auto", operationId, index)
   }
   let failedSwap: FailedSwap | undefined
+  let productRefused = false
   const failedProducts = new WeakMap<RegistryError, string>()
   const refusedMutations = new WeakSet<AbortSignal>()
   let pendingMutations = 0
@@ -1179,7 +1212,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     const serviceRetry = caller.kind === "service" && ["upstream-failed", "timeout", "busy"].includes(suffix)
     const retry = retryAfter ?? (serviceRetry || suffix === "busy" || suffix === "not-started" ? "1" : undefined)
     const scrub = diagnosticScrubber(host)
-    return problem(serviceRetry ? 503 : status, suffix, scrub(title), scrub(detail), callId, outcomeUnknown(),
+    return problem(serviceRetry ? 503 : status, suffix, scrub(title), scrub(detail), visitorId, outcomeUnknown(),
       retry === undefined ? {} : { "retry-after": retry }, scrubProblemFields(extra, scrub))
   }
   const timeoutAnswer = () => failureAnswer(504, "timeout", "Function timed out", "The function did not answer in time.")
@@ -1219,7 +1252,9 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     dispatch.pending++
     const response = await sendDoorRequest(door, callId, input, { ...init, headers, signal: requestSignal }, dispatch)
       .finally(() => { dispatch.pending-- })
-    if (response.headers.get("registry-session-answer") === "1" && response.body !== null
+    const sessionAnswer = response.headers.get("registry-session-answer") === "1"
+    if (publicCall && !sessionAnswer && response.status >= 400 && response.status < 500) productRefused = true
+    if (sessionAnswer && response.body !== null
       && response.headers.get("content-type")?.split(";", 1)[0]?.trim() === "application/problem+json") {
       const body = await readBody(response.clone().body!, 4096, expiresAt, ended, requestSignal)
       if (typeof body !== "string") {
@@ -1304,7 +1339,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       if (typeof body === "string") return body
       if (request.signal.aborted) return "aborted" as const
       const copy = new Request(request.url, {
-        method: request.method, headers: handlerHeaders(request.headers, caller.kind === "person"), body: body?.stream(),
+        method: request.method, headers: handlerHeaders(request.headers, caller.kind === "person", publicCall), body: body?.stream(),
         duplex: "half", signal,
       } as RequestInit)
       const ctx = makeContext()
@@ -1326,7 +1361,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     } else if (handled === "aborted") {
       answer = notStarted(request)
     } else if (handled === "body-too-large") {
-      answer = problem(413, "body-too-large", "Function body too large", "The request body exceeds the function limit.", callId, false)
+      answer = problem(413, "body-too-large", "Function body too large", "The request body exceeds the function limit.", visitorId, false)
     } else if (failedSwap !== undefined) {
       if (handled.response instanceof Response) void handled.response.body?.cancel().catch(() => undefined)
       answer = swapAnswer(failedSwap)
@@ -1352,13 +1387,13 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         const unknown = outcomeAtResponse || outcomeUnknown()
         if (body === undefined || writeActivity() !== activityAtResponse || rateLimited && unknown) {
           log.warn("The function's error answer could not be sent with a known outcome. The answer status was changed to 503.")
-          answer = problem(503, "busy", "Function busy", "The function may have made a change.", callId, true,
+          answer = problem(503, "busy", "Function busy", "The function may have made a change.", visitorId, true,
             { "retry-after": result.headers.get("retry-after") ?? "1" })
         } else {
           answerDeadline = ended
           answer = new Response(body,
             { status: result.status, statusText: result.statusText,
-              headers: answerHeaders(result.headers, callId, unknown) })
+              headers: answerHeaders(result.headers, visitorId, unknown) })
         }
       } else if (oversized) {
         void result.body?.cancel().catch(() => undefined)
@@ -1367,7 +1402,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         answerDeadline = ended
         answer = new Response(result.body,
           { status: result.status, statusText: result.statusText,
-            headers: answerHeaders(result.headers, callId, result.status >= 400 && (outcomeAtResponse || outcomeUnknown())) })
+            headers: answerHeaders(result.headers, visitorId, result.status >= 400 && (outcomeAtResponse || outcomeUnknown())) })
       }
     }
   } catch (error) {
@@ -1391,7 +1426,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
           const body = JSON.stringify({
             __proto__: null, ...scrubProblemFields(extras, scrub), type: safeType,
             title: typeof title === "string" ? scrub(title) : "Function refused", code: safeCode,
-            ...(typeof detail === "string" && { detail: scrub(detail) }), traceId: callId,
+            ...(typeof detail === "string" && { detail: scrub(detail) }), traceId: visitorId,
           })
           return { body, requestedStatus, declaredOutcome }
         }
@@ -1403,7 +1438,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
         const status = requestedStatus === 429 && unknown ? 503 : requestedStatus
         // Append the binding's fields without running the author's JSON hooks again.
         const finalBody = body.slice(0, -1) + ',"status":' + status + ',"outcomeUnknown":' + unknown + "}"
-        const headers = answerHeaders(new Headers({ "content-type": "application/problem+json" }), callId, unknown)
+        const headers = answerHeaders(new Headers({ "content-type": "application/problem+json" }), visitorId, unknown)
         if (status >= 400 && declaredOutcome === false && !unknown) headers.set(functionOutcomeHeader, "not-written")
         answer = new Response(finalBody, { status, headers })
         if (status !== requestedStatus) log.warn("The function returned 429 with an unknown outcome. The answer status was changed to 503.")
@@ -1419,8 +1454,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
       if (mapped !== undefined) {
         answer = mapped
       } else {
-        const detail = developmentException(host, error, "message")
-        const stack = developmentException(host, error, "stack")
+        const detail = publicCall ? undefined : developmentException(host, error, "message")
+        const stack = publicCall ? undefined : developmentException(host, error, "stack")
         log.error(detail ? "The function failed: " + detail : "The function failed.")
         answer = failureAnswer(500, "failed", "Function failed", detail ?? "The function failed.",
           undefined, stack === undefined ? {} : { stack })
@@ -1445,11 +1480,14 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     }
   })()
   void Promise.race([settled, ended]).then(async () => {
+    const status = publicCall && host.publicResponseStatus !== undefined
+      ? await Promise.race([host.publicResponseStatus, ended.then(() => 504)]).catch(() => 500)
+      : final.status
     for (const timer of timers) clearTimeout(timer)
     early.abort(new DOMException("The call has ended.", "AbortError"))
-    if (pass !== null) await releasePass(name, callId, pass, host, final.status)
+    if (pass !== null) await releasePass(name, callId, pass, host, status, publicCall, productRefused)
   })
-  return final
+  return publicCall ? protectPublicAnswer(final) : final
 }
 
 /**
@@ -1473,7 +1511,7 @@ export function defineFunction<N extends FunctionName>(
       const callId = request.headers.get(functionCallHeaders.id)
       const pass = request.headers.get(functionCallHeaders.pass)
       if (callId !== null && callIdPattern.test(callId) && pass !== null && passPattern.test(pass)) {
-        await releasePass(name, callId, pass, host, status)
+        await releasePass(name, callId, pass, host, status, declared.public)
       }
     },
   })
@@ -1489,7 +1527,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
   }
   const functions = Object.entries(settings.functions ?? {})
   const fixedReferences = new Map<string, string>()
-  const table = functions.map(([name, { page, products: declared, serviceProducts = {}, secrets = [], connections = [] }]) => {
+  const table = functions.map(([name, { page, public: publicCall = false, products: declared, serviceProducts = {}, secrets = [], connections = [] }]) => {
     if (!functionIdPattern.test(name)) throw new Error('Invalid preview function ID.')
     const connectionNames = new Set<string>()
     const declaredConnections = connections.map(({ name: connection, kind }) => {
@@ -1506,6 +1544,10 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     const entries = Object.entries(declared)
     if (!page && entries.length > 0) {
       throw new Error('Function ' + name + ' has no person caller, so it declares no products to act on as its caller.')
+    }
+    if (publicCall && (page || Object.values(serviceProducts).length === 0
+      || Object.values(serviceProducts).some(kind => kind !== 'breg' && kind !== 'scheduling'))) {
+      throw new Error('Public function ' + name + ' needs service authority for BReg or Scheduling only.')
     }
     const clientsFor = (projects: Array<[string, string]>) => {
       const members = new Set<string>()
@@ -1540,7 +1582,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
       }))
     }
     return '  ' + JSON.stringify(name) + ': ' + JSON.stringify({
-      page, products: clientsFor(entries), serviceProducts: clientsFor(Object.entries(serviceProducts)), secrets,
+      page, public: publicCall, products: clientsFor(entries), serviceProducts: clientsFor(Object.entries(serviceProducts)), secrets,
       connections: declaredConnections,
     }) + ','
   })
@@ -1555,7 +1597,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
     ...table,
     '} as const',
     'type Product = { readonly kind: string; readonly member: string; readonly client: keyof RegistryServerClient }',
-    'type DeclaredFunction = { readonly page: boolean; readonly products: Readonly<Record<string, Product>>; readonly serviceProducts: Readonly<Record<string, Product>>; readonly secrets: readonly string[];',
+    'type DeclaredFunction = { readonly page: boolean; readonly public: boolean; readonly products: Readonly<Record<string, Product>>; readonly serviceProducts: Readonly<Record<string, Product>>; readonly secrets: readonly string[];',
     '  readonly connections: readonly { readonly name: string; readonly kind: HostConnection["kind"] }[] }',
     'export type FunctionName = keyof typeof declaredFunctions',
     'type Declared<N extends FunctionName> = (typeof declaredFunctions)[N]',

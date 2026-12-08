@@ -194,6 +194,11 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
         return Err(GatewayError::NoGatewayBlock);
     }
     let guarded = guarded_routes(config)?;
+    let public_routes = guarded.iter().any(|route| route.public);
+    let public_functions = config
+        .functions()
+        .iter()
+        .any(crate::config::FunctionConfig::is_public);
     let internal = internal(config)?;
     let review = Review::from_config(config)?;
     let mut files = vec![
@@ -205,6 +210,7 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
                 review.is_some(),
                 config.has_machine_door(),
                 config.cookie_namespace().is_some(),
+                public_routes,
             ),
         },
         GeneratedFile {
@@ -223,11 +229,15 @@ pub fn generate(config: &RuntimeConfig) -> Result<Vec<GeneratedFile>, GatewayErr
     if let Some(internal) = &internal {
         files.push(GeneratedFile {
             name: "access-log.yaml",
-            content: public_access_log(config.has_machine_door()),
+            content: public_access_log(config.has_machine_door(), public_routes),
         });
         files.push(GeneratedFile {
             name: "internal-listener.yaml",
-            content: internal_listener(internal, gateway.check_timeout_milliseconds.get()),
+            content: internal_listener(
+                internal,
+                gateway.check_timeout_milliseconds.get(),
+                public_functions,
+            ),
         });
     }
     if let Some(review) = &review {
@@ -518,6 +528,18 @@ function envoy_on_response(handle)
 end
 "#;
 
+const LUA_PUBLIC_CALL_ENTRY: &str = r#"
+local signed_request = envoy_on_request
+function envoy_on_request(handle)
+  local route = handle:streamInfo():dynamicMetadata():get(log_namespace)
+  if route ~= nil and route["public"] then
+    handle:headers():remove("cookie")
+    return
+  end
+  signed_request(handle)
+end
+"#;
+
 /// The stream metadata namespace that holds a function call's id between the
 /// strip, after the check, and the head filter, which writes the answer last.
 pub(super) const CALL_NAMESPACE: &str = "registry-session.call";
@@ -714,11 +736,89 @@ fn call_strip_source(door_pattern: &str, machine: bool) -> String {
     )
 }
 
+// On the outer listener the matched route decides public admission. The
+// caller cannot choose which headers the gateway records or exposes.
+const PUBLIC_ROUTE_LUA: &str = r#"
+local signed_request = envoy_on_request
+local signed_response = envoy_on_response
+local visitor_headers = {
+  cookie = true, authorization = true, forwarded = true, referer = true,
+  ["user-agent"] = true, ["x-forwarded-for"] = true, ["x-request-id"] = true,
+  traceparent = true, tracestate = true, baggage = true
+}
+local function remove_headers(headers, response)
+  local found = {}
+  for name, _ in pairs(headers) do
+    local lower = string.lower(name)
+    if visitor_headers[lower] or string.match(lower, "^x%-envoy%-")
+       or string.match(lower, "^x%-b3%-") or lower == "grpc-trace-bin"
+       or (response and (string.match(lower, "^registry%-") or lower == "set-cookie")) then
+      table.insert(found, name)
+    end
+  end
+  for _, name in ipairs(found) do
+    headers:remove(name)
+  end
+end
+function envoy_on_request(handle)
+  local public = handle:metadata():get("public") == true
+  handle:streamInfo():dynamicMetadata():set(log_namespace, "public", public)
+  if public then
+    local headers = handle:headers()
+    strip(headers)
+    headers:remove(function_outcome_header)
+    remove_headers(headers, false)
+  else
+    signed_request(handle)
+  end
+end
+function envoy_on_response(handle)
+  local route = handle:streamInfo():dynamicMetadata():get(log_namespace)
+  if route ~= nil and route["public"] then
+    local headers = handle:headers()
+    remove_headers(headers, true)
+    headers:replace("cache-control", "no-store")
+    return
+  end
+  signed_response(handle)
+end
+"#;
+
+// The private listener gets the logging classification from the pass check,
+// never from a request header or a product response.
+const PUBLIC_PASS_LUA: &str = r#"
+local checked_request = envoy_on_request
+local checked_response = envoy_on_response
+function envoy_on_request(handle)
+  handle:headers():remove(public_pass_header)
+  checked_request(handle)
+end
+function envoy_on_response(handle)
+  local headers = handle:headers()
+  local metadata = handle:streamInfo():dynamicMetadata()
+  local check = metadata:get(check_namespace)
+  local public = check and check[public_pass_header]
+  if public == nil and headers:get(answer_marker) ~= nil then
+    public = headers:get(public_pass_header)
+  end
+  headers:remove(public_pass_header)
+  if public == "true" or public == "false" then
+    metadata:set(log_namespace, "public", public == "true")
+  end
+  if public == "false" then
+    checked_response(handle)
+  else
+    strip(headers)
+    headers:remove(session_status_header)
+  end
+end
+"#;
+
 /// The head filter: it removes the source authorization both ways, with
 /// functions every call header too, on the listener whose door's prefix
 /// `door_pattern` takes off a path, and the check's carried status from every
 /// answer.
-fn head_filter(out: &mut String, door_pattern: Option<&str>, machine: bool) {
+fn head_filter(out: &mut String, door_pattern: Option<&str>, machine: bool, public_rules: &str) {
     out.push_str(&format!(
         "- name: {}\n\
          \x20 typed_config:\n\
@@ -730,6 +830,7 @@ fn head_filter(out: &mut String, door_pattern: Option<&str>, machine: bool) {
     ));
     if let Some(door_pattern) = door_pattern {
         lua_lines(out, &call_strip_source(door_pattern, machine));
+        lua_lines(out, public_rules);
     } else {
         out.push_str(&format!(
             "\x20       function envoy_on_request(handle)\n\
@@ -763,6 +864,7 @@ fn http_filters(
     review: bool,
     machine: bool,
     namespaced_cookies: bool,
+    public_routes: bool,
 ) -> String {
     let mut out = header(
         "HTTP filters, to splice at the head of the host's chain, in this order, ahead of the \
@@ -770,8 +872,9 @@ fn http_filters(
     );
     head_filter(
         &mut out,
-        (functions || review).then_some(PUBLIC_DOOR_PATTERN),
+        (functions || review || public_routes).then_some(PUBLIC_DOOR_PATTERN),
         machine,
+        if public_routes { PUBLIC_ROUTE_LUA } else { "" },
     );
     out.push_str(&format!(
         "- name: {csrf}\n\
@@ -849,6 +952,15 @@ fn http_filters(
         quoted(STRIP_FILTER)
     ));
     lua_lines(&mut out, &lua_source(functions, namespaced_cookies));
+    if functions && public_routes {
+        lua_lines(
+            &mut out,
+            &format!(
+                "local log_namespace = {}\n{LUA_PUBLIC_CALL_ENTRY}",
+                quoted(LOG_NAMESPACE)
+            ),
+        );
+    }
     out
 }
 
@@ -917,6 +1029,7 @@ struct GuardedRoute<'a> {
     prefix: String,
     match_mode: PageMatch,
     kind: Guarded,
+    public: bool,
     cluster: &'a str,
     prefix_rewrite: Option<&'a str>,
     timeout_seconds: u32,
@@ -933,6 +1046,7 @@ impl<'a> GuardedRoute<'a> {
             prefix,
             match_mode: PageMatch::Prefix,
             kind,
+            public: false,
             cluster: upstream.cluster.as_str(),
             prefix_rewrite: upstream
                 .prefix_rewrite
@@ -977,6 +1091,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             Guarded::Page,
             page.upstream.as_ref()?,
         );
+        route.public = page.public;
         route.match_mode = page.match_mode;
         Some(route)
     });
@@ -987,6 +1102,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         prefix: function.prefix(),
         match_mode: PageMatch::Prefix,
         kind: Guarded::Function,
+        public: function.is_public(),
         cluster: FUNCTIONS_CLUSTER,
         prefix_rewrite: None,
         timeout_seconds: function.timeout_seconds.get(),
@@ -1001,6 +1117,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         prefix: FUNCTIONS_PREFIX.to_owned(),
         match_mode: PageMatch::Prefix,
         kind: Guarded::UnknownFunction,
+        public: false,
         cluster: "",
         prefix_rewrite: None,
         timeout_seconds: 0,
@@ -1016,6 +1133,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
             prefix: format!("{MACHINE_FUNCTIONS_PREFIX}{}", function.id.as_str()),
             match_mode: PageMatch::Prefix,
             kind: Guarded::Machine,
+            public: false,
             cluster: FUNCTIONS_CLUSTER,
             prefix_rewrite: Some(function.prefix.as_str()),
             timeout_seconds: function.timeout_seconds.get(),
@@ -1027,6 +1145,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         prefix: MACHINE_FUNCTIONS_PREFIX.to_owned(),
         match_mode: PageMatch::Prefix,
         kind: Guarded::UnknownMachine,
+        public: false,
         cluster: "",
         prefix_rewrite: None,
         timeout_seconds: 0,
@@ -1233,7 +1352,7 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
             }
         }
         out.push_str("  request_headers_to_remove:\n");
-        if route.kind != Guarded::Function {
+        if route.kind != Guarded::Function || route.public {
             out.push_str(&format!("    - {}\n", quoted(COOKIE_HEADER)));
         }
         if route.kind != Guarded::Module {
@@ -1250,11 +1369,18 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
                 out.push_str(&format!("    - {}\n", quoted(name)));
             }
         }
-        match route.kind {
-            Guarded::Page => response_header_lines(&mut out, "cache-control", "no-cache"),
+        match (route.kind, route.public) {
+            (Guarded::Page, true) => response_header_lines(&mut out, "cache-control", "no-store"),
+            (Guarded::Function, true) => {
+                response_header_lines(&mut out, "cache-control", "no-store");
+                out.push_str(
+                    "    - header:\n        key: \"x-content-type-options\"\n        value: \"nosniff\"\n      append_action: OVERWRITE_IF_EXISTS_OR_ADD\n",
+                );
+            }
+            (Guarded::Page, false) => response_header_lines(&mut out, "cache-control", "no-cache"),
             // A function's host answers with what it computed for the person:
             // a browser never reads it as another type.
-            Guarded::Function | Guarded::Machine => {
+            (Guarded::Function | Guarded::Machine, _) => {
                 response_header_lines(&mut out, "x-content-type-options", "nosniff");
                 out.push_str(&format!(
                     "\x20   - header:\n\
@@ -1265,11 +1391,26 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
                     quoted("private, no-store")
                 ));
             }
-            Guarded::Module | Guarded::UnknownFunction | Guarded::UnknownMachine => {}
+            (Guarded::Module | Guarded::UnknownFunction | Guarded::UnknownMachine, _) => {}
         }
         // A function's own cookies pass; the strip filter removes only the
         // service's.
         marker_removal_lines(&mut out);
+        if route.public {
+            for name in [
+                COOKIE_HEADER,
+                "set-cookie",
+                CALL_ID_HEADER,
+                TRACEPARENT_HEADER,
+                FUNCTION_OUTCOME_HEADER,
+            ] {
+                out.push_str(&format!("    - {}\n", quoted(name)));
+            }
+            out.push_str(&format!(
+                "  metadata:\n    filter_metadata:\n      {}:\n        public: true\n",
+                quoted(SOURCE_STRIP_FILTER),
+            ));
+        }
         out.push_str("  typed_per_filter_config:\n");
         if route.kind.is_machine() {
             check_on(&mut out, MACHINE_FILTER);
@@ -1456,17 +1597,23 @@ const INTERNAL_DOOR: &str = "pass";
 /// the functions' prefix. With a function, no module or page holds it, so
 /// these are the function routes and the route for a function that does not
 /// exist.
-fn public_access_log(machine: bool) -> String {
+fn public_access_log(machine: bool, public_routes: bool) -> String {
     let mut out = header(
         "access log, to add to the access_log of the host's HTTP connection manager that \
          holds the generated routes",
     );
-    out.push_str(&access_log(PUBLIC_DOOR, Some(FUNCTIONS_PREFIX), false));
+    out.push_str(&access_log(
+        PUBLIC_DOOR,
+        Some(FUNCTIONS_PREFIX),
+        false,
+        public_routes,
+    ));
     if machine {
         out.push_str(&access_log(
             "machine",
             Some(MACHINE_FUNCTIONS_PREFIX),
             false,
+            public_routes,
         ));
     }
     out
@@ -1480,9 +1627,26 @@ fn public_access_log(machine: bool) -> String {
 /// the path or its query, the call id and the check's status when the check
 /// answered. No field reads a request or answer header but the method, so
 /// none can copy a credential. A field with no value is left out.
-fn access_log(door: &str, path_prefix: Option<&str>, module: bool) -> String {
+fn access_log(door: &str, path_prefix: Option<&str>, module: bool, public_routes: bool) -> String {
     let mut out = format!("- name: {}\n", quoted(&format!("{OWN_PREFIX}access-log")));
-    if let Some(prefix) = path_prefix {
+    if public_routes {
+        let signed = serde_json::json!({"metadata_filter": {
+            "matcher": {
+                "filter": LOG_NAMESPACE,
+                "path": [{"key": "public"}],
+                "value": {"bool_match": false},
+            },
+            "match_if_key_not_found": false,
+        }});
+        let filter = match path_prefix {
+            Some(prefix) => serde_json::json!({"and_filter": {"filters": [
+                {"header_filter": {"header": {"name": ":path", "string_match": {"prefix": prefix}}}},
+                signed,
+            ]}}),
+            None => signed,
+        };
+        out.push_str(&format!("  filter: {filter}\n"));
+    } else if let Some(prefix) = path_prefix {
         out.push_str(&format!(
             "  filter:\n\
              \x20   header_filter:\n\
@@ -1653,7 +1817,11 @@ fn product_route<'a>(
 /// to the product's module as its public route reaches it, the release path,
 /// and a 404 for every other path. It reads the path as sent, as the public
 /// routes do, and has no module, page, function or session route.
-fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -> String {
+fn internal_listener(
+    internal: &Internal<'_>,
+    check_timeout_milliseconds: u64,
+    public_functions: bool,
+) -> String {
     let mut out = header(
         "internal listener, to add as a whole to the host's listeners: only the function hosts \
          may reach its address",
@@ -1664,6 +1832,7 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
         internal.bind,
         INTERNAL_DOOR,
         "registry_session_internal",
+        public_functions,
     );
     let mut routes = String::new();
     // The pass door answers a release itself; the route is only reached if
@@ -1691,7 +1860,19 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
             route.timeout_seconds,
             quoted(COOKIE_HEADER),
         ));
+        if public_functions {
+            routes.push_str(&format!(
+                "    - {}\n",
+                quoted(crate::wire::PRODUCT_REFUSED_HEADER)
+            ));
+        }
         marker_removal_lines(&mut routes);
+        if public_functions {
+            routes.push_str(&format!(
+                "    - {}\n",
+                quoted(crate::wire::PUBLIC_PASS_HEADER)
+            ));
+        }
         if let Some(module) = route.log_module {
             routes.push_str(&format!(
                 "  metadata:\n    filter_metadata:\n      {}:\n        module: {}\n",
@@ -1709,7 +1890,20 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
     }
     out.push_str("          http_filters:\n");
     let mut filters = String::new();
-    head_filter(&mut filters, Some(INTERNAL_DOOR_PATTERN), false);
+    let public_rules = if public_functions {
+        format!(
+            "local public_pass_header = {}\n{PUBLIC_PASS_LUA}",
+            quoted(crate::wire::PUBLIC_PASS_HEADER)
+        )
+    } else {
+        String::new()
+    };
+    head_filter(
+        &mut filters,
+        Some(INTERNAL_DOOR_PATTERN),
+        false,
+        &public_rules,
+    );
     filters.push_str(&format!(
         "- name: {pass}\n\
          \x20 typed_config:\n\
@@ -1749,17 +1943,35 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
     ] {
         filters.push_str(&format!("            - exact: {}\n", quoted(name)));
     }
+    if public_functions {
+        filters.push_str(&format!(
+            "            - exact: {}\n",
+            quoted(crate::wire::PUBLIC_PASS_HEADER)
+        ));
+    }
     // The allow's trace context, whose trace id is the call id, for the head
     // filter to keep for the access log.
     filters.push_str(&format!(
         "        dynamic_metadata_from_headers:\n          patterns:\n            - exact: {}\n",
         quoted(TRACEPARENT_HEADER)
     ));
+    if public_functions {
+        filters.push_str(&format!(
+            "            - exact: {}\n",
+            quoted(crate::wire::PUBLIC_PASS_HEADER)
+        ));
+    }
     // The door reads the pass and what the binding sends, and refuses a
     // cookie or a source selector.
     filters.push_str("    allowed_headers:\n      patterns:\n");
     for name in PASS_CHECK_REQUEST_HEADERS {
         filters.push_str(&format!("        - exact: {}\n", quoted(name)));
+    }
+    if public_functions {
+        filters.push_str(&format!(
+            "        - exact: {}\n",
+            quoted(crate::wire::PRODUCT_REFUSED_HEADER)
+        ));
     }
     filters.push_str(
         "- name: \"envoy.filters.http.router\"\n\
@@ -1784,6 +1996,7 @@ fn review_listener(review: &Review<'_>, check_timeout_milliseconds: u64) -> Stri
         review.bind,
         "review",
         "registry_session_review",
+        false,
     );
     // Casework sends BReg-native paths under /source/.
     let mut routes = format!(
@@ -1817,7 +2030,7 @@ fn review_listener(review: &Review<'_>, check_timeout_milliseconds: u64) -> Stri
     }
     out.push_str("          http_filters:\n");
     let mut filters = String::new();
-    head_filter(&mut filters, Some("^/source(/.*)$"), false);
+    head_filter(&mut filters, Some("^/source(/.*)$"), false, "");
     filters.push_str(&format!(
         "- name: {name}\n\
          \x20 typed_config:\n\
@@ -1877,6 +2090,7 @@ fn door_manager(
     bind: &GatewayAddress,
     door: &str,
     stat_prefix: &str,
+    public_functions: bool,
 ) {
     out.push_str(&format!("name: {}\naddress:\n", quoted(name)));
     match bind.form() {
@@ -1908,7 +2122,7 @@ fn door_manager(
         out.push_str(&format!("          {line}\n"));
     }
     out.push_str("          access_log:\n");
-    for line in access_log(door, None, true).lines() {
+    for line in access_log(door, None, true, public_functions).lines() {
         out.push_str(&format!("            {line}\n"));
     }
     out.push_str(&format!(
@@ -3300,6 +3514,86 @@ end
         crate::config::tests::load(&functions_fixture_text()).expect("the functions fixture loads")
     }
 
+    pub(super) fn public_fixture_text() -> String {
+        functions_fixture_text()
+            .replace(
+                "  entries:\n",
+                "  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/lookup-key\n  entries:\n    find:\n      prefix: /api/functions/find\n      callers: {public: {}}\n      asService:\n        role: lookup\n        products: [{product: permits, module: registry}]\n",
+            )
+            .replace(
+                "pages:\n",
+                "pages:\n  - prefix: /find/\n    public: true\n    upstream: {cluster: pages}\n",
+            )
+    }
+
+    #[test]
+    fn public_routes_hide_response_headers_and_are_left_out_of_the_access_logs() {
+        let config = crate::config::tests::load(&public_fixture_text()).expect("public routes");
+        let generated = files(&config);
+        let routes = sequence(fragment_of(&generated, "routes.yaml"));
+        for path in ["/find/", "/api/functions/find"] {
+            let route = routes
+                .iter()
+                .find(|route| {
+                    route["match"]["prefix"] == path
+                        || route["match"]["path_separated_prefix"] == path
+                })
+                .expect("public route");
+            assert_eq!(
+                route["response_headers_to_add"][0]["header"],
+                json!({
+                    "key": "cache-control", "value": "no-store",
+                })
+            );
+            assert!(route["response_headers_to_remove"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("set-cookie")));
+        }
+        let logger = &sequence(fragment_of(&generated, "access-log.yaml"))[0];
+        assert_eq!(
+            logger["filter"]["and_filter"]["filters"][1]["metadata_filter"]["matcher"]["value"],
+            json!({"bool_match": false})
+        );
+        let listener = fragment_of(&generated, "internal-listener.yaml");
+        let logger = &listener["filter_chains"][0]["filters"][0]["typed_config"]["access_log"][0];
+        assert_eq!(
+            logger["filter"]["metadata_filter"]["match_if_key_not_found"],
+            false
+        );
+    }
+
+    #[test]
+    #[ignore = "requires Lua 5.2 or later"]
+    fn public_gateway_filters_drop_visitor_context_and_hide_internal_answers() {
+        let mut script = call_strip_source(PUBLIC_DOOR_PATTERN, false);
+        script.push_str(PUBLIC_ROUTE_LUA);
+        script.push_str(HEADERS_DRIVER);
+        script.push_str(
+            r#"
+run("request", {
+  {":path", "/api/functions/find?name=visitor-input"},
+  {"cookie", "visitor-cookie"}, {"authorization", "visitor-bearer"},
+  {"registry-client", "page"}, {"registry-call-caller", "forged"},
+  {"user-agent", "visitor-agent"}, {"x-forwarded-for", "192.0.2.55"},
+  {"traceparent", "visitor-trace"}, {"x-request-id", "visitor-id"}
+}, {}, {public = true})
+run("response", {
+  {":status", "503"}, {"cache-control", "public, max-age=60"},
+  {"set-cookie", "visitor-cookie"}, {"registry-call-id", "internal-correlation"},
+  {"registry-function-outcome", "unknown"}, {"registry-declaration-digest", "internal"},
+  {"x-envoy-upstream-service-time", "127"}, {"traceparent", "internal"},
+  {"content-type", "application/problem+json"}
+}, {["registry-session.log"] = {public = true}})
+"#,
+        );
+        let lines = run_lua(&lua(), &script);
+        assert_eq!(lines, [
+            "request :path=/api/functions/find?name=visitor-input; registry-client=page | registry-session.log.public=true",
+            "response :status=503; cache-control=no-store; content-type=application/problem+json | registry-session.log.public=true",
+        ]);
+    }
+
     #[test]
     fn the_functions_fixture_is_a_complete_runtime_file_without_a_finding() {
         assert_eq!(
@@ -4638,7 +4932,7 @@ end
     /// Runs a filter over a list of headers with a stand-in for Envoy's
     /// handle, printing what is left, sorted, after each phase.
     const HEADERS_DRIVER: &str = r#"
-function run(phase, list, metadata)
+function run(phase, list, metadata, route_metadata)
   metadata = metadata or {}
   local entries = {}
   for _, pair in ipairs(list) do
@@ -4699,6 +4993,7 @@ function run(phase, list, metadata)
   local handle = {
     headers = function(_) return headers end,
     streamInfo = function(_) return info end,
+    metadata = function(_) return { get = function(_, key) return (route_metadata or {})[key] end } end,
   }
   if phase == "request" then
     envoy_on_request(handle)
