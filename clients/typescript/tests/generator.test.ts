@@ -52,20 +52,29 @@ test('BReg generates a typed call for Record revision reads', () => {
   const unsupported = { ...input, paths: { [path.replace('{revision}', '{other}')]: input.paths[path] } }
   assert.throws(() => generate(JSON.stringify(unsupported), { breg: true }), /outside BReg route scheme/u)
 })
-test('BReg generates a typed call for a Proposal additional form', () => {
+test('BReg generates the typed mutation for submitting a Proposal additional form', () => {
   const path = '/v1/proposals/{proposal_id}/additional-forms/{form_id}'
   const operation = {
-    operationId: 'readProposalAdditionalForm',
+    operationId: 'proposals.add-form',
     parameters: [
       { in: 'path', name: 'proposal_id', required: true, schema: { type: 'string', format: 'uuid' } },
       { in: 'path', name: 'form_id', required: true, schema: { type: 'string' } },
+      { in: 'header', name: 'If-Match', required: true, schema: { type: 'string' } },
+      { in: 'header', name: 'Idempotency-Key', required: true, schema: { type: 'string' } },
     ],
+    requestBody: { required: true, content: { 'application/json': { schema: {
+      type: 'object', additionalProperties: false, required: ['input'], properties: {
+        input: { type: 'object', additionalProperties: false, required: ['explanation'], properties: { explanation: { type: 'string' } } },
+      },
+    } } } },
     responses: success,
   }
-  const input = { ...document({ type: 'string' }), paths: { [path]: { get: operation } } }
+  const input = { ...document({ type: 'string' }), paths: { [path]: { post: operation } } }
   const output = generate(JSON.stringify(input), { breg: true })
-  assert.match(output, /"readProposalAdditionalForm": \{ input:.*"proposal_id": \(string\); "form_id": \(string\)/u)
-  assert.ok(output.includes(path))
+  assert.match(output, /"proposals\.add-form": \{ input:.*"proposal_id": \(string\); "form_id": \(string\).*body:.*"explanation": \(string\)/u)
+  assert.ok(output.includes(String.raw`\"method\":\"POST\",\"path\":\"${path}\"`))
+  assert.ok(output.includes(String.raw`\"keyed\":true`))
+  assert.ok(output.includes(String.raw`\"mutating\":true`))
 })
 
 test('BReg accepts the route families emitted by the native fixture set', () => {
