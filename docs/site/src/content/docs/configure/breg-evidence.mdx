@@ -142,7 +142,7 @@ Import creates no assertion meaning or caller grant.
 Merge the maintained `starter/definitions.yaml.fragment` Derivations and AssertionDefinitions into the existing `evidence.yaml`, and copy its `functions/` and `fixtures/` files.
 The fragment is ordinary authoring input, not a complete project or an `init --starter` template.
 Keep the independent SQLite definition and the imported Source declarations.
-The resulting project has three definitions and two Sources, with 35 synthetic fixture cases across the complete composition.
+The resulting project has three definitions and two Sources, with 37 synthetic fixture cases across the complete composition.
 
 Generate a fresh complete local target after adding definitions:
 
@@ -163,10 +163,9 @@ Packaging writes an immutable `bundle/` and a separate target handoff; it deploy
 Recorded-source fixtures establish bounded calculation, identity checks, and refusals.
 They do not establish live HTTP authorisation, signing, or retained-session operation.
 
-{/* Evidence: products/breg/evidence/tests/verify-composition.py;
+{/* Evidence: products/breg/evidence/tests/verify-composition.py verify;
     products/breg/evidence/starter/README.md;
     products/breg/evidence/offline-starter. */}
-{/* TODO[evidence]: the counts (13 offline cases, three definitions, two Sources, 35 fixture cases) are checked by the composition verifier script, which I did not read for these literals. */}
 
 ## Add Evidence after local registry use
 
