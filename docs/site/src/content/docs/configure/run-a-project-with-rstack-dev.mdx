@@ -1601,8 +1601,9 @@ A project with a `local-target.yaml` runs with that target and the authority it 
 A project without one gets a target made from its definitions' ceilings, which admits `local-service`.
 The grant's `claims` supply the rest, for example `evidence_audience`.
 Each token also carries `registry_actor_kind: service` unless the grant's claims set another kind, and the person's `subject` is the token's `sub`.
-For a standalone HTTP source, start it first as the project's README says.
-The example at `products/evidence/examples/standalone` needs `python3 serve-source.py --port 8081` running in its directory.
+To issue assertions from a standalone HTTP source, start the source as the project's README describes.
+For `products/evidence/examples/standalone`, run `python3 serve-source.py --port 8081` in the project directory.
+For discovery alone, use the [standalone discovery journey](#other-products-on-their-own) with the source stopped.
 
 To use BReg as the source in the same development run, declare both projects
 in `service.yaml` and add [the Evidence source binding](../breg-evidence/#add-evidence-after-local-registry-use).
@@ -1615,7 +1616,8 @@ renews the source token, and stopping the run removes the client and key.
 
 {/* Evidence: crates/registry-rstack-dev/src/evidence.rs evidence_tags, local-target.yaml, evidence serve;
     crates/registry-rstack-dev/src/plan.rs local-service;
-    products/evidence/examples/standalone/dev.yaml. */}
+    products/evidence/examples/standalone/dev.yaml;
+    products/evidence/examples/standalone/dev-discovery-journeys.yaml. */}
 
 ### Messaging and its sinks
 

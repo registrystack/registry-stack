@@ -121,9 +121,9 @@ reachable:
 ```sh
 candidate=$(cd ../evidence-candidate && pwd)
 cp -R "$candidate/bundle" .generated/package
-evidence authority activate --runtime-config "$candidate/runtime.yaml" \
+evidence authority activate --posture development --runtime-config "$candidate/runtime.yaml" \
   --document "$candidate/compiled-authority.yaml"
-evidencectl doctor --runtime-config "$candidate/runtime.yaml"
+evidencectl doctor --posture development --runtime-config "$candidate/runtime.yaml"
 ```
 
 The immutable bundle digest covers its packaged artifacts. Target authority has
