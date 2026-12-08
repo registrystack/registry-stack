@@ -383,7 +383,7 @@ class GeneratedOpenApiTests(unittest.TestCase):
             ("GET", "/v1/offerings"): "reads-scope",
             ("GET", "/v1/resources"): "reads-scope",
             ("GET", "/v1/locations"): "reads-scope",
-            ("GET", "/v1/availability"): "reads-scope",
+            ("GET", "/v1/availability"): "availability-read",
             ("POST", "/v1/availability/preview"): "reads-scope",
             ("POST", "/v1/source-busy/preview"): "busy-import-profile",
             ("POST", "/v1/source-busy/apply"): "busy-import-profile",
@@ -416,7 +416,8 @@ class GeneratedOpenApiTests(unittest.TestCase):
         self.assertEqual(1, authorities.count("explain-scope"))
         self.assertEqual(2, authorities.count("unauthenticated"))
         self.assertEqual(6, authorities.count("task-grant"))
-        self.assertEqual(10, authorities.count("reads-scope"))
+        self.assertEqual(9, authorities.count("reads-scope"))
+        self.assertEqual(1, authorities.count("availability-read"))
         self.assertEqual(2, authorities.count("busy-import-profile"))
         self.assertEqual(1, authorities.count("appointment-detail"))
         self.assertEqual(1, authorities.count("operational-profile"))

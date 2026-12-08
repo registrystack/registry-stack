@@ -14,6 +14,7 @@ use registry_platform_audit::{
     MIN_AUDIT_ROTATE_BYTES,
 };
 pub(crate) use registry_platform_config::describe_secret_failure;
+use registry_platform_config::identity_facts::valid_scope;
 use registry_platform_config::package::is_envelope_file;
 use registry_platform_config::{
     sha256_uri, url_hook_destinations, AllowedClients, CallerIssuerCore, CallerIssuerEntry,
@@ -58,6 +59,7 @@ const MAXIMUM_POLICY_FILE_BYTES: usize = 1024 * 1024;
 
 /// The JSON Pointer of the `issuers` member.
 const ISSUERS_POINTER: &str = "/authentication/oidc/issuers";
+const AVAILABILITY_SCOPE_MEMBER: &str = "authentication.oidc.availabilityScope";
 
 /// The command that writes a Scheduling package, named by every package
 /// refusal.
@@ -400,9 +402,18 @@ pub struct OidcConfig {
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuers"))]
     #[cfg_attr(feature = "schema", schemars(flatten))]
     pub issuers: CallerIssuers<IssuerConfig>,
-    /// The scope every listing and availability read requires.
+    /// The scope for catalogue, ordinary owned-record, and availability reads.
     #[serde(default = "default_reads_scope")]
     pub reads_scope: String,
+    /// An additional scope for GET /v1/availability alone. Omit it to admit
+    /// availability through readsScope only. Use a distinct scope from every
+    /// other Scheduling route authority.
+    #[serde(default, deserialize_with = "present_availability_scope")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "availability_scope_schema")
+    )]
+    pub availability_scope: Option<String>,
     /// The scope the separately authorized explain path requires.
     #[serde(default = "default_explain_scope")]
     pub explain_scope: String,
@@ -515,6 +526,31 @@ fn default_reads_scope() -> String {
 }
 fn default_explain_scope() -> String {
     "scheduling:explain".to_owned()
+}
+
+fn present_availability_scope<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let scope = String::deserialize(deserializer)?;
+    if !valid_scope(&scope) {
+        return Err(Invalid::expected(
+            "one OAuth scope token of at most 128 ASCII characters without a wildcard",
+            "Write the dedicated availability scope exactly as the authorization server issues it.",
+        )
+        .into_error());
+    }
+    Ok(Some(scope))
+}
+
+#[cfg(feature = "schema")]
+fn availability_scope_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": registry_platform_config::identity_facts::MAXIMUM_NAME_BYTES,
+        "pattern": r"^[\x21\x23-\x29\x2b-\x5b\x5d-\x7e]+$"
+    })
 }
 
 /// The audit journal: where it is written and the key its hashes use.
@@ -1157,6 +1193,31 @@ impl RuntimeConfig {
                 path: "authentication.oidc.explainScope",
                 reason: "must differ from authentication.oidc.readsScope",
             });
+        }
+        if let Some(availability_scope) = &oidc.availability_scope {
+            for other in [
+                ("readsScope", &oidc.reads_scope),
+                ("explainScope", &oidc.explain_scope),
+            ]
+            .into_iter()
+            .filter(|(_, scope)| *scope == availability_scope)
+            .map(|(member, _)| format!("authentication.oidc.{member}"))
+            .chain(
+                oidc.appointment_read_profiles
+                    .iter()
+                    .filter(|(_, profile)| &profile.scope == availability_scope)
+                    .map(|(id, _)| {
+                        format!("authentication.oidc.appointmentReadProfiles.{id}.scope")
+                    }),
+            )
+            .chain(
+                oidc.busy_import_profiles
+                    .iter()
+                    .filter(|(_, profile)| &profile.scope == availability_scope)
+                    .map(|(id, _)| format!("authentication.oidc.busyImportProfiles.{id}.scope")),
+            ) {
+                findings.push(RuntimeConfigError::AvailabilityScopeAlias { other });
+            }
         }
         findings.extend(
             validate_operational_read_profiles(
@@ -1917,6 +1978,10 @@ fn reads_deferred_value(
     {
         return true;
     }
+    if let RuntimeConfigError::AvailabilityScopeAlias { other } = finding {
+        let other_pointer = pointer_to(&other.split('.').collect::<Vec<_>>());
+        return check.defers_within(&finding.pointer()) || check.defers_within(&other_pointer);
+    }
     let reads: &[&str] = match finding {
         RuntimeConfigError::InvalidListener => &["/listener"],
         RuntimeConfigError::InvalidMetricsListener(_) => &["/metricsListener/networkExposure"],
@@ -2044,6 +2109,8 @@ pub enum RuntimeConfigError {
         path: &'static str,
         reason: &'static str,
     },
+    #[error("{AVAILABILITY_SCOPE_MEMBER} must differ from {other}")]
+    AvailabilityScopeAlias { other: String },
     #[error("{path} {reason}")]
     InvalidOperationalReadProfile { path: String, reason: &'static str },
     #[error("authentication.oidc.busyImportProfiles must bind unique source ids, explicit resource sets, bounded coverage and freshness, and a write scope distinct from read profiles")]
@@ -2132,6 +2199,7 @@ impl RuntimeConfigError {
             Self::HookDestinationIdCollision => "destinations.hooks",
             Self::RelativeOperatedPath(path) => path,
             Self::InvalidOidcClaim { path, .. } => path,
+            Self::AvailabilityScopeAlias { .. } => AVAILABILITY_SCOPE_MEMBER,
             Self::InvalidOperationalReadProfile { path, .. } => path,
             Self::InvalidBusyImportProfile => "authentication.oidc.busyImportProfiles",
             Self::InvalidDestinationUrl { path, .. } => path,
@@ -2221,7 +2289,9 @@ impl RuntimeConfigError {
             Self::InvalidMetricsListener(_) | Self::MetricsListenerSharesSocket(_) => {
                 "scheduling.runtime.invalid-metrics-listener"
             }
-            Self::InvalidOidcClaim { .. } => "scheduling.runtime.invalid-oidc-claim",
+            Self::InvalidOidcClaim { .. } | Self::AvailabilityScopeAlias { .. } => {
+                "scheduling.runtime.invalid-oidc-claim"
+            }
             Self::InvalidOperationalReadProfile { .. } => {
                 "scheduling.runtime.invalid-operational-read-profile"
             }
@@ -2286,6 +2356,9 @@ impl RuntimeConfigError {
             }
             Self::InvalidOidcClaim { .. } => {
                 "Name a non-empty value, with explainScope distinct from readsScope, or remove the member to use its default."
+            }
+            Self::AvailabilityScopeAlias { .. } => {
+                "Give availabilityScope a dedicated OAuth scope, or omit it to require readsScope for availability."
             }
             Self::InvalidOperationalReadProfile { .. } => {
                 "Give each profile one distinct OAuth scope, bounded time limits, explicit service/location/resource permissions, and an explicit projection; never reuse readsScope or explainScope."
@@ -2939,6 +3012,68 @@ holdPolicy:
                 "/authentication/oidc/appointmentReadProfiles/north-desk/scope".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn availability_scope_must_stay_disjoint_from_other_oidc_authority() {
+        let root = canonical_tempdir();
+        let (_, mut document) = development(root.path());
+        let oidc = &mut document["authentication"]["oidc"];
+        oidc["availabilityScope"] = serde_json::json!("scheduling:public-availability");
+        oidc["appointmentReadProfiles"] = serde_json::json!({
+            "north-desk": {
+                "scope": "scheduling:appointments:north",
+                "maximumPastDays": 7,
+                "maximumFutureDays": 31,
+                "maximumSpanDays": 1,
+                "permissions": [{
+                    "service": "registry-update",
+                    "location": "north-counter",
+                    "resources": {"type": "exact", "ids": ["station-1"]}
+                }],
+                "projection": {"fields": ["resource"]}
+            }
+        });
+        oidc["busyImportProfiles"] = serde_json::json!({
+            "staff-calendar": {
+                "scope": "scheduling:busy:staff",
+                "sourceId": "staff-calendar",
+                "resources": ["staff-a"],
+                "maximumPastDays": 7,
+                "maximumFutureDays": 62,
+                "maximumSpanDays": 31,
+                "maximumFreshnessMinutes": 240
+            }
+        });
+        let config = parse_runtime(&document).expect("the distinct availability scope decodes");
+        let findings = config.findings(None);
+        assert!(findings.is_empty(), "{findings:?}");
+
+        for alias in [
+            "scheduling:read",
+            "scheduling:explain",
+            "scheduling:appointments:north",
+            "scheduling:busy:staff",
+        ] {
+            document["authentication"]["oidc"]["availabilityScope"] = serde_json::json!(alias);
+            let config = parse_runtime(&document).expect("the scope token decodes");
+            assert!(config.findings(None).iter().any(|finding| {
+                finding.code() == "scheduling.runtime.invalid-oidc-claim"
+                    && finding.pointer() == "/authentication/oidc/availabilityScope"
+            }));
+        }
+
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!(""),
+            serde_json::json!("a b"),
+            serde_json::json!("scheduling:*"),
+            serde_json::json!("x".repeat(129)),
+        ] {
+            document["authentication"]["oidc"]["availabilityScope"] = invalid;
+            let error = parse_runtime(&document).expect_err("the value is not one scope token");
+            assert_eq!(error.pointer(), "/authentication/oidc/availabilityScope");
+        }
     }
 
     #[test]

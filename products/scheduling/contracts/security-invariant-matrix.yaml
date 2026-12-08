@@ -78,15 +78,20 @@ invariants:
     state: enforced
     threat: >-
       A catalogue read scope, an explain scope, or a partially formed grant
-      reaches a commitment route and books capacity.
+      reaches a commitment route and books capacity. An availability-only
+      scope reaches bookings, catalogue, or operational records.
     enforcementPoint: >-
-      Three disjoint authority profiles in auth.rs: a read scope, a separately
-      configured explain scope that is never the read scope, and a complete
-      task grant bound to the verified client and this deployment's audience.
+      Auth.rs keeps catalogue and owner reads, explain, operational reads,
+      busy imports, and capacity commitments under their own authority. The
+      optional availability scope admits GET /v1/availability only and uses
+      the same published offering, location, window, cursor and page bounds
+      as the standing read scope. A commitment needs a complete task grant
+      bound to the verified client and this deployment's audience.
     refusal: >-
       Refuse an incomplete grant set with 403 profile.not-authorized and never
       honour it partially; refuse a grant naming another resource as a profile
-      refusal.
+      refusal. Refuse an availability scope that aliases another configured
+      route scope when loading the runtime configuration.
     negativeTest:
       path: crates/registry-scheduling/src/auth.rs
       name: a_partial_grant_is_refused_as_invalid_claims
@@ -256,7 +261,8 @@ invariants:
     threat: >-
       A commitment decision leaves no accountable record, so a booking or a
       refusal cannot be attributed afterwards, and grant-scope enumeration
-      against the edge passes unseen.
+      against the edge passes unseen. Public availability is released without
+      an attributable read record or its audit captures visitor data.
     enforcementPoint: >-
       An authorization record built with a pseudonymized principal and written
       through the platform audit writer under registry-scheduling-audit/v1. A
@@ -284,14 +290,19 @@ invariants:
       concurrent identical request won, is answered only after its own
       response entry is accepted, and that entry records the
       decision the receipt carries: allowed for a success, denied with the
-      original reason for a refusal.
+      original reason for a refusal. A read admitted by the dedicated
+      availability scope writes one response entry with the pseudonymized
+      principal, the fixed operation and outcome, and a server-generated
+      audit correlation independent of the request trace.
     refusal: >-
       Record authorization.allowed or authorization.refused as an audit reason,
       never as a problem code, and never carry the caller's raw identifier. A
       refused request entry opens no transaction, and a refused response entry
       for a committed commitment, a replayed receipt, a refusal, or a
       commitment nothing decided answers service.unavailable without releasing
-      the receipt, so no answer leaves without its audit.
+      the receipt, so no answer leaves without its audit. A dedicated
+      availability read whose audit entry is refused answers
+      service.unavailable without releasing the page.
     negativeTest:
       path: crates/registry-scheduling/tests/postgres_commitments.rs
       name: a_replayed_receipt_is_released_only_after_its_response_entry_is_accepted

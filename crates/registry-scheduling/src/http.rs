@@ -28,7 +28,7 @@ use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE,
 };
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -389,29 +389,43 @@ async fn list_locations(
 
 async fn availability(
     State(state): State<HttpState>,
+    method: Method,
     headers: HeaderMap,
     Query(query): Query<AvailabilityQuery>,
 ) -> Result<
     Json<registry_scheduling_core::PageDocument<registry_scheduling_core::AvailabilityEntry>>,
     HttpError,
 > {
-    authenticate_read(&state, &headers).await?;
+    let caller_to_audit = if method == Method::GET {
+        let token = bearer_token(&headers)?;
+        state
+            .authenticator
+            .authenticate_availability(token)
+            .await
+            .map_err(|failure| authentication_problem(failure).with_scope_remedy())?
+    } else {
+        // Axum also answers HEAD through this handler.
+        authenticate_read(&state, &headers).await?;
+        None
+    };
     bounded_identifier(&query.offering)?;
     let selection = bounded_selection(query.duration_minutes, query.resource)?;
-    Ok(Json(
-        state
-            .service
-            .availability_with_selection(
-                &query.offering,
-                query.start,
-                query.end,
-                query.cursor.as_deref(),
-                query.limit,
-                &selection,
-                state.service.observed_now(),
-            )
-            .await?,
-    ))
+    let page = state
+        .service
+        .availability_with_selection(
+            &query.offering,
+            query.start,
+            query.end,
+            query.cursor.as_deref(),
+            query.limit,
+            &selection,
+            state.service.observed_now(),
+        )
+        .await?;
+    if let Some(caller) = caller_to_audit {
+        state.service.audit_availability_read(&caller).await?;
+    }
+    Ok(Json(page))
 }
 
 async fn explain(

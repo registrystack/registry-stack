@@ -250,3 +250,15 @@ decisions:
     evidence:
       - {path: crates/registry-scheduling/src/config.rs, name: signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures}
       - {path: crates/registry-scheduling/src/runtime.rs, name: reminder_prepares_every_written_path_before_resolving_keys}
+  - id: SCHEDULING-DEC-13
+    subject: The dedicated availability scope admits the bounded listing
+    decision: >-
+      A distinct availabilityScope admits GET /v1/availability. The physical
+      capacity preview continues to require readsScope. The listing uses the
+      same bounds for callers admitted through either scope.
+    alsoTrue: >-
+      Scheduling requires a minimized audit receipt before returning a page
+      to a caller admitted through availabilityScope.
+    evidence:
+      - {path: crates/registry-scheduling/tests/postgres_commitments/public_availability.rs, name: the_availability_scope_reads_only_the_bounded_availability_route, features: [postgres-test]}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/public_availability.rs, name: a_public_availability_answer_requires_a_value_free_audit_receipt, features: [postgres-test]}

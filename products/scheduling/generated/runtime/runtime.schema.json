@@ -580,6 +580,13 @@
           },
           "type": "object"
         },
+        "availabilityScope": {
+          "description": "An additional scope for GET /v1/availability alone. Omit it to admit\navailability through readsScope only. Use a distinct scope from every\nother Scheduling route authority.",
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[\\x21\\x23-\\x29\\x2b-\\x5b\\x5d-\\x7e]+$",
+          "type": "string"
+        },
         "busyImportProfiles": {
           "additionalProperties": {
             "$ref": "#/$defs/BusyImportProfileConfig"
@@ -608,7 +615,7 @@
         },
         "readsScope": {
           "default": "scheduling:read",
-          "description": "The scope every listing and availability read requires.",
+          "description": "The scope for catalogue, ordinary owned-record, and availability reads.",
           "type": "string"
         }
       },

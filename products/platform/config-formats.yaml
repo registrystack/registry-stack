@@ -2119,6 +2119,8 @@ formats:
         whenOmitted: closed
       - pointer: /authentication/oidc/issuers/*/assertionIssuers
         whenOmitted: open
+      - pointer: /authentication/oidc/availabilityScope
+        whenOmitted: closed
       - pointer: /package/expectedDigest
         whenOmitted: open
       - pointer: /taskGrantStatus

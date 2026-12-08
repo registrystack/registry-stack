@@ -768,6 +768,26 @@ impl SchedulingService {
         Ok(PageDocument { items, next_cursor })
     }
 
+    /// Record the verified service principal before disclosing a page
+    /// admitted by the dedicated availability scope. The audit correlation
+    /// is independent of request trace context.
+    pub(crate) async fn audit_availability_read(
+        &self,
+        caller: &Caller,
+    ) -> Result<(), ServiceError> {
+        let actor = caller.actor_pseudonym(&self.hasher, &self.scheduling_id)?;
+        self.audit
+            .response(
+                Uuid::new_v4(),
+                json!({"operation": "availability.read", "actor": actor, "outcome": "allowed"}),
+            )
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "the availability read audit entry was refused");
+                ServiceError::Problem(ProblemCode::ServiceUnavailable)
+            })
+    }
+
     /// The separately authorized explanation of one start: the public and the
     /// detailed code of the refusal a booking would receive, or no codes at
     /// all when the start admits as things stand. The probe is a minimal

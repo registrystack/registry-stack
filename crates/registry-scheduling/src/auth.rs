@@ -10,7 +10,8 @@
 //! caller hold the scope the route's authentication profile demands?
 //!
 //! The profiles mirror the route families. Catalogue, availability and
-//! ordinary owner reads take callers holding the reads scope. One appointment
+//! ordinary owner reads take callers holding the reads scope. The optional
+//! availability scope admits GET availability alone. One appointment
 //! detail also accepts an explicit `appointment.read` task action so a
 //! source-bound manager does not need catalogue authority; the service then
 //! checks its exact retained service, location, manager and current status.
@@ -106,6 +107,7 @@ impl IssuerSource {
 #[derive(Clone, Debug)]
 pub struct AuthorizationProfiles {
     pub reads_scope: String,
+    pub availability_scope: Option<String>,
     pub explain_scope: String,
     pub appointment_read_profiles: BTreeMap<String, OperationalReadProfileConfig>,
     pub busy_import_profiles: BTreeMap<String, BusyImportProfileConfig>,
@@ -115,6 +117,7 @@ impl From<&OidcConfig> for AuthorizationProfiles {
     fn from(oidc: &OidcConfig) -> Self {
         Self {
             reads_scope: oidc.reads_scope.clone(),
+            availability_scope: oidc.availability_scope.clone(),
             explain_scope: oidc.explain_scope.clone(),
             appointment_read_profiles: oidc.appointment_read_profiles.clone(),
             busy_import_profiles: oidc.busy_import_profiles.clone(),
@@ -148,6 +151,7 @@ pub struct SchedulingAuthenticator {
     settings: BTreeMap<String, IssuerSettings>,
     claim_names: ClaimNames,
     reads_scope: String,
+    availability_scope: Option<String>,
     explain_scope: String,
     appointment_read_profiles: BTreeMap<String, OperationalReadProfileConfig>,
     busy_import_profiles: BTreeMap<String, BusyImportProfileConfig>,
@@ -214,6 +218,7 @@ impl SchedulingAuthenticator {
             settings,
             claim_names,
             reads_scope: profiles.reads_scope,
+            availability_scope: profiles.availability_scope,
             explain_scope: profiles.explain_scope,
             appointment_read_profiles: profiles.appointment_read_profiles,
             busy_import_profiles: profiles.busy_import_profiles,
@@ -239,11 +244,30 @@ impl SchedulingAuthenticator {
         self.issuers.verify(token).await
     }
 
-    /// The profile every catalogue, availability, and owned-record read
+    /// The profile catalogue, availability preview, and owned-record reads
     /// demands: the caller holds the configured reads scope.
     pub async fn authenticate_read(&self, token: &str) -> Result<Caller, AuthenticationFailure> {
         let authenticated = self.verified_caller(token).await?;
         self.require_scope(authenticated, &self.reads_scope)
+    }
+
+    /// Admit a standing reader or the dedicated availability scope. Return
+    /// the caller to audit when the dedicated scope admitted this read.
+    pub(crate) async fn authenticate_availability(
+        &self,
+        token: &str,
+    ) -> Result<Option<Caller>, AuthenticationFailure> {
+        let authenticated = self.verified_caller(token).await?;
+        if self
+            .availability_scope
+            .as_ref()
+            .is_some_and(|required| authenticated.scopes.contains(required))
+            && !authenticated.scopes.contains(&self.reads_scope)
+        {
+            return Ok(Some(authenticated.caller));
+        }
+        self.require_scope(authenticated, &self.reads_scope)
+            .map(|_| None)
     }
 
     /// Authenticate the one appointment-detail route. Ordinary owner reads
@@ -677,6 +701,7 @@ mod tests {
     fn profiles() -> AuthorizationProfiles {
         AuthorizationProfiles {
             reads_scope: "scheduling-read".to_owned(),
+            availability_scope: None,
             explain_scope: "scheduling-explain".to_owned(),
             appointment_read_profiles: BTreeMap::new(),
             busy_import_profiles: BTreeMap::new(),

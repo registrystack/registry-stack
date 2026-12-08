@@ -78,6 +78,8 @@ mod booking_party;
 mod multi_window;
 #[path = "postgres_commitments/operational_reads.rs"]
 mod operational_reads;
+#[path = "postgres_commitments/public_availability.rs"]
+mod public_availability;
 #[path = "postgres_commitments/reservation_review.rs"]
 mod reservation_review;
 #[path = "postgres_commitments/resource_availability.rs"]
@@ -707,6 +709,7 @@ fn authenticator_declaring(
     };
     let profiles = AuthorizationProfiles {
         reads_scope: "scheduling-read".to_owned(),
+        availability_scope: None,
         explain_scope: "scheduling-explain".to_owned(),
         appointment_read_profiles: BTreeMap::from([
             (
@@ -720,6 +723,13 @@ fn authenticator_declaring(
         ]),
         busy_import_profiles,
     };
+    authenticator_with_profiles(profiles, main_kinds)
+}
+
+fn authenticator_with_profiles(
+    profiles: AuthorizationProfiles,
+    main_kinds: DeclaredKinds,
+) -> SchedulingAuthenticator {
     let source = |id: &str, issuer: &str, client: &str, secret: &[u8], kinds: DeclaredKinds| {
         IssuerSource::new(
             id,
