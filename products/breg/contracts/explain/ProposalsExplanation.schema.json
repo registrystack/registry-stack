@@ -11,7 +11,7 @@
       "type": "string"
     },
     "ActionGrouping": {
-      "description": "Presentation-only grouping authored in an Action's display.",
+      "description": "Presentation-only grouping authored in an Action's presentation block.",
       "type": "object",
       "additionalProperties": false,
       "required": [
