@@ -53,6 +53,15 @@ export function hasProposalOperations(source: string): boolean {
   return proposalStartRows(source).length > 0 || /^ {2}"proposals\.get": /mu.test(source)
 }
 
+function proposalProfiles(rows: readonly string[]): string[] {
+  const profiles = new Set<string>()
+  for (const row of rows) {
+    const type = /"accessProfile"\??: ([^;}]+)/u.exec(row)?.[1]
+    for (const literal of type?.match(/"(?:[^"\\]|\\.)*"/gu) ?? []) profiles.add(JSON.parse(literal))
+  }
+  return [...profiles]
+}
+
 function registerDetails(member: string, { register, kind, authorProfiles: authors }: Required<RegisterDescription>, source: string, requireAuthors: boolean) {
   if (kind === 'adapter') {
     if (!/^adapter-[a-z0-9]+(-[a-z0-9]+)*$/u.test(register)) {
@@ -61,7 +70,7 @@ function registerDetails(member: string, { register, kind, authorProfiles: autho
     if (authors.length > 0) {
       throw new Error('Adapter member ' + member + ' does not support authorProfiles.')
     }
-    return false
+    return { hasTypedProposals: false, proposalReaders: [] }
   }
   if (!/^breg-[a-z0-9]+(-[a-z0-9]+)*$/u.test(register)) {
     throw new Error('Invalid BReg register module ' + register)
@@ -73,19 +82,18 @@ function registerDetails(member: string, { register, kind, authorProfiles: autho
   if (hasProposals && authors.length === 0 && requireAuthors) {
     throw new Error('The register ' + member + ' has Proposals, so the service description needs authorProfiles.')
   }
-  const granted = new Set<string>()
-  for (const row of startRows) {
-    const type = /"accessProfile"\??: ([^;}]+)/u.exec(row)?.[1]
-    for (const literal of type?.match(/"(?:[^"\\]|\\.)*"/gu) ?? []) granted.add(JSON.parse(literal))
-  }
+  const granted = proposalProfiles(startRows)
   for (const author of authors) {
-    if (!granted.has(author)) {
+    if (!granted.includes(author)) {
       throw new Error('The authorProfile ' + JSON.stringify(author) + ' cannot start Proposals in ' + member
-        + '. Profiles granted Proposal start: ' + ([...granted].sort().join(', ') || 'none') + '.')
+        + '. Profiles granted Proposal start: ' + (granted.sort().join(', ') || 'none') + '.')
     }
   }
   if (new Set(authors).size !== authors.length) throw new Error('List each author profile for ' + member + ' only once.')
-  return registerText.includes('export interface ProposalActions {')
+  const proposalReaders = !requireAuthors && authors.length === 0
+    ? proposalProfiles(registerText.match(/^ {2}"proposals\.(?:get|list)": .*$/gmu) ?? [])
+    : []
+  return { hasTypedProposals: registerText.includes('export interface ProposalActions {'), proposalReaders }
 }
 
 const productField = (product: string) => product === 'evidence-oid4vci' ? 'oid4vci' : product
@@ -123,7 +131,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     checkRegisterMember(member.name)
     const source = member.setting?.source ?? fileURLToPath(new URL('./generated/' + member.register + '.ts', import.meta.url))
     // Preview authors come from browser routes. A service function can file independently.
-    return { ...member, hasTypedProposals: registerDetails(member.name, member, source, settings.entry === undefined) }
+    return { ...member, ...registerDetails(member.name, member, source, settings.entry === undefined) }
   })
   const bregMembers = members.filter(member => member.kind === 'breg')
   const adapterMembers = members.filter(member => member.kind === 'adapter')
@@ -135,7 +143,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     // Keep case-distinct register members distinct in the generated exports.
     return (typedNames.has(capitalized) ? name : capitalized) + 'Proposal'
   }
-  const hasAuthors = members.some(member => member.authorProfiles.length > 0)
+  const hasProposalHelpers = members.some(member => member.authorProfiles.length > 0 || member.proposalReaders.length > 0)
   const core = settings.coreImport ?? packageName + '/core'
   const modules = settings.modulesImport ?? packageName + '/products/'
   const tasks = settings.tasksImport ?? packageName + '/tasks'
@@ -145,7 +153,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     + (kind === 'breg' ? ', type AccessProfile as Profile' + index : '')
     + (hasTypedProposals ? ', type ProposalActions as Actions' + index : '') + ' } from '
     + JSON.stringify(setting?.import ?? modules + register + extension))
-  const memberFactories = members.flatMap(({ name, index, setting, kind, authorProfiles: authors, hasTypedProposals }) => {
+  const memberFactories = members.flatMap(({ name, index, setting, kind, authorProfiles: authors, hasTypedProposals, proposalReaders }) => {
     if (kind === 'adapter') {
       return [
         'function member' + index + '(transport: Transport, options?: AdapterOptions) {',
@@ -155,18 +163,29 @@ export function generateService(description: ServiceDescription, settings: Servi
         '',
       ]
     }
+    const canStart = authors.length > 0
+    const profiles = canStart ? authors : proposalReaders
+    const profileType = canStart ? 'AuthorProfile' : 'ProposalReader'
+    const role = canStart ? 'author' : 'reader'
     const commandType = hasTypedProposals ? ' as TypedProposalCommands<Actions' + index + '>' : ''
     return [
       'function member' + index + '(transport: Transport, options?: RegisterOptions<Profile' + index + '>) {',
       '  const register = new Register' + index + '(transport.register(options?.routePrefix ?? '
         + JSON.stringify(setting?.routePrefix ?? '') + ', options?.profile))',
-      ...(authors.length === 0 ? ['  return register'] : [
-        '  type AuthorProfile = ' + authors.map(author => JSON.stringify(author)).join(' | '),
-        '  const allowedProfiles: readonly AuthorProfile[] = ' + JSON.stringify(authors),
-        '  const commandsFor = (accessProfile: AuthorProfile) => proposalCommands(register, { accessProfile })' + commandType,
-        '  const commands = new Map<AuthorProfile, ReturnType<typeof commandsFor>>()',
-        '  function proposalsAs(profile: AuthorProfile) {',
-        '    if (!allowedProfiles.includes(profile)) throw new TypeError("Choose a declared Proposal author profile for ' + name + '.")',
+      ...(profiles.length === 0 ? ['  return register'] : [
+        '  type ' + profileType + ' = ' + profiles.map(profile => JSON.stringify(profile)).join(' | '),
+        '  const allowedProfiles: readonly ' + profileType + '[] = ' + JSON.stringify(profiles),
+        ...(canStart ? [
+          '  const commandsFor = (accessProfile: AuthorProfile) => proposalCommands(register, { accessProfile })' + commandType,
+        ] : [
+          '  function commandsFor(accessProfile: ProposalReader) {',
+          '    const { start: _start, ...commands } = proposalCommands(register, { accessProfile })' + commandType,
+          '    return commands',
+          '  }',
+        ]),
+        '  const commands = new Map<' + profileType + ', ReturnType<typeof commandsFor>>()',
+        '  function proposalsAs(profile: ' + profileType + ') {',
+        '    if (!allowedProfiles.includes(profile)) throw new TypeError("Choose a declared Proposal ' + role + ' profile for ' + name + '.")',
         '    let proposals = commands.get(profile)',
         '    if (proposals === undefined) {',
         '      proposals = commandsFor(profile)',
@@ -174,7 +193,9 @@ export function generateService(description: ServiceDescription, settings: Servi
         '    }',
         '    return proposals',
         '  }',
-        '  return Object.assign(register, { proposals: proposalsAs(' + JSON.stringify(authors[0]) + '), proposalsAs })',
+        canStart
+          ? '  return Object.assign(register, { proposals: proposalsAs(' + JSON.stringify(authors[0]) + '), proposalsAs })'
+          : '  return Object.assign(register, { proposalsAs })',
       ]),
       '}',
       '',
@@ -182,7 +203,7 @@ export function generateService(description: ServiceDescription, settings: Servi
   })
   // A page offers the review task commands on Casework. A server client calls Casework directly.
   const pageReviews = pageEntry && installed.includes('casework')
-  const helpers = [...(hasAuthors ? ['proposalCommands'] : []), ...(typed.length ? ['type TypedProposalCommands'] : []),
+  const helpers = [...(hasProposalHelpers ? ['proposalCommands'] : []), ...(typed.length ? ['type TypedProposalCommands'] : []),
     ...(installed.includes('documents') ? ['documentCommands'] : []), ...(pageReviews ? ['caseworkCommands'] : [])]
   const fields = (list: readonly (keyof typeof productClients)[], page = false) =>
     list.map(product => {

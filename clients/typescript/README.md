@@ -75,9 +75,9 @@ parameter yet.
 The generated file attaches the task helpers. `registry.facility.proposals` uses the first
 profile in the member's `authorProfiles` list. For standalone generation, declare at
 least one profile if your register has Proposals. In a service preview with no
-browser Proposal start route, the page client omits the author-bound `proposals`
-and `proposalsAs` helpers. A service function can file under its declared service
-role. The generator checks that every declared profile can start Proposals on at
+browser Proposal start route, `proposalsAs(profile)` is available for profiles
+that can read Proposals. It omits `start`, and the client selects no default
+profile. A service function can file under its declared service role. The generator checks that every declared profile can start Proposals on at
 least one Action and names the granted profiles if a check fails.
 
 When you install Document Store, `registry.documents` adds the document commands
