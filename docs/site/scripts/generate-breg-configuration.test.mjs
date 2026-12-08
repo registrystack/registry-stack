@@ -63,8 +63,10 @@ test('BReg covers every committed tool schema, in the order an adopter meets the
     ...await committed('products/breg/generated/tools'),
     ...await committed('products/platform/generated/dev'),
   ].sort(), TOOL_CONTRACTS.map((entry) => entry.file).sort());
-  assert.deepEqual(TOOL_CONTRACTS.map((entry) => entry.id), ['rstack-dev', 'rstack-service', 'rstack-journeys', 'example-scenarios',
-    'journeys', 'schema-test-credentials', 'migration-descriptor', 'backup-binding', 'model-selection', 'ctl-report']);
+  assert.deepEqual(TOOL_CONTRACTS.map((entry) => entry.id), [
+    'rstack-dev', 'rstack-service', 'rstack-journeys', 'rstack-access-report', 'example-scenarios',
+    'journeys', 'schema-test-credentials', 'migration-descriptor', 'backup-binding', 'model-selection', 'ctl-report',
+  ]);
 });
 
 test('BReg tool and service references read the committed schemas they name', async () => {
@@ -92,6 +94,10 @@ test('BReg tool and service references read the committed schemas they name', as
   assert.ok(projectDev.has('products.breg.projects.*.path'));
   assert.ok(projectDev.has('audiences.*'));
   assert.ok(fields('tools', 'rstack-journeys').has('journeys[].steps[].expect.status'));
+
+  const accessReport = fields('tools', 'rstack-access-report');
+  assert.deepEqual(accessReport.get('kind').values, ['RStackAccessReport']);
+  assert.equal(accessReport.get('declarationDigest').required, 'yes');
 
   const savedReport = fields('tools', 'ctl-report');
   assert.deepEqual(savedReport.get('kind').values, ['BRegCtlReport']);

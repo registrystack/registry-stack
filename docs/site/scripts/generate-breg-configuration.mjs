@@ -23,9 +23,8 @@ export const CONTRACTS = [
   { id: 'runtime', title: 'runtime.yaml', file: 'runtime/runtime.schema.json' },
 ].map(contract('beta', 'configure/breg.mdx'));
 
-// Files `rstack dev` reads beside a project: the development plan, roles and
-// journeys, published by the registry-rstack-dev `dev-schema` example under
-// products/platform/generated/dev.
+// Development inputs and saved reports, published by the registry-rstack-dev
+// `dev-schema` example under products/platform/generated/dev.
 const DEV_CONTRACTS = [
   {
     id: 'rstack-dev',
@@ -43,6 +42,12 @@ const DEV_CONTRACTS = [
     id: 'rstack-journeys',
     title: 'dev-journeys.yaml',
     file: 'journeys.v1alpha1.schema.json',
+    reference: 'configure/run-a-project-with-rstack-dev.mdx',
+  },
+  {
+    id: 'rstack-access-report',
+    title: 'Saved access-report.json',
+    file: 'access-report.v1alpha1.schema.json',
     reference: 'configure/run-a-project-with-rstack-dev.mdx',
   },
 ].map(contract('tooling', undefined, 'products/platform/generated/dev'));
