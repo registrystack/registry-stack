@@ -111,10 +111,12 @@
           "$ref": "#/$defs/Callers"
         },
         "connections": {
+          "description": "Connections declared for this function, with one row per name.",
           "items": {
             "$ref": "#/$defs/ManifestConnection"
           },
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         },
         "id": {
           "$ref": "#/$defs/LocalId"
@@ -285,10 +287,12 @@
       "uniqueItems": true
     },
     "identities": {
+      "description": "Service identity summaries, with one row per role.",
       "items": {
         "$ref": "#/$defs/ServiceIdentityAccess"
       },
-      "type": "array"
+      "type": "array",
+      "uniqueItems": true
     },
     "kind": {
       "const": "RStackAccessReport",

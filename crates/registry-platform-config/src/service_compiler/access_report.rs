@@ -8,8 +8,8 @@ use super::{
     CompiledFunction, CompiledLimits, ConnectionKind, ManifestConnection, ProductRef, ServicePlan,
 };
 use registry_platform_yaml::{
-    ApiVersion, Diagnostic, Digest, EnvelopeRule, Expect, FormatSpec, LocalId, Reader, Related,
-    Report, Source, UniqueList, MAXIMUM_DOCUMENT_BYTES,
+    ApiVersion, Diagnostic, Digest, Document, EnvelopeRule, Expect, FormatSpec, LocalId, Reader,
+    Related, Report, Severity, Source, UniqueList, MAXIMUM_DOCUMENT_BYTES,
 };
 use rustix::fs::{open, Mode, OFlags};
 use serde::de::IgnoredAny;
@@ -48,6 +48,8 @@ pub struct AccessReport {
     #[cfg_attr(feature = "schema", schemars(extend("const" = REPORT_VERSION)))]
     report_version: u32,
     declaration_digest: Digest,
+    /// Service identity summaries, with one row per role.
+    #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))]
     identities: Vec<ServiceIdentityAccess>,
     #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))]
     functions: Vec<FunctionAccess>,
@@ -76,6 +78,8 @@ pub struct FunctionAccess {
     as_service: Option<ServiceAuthority>,
     person_can_start_service_call: bool,
     secrets: UniqueList<LocalId>,
+    /// Connections declared for this function, with one row per name.
+    #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))]
     connections: Vec<ManifestConnection>,
     limits: CompiledLimits,
     outbound: Outbound,
@@ -255,6 +259,23 @@ impl AccessReport {
             })
         {
             return Err(invalid());
+        }
+        check_unique_row_keys(
+            &decoded.document,
+            "/identities",
+            "role",
+            report.identities.iter().map(|identity| &identity.role),
+        )?;
+        for (index, function) in report.functions.iter().enumerate() {
+            check_unique_row_keys(
+                &decoded.document,
+                &format!("/functions/{index}/connections"),
+                "name",
+                function
+                    .connections
+                    .iter()
+                    .map(|connection| &connection.name),
+            )?;
         }
         Ok(report)
     }
@@ -770,6 +791,33 @@ fn read_report(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+fn check_unique_row_keys<'a>(
+    document: &Document,
+    list: &str,
+    member: &str,
+    keys: impl Iterator<Item = &'a LocalId>,
+) -> Result<(), Report> {
+    let mut seen = BTreeMap::new();
+    for (index, key) in keys.enumerate() {
+        if let Some(first) = seen.insert(key, index) {
+            let mut diagnostic = document.diagnostic_at_value(
+                Severity::Error,
+                "config.duplicate-id",
+                &format!("{list}/{index}/{member}"),
+                &format!("This row repeats the `{member}` of an earlier row."),
+                "Regenerate the comparison report with rstack service access-report --format json.",
+            );
+            document.add_related_value(
+                &mut diagnostic,
+                &format!("{list}/{first}/{member}"),
+                "The first occurrence is here.",
+            );
+            return Err(Report::new(vec![diagnostic]));
+        }
+    }
+    Ok(())
 }
 
 fn baseline_error(path: &Path, message: &str) -> Report {
