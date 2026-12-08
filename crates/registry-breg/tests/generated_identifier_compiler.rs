@@ -193,17 +193,61 @@ fn archived_generated_identifier_constraints_require_the_generated_shape() {
     let compiled = compile(&project_value()).expect("generated identifiers compile");
     let archived = serde_json::to_value(&compiled.entities()["record"]).unwrap();
     let key = "generated:registration-code";
-    let mut renamed = archived.clone();
-    renamed["constraints"][key]["id"] = json!("registration-code");
-    let mut wrong_field = archived.clone();
-    wrong_field["constraints"][key]["fields"] = json!(["jurisdiction", "public-token"]);
-    let mut conditional = archived.clone();
-    conditional["constraints"][key]["when"] = json!([{"type": "active-lifecycle"}]);
-    let mut wrong_kind = archived.clone();
-    wrong_kind["constraints"][key] =
-        json!({"type": "int-range", "id": key, "field": "registration-code", "minimum": 1});
-    for malformed in [renamed, wrong_field, conditional, wrong_kind] {
-        assert!(serde_json::from_value::<CompiledEntity>(malformed).is_err());
+    let valid = &archived["constraints"][key];
+    let with_member = |member, value| {
+        let mut constraint = valid.clone();
+        constraint[member] = value;
+        constraint
+    };
+    let mut missing_id = valid.clone();
+    missing_id.as_object_mut().unwrap().remove("id");
+    let id_error = "generated constraint ID must match its key";
+    let shape_error = "invalid generated identifier constraint";
+    let local_id_error = "a local identifier matching";
+    for (map_key, constraint, expected) in [
+        (key, with_member("id", json!("registration-code")), id_error),
+        (key, missing_id, id_error),
+        (key, with_member("id", Value::Null), id_error),
+        ("registration-code", valid.clone(), local_id_error),
+        (
+            "generated:",
+            with_member("id", json!("generated:")),
+            local_id_error,
+        ),
+        (
+            "generated:bad:id",
+            with_member("id", json!("generated:bad:id")),
+            local_id_error,
+        ),
+        (
+            key,
+            with_member("fields", json!(["jurisdiction", "public-token"])),
+            shape_error,
+        ),
+        (key, with_member("fields", json!([])), shape_error),
+        (
+            key,
+            with_member("when", json!([{"type": "active-lifecycle"}])),
+            shape_error,
+        ),
+        (key, with_member("when", Value::Null), shape_error),
+        (
+            key,
+            with_member("extra", json!(true)),
+            "unknown field `extra`",
+        ),
+        (
+            key,
+            json!({"type": "int-range", "id": key, "field": "registration-code", "minimum": 1}),
+            shape_error,
+        ),
+    ] {
+        let mut malformed = archived.clone();
+        let constraints = malformed["constraints"].as_object_mut().unwrap();
+        constraints.remove(key);
+        constraints.insert(map_key.to_owned(), constraint);
+        let error = serde_json::from_value::<CompiledEntity>(malformed).unwrap_err();
+        assert!(error.to_string().contains(expected), "{map_key}: {error}");
     }
 
     let authored = serde_json::from_value::<ConstraintSource>(archived["constraints"][key].clone());
