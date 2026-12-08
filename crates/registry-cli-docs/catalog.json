@@ -30798,6 +30798,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--public-origin <ORIGIN>",
+                  "description": "Experimental HTTPS address for the shared Session preview. Listeners stay on loopback. A TLS-terminating reverse proxy must reach the gateway on the same machine or in the same network namespace",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--database-url <URL>",
                   "description": "PostgreSQL administrator URL. Defaults to verified TLS. For development, select loopback plaintext with sslmode=disable or private network plaintext with transport=private-network-plaintext. Defaults to RSTACK_DEV_DATABASE_URL; without either, the run starts its own PostgreSQL server in Docker",
                   "always_required": false,

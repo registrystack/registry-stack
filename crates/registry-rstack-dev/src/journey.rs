@@ -1083,6 +1083,7 @@ mod tests {
             preview: None,
             preview_review_source: None,
             session_binary: None,
+            public_origin: None,
             automatic_review: false,
             plan,
             scenarios: vec![journey],
@@ -2107,6 +2108,7 @@ mod tests {
             services: BTreeMap::new(),
         };
         let session = super::super::journey_session::Config {
+            gateway_upstream: None,
             public_origin: "http://127.0.0.1:1".to_owned(),
             check_origin: "http://127.0.0.1:2".to_owned(),
             issuer_origin: "http://127.0.0.1:3".to_owned(),

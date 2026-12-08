@@ -21,7 +21,8 @@ If you operate `registry-session`, its guarantees depend on the gateway, the dec
 
 - The browser holds an opaque session cookie after sign-in.
   Access and refresh tokens stay in the service.
-  The cookie is host-only, `Secure`, `HttpOnly` and `SameSite=Lax` in both postures.
+  The cookie is host-only, `HttpOnly` and `SameSite=Lax`.
+  It carries `Secure` except in run-namespaced previews on loopback HTTP.
 - The service holds sessions and pending sign-ins in bounded memory.
   It runs as one replica and issues no tokens.
 - The gateway asks for a check on every call to a signed-in route.
@@ -76,6 +77,19 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
     crates/registry-session/src/check.rs same_origin_page_call;
     crates/registry-session/tests/public.rs every_callback_refusal_consumes_the_flow;
     crates/registry-session/README.md. */}
+
+### Development previews behind a proxy
+
+The experimental `rstack dev start --public-origin` option lets a TLS proxy expose a shared Session development preview.
+The proxy controls who can reach the synthetic identity picker. Anyone it admits can select any identity the run offers.
+Restrict proxy access to your intended collaborators and use synthetic data.
+Forward to the preview gateway only. Keep the Session listeners and issuer back-channel endpoints private.
+Session uses secure host-only cookies on this HTTPS origin.
+
+{/* Evidence: crates/registry-session/src/config.rs endpoint_findings;
+    crates/registry-session/src/cookies.rs BrowserCookie;
+    clients/typescript/preview/gateway.mjs startPreviewGateway;
+    crates/registry-rstack-dev/src/browser.rs authorize, discovery. */}
 
 ### External identity providers
 

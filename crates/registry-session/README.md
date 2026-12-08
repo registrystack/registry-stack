@@ -84,8 +84,8 @@ Place an HTTPS-terminating reverse proxy on the same host for a public origin.
 
 The session cookie is `__Host-registry-session` and holds an opaque 256-bit
 identifier. The temporary sign-in cookie is `__Host-registry-signin`.
-Both cookies carry `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/` in both
-postures. They are host-only because the service omits `Domain`.
+Both cookies are host-only and carry `HttpOnly`, `SameSite=Lax` and `Path=/`.
+They carry `Secure` except for run-namespaced cookies used with loopback HTTP previews.
 For local HTTP development, open the application's `http://127.0.0.1:<port>`
 URL in Chrome with `listener.tlsTermination` set to `development-loopback`
 and a process that declares development. A production process refuses ID and
@@ -852,8 +852,9 @@ request, and verify the assembled configuration before serving traffic.
 
 `publicOrigin` is written as a browser sends it in the `Origin` header: lower-case
 scheme and host, no default port, no path, no trailing slash. Under
-`development-loopback` it must be `http://127.0.0.1`, `http://[::1]` or
-`http://localhost`, with any port.
+`development-loopback`, HTTP is allowed on `127.0.0.1`, `[::1]` or `localhost`.
+An HTTPS origin in this profile requires a preview run's `cookieNamespace`.
+All Session listeners in the development profile still use loopback.
 
 ### The generated gateway fragments and the host's chain
 

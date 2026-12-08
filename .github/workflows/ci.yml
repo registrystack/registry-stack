@@ -4573,14 +4573,17 @@ jobs:
         if: needs.changes.outputs.service_previews == 'true'
         run: node --test clients/typescript/preview/tests/route-parity.mjs
 
-      - name: Check preview Session renewal after token expiry
+      - name: Check preview Session sign-in and renewal journeys
         if: needs.changes.outputs.service_previews == 'true'
         env:
           REGISTRY_SESSION_BIN: ${{ github.workspace }}/target/debug/registry-session
-        run: >-
-          cargo test --locked -p registry-rstack-dev
-          browser::session_test::preview_session_renews_after_access_expiry_and_revokes_on_sign_out
-          -- --ignored --exact
+        run: |
+          cargo test --locked -p registry-rstack-dev \
+            browser::session_test::preview_session_renews_after_access_expiry_and_revokes_on_sign_out \
+            -- --ignored --exact
+          cargo test --locked -p registry-rstack-dev \
+            browser::session_test::public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway \
+            -- --ignored --exact
 
       - name: Install Chromium for previews
         if: needs.changes.outputs.service_previews == 'true'

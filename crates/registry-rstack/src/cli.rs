@@ -359,6 +359,11 @@ enum DevCommand {
         /// Root of an already-built local application when dev.yaml declares one.
         #[arg(long, value_name = "DIRECTORY")]
         application_root: Option<PathBuf>,
+        /// Experimental HTTPS address for the shared Session preview.
+        /// Listeners stay on loopback. A TLS-terminating reverse proxy must reach
+        /// the gateway on the same machine or in the same network namespace.
+        #[arg(long, value_name = "ORIGIN")]
+        public_origin: Option<String>,
         /// PostgreSQL administrator URL. Defaults to verified TLS. For development, select
         /// loopback plaintext with sslmode=disable or private network plaintext with
         /// transport=private-network-plaintext.
@@ -2751,6 +2756,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             }
         }
         DevCommand::Start {
+            public_origin,
             project,
             application_root,
             database_url,
@@ -2763,6 +2769,11 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             application_root
                 .iter()
                 .map(|root| option("application-root", root.as_os_str()))
+                .chain(
+                    public_origin
+                        .iter()
+                        .map(|origin| option("public-origin", origin.as_ref())),
+                )
                 .chain(ttl.iter().map(|ttl| option("ttl", ttl.as_ref())))
                 .chain(clean.then(|| OsString::from("--clean")))
                 .chain(no_watch.then(|| OsString::from("--no-watch")))

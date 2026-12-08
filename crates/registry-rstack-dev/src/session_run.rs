@@ -13,6 +13,7 @@ use anyhow::{ensure, Context, Result};
 use registry_platform_config::session_functions::SessionFunctionsBlock;
 use serde_json::{json, Value};
 
+pub(super) const ISSUER_PREFIX: &str = "/_rstack/issuer";
 pub(super) const SIGN_IN: &str = "preview";
 pub(super) const CLIENT: &str = "rstack-preview";
 pub(super) const CALLBACK_PATH: &str = "/session/callback";
@@ -95,6 +96,13 @@ pub(super) struct SessionRuntime<'a> {
 impl SessionRuntime<'_> {
     pub(super) fn document(&self, run: &Path) -> Value {
         let issuer = self.issuer;
+        // Tokens and verifiers use the loopback issuer identifier. Browser
+        // navigation alone uses the issuer routes published by the gateway.
+        let browser_issuer = if self.application_origin.starts_with("https://") {
+            format!("{}{ISSUER_PREFIX}", self.application_origin)
+        } else {
+            issuer.to_owned()
+        };
         let modules: Vec<_> = self
             .modules
             .iter()
@@ -138,9 +146,9 @@ impl SessionRuntime<'_> {
             "secretProviders": {"file": {"root": run}},
             "issuer": {
                 "id": issuer,
-                "authorization": format!("{issuer}/authorize"),
+                "authorization": format!("{browser_issuer}/authorize"),
                 "token": format!("{issuer}/token"),
-                "endSession": format!("{issuer}/logout"),
+                "endSession": format!("{browser_issuer}/logout"),
                 "revocation": format!("{issuer}/revoke"),
                 "jwks": format!("{issuer}/jwks"),
             },
@@ -205,6 +213,40 @@ impl SessionRuntime<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_session_runtime_keeps_its_serialized_form() {
+        let runtime = SessionRuntime {
+            run_id: "0123456789abcdef0123456789abcdef",
+            application_origin: "http://127.0.0.1:41000",
+            issuer: "http://127.0.0.1:41001",
+            public: "127.0.0.1:41002".parse().unwrap(),
+            check: "127.0.0.1:41003".parse().unwrap(),
+            pass: None,
+            person_audience: "urn:test:people",
+            modules: &[],
+            scopes: &["registry:read".to_owned()],
+            functions: None,
+            review: None,
+            function_gateway: None,
+        };
+        let bytes = serde_json::to_string(&runtime.document(Path::new("/run/preview"))).unwrap();
+        assert_eq!(
+            bytes,
+            concat!(
+                r#"{"apiVersion":"id.registrystack.org/formats/platform/session-runtime/v1alpha1","#,
+                r#""audit":{"hashKeyRef":"secret:file/session-audit-key","path":"/run/preview/session-audit.jsonl"},"#,
+                r#""checkListener":"127.0.0.1:41003","cookieNamespace":"0123456789abcdef0123456789abcdef","#,
+                r#""issuer":{"authorization":"http://127.0.0.1:41001/authorize","endSession":"http://127.0.0.1:41001/logout","#,
+                r#""id":"http://127.0.0.1:41001","jwks":"http://127.0.0.1:41001/jwks","revocation":"http://127.0.0.1:41001/revoke","#,
+                r#""token":"http://127.0.0.1:41001/token"},"kind":"PlatformSessionRuntimeConfig","#,
+                r#""listener":{"bind":"127.0.0.1:41002","tlsTermination":"development-loopback"},"#,
+                r#""me":{"claims":["sub","name","rstack_dev_actor"]},"modules":[],"pages":[{"prefix":"/","signIn":"preview"}],"#,
+                r#""personAudience":"urn:test:people","publicOrigin":"http://127.0.0.1:41000","secretProviders":{"file":{"root":"/run/preview"}},"#,
+                r#""signIns":{"preview":{"clientId":"rstack-preview","clientSecretRef":"secret:file/session-client-secret","scopes":["registry:read"]}}}"#,
+            )
+        );
+    }
 
     #[test]
     fn a_casework_review_runtime_names_the_real_session_and_gateway_topology() {

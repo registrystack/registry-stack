@@ -144,6 +144,8 @@ enum Entry {
     },
     Start {
         #[arg(long)]
+        public_origin: Option<String>,
+        #[arg(long)]
         application_root: Option<PathBuf>,
         #[arg(long)]
         ttl: Option<String>,
@@ -214,6 +216,8 @@ struct RunInput {
     preview_review_source: Option<products::PreviewReviewSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session_binary: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_origin: Option<String>,
     /// Captured from the service projection for the supervisor's preflight.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     automatic_review: bool,
@@ -735,6 +739,7 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
             return ExitCode::from(check(&project, deny_warnings, json, stdout, stderr));
         }
         Entry::Start {
+            public_origin,
             project,
             application_root,
             ttl,
@@ -763,6 +768,7 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                     }
                     start(
                         &project,
+                        public_origin.as_deref(),
                         application_root.as_deref(),
                         ttl.as_deref(),
                         clean,
@@ -1153,6 +1159,9 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     if let Some(application) = report["application"].as_str() {
         writeln!(output, "  Application {application}")?;
     }
+    if let Some(upstream) = report["previewUpstream"].as_str() {
+        writeln!(output, "  TLS proxy upstream {upstream}")?;
+    }
     if let Some(people) = report["signInAs"].as_array() {
         let names = people.iter().filter_map(Value::as_str).collect::<Vec<_>>();
         writeln!(output, "  Sign in as {}", names.join(", "))?;
@@ -1459,12 +1468,14 @@ fn lock_project(root: &Path, key: &str) -> Result<File> {
 
 fn start(
     project: &Path,
+    public_origin: Option<&str>,
     application_root: Option<&Path>,
     ttl: Option<&str>,
     clean: bool,
     no_watch: bool,
     strict: bool,
 ) -> Result<Value> {
+    let public_origin = public_origin.map(parse_public_origin).transpose()?;
     let ttl_seconds = parse_ttl(ttl.unwrap_or(DEFAULT_TTL))?;
     let project = project.canonicalize().with_context(|| {
         format!(
@@ -1475,6 +1486,14 @@ fn start(
     let signals = signals()?;
     let loaded = plan::load_for_start(&project, &signals, strict)?;
     let mut plan = loaded.plan;
+    if public_origin.is_some() {
+        check_public_preview_mode(
+            loaded
+                .preview
+                .as_ref()
+                .map(|preview| preview.authored_session.is_some()),
+        )?;
+    }
     products::require_canonical_review_pair(&project, &plan)?;
     ensure!(
         plan.application.is_some() == application_root.is_some(),
@@ -1593,6 +1612,7 @@ fn start(
         preview,
         preview_review_source: inspection.preview_review_source,
         session_binary,
+        public_origin,
         automatic_review: plan.automatic_review,
         plan,
         scenarios: loaded.scenarios,
@@ -1692,6 +1712,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         preview: Some(preview),
         preview_review_source: inspection.preview_review_source,
         session_binary: None,
+        public_origin: None,
         automatic_review: false,
         plan,
         scenarios: Vec::new(),
@@ -1794,6 +1815,7 @@ fn capture_issuer_input(
         preview: None,
         preview_review_source: None,
         session_binary: None,
+        public_origin: None,
         automatic_review: false,
         plan,
         scenarios: Vec::new(),
@@ -2374,6 +2396,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             "a product exited during the journey"
         );
         let mut application_url = None;
+        let mut preview_upstream = None;
         if input.plan.application.is_some() {
             let listener = issuer_listener
                 .take()
@@ -2410,7 +2433,11 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 }
             };
             let page = &preview.page;
-            application_url = Some(format!("{origin}{page}"));
+            let browser_origin = input.public_origin.as_deref().unwrap_or(&origin);
+            application_url = Some(format!("{browser_origin}{page}"));
+            if input.public_origin.is_some() {
+                preview_upstream = Some(origin);
+            }
             preview_actors = (!actors.is_empty()).then(|| {
                 actors
                     .iter()
@@ -2486,6 +2513,9 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             (url, issuer)
         });
         add_run_addresses(&mut report, &input.plan, application);
+        if let Some(upstream) = preview_upstream {
+            report["previewUpstream"] = json!(upstream);
+        }
         products.report_client_credentials(&mut report, expires_at);
         if let Some(actors) = &preview_actors {
             add_preview_actors(&mut report, actors);
@@ -3421,6 +3451,84 @@ fn binaries(product: Product) -> Result<Binaries> {
 
 const DEFAULT_TTL: &str = "8h";
 
+#[cfg(test)]
+#[test]
+fn public_origin_requires_an_https_authority_only() {
+    for (input, expected) in [
+        (
+            "https://preview.example.test",
+            "https://preview.example.test",
+        ),
+        (
+            "https://preview.example.test:8443",
+            "https://preview.example.test:8443",
+        ),
+        (
+            "https://preview.example.test:443",
+            "https://preview.example.test",
+        ),
+    ] {
+        assert_eq!(parse_public_origin(input).unwrap(), expected);
+    }
+    for input in [
+        "",
+        "http://preview.example.test",
+        "https://",
+        "https:///preview.example.test",
+        "https://preview.example.test/",
+        "https://preview.example.test/path",
+        "https://preview.example.test?",
+        "https://preview.example.test#",
+        "https://@preview.example.test",
+        "https://user:password@preview.example.test",
+        " https://preview.example.test",
+        "https://preview.example.test:65536",
+        "https://preview.example.test:",
+        "https://preview.example.test\\path",
+    ] {
+        assert!(parse_public_origin(input).is_err(), "{input}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn public_preview_requires_a_shared_session_with_the_development_issuer() {
+    assert!(check_public_preview_mode(Some(false)).is_ok());
+    for mode in [None, Some(true)] {
+        assert!(check_public_preview_mode(mode)
+            .unwrap_err()
+            .to_string()
+            .contains("--public-origin"));
+    }
+}
+
+fn check_public_preview_mode(authored_session: Option<bool>) -> Result<()> {
+    if authored_session != Some(false) {
+        return Err(Usage(
+            "--public-origin requires a shared Session preview using the development issuer. Standalone applications and external sign-ins, including the eSignet stand-in, are unsupported.".into(),
+        ).into());
+    }
+    Ok(())
+}
+
+fn parse_public_origin(value: &str) -> Result<String> {
+    let invalid = || {
+        Usage("--public-origin expects an HTTPS origin such as https://preview.example.test or https://preview.example.test:8443".into())
+    };
+    let authority = value.strip_prefix("https://").ok_or_else(invalid)?;
+    if authority.is_empty()
+        || authority.ends_with(':')
+        || authority.contains(['/', '\\', '?', '#', '@', '%'])
+        || authority
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(invalid().into());
+    }
+    let url = url::Url::parse(value).map_err(|_| invalid())?;
+    Ok(url.origin().ascii_serialization())
+}
+
 fn parse_ttl(value: &str) -> Result<u64> {
     let error = || {
         anyhow::Error::new(Usage(format!(
@@ -4121,6 +4229,21 @@ mod tests {
     }
 
     #[test]
+    fn public_preview_report_names_the_browser_address_and_proxy_upstream() {
+        let report = json!({
+            "run_id": RUN_ID, "status": "ready",
+            "application": "https://preview.example.test/",
+            "previewUpstream": "http://127.0.0.1:4201",
+        });
+        let saved: Value = serde_json::from_slice(&capture_report(&report).unwrap()).unwrap();
+        let mut bytes = Vec::new();
+        emit(&mut bytes, &saved, false).unwrap();
+        let output = String::from_utf8(bytes).unwrap();
+        assert!(output.contains("Application https://preview.example.test/\n"));
+        assert!(output.contains("TLS proxy upstream http://127.0.0.1:4201\n"));
+    }
+
+    #[test]
     fn human_run_report_names_its_browser_and_application_addresses() {
         let mut output = Vec::new();
         emit(
@@ -4701,7 +4824,7 @@ mod tests {
         let missing = Path::new("/definitely/missing/project");
         let error = format!(
             "{:#}",
-            start(missing, None, None, false, false, false).unwrap_err()
+            start(missing, None, None, None, false, false, false).unwrap_err()
         );
         assert!(error.contains("/definitely/missing/project"), "{error}");
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -5615,6 +5738,7 @@ EOF
             preview: None,
             preview_review_source: None,
             session_binary: None,
+            public_origin: None,
             automatic_review: false,
             no_watch: false,
             strict: false,

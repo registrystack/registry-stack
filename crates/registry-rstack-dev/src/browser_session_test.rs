@@ -5,6 +5,7 @@ use registry_platform_crypto::{
     jws::{parse_compact_jws, JwsLimits},
     PublicJwk, SigningAlgorithm,
 };
+use reqwest::Method;
 use std::{
     fs,
     net::Ipv4Addr,
@@ -248,16 +249,24 @@ async fn product_read(
 #[test]
 #[ignore = "requires the released v0.53.0 executable via REGISTRY_SESSION_BIN"]
 fn released_session_signs_in_refreshes_and_revokes_at_the_run_issuer() {
-    run_session_journey("0.53.0", None);
+    run_session_journey("0.53.0", None, false);
 }
 
 #[test]
 #[ignore = "requires the current executable via REGISTRY_SESSION_BIN"]
 fn preview_session_renews_after_access_expiry_and_revokes_on_sign_out() {
-    run_session_journey(env!("CARGO_PKG_VERSION"), Some(RUN_ID));
+    run_session_journey(env!("CARGO_PKG_VERSION"), Some(RUN_ID), false);
 }
 
-fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
+#[test]
+#[ignore = "requires REGISTRY_SESSION_BIN and installed TypeScript client dependencies"]
+fn public_origin_signs_in_reads_writes_and_signs_out_via_the_preview_gateway() {
+    run_session_journey(env!("CARGO_PKG_VERSION"), Some(RUN_ID), true);
+}
+
+const PUBLIC_ORIGIN: &str = "https://preview.example.test";
+
+fn run_session_journey(expected_version: &str, namespace: Option<&str>, public_preview: bool) {
     let preview = namespace.is_some();
     let binary =
         std::env::var_os("REGISTRY_SESSION_BIN").expect("absolute path to registry-session");
@@ -279,10 +288,26 @@ fn run_session_journey(expected_version: &str, namespace: Option<&str>) {
     let check_listener = loopback();
     let public_address = public_listener.local_addr().unwrap();
     let check_address = check_listener.local_addr().unwrap();
-    let public = format!("http://{public_address}");
+    let session_upstream = format!("http://{public_address}");
+    let public = if public_preview {
+        PUBLIC_ORIGIN.to_owned()
+    } else {
+        session_upstream.clone()
+    };
+    let browser_issuer = if public_preview {
+        format!("{public}{}", crate::session_run::ISSUER_PREFIX)
+    } else {
+        origin.clone()
+    };
+    let module_prefix = if public_preview {
+        "/registry/registry/"
+    } else {
+        "/api/registry/"
+    };
     let secret = Zeroizing::new(random_id().unwrap());
     let input: RunInput = serde_json::from_value(json!({
         "run_id": RUN_ID, "project": "/project",
+        "public_origin": public_preview.then_some(PUBLIC_ORIGIN),
         "ttl_seconds": 1800,
         "plan": {"issuer": origin,
             "personAudience": AUDIENCE,
@@ -392,8 +417,8 @@ secretProviders:
     root: '{}'
 issuer:
   id: {origin}
-  authorization: {origin}/authorize
-  endSession: {origin}/logout
+  authorization: {browser_issuer}/authorize
+  endSession: {browser_issuer}/logout
   token: {relay_origin}/token
   revocation: {relay_origin}/revoke
   jwks: {origin}/jwks
@@ -401,7 +426,7 @@ personAudience: {AUDIENCE}
 modules:
   - id: registry
     product: breg
-    prefix: /api/registry/
+    prefix: {module_prefix}
     audience: person
 pages:
   - prefix: /staff/
@@ -452,6 +477,41 @@ audit:
         })
         .await
         .expect("released Session started");
+
+        if public_preview {
+            server.activate(clock().unwrap() + 1800);
+            let discovery = http
+                .get(format!("{origin}/.well-known/openid-configuration"))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(discovery["issuer"], origin);
+            assert_eq!(
+                discovery["authorization_endpoint"],
+                format!("{browser_issuer}/authorize")
+            );
+            assert_eq!(
+                discovery["end_session_endpoint"],
+                format!("{browser_issuer}/logout")
+            );
+            assert_eq!(discovery["token_endpoint"], format!("{origin}/token"));
+            assert_eq!(discovery["jwks_uri"], format!("{origin}/jwks"));
+            assert_eq!(discovery["revocation_endpoint"], format!("{origin}/revoke"));
+            public_gateway_journey(
+                &http,
+                scratch.path(),
+                &session_upstream,
+                &check,
+                &origin,
+                &jwk,
+            )
+            .await;
+            relay_task.abort();
+            return;
+        }
 
         // Give the initial access token a short real expiry. After code exchange,
         // use the normal run end for the refresh test, while retaining the signed exp.
@@ -607,4 +667,225 @@ audit:
         assert_eq!(landing.status(), StatusCode::OK);
         relay_task.abort();
     });
+}
+
+async fn public_gateway_journey(
+    http: &reqwest::Client,
+    scratch: &std::path::Path,
+    session_upstream: &str,
+    check: &str,
+    issuer: &str,
+    jwk: &PublicJwk,
+) {
+    use std::io::{BufRead, BufReader};
+
+    let product = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let product_origin = format!("http://{}", product.local_addr().unwrap());
+    let verifier_issuer = issuer.to_owned();
+    let product_jwk = jwk.clone();
+    let records = move |headers: HeaderMap| {
+        let admitted = verify_product_read(&headers, &product_jwk, &verifier_issuer, true)
+            .is_some()
+            && !headers.contains_key(header::COOKIE);
+        async move {
+            if admitted {
+                StatusCode::NO_CONTENT
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        }
+    };
+    let router = Router::new().route(RECORDS, get(records.clone()).post(records));
+    let product_task = tokio::spawn(async move { axum::serve(product, router).await.unwrap() });
+
+    let public_directory = scratch.join("public");
+    fs::create_dir(&public_directory).unwrap();
+    fs::write(public_directory.join("index.html"), "<p>Preview</p>").unwrap();
+    let preview =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/typescript/preview");
+    let script = r#"
+const [directory, publicDirectory, sessionUpstream, checkOrigin, issuerUpstream, breg, publicOrigin, runId, records] = process.argv.slice(1)
+const { startPreviewGateway } = await import(directory + '/gateway.mjs')
+const { createSessionGateway } = await import(directory + '/session-gateway.mjs')
+const products = { registry: { origin: breg, kind: 'breg', actorProfiles: { person: 'directory-editor' } } }
+const session = createSessionGateway({
+    publicOrigin: sessionUpstream, checkOrigin, products, actorProfiles: { person: 'directory-editor' },
+    sessionCookieNames: ['registry-session-' + runId, 'registry-signin-' + runId],
+})
+const gateway = await startPreviewGateway({
+    origin: null, publicOrigin, issuerUpstream, runId, port: 0, productId: 'registry', breg, publicDirectory,
+    session, sessionProducts: products,
+    preview: { page: '/', functions: [], actors: { person: { breg: { get: [records], post: [records] } } } },
+})
+console.log(gateway.origin)
+"#;
+    let mut gateway = ChildProcess(
+        Command::new("node")
+            .args(["--input-type=module", "--eval", script])
+            .arg(preview)
+            .arg(public_directory)
+            .args([
+                session_upstream,
+                check,
+                issuer,
+                &product_origin,
+                PUBLIC_ORIGIN,
+                RUN_ID,
+                RECORDS,
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let mut upstream = String::new();
+    BufReader::new(gateway.0.stdout.take().unwrap())
+        .read_line(&mut upstream)
+        .unwrap();
+    let upstream = upstream.trim();
+    assert!(upstream.starts_with("http://127.0.0.1:"));
+    let browser = |method, path: &str| {
+        http.request(method, format!("{upstream}{path}"))
+            .header(header::HOST, "preview.example.test")
+    };
+    let path_on_public_origin = |response: &reqwest::Response| {
+        let location = location(response);
+        assert!(location.starts_with(&format!("{PUBLIC_ORIGIN}/")));
+        location[PUBLIC_ORIGIN.len()..].to_owned()
+    };
+    let secure = |response: &reqwest::Response| {
+        let mut cookies = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .peekable();
+        assert!(cookies.peek().is_some(), "expected a browser cookie");
+        for cookie in cookies {
+            let cookie = cookie.to_str().unwrap();
+            assert!(cookie.contains("; Secure") && cookie.contains("; HttpOnly"));
+            assert!(cookie.contains("; SameSite=Lax") && !cookie.contains("Domain="));
+        }
+    };
+
+    let start = browser(Method::GET, "/session/sign-in?return=%2Fstaff%2F")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start.status(), StatusCode::FOUND);
+    secure(&start);
+    let state = cookie(&start, &format!("registry-signin-{RUN_ID}"));
+    let authorize = path_on_public_origin(&start);
+    let picker = browser(Method::GET, &authorize).send().await.unwrap();
+    assert_eq!(picker.status(), StatusCode::OK);
+    let page = picker.text().await.unwrap();
+    let action = format!("{}/authorize", crate::session_run::ISSUER_PREFIX);
+    assert!(page.contains(&format!("action=\"{action}\"")));
+    let transaction = page
+        .split("name=\"transaction\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let selected = browser(Method::POST, &action)
+        .header(header::ORIGIN, PUBLIC_ORIGIN)
+        .form(&[("transaction", transaction), ("identity", "person")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(selected.status(), StatusCode::SEE_OTHER);
+    secure(&selected);
+    let issuer_cookie = cookie(&selected, &cookie_name(RUN_ID));
+    let callback = browser(Method::GET, &path_on_public_origin(&selected))
+        .header(header::COOKIE, &**state)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(callback.status(), StatusCode::OK);
+    secure(&callback);
+    let session = cookie(&callback, &format!("registry-session-{RUN_ID}"));
+    let records = format!("/registry/registry{RECORDS}");
+    for method in [Method::GET, Method::POST] {
+        let answer = browser(method, &records)
+            .header(header::COOKIE, &**session)
+            .header(header::ORIGIN, PUBLIC_ORIGIN)
+            .header("registry-client", "page")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT);
+    }
+    let foreign = browser(Method::GET, &records)
+        .header(header::COOKIE, &**session)
+        .header(header::ORIGIN, "https://foreign.example.test")
+        .header("registry-client", "page")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+    let foreign = http
+        .get(format!("{upstream}{records}"))
+        .header(header::HOST, "foreign.example.test")
+        .header(header::COOKIE, &**session)
+        .header(header::ORIGIN, PUBLIC_ORIGIN)
+        .header("registry-client", "page")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+
+    let sign_out = browser(Method::POST, "/session/sign-out")
+        .header(header::COOKIE, &**session)
+        .header(header::ORIGIN, PUBLIC_ORIGIN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sign_out.status(), StatusCode::SEE_OTHER);
+    secure(&sign_out);
+    let logout = browser(Method::GET, &path_on_public_origin(&sign_out))
+        .header(header::COOKIE, &**issuer_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(logout.status(), StatusCode::SEE_OTHER);
+    secure(&logout);
+    let landing = browser(Method::GET, &path_on_public_origin(&logout))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(landing.status(), StatusCode::OK);
+    let read = browser(Method::GET, &records)
+        .header(header::COOKIE, &**session)
+        .header(header::ORIGIN, PUBLIC_ORIGIN)
+        .header("registry-client", "page")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::UNAUTHORIZED);
+
+    let mut journeys = crate::journey_session::JourneySessions::new(
+        Some(crate::journey_session::Config {
+            public_origin: PUBLIC_ORIGIN.to_owned(),
+            gateway_upstream: Some(upstream.to_owned()),
+            check_origin: check.to_owned(),
+            issuer_origin: issuer.to_owned(),
+            external: false,
+            sign_in_return: "/staff/".to_owned(),
+            casework_prefix: "/registry/registry/".to_owned(),
+            casework_rewrite: None,
+            run_id: RUN_ID.to_owned(),
+        }),
+        http.clone(),
+    );
+    let authorization = journeys
+        .authorization("person", &Method::GET, &records)
+        .await
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(header::AUTHORIZATION, authorization);
+    assert!(verify_product_read(&headers, jwk, issuer, true).is_some());
+    journeys.sign_out_all().await.unwrap();
+    product_task.abort();
 }

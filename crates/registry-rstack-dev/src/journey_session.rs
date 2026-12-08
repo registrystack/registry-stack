@@ -13,6 +13,7 @@ const MAXIMUM_AUDIENCE_HOPS: usize = 4;
 
 pub(super) struct Config {
     pub public_origin: String,
+    pub gateway_upstream: Option<String>,
     pub check_origin: String,
     pub issuer_origin: String,
     pub external: bool,
@@ -20,6 +21,25 @@ pub(super) struct Config {
     pub casework_prefix: String,
     pub casework_rewrite: Option<String>,
     pub run_id: String,
+}
+
+impl Config {
+    fn gateway_url(&self, browser_url: &str) -> String {
+        match &self.gateway_upstream {
+            Some(upstream) => format!("{upstream}{}", &browser_url[self.public_origin.len()..]),
+            None => browser_url.to_owned(),
+        }
+    }
+
+    fn issuer_location(&self, response: &Response, path: &str) -> Result<String> {
+        if self.gateway_upstream.is_some() {
+            let path = format!("{}{path}", super::session_run::ISSUER_PREFIX);
+            let public = location(response, &self.public_origin, &path)?;
+            Ok(self.gateway_url(&public))
+        } else {
+            location(response, &self.issuer_origin, path)
+        }
+    }
 }
 
 struct SignedIn {
@@ -103,14 +123,18 @@ impl JourneySessions {
         sign_in
             .query_pairs_mut()
             .append_pair("return", &config.sign_in_return);
-        let start = self.http.get(sign_in).send().await?;
+        let start = self
+            .http
+            .get(config.gateway_url(sign_in.as_str()))
+            .send()
+            .await?;
         ensure!(
             start.status() == StatusCode::FOUND,
             "Registry Session refused journey sign-in"
         );
         let mut state = cookie(&start, &state_name)
             .context("Registry Session did not set its sign-in cookie")?;
-        let mut authorization = location(&start, &config.issuer_origin, "/authorize")?;
+        let mut authorization = config.issuer_location(&start, "/authorize")?;
         let mut issuer_cookie: Option<Zeroizing<String>> = None;
 
         for _ in 0..MAXIMUM_AUDIENCE_HOPS {
@@ -122,8 +146,13 @@ impl JourneySessions {
             let selected = if authorize.status() == StatusCode::OK {
                 let page = authorize.text().await?;
                 let transaction = transaction(&page)?;
-                self.http
-                    .post(format!("{}/authorize", config.issuer_origin))
+                let mut target = Url::parse(&authorization)?;
+                target.set_query(None);
+                let mut request = self.http.post(target);
+                if config.gateway_upstream.is_some() {
+                    request = request.header(header::ORIGIN, &config.public_origin);
+                }
+                request
                     .form(&[("transaction", transaction), ("identity", actor)])
                     .send()
                     .await?
@@ -146,7 +175,7 @@ impl JourneySessions {
             let callback = location(&selected, &config.public_origin, "/session/callback")?;
             let answer = self
                 .http
-                .get(callback)
+                .get(config.gateway_url(&callback))
                 .header(header::COOKIE, &*state)
                 .send()
                 .await?;
@@ -170,7 +199,7 @@ impl JourneySessions {
                 answer.status() == StatusCode::FOUND,
                 "Registry Session did not complete journey sign-in"
             );
-            authorization = location(&answer, &config.issuer_origin, "/authorize")?;
+            authorization = config.issuer_location(&answer, "/authorize")?;
         }
         anyhow::bail!("Registry Session exceeded its bounded audience sign-in sequence")
     }
@@ -244,7 +273,7 @@ impl JourneySessions {
     async fn sign_out(&self, config: &Config, session: SignedIn) -> Result<()> {
         let answer = self
             .http
-            .post(format!("{}/session/sign-out", config.public_origin))
+            .post(config.gateway_url(&format!("{}/session/sign-out", config.public_origin)))
             .header(header::COOKIE, &*session.session_cookie)
             .header(header::ORIGIN, &config.public_origin)
             .header("sec-fetch-site", "same-origin")
@@ -265,7 +294,7 @@ impl JourneySessions {
             );
             return Ok(());
         }
-        let logout = location(&answer, &config.issuer_origin, "/logout")?;
+        let logout = config.issuer_location(&answer, "/logout")?;
         let issuer_cookie = session
             .issuer_cookie
             .context("missing the run issuer's journey cookie")?;
@@ -547,6 +576,7 @@ mod tests {
             Some(Config {
                 public_origin: state.public.clone(),
                 check_origin: state.public.clone(),
+                gateway_upstream: None,
                 issuer_origin: state.issuer.clone(),
                 external,
                 sign_in_return: if external { "/apply/" } else { "/" }.to_owned(),
@@ -639,6 +669,7 @@ mod tests {
             Some(Config {
                 public_origin: origin.clone(),
                 check_origin: origin.clone(),
+                gateway_upstream: None,
                 issuer_origin: origin,
                 external: true,
                 sign_in_return: "/".to_owned(),
