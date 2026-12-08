@@ -1,0 +1,143 @@
+name: Evidence adopter macOS guide proof
+
+on:
+  push:
+    branches:
+      - v056/adopter-macos-proof
+
+permissions:
+  contents: read
+
+jobs:
+  guide-archive:
+    name: Cold and cached Evidence CLI archives from the guide
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Checkout the proof branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Install Go for the AWS-LC FIPS source build
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.2
+          cache: false
+
+      - name: Check the guide prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]]
+          sw_vers
+          git rev-parse HEAD
+          xcode-select --print-path
+          cmake --version
+          go version
+          python3 --version
+          rustup target add aarch64-apple-darwin
+          rustc --version
+          for tool in otool install_name_tool codesign lipo; do
+            command -v "$tool"
+          done
+
+      - name: Replay the portable macOS archive section
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TMPDIR="$RUNNER_TEMP"
+          proof_dir="$(mktemp -d "$TMPDIR/registry-adopter-proof.XXXXXX")"
+          guide="$PWD/docs/site/src/content/docs/configure/run-a-project-with-rstack-dev.mdx"
+
+          python3 - "$guide" "$proof_dir" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          guide, output = map(Path, sys.argv[1:])
+          _, heading, remaining = guide.read_text(encoding="utf-8").partition(
+              "\n#### Build a portable macOS archive\n"
+          )
+          if not heading:
+              raise SystemExit("The portable macOS archive section is missing")
+          section = re.split(r"^#{2,4} ", remaining, maxsplit=1, flags=re.MULTILINE)[0]
+          blocks = re.findall(r"^```sh(?: [^\n]*)?\n(.*?)^```$", section, re.MULTILINE | re.DOTALL)
+          names = ("cold", "archive", "cached")
+          if len(blocks) != len(names):
+              raise SystemExit(f"Expected three portable archive blocks, found {len(blocks)}")
+          for name, commands in zip(names, blocks):
+              (output / f"{name}.sh").write_text(commands, encoding="utf-8")
+          PY
+
+          record_raw_artifacts() {
+            local raw="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/evidencectl"
+            local loads crypto
+            lipo -verify_arch arm64 "$raw"
+            loads="$(otool -L "$raw")"
+            printf '%s\n' "$loads" >&2
+            crypto="$(awk '$1 ~ /^@rpath\/libaws_lc_fips_[[:alnum:]_]+_crypto[.]dylib$/ {
+              sub(/^@rpath\//, "", $1); print $1
+            }' <<<"$loads")"
+            [[ -f "$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH/$crypto" ]]
+            [[ "$DYLD_FALLBACK_LIBRARY_PATH" == "$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH" ]]
+            python3 - "$CARGO_TARGET_DIR" "$raw" "$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH/$crypto" <<'PY'
+          import sys
+          from pathlib import Path
+
+          target, binary, library = (Path(arg).resolve(strict=True) for arg in sys.argv[1:])
+          for path in (binary, library):
+              if not path.is_relative_to(target):
+                  raise SystemExit(f"Build artifact is outside the Cargo target: {path}")
+              info = path.stat()
+              print(f"{path} inode={info.st_ino} mtime_ns={info.st_mtime_ns} bytes={info.st_size}")
+          PY
+          }
+
+          verify_extracted_archive() {
+            local archive_dir="$1" asset_name="$2"
+            local extracted="$archive_dir/extracted"
+            local binary="$extracted/$asset_name"
+            local loads crypto file
+            loads="$(otool -L "$binary")"
+            printf '%s\n' "$loads"
+            crypto="$(awk '$1 ~ /libaws_lc_fips_[[:alnum:]_]+_crypto[.]dylib$/ { print $1 }' <<<"$loads")"
+            [[ "$crypto" == @loader_path/libaws_lc_fips_*_crypto.dylib ]]
+            [[ -f "$extracted/${crypto#@loader_path/}" ]]
+            cmp "$PWD/THIRD_PARTY_NOTICES" "$extracted/THIRD_PARTY_NOTICES"
+            for file in "$binary" "$extracted"/libaws_lc_fips_*.dylib; do
+              lipo -verify_arch arm64 "$file"
+              codesign --verify --strict --verbose=2 "$file"
+            done
+            shasum -a 256 "$archive_dir/$asset_name.tar.gz"
+          }
+
+          unset CARGO_TARGET_DIR REGISTRY_CARGO_RUNTIME_LIBRARY_PATH
+          unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES
+
+          printf '::group::Cold target and portable archive\n'
+          # shellcheck source=/dev/null
+          . "$proof_dir/cold.sh"
+          cold_target="$CARGO_TARGET_DIR"
+          record_raw_artifacts >"$proof_dir/cold-artifacts"
+          cat "$proof_dir/cold-artifacts"
+          # shellcheck source=/dev/null
+          . "$proof_dir/archive.sh"
+          verify_extracted_archive "${bundle:?}" "${asset:?}"
+          printf '::endgroup::\n'
+
+          printf '::group::Cached target and portable archive\n'
+          # shellcheck source=/dev/null
+          . "$proof_dir/cached.sh"
+          [[ "$CARGO_TARGET_DIR" == "$cold_target" ]]
+          record_raw_artifacts >"$proof_dir/cached-artifacts"
+          cat "$proof_dir/cached-artifacts"
+          if ! cmp -s "$proof_dir/cold-artifacts" "$proof_dir/cached-artifacts"; then
+            printf '%s\n' 'The cached build replaced the executable or the linked FIPS library' >&2
+            exit 1
+          fi
+          # shellcheck source=/dev/null
+          . "$proof_dir/archive.sh"
+          verify_extracted_archive "${bundle:?}" "${asset:?}"
+          printf '::endgroup::\n'
