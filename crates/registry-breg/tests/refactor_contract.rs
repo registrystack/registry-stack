@@ -1274,8 +1274,8 @@ fn ordered_plan_validator_refuses_forward_unknown_cycle_and_noncreate_refs() {
 fn authored_action_input_display_survives_source_and_compilation() {
     let mut project = parse_project_yaml(PROJECT).unwrap();
     let input = &mut project.actions[0].inputs[0];
-    input.display.label = Some("Facility identifier".into());
-    input.display.description = Some("The institution's stable facility code.".into());
+    input.label = Some("Facility identifier".into());
+    input.description = Some("The institution's stable facility code.".into());
     let model = compile(&project).unwrap();
     let input = &model
         .actions()
