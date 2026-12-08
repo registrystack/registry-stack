@@ -723,12 +723,15 @@ If the sandbox is unavailable, strict mode reports what is missing and refuses t
 Page-only runs need no Bubblewrap. These rules also apply with `--no-watch`.
 
 An active function host rebuilds changes to function code and declared secret values.
-For a Session-backed preview with page functions, edits to the function declarations in
-`service.yaml` take effect after `rstack dev stop RUN_ID` and `rstack dev start PROJECT`.
-Function code, built pages and declared secret values continue to reload against the active
-declarations until you restart.
+For a Session-backed preview, `rstack dev` checks the new declaration and restarts the
+preview's Session service and gateway when you add or remove a function or change its limits
+within the existing wiring.
+Open the same application address and sign in again. The restart ends the previous sessions
+and their function call passes. If the replacement fails to start, the run restores the last
+ready declaration and generation. Sign in again after that recovery as well.
+Function code, built pages and declared secret values continue to reload without signing in again.
 Actor-address previews can rebuild changes to limits and add or remove functions within
-the run's existing wiring. Restart a page-only preview when you add its first function,
+the run's existing wiring. Restart a page-only actor-address preview when you add its first function,
 so the runner can start a function host. Restart when you change callers, roles, products
 or connections.
 Function reload works the same with or without the sandbox. If a rebuild fails, the last good
@@ -740,8 +743,9 @@ Another local process could claim that port during the handover and receive the 
 {/* Evidence: clients/typescript/preview/function-generation.mjs resolveSandbox, sandboxArgs, startChild. */}
 {/* Evidence: clients/typescript/preview/run.mjs run. */}
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs add_preview_sandbox_notice. */}
-{/* Evidence: crates/registry-rstack-dev/src/reload.rs restart_needed. */}
-{/* Evidence: crates/registry-rstack-dev/src/products.rs start_application. */}
+{/* Evidence: crates/registry-rstack-dev/src/reload.rs session_function_edit, restart_needed. */}
+{/* Evidence: crates/registry-rstack-dev/src/products.rs start_application, replace_session_preview. */}
+{/* Evidence: products/platform/scripts/service-preview-session-probes.mjs previewSessionRestarts. */}
 
 ### Generate Session's functions block
 

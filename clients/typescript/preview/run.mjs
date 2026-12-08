@@ -3,7 +3,7 @@ import { dirname, join, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { createCallPasses, startCallListener } from './call-pass.mjs'
 import {
-  artifactDirectory, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionServiceProducts, generationSecrets, localId, manifestFunctionLimits,
+  artifactDirectory, basePreviewGeneration, checkRuntimeConfig, configEnvironment, functionPerson, functionProducts, functionServiceProducts, generationSecrets, localId, manifestFunctionLimits,
   machineFunctions, readArtifact, readAuthorization, readFunctionConnections, readFunctionSecrets, readHostKey,
 } from './config.mjs'
 import {
@@ -49,7 +49,7 @@ function checkGenerationWiring(original, previous, candidate, policy, products, 
   for (const item of candidate.functions) {
     const name = item.id
     const base = original.functions.find(item => item.id === name)
-    const prior = previous.manifest.functions.find(item => item.id === name)
+    const prior = previous?.manifest.functions.find(item => item.id === name)
     const role = serviceFor(service, name)
     if (base || prior) {
       const current = base ? basePolicy : previous.policy
@@ -78,6 +78,9 @@ async function run() {
   const configFile = process.env[configEnvironment]
   const artifact = await readArtifact()
   const config = await checkRuntimeConfig(configFile, artifact)
+  const baseGeneration = basePreviewGeneration(configFile)
+  const bootGeneration = Number(process.env.RSTACK_PREVIEW_BOOT_GENERATION ?? baseGeneration)
+  if (!Number.isSafeInteger(bootGeneration) || bootGeneration < baseGeneration) throw new Error('Invalid preview boot generation.')
   const actors = config.preview.actors
   const sessionConfig = config.preview.session
   const session = sessionConfig === undefined ? undefined : createSessionGateway(sessionConfig)
@@ -97,6 +100,12 @@ async function run() {
   }
   const listeners = []
   const closeListeners = () => Promise.all(listeners.map(listener => listener.close()))
+  const marker = async (name, value) => {
+    const path = join(dirname(configFile), name)
+    const staged = `${path}.${process.pid}.tmp`
+    await writeFile(staged, value + '\n', { flag: 'wx', mode: 0o600 })
+    await rename(staged, path)
+  }
   try {
     const shared = {
       devUiUrl: config.preview.devUiUrl === undefined ? undefined : new URL(config.preview.devUiUrl),
@@ -130,9 +139,9 @@ async function run() {
     const generations = createFunctionGenerations({
       childEntry: join(artifactDirectory, 'function-child.mjs'),
       pointer,
+      initial: bootGeneration,
       async onSandbox(availability) {
-        await writeFile(join(dirname(configFile), 'function-sandbox.json'),
-          JSON.stringify({ availability }) + '\n', { flag: 'wx', mode: 0o600 })
+        await marker('function-sandbox.json', JSON.stringify({ availability }))
         if (process.env.RSTACK_PREVIEW_REQUIRE_SANDBOX === '1' && availability !== 'bubblewrap') {
           throw new Error('Strict preview functions require Linux with working Bubblewrap. ' + sandboxRequirement[availability])
         }
@@ -144,9 +153,10 @@ async function run() {
         await rename(staged, file)
       },
       async load(id) {
-        const directory = id === 1 ? artifactDirectory : functionGenerationDirectory(pointer, id)
-        if (id !== 1 && await realpath(directory) !== directory) throw new Error('Invalid function generation directory.')
-        const candidate = id === 1 ? artifact : await readArtifact(join(directory, 'manifest.json'))
+        const base = id === baseGeneration
+        const directory = base ? artifactDirectory : functionGenerationDirectory(pointer, id)
+        if (!base && await realpath(directory) !== directory) throw new Error('Invalid function generation directory.')
+        const candidate = base ? artifact : await readArtifact(join(directory, 'manifest.json'))
         const policy = previewPolicy(candidate.preview)
         if (!host && candidate.functions.length) throw new Error('restart needed: service function host changed')
         const functionLimits = manifestFunctionLimits(candidate.preview, candidate.functions)
@@ -156,7 +166,7 @@ async function run() {
         if (candidate.functions.length && !localId.test(candidate.serviceId ?? '')) {
           throw new Error('The preview bundle names no service ID for its functions.')
         }
-        if (id !== 1) {
+        if (!base) {
           checkGenerationWiring(artifact, generations.current(), candidate, policy, declared, serviceDeclared, machine)
           const pageActors = actors === undefined ? [artifact.preview.actor ?? null] : actors.map(actor => actor.name)
           if (session === undefined && policy.functions.size && pageActors.some(actor => functionPerson(config.preview, actor) === null)) {
@@ -172,7 +182,7 @@ async function run() {
           staticFiles = await collectStaticFiles(output)
           if (!staticFiles.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
         }
-        const configuration = id === 1 ? config.preview
+        const configuration = base ? config.preview
           : { ...config.preview, functionSecrets: await generationSecrets(candidate, directory) }
         const functions = await Promise.all(candidate.functions.map(async item => {
           const { id: name, timeoutSeconds, bodyBytes } = item
@@ -217,8 +227,7 @@ async function run() {
         port: host.port, generations,
       })
       listeners.push(privateHost)
-      await writeFile(join(dirname(configFile), 'application-preview-function-origin'),
-        privateHost.origin + '\n', { flag: 'wx', mode: 0o600 })
+      await marker('application-preview-function-origin', privateHost.origin)
       shared.application = privateHost.origin
       shared.functionKey = functionKey
       shared.passes = passes

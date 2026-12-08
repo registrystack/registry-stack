@@ -308,12 +308,12 @@ async function startChild(entry, { name, module, host, log, scrub = value => val
 
 // The supervisor renames an owner-written pointer into the run directory only
 // after it has finished writing the immutable generation directory. An absent
-// pointer means the original artifact (generation 1).
-export function createFunctionGenerations({ childEntry, pointer, load, onSandbox = async () => {}, onResult = async () => {}, log = console.error }) {
+// pointer leaves the artifact selected when the preview started.
+export function createFunctionGenerations({ childEntry, pointer, load, initial = 1, onSandbox = async () => {}, onResult = async () => {}, log = console.error }) {
   const generations = new Map()
   const retired = new Set()
   let active
-  let attempted = 1
+  let attempted = initial
   let lastReload = null
   let pending
   let closed = false
@@ -416,7 +416,7 @@ export function createFunctionGenerations({ childEntry, pointer, load, onSandbox
   }
 
   return {
-    async start() { await prepare(1) },
+    async start() { await prepare(initial) },
     watch() {
       interval = setInterval(() => { void this.refresh() }, 500)
       interval.unref()

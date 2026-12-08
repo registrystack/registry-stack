@@ -147,14 +147,73 @@ pub(super) struct ApplicationLaunch {
     pub(super) arguments: Vec<OsString>,
     pub(super) workdir: PathBuf,
     pub(super) environment: BTreeMap<String, String>,
-    pub(super) reservation: TcpListener,
+    reservation: LaunchListener,
     review_listener: Option<TcpListener>,
     /// Further loopback ports the application binds, such as the preview's
     /// private function host and each further actor's gateway, held until
     /// it starts.
-    pub(super) held: Vec<TcpListener>,
+    held: Vec<LaunchListener>,
     pub(super) health_path: String,
     frontend: Option<ApplicationFrontend>,
+}
+
+/// A checked loopback address. Replacement listeners that still belong to
+/// the active preview are reserved when that preview has stopped.
+struct LaunchListener {
+    address: SocketAddr,
+    reservation: Option<TcpListener>,
+}
+
+impl LaunchListener {
+    fn held(listener: TcpListener) -> Result<Self> {
+        Ok(Self {
+            address: listener.local_addr()?,
+            reservation: Some(listener),
+        })
+    }
+
+    fn deferred(&self) -> Self {
+        Self {
+            address: self.address,
+            reservation: None,
+        }
+    }
+
+    fn reserve(self) -> std::io::Result<TcpListener> {
+        self.reservation
+            .map_or_else(|| TcpListener::bind(self.address), Ok)
+    }
+
+    fn hold(&mut self) -> std::io::Result<()> {
+        if self.reservation.is_none() {
+            self.reservation = Some(TcpListener::bind(self.address)?);
+        }
+        Ok(())
+    }
+}
+
+impl ApplicationLaunch {
+    fn rebind(&self) -> Result<Self> {
+        ensure!(
+            self.frontend.is_none(),
+            "cannot restart a separate application frontend"
+        );
+        Ok(Self {
+            program: self.program.clone(),
+            arguments: self.arguments.clone(),
+            workdir: self.workdir.clone(),
+            environment: self.environment.clone(),
+            reservation: self.reservation.deferred(),
+            review_listener: self
+                .review_listener
+                .as_ref()
+                .map(TcpListener::try_clone)
+                .transpose()?,
+            held: self.held.iter().map(LaunchListener::deferred).collect(),
+            health_path: self.health_path.clone(),
+            frontend: None,
+        })
+    }
 }
 
 struct ApplicationFrontend {
@@ -193,11 +252,45 @@ pub(super) struct PreparedApplication {
 
 pub(super) struct PreparedSession {
     config: PathBuf,
-    public: TcpListener,
-    check: TcpListener,
-    pass: Option<TcpListener>,
-    review: Option<TcpListener>,
+    public: LaunchListener,
+    check: LaunchListener,
+    pass: Option<LaunchListener>,
+    review: Option<LaunchListener>,
     journey: Option<std::result::Result<esignet_preview::JourneyBinding, String>>,
+}
+
+impl PreparedSession {
+    fn rebind(&self) -> Self {
+        Self {
+            config: self.config.clone(),
+            public: self.public.deferred(),
+            check: self.check.deferred(),
+            pass: self.pass.as_ref().map(LaunchListener::deferred),
+            review: self.review.as_ref().map(LaunchListener::deferred),
+            journey: self.journey.clone(),
+        }
+    }
+}
+
+struct LiveSessionPreview {
+    application: ApplicationLaunch,
+    session: PreparedSession,
+    urls: BTreeMap<String, String>,
+}
+
+struct ReplacementPreview<'a> {
+    generation: u64,
+    build: &'a super::preview::BuildPlan,
+    secrets: Option<&'a BTreeMap<LocalId, registry_platform_config::SecretReference>>,
+    previous: &'a LiveSessionPreview,
+}
+
+pub(super) struct SessionPreviewUpdate<'a> {
+    pub build: &'a super::preview::BuildPlan,
+    pub directory: &'a Path,
+    pub secrets: Option<&'a BTreeMap<LocalId, registry_platform_config::SecretReference>>,
+    pub generation: u64,
+    pub active_generation: u64,
 }
 
 struct ExternalPreviewSession {
@@ -605,6 +698,7 @@ pub(super) struct ProductRunner<'a> {
     function_host: Option<FunctionHost>,
     preview_gateway: RefCell<Option<TcpListener>>,
     external_preview_session: Option<ExternalPreviewSession>,
+    live_session_preview: Option<LiveSessionPreview>,
     function_connections: BTreeMap<LocalId, super::connections::HostInput>,
     session_service_keys: SessionServiceKeyRefs,
     review_door: Option<PreviewReviewDoor>,
@@ -792,6 +886,7 @@ impl<'a> ProductRunner<'a> {
             function_host: None,
             preview_gateway: RefCell::new(None),
             external_preview_session: None,
+            live_session_preview: None,
             function_connections: BTreeMap::new(),
             session_service_keys: SessionServiceKeyRefs::new(),
             review_door: None,
@@ -1257,7 +1352,17 @@ impl<'a> ProductRunner<'a> {
             valid_health_path(&launch.health_path),
             "application health path must be a local absolute path"
         );
-        let origin = format!("http://{}", launch.reservation.local_addr()?);
+        let reservation = launch
+            .reservation
+            .reserve()
+            .context("cannot rebind application listener")?;
+        let held = launch
+            .held
+            .into_iter()
+            .map(LaunchListener::reserve)
+            .collect::<std::io::Result<Vec<_>>>()
+            .context("cannot rebind a private application listener")?;
+        let origin = format!("http://{}", reservation.local_addr()?);
         let mut command = guard::Command::isolated(
             self.root,
             "runtime-application",
@@ -1271,8 +1376,7 @@ impl<'a> ProductRunner<'a> {
         if let Some(listener) = launch.review_listener {
             command.stdout(Stdio::from(OwnedFd::from(listener)));
         }
-        drop(launch.reservation);
-        drop(launch.held);
+        drop((reservation, held));
         let child = command
             .spawn()
             .context("cannot start application")
@@ -1530,9 +1634,27 @@ impl<'a> ProductRunner<'a> {
         Ok(Some(json!(sign_ins)))
     }
 
-    pub(super) fn start_session(&mut self, launch: PreparedSession) -> Result<()> {
+    fn start_session(&mut self, launch: PreparedSession) -> Result<()> {
         self.ensure_active()?;
-        let origin = format!("http://{}", launch.check.local_addr()?);
+        let public = launch
+            .public
+            .reserve()
+            .context("cannot rebind Session public listener")?;
+        let check = launch
+            .check
+            .reserve()
+            .context("cannot rebind Session check listener")?;
+        let pass = launch
+            .pass
+            .map(LaunchListener::reserve)
+            .transpose()
+            .context("cannot rebind Session pass listener")?;
+        let review = launch
+            .review
+            .map(LaunchListener::reserve)
+            .transpose()
+            .context("cannot rebind Session review listener")?;
+        let origin = format!("http://{}", check.local_addr()?);
         self.journey_session = launch.journey.map(|journey| (origin.clone(), journey));
         let binary = self
             .input
@@ -1547,7 +1669,7 @@ impl<'a> ProductRunner<'a> {
             .arg(&launch.config)
             .stdout(log.try_clone()?)
             .stderr(log);
-        drop((launch.public, launch.check, launch.pass, launch.review));
+        drop((public, check, pass, review));
         let child = command
             .spawn()
             .context("cannot start Registry Session")
@@ -1557,6 +1679,192 @@ impl<'a> ProductRunner<'a> {
             .insert("session".to_owned(), launch.config);
         self.record_processes()?;
         self.ready(RuntimeKind::Session, &origin, "/readyz", READINESS_WAIT)
+    }
+
+    pub(super) fn start_session_preview(
+        &mut self,
+        prepared: PreparedApplication,
+        urls: &BTreeMap<String, String>,
+    ) -> Result<RunningPreview> {
+        let session = prepared
+            .session
+            .context("missing prepared Registry Session")?;
+        let saved = LiveSessionPreview {
+            application: prepared.launch.rebind()?,
+            session: session.rebind(),
+            urls: urls.clone(),
+        };
+        let origin = self.launch_session_preview(session, prepared.launch)?;
+        self.live_session_preview = Some(saved);
+        Ok(RunningPreview {
+            origin,
+            actors: prepared.actors,
+        })
+    }
+
+    fn launch_session_preview(
+        &mut self,
+        session: PreparedSession,
+        mut application: ApplicationLaunch,
+    ) -> Result<String> {
+        // Keep the application origin reserved while Session becomes ready.
+        application
+            .reservation
+            .hold()
+            .context("cannot rebind application listener")?;
+        self.start_session(session)?;
+        self.start_application(application)
+    }
+
+    fn stop_session_preview(&mut self) -> Result<()> {
+        for selected in [RuntimeKind::Application, RuntimeKind::Session] {
+            if let Some(index) = self.children.iter().position(|(kind, _)| *kind == selected) {
+                self.children[index].1.stop().with_context(|| {
+                    format!("cannot stop {} for preview restart", selected.name())
+                })?;
+                self.children.remove(index);
+                self.record_processes()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn replace_session_preview(
+        &mut self,
+        update: SessionPreviewUpdate<'_>,
+        browser: &BrowserServer,
+        deadline: Instant,
+    ) -> Result<Option<PathBuf>> {
+        let startup_deadline = std::mem::replace(&mut self.deadline, deadline);
+        let result = self.replace_session_preview_until_deadline(update, browser);
+        self.deadline = startup_deadline;
+        result
+    }
+
+    fn replace_session_preview_until_deadline(
+        &mut self,
+        update: SessionPreviewUpdate<'_>,
+        browser: &BrowserServer,
+    ) -> Result<Option<PathBuf>> {
+        let previous = self
+            .live_session_preview
+            .take()
+            .context("missing active Session preview")?;
+        let replacement = ReplacementPreview {
+            generation: update.generation,
+            build: update.build,
+            secrets: update.secrets,
+            previous: &previous,
+        };
+        let had_function_host = self.function_host.is_some();
+        let prepared = match self.stage_session_preview(update.directory, &replacement) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                eprintln!("Registry Session preview validation failed: {error:#}");
+                if !had_function_host {
+                    self.function_host = None;
+                }
+                self.live_session_preview = Some(previous);
+                return Ok(None);
+            }
+        };
+        self.stop_session_preview()?;
+        browser.clear_preview_sign_ins()?;
+        if let Err(error) = self.start_session_preview(prepared, &previous.urls) {
+            eprintln!("Registry Session preview replacement failed: {error:#}");
+            self.stop_session_preview()?;
+            browser.clear_preview_sign_ins()?;
+            let mut application = previous.application.rebind()?;
+            application.environment.insert(
+                "RSTACK_PREVIEW_BOOT_GENERATION".to_owned(),
+                update.active_generation.to_string(),
+            );
+            self.launch_session_preview(previous.session.rebind(), application)
+                .context("cannot restore the previous Registry Session preview")?;
+            if !had_function_host {
+                self.function_host = None;
+            }
+            self.live_session_preview = Some(previous);
+            return Ok(None);
+        }
+        self.runtime_configs
+            .get("session")
+            .cloned()
+            .map(Some)
+            .context("missing activated Session runtime")
+    }
+
+    fn stage_session_preview(
+        &mut self,
+        artifact: &Path,
+        replacement: &ReplacementPreview<'_>,
+    ) -> Result<PreparedApplication> {
+        self.reserve_preview_function_host(replacement.build.serves_functions())?;
+        let issuer = self.issuer.as_ref().context("missing preview issuer")?;
+        let expires_at = clock()?
+            + self
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs();
+        let authorization = self.preview_authorization(issuer, expires_at)?;
+        let prepared = self.prepare_application_for(
+            &replacement.previous.urls,
+            Some((artifact, &authorization)),
+            Some(replacement),
+        )?;
+        let session = prepared
+            .session
+            .as_ref()
+            .context("missing prepared Registry Session")?;
+        let read = |file: &Path| super::read_json::<Value>(file, super::MAXIMUM_RUN_REPORT_BYTES);
+        let previous = read(&replacement.previous.session.config)?;
+        let candidate = read(&session.config)?;
+        let steady_policy = |mut document: Value| {
+            let object = document
+                .as_object_mut()
+                .expect("generated Session runtime is an object");
+            for name in ["functions", "passCheckListener", "gateway"] {
+                object.remove(name);
+            }
+            if self.external_preview_session.is_none() {
+                object.remove("rateLimits");
+                if let Some(modules) = object.get_mut("modules").and_then(Value::as_array_mut) {
+                    modules.retain(|module| {
+                        module["signIns"]
+                            .as_array()
+                            .is_none_or(|kinds| !kinds.is_empty())
+                    });
+                }
+            }
+            document
+        };
+        ensure!(
+            steady_policy(previous) == steady_policy(candidate),
+            "the edit changes the running Session sign-in or product policy"
+        );
+        let name = format!("session-check-generation-{}", replacement.generation);
+        let binary = self
+            .input
+            .session_binary
+            .as_ref()
+            .context("missing Registry Session binary")?;
+        let mut command = guard::Command::new(self.root, &name, binary)?;
+        let log = open_log(self.root, &name)?;
+        command
+            .args(["--posture", "development", "--runtime-config"])
+            .arg(&session.config)
+            .arg("check")
+            .stdout(log.try_clone()?)
+            .stderr(log);
+        let mut child = command
+            .spawn()
+            .context("cannot check staged Registry Session")?;
+        let status = wait_for_guarded_tool(&mut child, || self.ensure_active())?;
+        ensure!(
+            status.success(),
+            "Registry Session refused the staged runtime file; inspect the owner-only {name} log"
+        );
+        Ok(prepared)
     }
 
     pub(super) fn start_preview_application(
@@ -1683,7 +1991,7 @@ impl<'a> ProductRunner<'a> {
                     "The built preview needs ui.build or the built-in src/page.ts and public/ in ui.project");
             }
         }
-        self.build_preview_into(&preview.plan, root, None, export, false)
+        self.build_preview_into(&preview.plan, root, None, export, None, false)
     }
 
     pub(super) fn build_declared_ui(
@@ -1743,14 +2051,16 @@ impl<'a> ProductRunner<'a> {
         directory: &Path,
         generation: u64,
         run_deadline: Instant,
-        declaration_pending: bool,
+        live_declaration: Option<u64>,
+        replace_session: bool,
     ) -> Result<()> {
         self.build_preview_into(
             plan,
             directory,
             Some((generation, run_deadline)),
             false,
-            declaration_pending,
+            live_declaration,
+            replace_session,
         )
     }
 
@@ -1767,7 +2077,8 @@ impl<'a> ProductRunner<'a> {
         directory: &Path,
         generation: Option<(u64, Instant)>,
         export: bool,
-        declaration_pending: bool,
+        live_declaration: Option<u64>,
+        replace_session: bool,
     ) -> Result<()> {
         let preview = self
             .input
@@ -1792,8 +2103,9 @@ impl<'a> ProductRunner<'a> {
         if !self.preview_projects.is_empty() {
             build["sourceProjects"] = json!(self.preview_projects);
         }
-        if declaration_pending {
+        if let Some(generation) = live_declaration {
             build["useLiveDeclaration"] = json!(true);
+            build["liveDeclarationGeneration"] = json!(generation);
         }
         if export {
             let bytes = plan::read(
@@ -1808,7 +2120,10 @@ impl<'a> ProductRunner<'a> {
             build["exportDeclarationDigest"] = json!(plan.deployment_declaration_digest);
         }
         write_private(&source, &serde_json::to_vec(&build)?)?;
-        let verb = match (generation.is_some(), self.dev_ui_url.is_some()) {
+        let verb = match (
+            generation.is_some() && !replace_session,
+            self.dev_ui_url.is_some(),
+        ) {
             (true, true) => "build-functions",
             (true, false) => "build-generation",
             (false, true) => "build-dev-ui",
@@ -1853,6 +2168,15 @@ impl<'a> ProductRunner<'a> {
         urls: &BTreeMap<String, String>,
         preview_artifact: Option<(&Path, &super::preview::PreviewAuthorization)>,
     ) -> Result<PreparedApplication> {
+        self.prepare_application_for(urls, preview_artifact, None)
+    }
+
+    fn prepare_application_for(
+        &self,
+        urls: &BTreeMap<String, String>,
+        preview_artifact: Option<(&Path, &super::preview::PreviewAuthorization)>,
+        replacement: Option<&ReplacementPreview<'_>>,
+    ) -> Result<PreparedApplication> {
         self.ensure_active()?;
         let preview = self.input.preview.as_ref();
         let generated;
@@ -1882,15 +2206,19 @@ impl<'a> ProductRunner<'a> {
         let prepare = application_file(root, &plan.prepare)?;
         let checker = application_file(root, &plan.checker)?;
         let deployment = application_file(&self.input.project, &plan.deployment)?;
-        let reservation = self
-            .function_host
-            .as_ref()
-            .and_then(|host| host.coordinator_machine.as_ref())
-            .and_then(|machine| machine.gateway.borrow_mut().take())
-            .or_else(|| self.preview_gateway.borrow_mut().take())
-            .map_or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)), Ok)
-            .context("reserve application loopback listener")
-            .map_err(operational)?;
+        let reservation = match replacement {
+            Some(replacement) => replacement.previous.application.reservation.deferred(),
+            None => LaunchListener::held(
+                self.function_host
+                    .as_ref()
+                    .and_then(|host| host.coordinator_machine.as_ref())
+                    .and_then(|machine| machine.gateway.borrow_mut().take())
+                    .or_else(|| self.preview_gateway.borrow_mut().take())
+                    .map_or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)), Ok)
+                    .context("reserve application loopback listener")
+                    .map_err(operational)?,
+            )?,
+        };
         let frontend = if let Some(url) = self
             .dev_ui_url
             .as_ref()
@@ -1907,7 +2235,7 @@ impl<'a> ProductRunner<'a> {
         } else {
             None
         };
-        let address = reservation.local_addr()?;
+        let address = reservation.address;
         let public_address = frontend
             .as_ref()
             .map(|frontend| frontend.listener.local_addr())
@@ -1918,8 +2246,14 @@ impl<'a> ProductRunner<'a> {
         let mut held = Vec::new();
         let mut actor_origins = Vec::new();
         let mut session = None;
+        let suffix = replacement.map_or_else(String::new, |stage| format!("-{}", stage.generation));
+        let mut serves_functions = false;
         let (run, client) = if let Some((_, authorization)) = preview_artifact {
-            let build = &preview.context("missing captured preview build")?.plan;
+            let build = replacement
+                .map(|stage| stage.build)
+                .or_else(|| preview.map(|preview| &preview.plan))
+                .context("missing captured preview build")?;
+            serves_functions = build.serves_functions();
             ensure!(
                 bounded_version(node, Some(&prepare))? == super::preview::VERSION,
                 "The built preview helper version does not match this Stack version."
@@ -1933,7 +2267,7 @@ impl<'a> ProductRunner<'a> {
             if let Some(url) = &self.dev_ui_url {
                 run_preview["devUiUrl"] = json!(url.as_str());
             }
-            self.add_preview_function_host(&mut run_preview)?;
+            self.add_preview_function_host(&mut run_preview, build)?;
             if let Some(door) = &self.review_door {
                 ensure!(
                     self.input.session_binary.is_some(),
@@ -1985,7 +2319,17 @@ impl<'a> ProductRunner<'a> {
                 }
                 run_preview["functionServiceCredentials"] = Value::Object(credentials);
             }
-            self.add_preview_function_secrets(&mut run_preview)?;
+            let secrets = replacement.map_or_else(
+                || {
+                    self.input
+                        .plan
+                        .preview
+                        .as_ref()
+                        .and_then(|preview| preview.secrets.as_ref())
+                },
+                |stage| stage.secrets,
+            );
+            self.add_preview_function_secrets(&mut run_preview, build, secrets, &suffix)?;
             if !self.function_connections.is_empty() {
                 run_preview["functionConnections"] =
                     serde_json::to_value(&self.function_connections)?;
@@ -1995,7 +2339,7 @@ impl<'a> ProductRunner<'a> {
             }
             let client = if self.input.session_binary.is_some() {
                 let (prepared, config, function_door) =
-                    self.prepare_preview_session(build, &origin, urls)?;
+                    self.prepare_preview_session(build, &origin, urls, replacement)?;
                 held.extend(function_door);
                 session = Some(prepared);
                 run_preview["session"] = config;
@@ -2064,8 +2408,8 @@ impl<'a> ProductRunner<'a> {
                 )),
             )
         };
-        let run_file = self.root.join("application-run.json");
-        let config_file = self.root.join("application-host.json");
+        let run_file = self.root.join(format!("application-run{suffix}.json"));
+        let config_file = self.root.join(format!("application-host{suffix}.json"));
         write_private(&run_file, &serde_json::to_vec(&run)?)?;
         self.application_tool(
             "application-prepare",
@@ -2114,6 +2458,23 @@ impl<'a> ProductRunner<'a> {
         if review_listener.is_some() {
             environment.insert(guard::REVIEW_LISTENER_ENV.to_owned(), "0".to_owned());
         }
+        let mut held = held
+            .into_iter()
+            .map(LaunchListener::held)
+            .collect::<Result<Vec<_>>>()?;
+        if serves_functions {
+            let host = self
+                .function_host
+                .as_ref()
+                .context("missing preview function host")?;
+            held.push(match host.listener.borrow_mut().take() {
+                Some(listener) => LaunchListener::held(listener)?,
+                None => LaunchListener {
+                    address: SocketAddr::from((Ipv4Addr::LOCALHOST, host.port)),
+                    reservation: None,
+                },
+            });
+        }
         Ok(PreparedApplication {
             launch: ApplicationLaunch {
                 program: node.clone(),
@@ -2122,15 +2483,7 @@ impl<'a> ProductRunner<'a> {
                 environment,
                 reservation,
                 review_listener,
-                held: preview_artifact
-                    .and_then(|_| {
-                        self.function_host
-                            .as_ref()
-                            .and_then(|host| host.listener.borrow_mut().take())
-                    })
-                    .into_iter()
-                    .chain(held)
-                    .collect(),
+                held,
                 health_path: plan.health_path.clone(),
                 frontend,
             },
@@ -2145,6 +2498,7 @@ impl<'a> ProductRunner<'a> {
         build: &super::preview::BuildPlan,
         origin: &str,
         urls: &BTreeMap<String, String>,
+        replacement: Option<&ReplacementPreview<'_>>,
     ) -> Result<(PreparedSession, Value, Option<TcpListener>)> {
         let preview = self
             .input
@@ -2185,16 +2539,24 @@ impl<'a> ProductRunner<'a> {
             );
         }
         let scopes: Vec<_> = scopes.into_iter().collect();
-        write_private(
-            &self.root.join(session_run::AUDIT_KEY),
-            random_secret()?.as_bytes(),
-        )?;
-        let public = session_run::reserve_listener()?;
-        let check = session_run::reserve_listener()?;
-        let functions = build.session_functions(&self.input.plan, &self.session_service_keys)?;
+        if replacement.is_none() {
+            write_private(
+                &self.root.join(session_run::AUDIT_KEY),
+                random_secret()?.as_bytes(),
+            )?;
+        }
+        let previous = replacement.map(|stage| &stage.previous.session);
+        let reserve = |previous: Option<&LaunchListener>| match previous {
+            Some(previous) => Ok(previous.deferred()),
+            None => LaunchListener::held(session_run::reserve_listener()?),
+        };
+        let public = reserve(previous.map(|session| &session.public))?;
+        let check = reserve(previous.map(|session| &session.check))?;
+        let keys = build.active_session_service_keys(&self.session_service_keys)?;
+        let functions = build.session_functions(&self.input.plan, &keys)?;
         let pass = functions
             .as_ref()
-            .map(|_| session_run::reserve_listener())
+            .map(|_| reserve(previous.and_then(|session| session.pass.as_ref())))
             .transpose()?;
         let function_door = functions
             .as_ref()
@@ -2204,7 +2566,7 @@ impl<'a> ProductRunner<'a> {
         let review = self
             .review_door
             .as_ref()
-            .map(|_| session_run::reserve_listener())
+            .map(|_| reserve(previous.and_then(|session| session.review.as_ref())))
             .transpose()?;
         let modules = build.session_modules(&self.input.plan)?;
         let casework_module = person_casework_module(&modules).map(str::to_owned);
@@ -2221,11 +2583,7 @@ impl<'a> ProductRunner<'a> {
             .review_door
             .as_ref()
             .map(|door| session_run::SessionReview {
-                check: review
-                    .as_ref()
-                    .expect("review check reservation")
-                    .local_addr()
-                    .expect("review check address"),
+                check: review.as_ref().expect("review check reservation").address,
                 relay: door.listener.local_addr().expect("review relay address"),
                 source_module: build.product.id.as_str(),
                 source_audience: &primary.audience,
@@ -2245,9 +2603,9 @@ impl<'a> ProductRunner<'a> {
             run_id: &self.input.run_id,
             application_origin: origin,
             issuer: &self.input.plan.issuer,
-            public: public.local_addr()?,
-            check: check.local_addr()?,
-            pass: pass.as_ref().map(TcpListener::local_addr).transpose()?,
+            public: public.address,
+            check: check.address,
+            pass: pass.as_ref().map(|listener| listener.address),
             person_audience: &primary.audience,
             modules: &modules,
             scopes: &scopes,
@@ -2255,7 +2613,10 @@ impl<'a> ProductRunner<'a> {
             review: source,
             function_gateway,
         };
-        let config = self.root.join(session_run::RUNTIME_FILE);
+        let config = self.root.join(replacement.map_or_else(
+            || session_run::RUNTIME_FILE.to_owned(),
+            |stage| format!("session-runtime-{}.yaml", stage.generation),
+        ));
         let mut document = settings.document(self.root);
         let mut run_config = json!({
             "publicOrigin": format!("http://{}", settings.public),
@@ -2267,7 +2628,7 @@ impl<'a> ProductRunner<'a> {
             run_config["passCheckOrigin"] = json!(format!("http://{pass}"));
         }
         let mut service_products = serde_json::Map::new();
-        for (role, references) in &self.session_service_keys {
+        for (role, references) in &keys {
             let identity = self
                 .input
                 .plan
@@ -3527,13 +3888,16 @@ impl<'a> ProductRunner<'a> {
     /// kept with the Coordinator state, like its issuer, because a live
     /// workflow binds the function host address.
     fn reserve_function_host(&mut self) -> Result<()> {
-        if self
-            .input
-            .preview
-            .as_ref()
-            .is_none_or(|preview| !preview.plan.serves_functions())
-            || self.function_host.is_some()
-        {
+        self.reserve_preview_function_host(
+            self.input
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.plan.serves_functions()),
+        )
+    }
+
+    fn reserve_preview_function_host(&mut self, needed: bool) -> Result<()> {
+        if !needed || self.function_host.is_some() {
             return Ok(());
         }
         let state = self
@@ -3724,16 +4088,12 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
-    /// Include the host reservation when the preview serves any function.
-    fn add_preview_function_host(&self, run_preview: &mut Value) -> Result<()> {
-        if self
-            .input
-            .preview
-            .as_ref()
-            .context("missing preview build")?
-            .plan
-            .serves_functions()
-        {
+    fn add_preview_function_host(
+        &self,
+        run_preview: &mut Value,
+        build: &super::preview::BuildPlan,
+    ) -> Result<()> {
+        if build.serves_functions() {
             run_preview["functionHost"] = self.function_host_input()?;
         }
         Ok(())
@@ -3742,24 +4102,18 @@ impl<'a> ProductRunner<'a> {
     /// Copy each secret the served functions declare from its development
     /// file into one owner-only run file, and name, for each function, the
     /// files of its own secrets.
-    fn add_preview_function_secrets(&self, run_preview: &mut Value) -> Result<()> {
-        let declared = &self
-            .input
-            .preview
-            .as_ref()
-            .context("missing preview build")?
-            .plan
-            .declared_secrets;
+    fn add_preview_function_secrets(
+        &self,
+        run_preview: &mut Value,
+        build: &super::preview::BuildPlan,
+        values: Option<&BTreeMap<LocalId, registry_platform_config::SecretReference>>,
+        suffix: &str,
+    ) -> Result<()> {
+        let declared = &build.declared_secrets;
         if declared.is_empty() {
             return Ok(());
         }
-        let values = self
-            .input
-            .plan
-            .preview
-            .as_ref()
-            .and_then(|preview| preview.secrets.as_ref())
-            .context("missing preview secret values")?;
+        let values = values.context("missing preview secret values")?;
         let mut files = BTreeMap::new();
         for name in declared.values().flatten() {
             if files.contains_key(name) {
@@ -3770,7 +4124,7 @@ impl<'a> ProductRunner<'a> {
                 .with_context(|| format!("preview secret {} has no value", name.as_str()))?;
             let value = super::external_breg::private_fixture(&self.input.project, reference)?;
             let file = self.root.join(format!(
-                "{}{}",
+                "{}{suffix}{}",
                 super::preview::SECRET_FILE_PREFIX,
                 name.as_str()
             ));
@@ -9556,7 +9910,7 @@ exit 1
                 ],
                 workdir: root.to_path_buf(),
                 environment,
-                reservation,
+                reservation: LaunchListener::held(reservation).unwrap(),
                 review_listener: None,
                 held: Vec::new(),
                 health_path: "/health".to_owned(),
@@ -9892,7 +10246,12 @@ exit 1
         runner.reserve_function_host().unwrap();
         let host = runner.function_host.as_ref().unwrap();
         let mut run_preview = json!({});
-        runner.add_preview_function_host(&mut run_preview).unwrap();
+        runner
+            .add_preview_function_host(
+                &mut run_preview,
+                &runner.input.preview.as_ref().unwrap().plan,
+            )
+            .unwrap();
         assert_eq!(
             run_preview["functionHost"],
             json!({"port": host.port, "keyFile": root.path().join(FUNCTION_HOST_KEY)})
@@ -9920,7 +10279,12 @@ exit 1
         .unwrap();
         runner.reserve_function_host().unwrap();
         let mut run_preview = json!({});
-        runner.add_preview_function_host(&mut run_preview).unwrap();
+        runner
+            .add_preview_function_host(
+                &mut run_preview,
+                &runner.input.preview.as_ref().unwrap().plan,
+            )
+            .unwrap();
         assert!(run_preview.get("functionHost").is_none());
         assert!(runner.function_host.is_none());
         assert!(!root.path().join(FUNCTION_HOST_KEY).exists());
@@ -10015,7 +10379,12 @@ exit 1
         let runner = ProductRunner::new(Arc::new(input), run.path(), &terminate).unwrap();
         let mut run_preview = json!({});
         runner
-            .add_preview_function_secrets(&mut run_preview)
+            .add_preview_function_secrets(
+                &mut run_preview,
+                &runner.input.preview.as_ref().unwrap().plan,
+                runner.input.plan.preview.as_ref().unwrap().secrets.as_ref(),
+                "",
+            )
             .unwrap();
         let file = |name: &str| {
             run.path()
@@ -10045,7 +10414,12 @@ exit 1
         .unwrap();
         let mut run_preview = json!({});
         runner
-            .add_preview_function_secrets(&mut run_preview)
+            .add_preview_function_secrets(
+                &mut run_preview,
+                &runner.input.preview.as_ref().unwrap().plan,
+                None,
+                "",
+            )
             .unwrap();
         assert!(run_preview.get("functionSecrets").is_none());
     }

@@ -889,6 +889,8 @@ fn error_report(error: &anyhow::Error) -> (Value, u8) {
 const PREVIEW_ACTOR_SUBSTITUTION: &str = "per-actor gateway origin (development)";
 const PREVIEW_CONNECTION_SUBSTITUTION: &str =
     "direct function connections in the developer network (development)";
+const PREVIEW_SANDBOX_SUBSTITUTION: &str =
+    "preview functions run without a sandbox on this host and can read this run's local credentials.";
 
 fn add_substitution(report: &mut Value, description: &str) {
     match report["substitutions"].as_array_mut() {
@@ -906,6 +908,13 @@ fn add_preview_actors(report: &mut Value, actors: &BTreeMap<String, String>) {
 }
 
 fn add_preview_sandbox_notice(root: &Path, report: &mut Value) -> Result<()> {
+    if preview_runs_without_sandbox(root)? {
+        add_substitution(report, PREVIEW_SANDBOX_SUBSTITUTION);
+    }
+    Ok(())
+}
+
+fn preview_runs_without_sandbox(root: &Path) -> Result<bool> {
     #[derive(Deserialize)]
     #[serde(rename_all = "kebab-case")]
     enum Availability {
@@ -938,13 +947,7 @@ fn add_preview_sandbox_notice(root: &Path, report: &mut Value) -> Result<()> {
     );
     let receipt: Receipt = serde_json::from_reader(file.take(LIMIT))
         .context("cannot read the preview function sandbox status")?;
-    if !matches!(receipt.availability, Availability::Bubblewrap) {
-        add_substitution(
-            report,
-            "preview functions run without a sandbox on this host and can read this run's local credentials.",
-        );
-    }
-    Ok(())
+    Ok(!matches!(receipt.availability, Availability::Bubblewrap))
 }
 
 fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Result<()> {
@@ -2293,15 +2296,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             let authorization =
                 products.preview_authorization(&issuer, clock()? + input.ttl_seconds)?;
             let prepared = products.prepare_application(&urls, Some((artifact, &authorization)))?;
-            products.start_session(
-                prepared
-                    .session
-                    .context("missing prepared Registry Session")?,
-            )?;
-            let running = products::RunningPreview {
-                origin: products.start_application(prepared.launch)?,
-                actors: prepared.actors,
-            };
+            let running = products.start_session_preview(prepared, &urls)?;
             Some((authorization, running))
         } else {
             None
@@ -2391,15 +2386,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                     if input.session_binary.is_some() {
                         let prepared = products
                             .prepare_application(&urls, Some((artifact, &authorization)))?;
-                        products.start_session(
-                            prepared
-                                .session
-                                .context("missing prepared Registry Session")?,
-                        )?;
-                        products::RunningPreview {
-                            origin: products.start_application(prepared.launch)?,
-                            actors: prepared.actors,
-                        }
+                        products.start_session_preview(prepared, &urls)?
                     } else {
                         products.start_preview_application(&urls, artifact, &authorization)?
                     }
@@ -2564,7 +2551,13 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                         refresh = Instant::now() + Duration::from_secs(30 * 60);
                     }
                     if let Some(watcher) = &mut function_reload {
-                        if let Err(error) = watcher.poll(&input, &products, deadline) {
+                        if let Err(error) =
+                            watcher.poll(&input, &mut products, browser.as_ref(), deadline)
+                        {
+                            if error.is::<reload::SessionRestartFailed>() {
+                                failure = Some(WorkerReply::failed(&error));
+                                break;
+                            }
                             eprintln!("rstack dev: function reload status unavailable: {error}");
                             function_reload = None;
                         }
