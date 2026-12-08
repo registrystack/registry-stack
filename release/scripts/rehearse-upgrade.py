@@ -1483,10 +1483,14 @@ def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: st
 
 def breg_requires_predecessor_successor(predecessor: tuple[int, int, int] | None,
                                         candidate_tool: str, *, convert_display: bool) -> bool:
-    """Whether the candidate must refuse a marked v0.55.x display seal with successor guidance."""
-    candidate = parse_version(candidate_tool.split()[-1].removesuffix("-dev"))
-    return (convert_display and predecessor is not None and predecessor[:2] == (0, 55)
-            and candidate >= (0, 56, 0))
+    """Whether a 0.56.0 candidate must refuse a marked v0.55.x display seal with successor guidance.
+
+    The supported crossing is the previous minor into a .0 release, so later
+    candidates are outside this assertion.
+    """
+    if not convert_display or predecessor is None or predecessor[:2] != (0, 55):
+        return False
+    return parse_version(candidate_tool.split()[-1].removesuffix("-dev")) == (0, 56, 0)
 
 
 def check_breg_predecessor_refusal(result: subprocess.CompletedProcess[str]) -> str:
@@ -1497,6 +1501,8 @@ def check_breg_predecessor_refusal(result: subprocess.CompletedProcess[str]) -> 
         raise RehearsalError(f"bregctl verify did not print JSON: {exc}") from exc
     if result.returncode == 0 or document.get("ok") is not False:
         raise RehearsalError("candidate bregctl verify did not refuse the retained predecessor package")
+    if result.returncode != 1:
+        raise RehearsalError(f"candidate bregctl verify exited {result.returncode}, expected the refusal status 1")
     diagnostics = document.get("diagnostics", [])
     matching = [item for item in diagnostics if item.get("code") == BREG_PREDECESSOR_SUCCESSOR_REQUIRED]
     if not matching:
