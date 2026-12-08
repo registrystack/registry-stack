@@ -786,11 +786,16 @@ fn omitted_project_display_and_review_authorities_keep_empty_artifact_shape() {
 
 #[test]
 fn model_retains_event_record_descriptor_and_display_grouping() {
-    let source = registry_platform_yaml::Reader::new("registry.yaml")
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
         .scan(include_bytes!("fixtures/event-record/shapes.yaml"))
         .unwrap()
         .unwrap()
         .to_json_value();
+    assert!(action_mut(&mut source, "correct-grant-number")
+        .as_object_mut()
+        .unwrap()
+        .remove("presentation")
+        .is_some());
     let registry = registry_breg::compiler::compile_project(
         &parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap(),
         &[],
@@ -840,11 +845,11 @@ fn model_retains_event_record_descriptor_and_display_grouping() {
         inspect_action(grouped)["presentation"],
         definition(&model["actions"], "seed-demonstration-entries")["presentation"]
     );
-    assert!(model["actions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|action| { action.get("presentation").is_none() }));
+    let ungrouped = definition(&model["actions"], "correct-grant-number");
+    assert!(
+        ungrouped.get("presentation").is_none(),
+        "the inspected Action omits presentation when the author did not declare it"
+    );
 }
 
 /// The compiled inventory lists keyed project collections as id-tagged entries
