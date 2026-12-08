@@ -1,6 +1,6 @@
 {
   "schema": "registry.token-fixture/v1",
-  "id": "esignet-standin-access-token",
+  "id": "thunderid-esignet-substitute-access-token",
   "class": "negative",
   "provider": "thunderid",
   "kind": "user-access",
@@ -11,7 +11,7 @@
     "observedFrom": "issuer",
     "observedOn": "2026-11-27",
     "version": "ThunderID 1.1.0",
-    "note": "Observed from a ThunderID 1.1.0 issuer on 27 November 2026. Header members and claim names are the observed ones. Claim values are synthetic. Signed by the corpus test key. Token of the stand-in for eSignet, client portal."
+    "note": "Observed from a second ThunderID 1.1.0 issuer on 27 November 2026 for client portal. Header members and claim names are the observed ones. Claim values are synthetic. Signed by the corpus test key."
   },
   "header": {
     "alg": "ES256",

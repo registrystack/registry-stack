@@ -100,7 +100,9 @@ When `ui.dev` is absent, `start` serves the build directly. If you also declare 
 
 When you edit a built page, the run rebuilds it and reloads the open page after the build succeeds.
 Built pages and functions share one build generation. If a build fails, the last good page and
-functions keep serving. Run `rstack dev status RUN_ID` to see the generation and any build error.
+functions keep serving. If the watcher temporarily cannot read its inputs, it keeps serving that
+generation and retries once it can read them again. Run `rstack dev status RUN_ID` to see the
+generation and any build error.
 Use `rstack dev start PROJECT --no-watch` to keep the initial build throughout the run.
 
 {/* Evidence: crates/registry-rstack-dev/src/reload.rs Watcher, add_status. */}
@@ -140,12 +142,18 @@ An actor may call a function with a page caller when the actor's person holds on
 for its `asCaller` products. For `asService` products, Session requests the configured scopes
 from the run issuer using the function's service role and a key bound to the exact product.
 A product reached only through service authority stays outside the person's sign-in and browser routes.
-Preview sign-ins represent individual development people. Run `rstack service session-functions --check` with your deployment files to see `rstack.service.function-role-shares-sign-in` when a sign-in kind admits roles beyond the function's page roles.
+The native preview picker shows the synthetic people selected by `preview.actor` or `preview.actors`.
+It excludes identities marked `clientCredentials` and identities reserved by a binding.
+The generated `preview` sign-in kind covers up to four product audiences for those people.
+Run `rstack service session-functions --check` with your deployment files to see `rstack.service.function-role-shares-sign-in` when a sign-in kind admits roles beyond the function's page roles.
 
 {/* Evidence: crates/registry-rstack-dev/src/preview.rs serve_functions;
     crates/registry-rstack/src/session_functions.rs session_functions_block. */}
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs prepare_session_service_clients;
     clients/typescript/preview/gateway.mjs createSessionPassForwarder. */}
+{/* Evidence: crates/registry-rstack-dev/src/plan.rs browser_eligible;
+    crates/registry-rstack-dev/src/session_run.rs check_audiences;
+    crates/registry-rstack-dev/src/browser.rs preview_browser_uses_exact_products_and_keeps_no_grant_sign_in. */}
 
 For a Session-backed preview, replace reads of `GET /_rstack/actor` with a
 same-origin `fetch('/session/me')`. The former route returns 404 on that preview.
@@ -154,7 +162,7 @@ preview returns these JSON fields on 200.
 
 - `signIn` names the configured sign-in kind. The generated native preview uses `preview`.
 - `claims.sub` is the signed-in person's subject.
-- `claims.rstack_dev_actor` is the synthetic person alias in `dev.yaml`.
+- `claims.rstack_dev_actor` is the synthetic person alias in `dev.yaml`, from the run issuer's signed identity token.
 
 A native preview can return this response.
 
@@ -187,6 +195,7 @@ Submit a same-origin form to `POST /session/sign-out` to end the session.
 
 {/* Evidence: crates/registry-session/src/public.rs me;
     crates/registry-rstack-dev/src/session_run.rs SessionRuntime;
+    crates/registry-rstack-dev/src/issuer.rs preview_id_token;
     crates/registry-rstack-dev/src/esignet_run.rs project;
     products/platform/scripts/service-preview-session-probes.mjs browserSessionProbe. */}
 For a register with Proposals, give an actor a BReg Proposal start route and a profile that can start Proposals.
@@ -2173,8 +2182,10 @@ external provider on your machine, see
 
 The browser issuer presents only the plan's synthetic test people.
 It issues one resource-bound token per product after a confidential authorization-code exchange with S256 PKCE.
-It grants the intersection of the requested scopes and the selected person's scopes for that product; a request with no overlap is refused.
-Browser tokens carry the same grant in `scope` and `registry_scopes`.
+For a native preview sign-in, `scope` and `registry_scopes` on the product token carry the intersection of the requested scopes and the selected person's scopes for that product.
+Both claims are empty when the person has no matching scopes. The person can still sign in, and each product decides whether to admit the call.
+For example, the permit-review preview lets the officer sign in and read BReg and Casework. Coordinator returns 403 when that officer calls it without the required scope.
+In declared application mode, the issuer requires a product grant and refuses a request for scopes when none of them overlap that grant.
 In application mode, `name` is presentation-only and `registry_scopes` carries the selected person's narrowed host scopes.
 Do not use either as a BReg or Casework principal claim or as an additional authored grant claim; `check` and `start` refuse those configurations.
 
@@ -2196,8 +2207,11 @@ On a host, declare `clientActorKinds` on the BReg issuer entry for the client th
     crates/registry-platform-config/src/caller_issuers.rs ClientActorKinds. */}
 
 {/* Evidence: crates/registry-rstack-dev/src/browser.rs S256, prompt;
+    crates/registry-rstack-dev/src/browser.rs granted_scopes;
+    crates/registry-rstack-dev/src/issuer.rs preview_browser_tokens_use_the_exact_grant_or_an_empty_identity;
     crates/registry-rstack-dev/src/issuer.rs BROWSER_TOKEN_LIFETIME_SECONDS, TOKEN_LIFETIME_SECONDS;
     crates/registry-rstack-dev/src/browser.rs RefreshStore, MAXIMUM_REFRESH_GRANTS. */}
+{/* Evidence: products/platform/scripts/test-service-previews.mjs permitSession. */}
 
 ### Bind an existing Casework producer to a run
 

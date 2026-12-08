@@ -18,6 +18,7 @@ const INPUTS: &str = "function-inputs.json";
 const POLL: Duration = Duration::from_millis(500);
 const MAX_FILES: usize = 8192;
 const MAX_DOCUMENT: u64 = registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1;
+const INPUT_SCAN_ERROR: &str = "Cannot read watched preview inputs.";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct BuildDiagnostic {
@@ -32,6 +33,13 @@ impl BuildDiagnostic {
             file: "service.yaml".to_owned(),
             line: 1,
             message: "Preview build failed. Inspect the owner-only run build log.".to_owned(),
+        }
+    }
+
+    fn input_scan() -> Self {
+        Self {
+            message: INPUT_SCAN_ERROR.to_owned(),
+            ..Self::generic()
         }
     }
 }
@@ -643,10 +651,7 @@ impl Watcher {
         let snapshot = match self.snapshot(&input.project) {
             Ok(snapshot) => snapshot,
             Err(_) => {
-                let error = BuildDiagnostic {
-                    message: "Cannot read watched preview inputs.".to_owned(),
-                    ..BuildDiagnostic::generic()
-                };
+                let error = BuildDiagnostic::input_scan();
                 if self.state.build_error.as_ref() != Some(&error) {
                     self.publish_failure(error)?;
                 }
@@ -658,7 +663,7 @@ impl Watcher {
                 .state
                 .build_error
                 .as_ref()
-                .is_none_or(|error| error.message != "Cannot read watched preview inputs.")
+                .is_none_or(|error| error.message != INPUT_SCAN_ERROR)
         {
             return Ok(());
         }
@@ -669,7 +674,7 @@ impl Watcher {
             self.snapshot.get(Path::new("service.yaml")) != snapshot.get(Path::new("service.yaml"));
         let mut tracked = self.snapshot.keys().cloned().collect::<BTreeSet<_>>();
         tracked.extend(snapshot.keys().cloned());
-        self.snapshot = snapshot;
+        let previous = std::mem::replace(&mut self.snapshot, snapshot);
         let result = self.rebuild(
             input,
             products,
@@ -677,13 +682,32 @@ impl Watcher {
             reload_input_changed,
             service_declaration_changed,
         );
-        if let Err(error) = result {
-            self.publish_failure(error)?;
-        }
-        let post = self.snapshot(&input.project)?;
+        let post = match self.snapshot(&input.project) {
+            Ok(post) => post,
+            Err(_) => {
+                // Retry the same edit once the scan succeeds. Keep the
+                // active candidate and its declaration history intact.
+                self.snapshot = previous;
+                return self.publish_failure(BuildDiagnostic::input_scan());
+            }
+        };
         self.snapshot.retain(|path, _| post.contains_key(path));
         self.snapshot
             .extend(post.into_iter().filter(|(path, _)| !tracked.contains(path)));
+        match result {
+            Ok(Some((generation, service))) => {
+                if self.publish(generation, None).is_err() {
+                    return self.publish_failure(BuildDiagnostic::generic());
+                }
+                self.pending = Some((
+                    generation,
+                    service,
+                    Instant::now() + Duration::from_secs(30),
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => self.publish_failure(error)?,
+        }
         Ok(())
     }
 
@@ -694,7 +718,7 @@ impl Watcher {
         run_deadline: Instant,
         reload_input_changed: bool,
         service_declaration_changed: bool,
-    ) -> std::result::Result<(), BuildDiagnostic> {
+    ) -> std::result::Result<Option<(u64, Value)>, BuildDiagnostic> {
         let (dev, _) = read_authored(&input.project, "dev.yaml")
             .map_err(|error| authored_failure("dev.yaml", &error))?;
         let (service_bytes, service_digest) =
@@ -747,21 +771,21 @@ impl Watcher {
             self.refresh_diagnostic();
             write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
             if dev_restart || !session_pending || !reload_input_changed {
-                return Ok(());
+                return Ok(None);
             }
         } else {
             self.state.restart_needed = None;
             if preview.is_some() && service_declaration_changed && !reload_input_changed {
                 self.refresh_diagnostic();
                 write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
-                return Ok(());
+                return Ok(None);
             }
         }
         if !self.host && self.page.is_none() {
             // A forwarded page with no functions has nothing to rebuild.
             self.refresh_diagnostic();
             write_state(&self.root, &self.state).map_err(|_| BuildDiagnostic::generic())?;
-            return Ok(());
+            return Ok(None);
         }
         let settings: super::preview::Preview = serde_json::from_value(dev["preview"].clone())
             .map_err(|_| BuildDiagnostic {
@@ -798,7 +822,7 @@ impl Watcher {
         if !session_pending && format!("sha256:{}", build.declaration_digest) != service_digest {
             self.next_poll = Instant::now();
             self.snapshot.clear();
-            return Ok(());
+            return Ok(None);
         }
         let generation = self.state.attempted + 1;
         let directory = self.root.join(format!("generation-{generation}"));
@@ -844,14 +868,7 @@ impl Watcher {
             write_private(&directory.join(format!("secret-{name}")), &bytes)
                 .map_err(|_| BuildDiagnostic::generic())?;
         }
-        self.publish(generation, None)
-            .map_err(|_| BuildDiagnostic::generic())?;
-        self.pending = Some((
-            generation,
-            pinned_service,
-            Instant::now() + Duration::from_secs(30),
-        ));
-        Ok(())
+        Ok(Some((generation, pinned_service)))
     }
 
     fn publish_failure(&mut self, error: BuildDiagnostic) -> Result<()> {
