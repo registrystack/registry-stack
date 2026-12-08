@@ -30,14 +30,18 @@ async fn a_citizen_signs_in_in_one_hop() {
     let page = &signed_in.page;
     assert_eq!(page.status, StatusCode::OK);
     assert_eq!(page.continue_path().as_deref(), Some("/apply/start"));
-    assert!(page.body.contains("<a href=\"/apply/start\""));
+    assert!(page
+        .body
+        .contains("<a class=\"action\" href=\"/apply/start\""));
     assert!(!page.body.contains("<script"));
     assert_eq!(page.header("cache-control"), Some("no-store"));
     assert_eq!(page.header("x-content-type-options"), Some("nosniff"));
     assert_eq!(page.header("referrer-policy"), Some("no-referrer"));
     assert_eq!(
         page.header("content-security-policy"),
-        Some("default-src 'none'; frame-ancestors 'none'")
+        Some(
+            "default-src 'none'; style-src 'sha256-Uou5P4UL02WdpLrG0eixDSyRVm5p1DKM6vULXKOqg08='; base-uri 'none'; frame-ancestors 'none'"
+        )
     );
     assert!(!page.marked());
 
@@ -428,7 +432,19 @@ async fn sign_out_without_a_session_clears_the_cookie_and_lands_on_the_signed_ou
     assert_eq!(out.location(), "/session/signed-out");
     let page = harness.get("/session/signed-out", None).await;
     assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("You have signed out successfully."));
+    assert!(page.body.contains("Sign in again or choose another role."));
+    let sign_in = "/session/sign-in?return=%2Fapply%2F";
+    assert!(page
+        .body
+        .contains(&format!("href=\"{sign_in}\">Return to service</a>")));
+    assert_eq!(harness.get(sign_in, None).await.status, StatusCode::FOUND);
+    assert!(page.body.contains("<style>"));
+    assert!(page
+        .header("content-security-policy")
+        .is_some_and(|policy| policy.contains("style-src 'sha256-")));
     assert!(!page.body.contains("<script"));
+    assert!(!page.body.contains(" style="));
     assert!(!page.marked());
 }
 

@@ -52,6 +52,28 @@ const TOKEN_EXCHANGE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-
 const ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
 const ID_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:id_token";
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+const AUTHORIZATION_STYLE: &str = concat!(
+    ":root{font-family:system-ui,-apple-system,BlinkMacSystemFont,sans-serif;color:#17243f;background:#eaf1fa}",
+    "*{box-sizing:border-box}",
+    "body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1rem;background:linear-gradient(145deg,#e8f1ff,#f8fafc 55%,#eaf7f2)}",
+    ".card{width:min(100%,34rem);padding:clamp(1.35rem,6vw,2.75rem);background:#fff;border:1px solid #d6e0ec;border-radius:1.25rem;box-shadow:0 1.25rem 3.5rem rgba(27,45,76,.16)}",
+    ".kicker{margin:0 0 .65rem;color:#1d5b82;font-size:.78rem;font-weight:800;letter-spacing:.09em;text-transform:uppercase}",
+    "h1{margin:0;font-size:clamp(1.8rem,8vw,2.5rem);line-height:1.1;letter-spacing:-.03em}",
+    ".intro{margin:.8rem 0 1.5rem;color:#53647c;line-height:1.55}",
+    "fieldset{margin:0;padding:0;border:0}",
+    "legend{padding:0;font-weight:750}",
+    ".choices{display:grid;gap:.7rem;margin:1rem 0 1.25rem}",
+    ".choice{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:.8rem;padding:1rem;border:1px solid #ccd8e6;border-radius:.8rem;background:#fbfcfe;cursor:pointer}",
+    ".choice:hover{border-color:#6b91bd;background:#f4f8fd}",
+    ".choice:focus-within{outline:3px solid #91b9e6;outline-offset:2px}",
+    ".choice:has(input:checked){border-color:#2467a6;background:#edf5ff}",
+    ".choice input{inline-size:1.15rem;block-size:1.15rem;margin:0;accent-color:#175b9b}",
+    "button{width:100%;padding:.85rem 1.1rem;border:0;border-radius:.7rem;background:#175b9b;color:#fff;font:inherit;font-weight:750;cursor:pointer}",
+    "button:hover{background:#11497d}",
+    "button:focus-visible{outline:3px solid #8ab4f8;outline-offset:3px}",
+    "@media (max-width:26rem){body{padding:.6rem}.card{border-radius:1rem}}",
+);
+const AUTHORIZATION_STYLE_SOURCE: &str = "'sha256-i3mi5pWBOKbHzl4SKLXncpP9LxCxqcnrWUa8Byx/DVs='";
 
 #[derive(Clone)]
 pub(super) struct BrowserClient {
@@ -1427,7 +1449,7 @@ async fn authorize(
     }
     let choices = state.input.plan.people.iter()
         .filter(|(name, _)| person_can_use(&state, name, &authorization))
-        .map(|(name, person)| format!("<label><input type=\"radio\" name=\"identity\" value=\"{}\" required> {}</label><br>", escape_html(name), escape_html(person.display_name.as_deref().unwrap_or(name))))
+        .map(|(name, person)| format!("<label class=\"choice\"><input type=\"radio\" name=\"identity\" value=\"{}\" required><span>{}</span></label>", escape_html(name), escape_html(person.display_name.as_deref().unwrap_or(name))))
         .collect::<String>();
     if choices.is_empty() {
         return oauth_error(StatusCode::BAD_REQUEST, "access_denied");
@@ -1450,10 +1472,10 @@ async fn authorize(
         },
     );
     drop(pending);
-    let page = format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Choose a test person</title><h1>Choose a test person</h1><p>Synthetic development identities only.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"transaction\" value=\"{}\">{}<button type=\"submit\">Sign in</button></form></html>", escape_html(&transaction), choices);
+    let page = format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Choose a test person</title><style>{AUTHORIZATION_STYLE}</style></head><body><main class=\"card\"><p class=\"kicker\">Development preview</p><h1>Choose a test person</h1><p class=\"intro\">Use a synthetic identity to explore this local application.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"transaction\" value=\"{}\"><fieldset><legend>Available identities</legend><div class=\"choices\">{}</div><button type=\"submit\">Sign in</button></fieldset></form></main></body></html>", escape_html(&transaction), choices);
     let callback_origin = authorization.redirect.origin().ascii_serialization();
     let content_security_policy = format!(
-        "default-src 'none'; form-action 'self' {callback_origin}; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; style-src {AUTHORIZATION_STYLE_SOURCE}; form-action 'self' {callback_origin}; base-uri 'none'; frame-ancestors 'none'"
     );
     (
         [
@@ -3390,6 +3412,17 @@ mod tests {
     }
 
     #[test]
+    fn the_authorization_style_matches_the_csp_hash() {
+        use base64::engine::general_purpose::STANDARD;
+
+        let source = format!(
+            "'sha256-{}'",
+            STANDARD.encode(Sha256::digest(AUTHORIZATION_STYLE))
+        );
+        assert_eq!(source, AUTHORIZATION_STYLE_SOURCE);
+    }
+
+    #[test]
     fn concurrent_runs_have_distinct_browser_cookie_names() {
         assert_ne!(
             cookie_name("0123456789abcdef0123456789abcdef"),
@@ -3590,13 +3623,24 @@ mod tests {
             assert_eq!(foreign_redirect.json::<Value>().await.unwrap()["error"], "invalid_request");
             let page = http.get(auth_url).send().await.unwrap();
             assert_eq!(page.status(), StatusCode::OK);
+            let policy = page.headers().get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
             assert_eq!(
-                page.headers().get(header::CONTENT_SECURITY_POLICY).unwrap(),
-                "default-src 'none'; form-action 'self' http://127.0.0.1:4000; base-uri 'none'; frame-ancestors 'none'"
+                policy,
+                format!(
+                    "default-src 'none'; style-src {AUTHORIZATION_STYLE_SOURCE}; form-action 'self' http://127.0.0.1:4000; base-uri 'none'; frame-ancestors 'none'"
+                )
             );
             let page = page.text().await.unwrap();
+            assert!(page.contains("<main class=\"card\">"));
+            assert!(page.contains("<fieldset>"));
+            assert!(page.contains("class=\"choice\""));
+            assert!(page.contains("<form method=\"post\" action=\"/authorize\">"));
+            assert!(page.contains("name=\"identity\" value=\"person\" required"));
+            assert!(page.contains("<style>"));
             assert!(page.contains("Test &lt;Person&gt;"));
             assert!(!page.contains("Test <Person>"));
+            assert!(!page.contains("<script"));
+            assert!(!page.contains(" style="));
             let transaction = page.split("name=\"transaction\" value=\"").nth(1).unwrap().split('"').next().unwrap();
             let selected = http.post(format!("{}/authorize", server.origin))
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")

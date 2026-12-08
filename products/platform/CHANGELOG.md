@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Local preview sign-in pages make the next action visible, and the Registry Session signed-out page links back to sign-in for a configured application page.
+
 ## 0.55.1
 
 - Development previews with live Casework context use one application address. Registry Session checks the signed-in reviewer and supplies BReg authority for the configured source profile.
