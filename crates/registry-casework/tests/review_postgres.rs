@@ -15241,6 +15241,220 @@ async fn the_holder_asks_the_applicant_and_the_producer_reads_the_ask() {
 }
 
 #[tokio::test]
+async fn an_answer_required_stage_refuses_approval_until_the_ask_is_answered() {
+    let fixture = fixture().await;
+    let project = asks_project(true, true);
+    let mut authored = serde_json::to_value(project).expect("encode asks project");
+    authored["reviewPolicies"]["registry-correction"]["stages"][0]["asks"]
+        ["requireAnswerBeforeApproval"] = json!(true);
+    let project = serde_json::from_value(authored).expect("answer-required asks policy");
+    let service = CaseworkService::new(fixture.store.clone(), project, Vec::new())
+        .expect("answer-required asks service");
+    let (request_id, task, create) =
+        claimed_for_asks(&fixture, &service, "ask-answer-required").await;
+    let asked = service
+        .ask_applicant(
+            &fixture.reviewer_a,
+            task,
+            ask_request("Complete the requested form."),
+            None,
+            "",
+            2,
+            "ask-answer-required",
+        )
+        .await
+        .expect("open required ask");
+
+    let refused = service
+        .decide_review_task(
+            &fixture.reviewer_a,
+            task,
+            ReviewTaskDecisionRequest {
+                decision: DecisionKind::Approve {
+                    outcome: "approved".into(),
+                    public_reason: None,
+                },
+            },
+            None,
+            "",
+            asked.task.revision,
+            "approve-before-answer",
+        )
+        .await
+        .expect_err("approval must wait for the required answer");
+    assert!(matches!(
+        refused,
+        ReviewRuntimeError::ReviewAskAnswerRequired
+    ));
+    assert_eq!(ask_states(&fixture, request_id).await, ["open"]);
+    assert_eq!(ask_marker(&fixture, task).await.as_deref(), Some("waiting"));
+    let decisions: i64 = fixture
+        .database
+        .query_one(
+            "SELECT count(*) FROM casework_review_decisions WHERE request_id=$1",
+            &[&request_id],
+        )
+        .await
+        .expect("decision count")
+        .get(0);
+    assert_eq!(decisions, 0, "the refused approval must write no decision");
+
+    service
+        .answer_review_ask(
+            &fixture.producer,
+            request_id,
+            asked.ask.ask_id,
+            ReviewAskAnswer {
+                subject: create.subject,
+                answered_at: asked.ask.asked_at,
+            },
+            "answer-required-ask",
+        )
+        .await
+        .expect("answer required ask");
+    let answered = service
+        .review_task(&fixture.reviewer_a, task, None, "")
+        .await
+        .expect("answered task");
+    assert_eq!(answered.marker, Some(ReviewTaskMarker::Answered));
+    service
+        .decide_review_task(
+            &fixture.reviewer_a,
+            task,
+            ReviewTaskDecisionRequest {
+                decision: DecisionKind::Approve {
+                    outcome: "approved".into(),
+                    public_reason: None,
+                },
+            },
+            None,
+            "",
+            answered.revision,
+            "approve-after-answer",
+        )
+        .await
+        .expect("approval after the answer");
+}
+
+#[tokio::test]
+async fn an_answer_required_stage_refuses_expired_approval_but_allows_negative_decisions() {
+    let fixture = fixture().await;
+    let project = asks_project(true, true);
+    let mut authored = serde_json::to_value(project).expect("encode asks project");
+    authored["reviewPolicies"]["registry-correction"]["stages"][0]["asks"]
+        ["requireAnswerBeforeApproval"] = json!(true);
+    authored["reviewPolicies"]["registry-correction"]["stages"][0]["asks"]["answerWithin"] =
+        json!({"hours": 1});
+    let project = serde_json::from_value(authored).expect("timed answer-required asks policy");
+    let service = CaseworkService::new(fixture.store.clone(), project, Vec::new())
+        .expect("timed answer-required asks service");
+
+    let (request_id, task, _) =
+        claimed_for_asks(&fixture, &service, "ask-answer-required-expired").await;
+    let asked = service
+        .ask_applicant(
+            &fixture.reviewer_a,
+            task,
+            ask_request("Complete the requested form."),
+            None,
+            "",
+            2,
+            "ask-answer-required-expired",
+        )
+        .await
+        .expect("open timed required ask");
+    let due = now_micros() - TimeDelta::minutes(1);
+    fixture
+        .database
+        .execute(
+            "UPDATE casework_review_asks SET asked_at=$2,due_at=$3 WHERE ask_id=$1",
+            &[&asked.ask.ask_id, &(due - TimeDelta::hours(1)), &due],
+        )
+        .await
+        .expect("make required ask due");
+    assert_eq!(service.process_due_review_clocks(100).await.unwrap(), 1);
+    let expired = service
+        .review_task(&fixture.reviewer_a, task, None, "")
+        .await
+        .expect("expired task");
+    assert_eq!(expired.marker, Some(ReviewTaskMarker::Expired));
+    assert!(matches!(
+        service
+            .decide_review_task(
+                &fixture.reviewer_a,
+                task,
+                ReviewTaskDecisionRequest {
+                    decision: DecisionKind::Approve {
+                        outcome: "approved".into(),
+                        public_reason: None,
+                    },
+                },
+                None,
+                "",
+                expired.revision,
+                "approve-after-expiry",
+            )
+            .await,
+        Err(ReviewRuntimeError::ReviewAskAnswerRequired)
+    ));
+    service
+        .decide_review_task(
+            &fixture.reviewer_a,
+            task,
+            ReviewTaskDecisionRequest {
+                decision: DecisionKind::ChangesRequested {
+                    outcome: "needs-correction".into(),
+                    public_reason: Some("Complete the requested form.".into()),
+                    reason: Some("Required reply missing.".into()),
+                    result: Some(json!({"correction": "follow-up"})),
+                },
+            },
+            None,
+            "",
+            expired.revision,
+            "return-after-expiry",
+        )
+        .await
+        .expect("returning the request remains available");
+    assert_eq!(ask_states(&fixture, request_id).await, ["expired"]);
+
+    let (request_id, task, _) =
+        claimed_for_asks(&fixture, &service, "ask-answer-required-reject").await;
+    service
+        .ask_applicant(
+            &fixture.reviewer_a,
+            task,
+            ask_request("Complete the requested form."),
+            None,
+            "",
+            2,
+            "ask-answer-required-reject",
+        )
+        .await
+        .expect("open required ask before rejection");
+    service
+        .decide_review_task(
+            &fixture.reviewer_a,
+            task,
+            ReviewTaskDecisionRequest {
+                decision: DecisionKind::Reject {
+                    outcome: "incorrect".into(),
+                    public_reason: Some("The filing cannot be accepted.".into()),
+                    reason: Some("The filing is invalid.".into()),
+                    result: Some(json!({"correction": "invalid-filing"})),
+                },
+            },
+            None,
+            "",
+            3,
+            "reject-with-required-ask",
+        )
+        .await
+        .expect("rejection remains available");
+    assert_eq!(ask_states(&fixture, request_id).await, ["closed"]);
+}
+
+#[tokio::test]
 async fn an_ask_is_refused_unless_every_condition_holds() {
     let fixture = fixture().await;
     let service = asks_service(&fixture, true, true);

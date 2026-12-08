@@ -2139,6 +2139,7 @@ pub enum HttpError {
     SourceVersionMismatch,
     SourceVersionUnavailable,
     ReviewAskAlreadyOpen,
+    ReviewAskAnswerRequired,
     ReviewAskLimitReached,
     ReviewAskAnswerTimeInvalid,
     ReviewAskNotOffered,
@@ -2226,6 +2227,7 @@ impl From<ReviewRuntimeError> for HttpError {
             ReviewRuntimeError::ResultExpired => Self::ReviewResultExpired,
             ReviewRuntimeError::TaskNotHeld => Self::ReviewTaskNotHeld,
             ReviewRuntimeError::ReviewAskAlreadyOpen => Self::ReviewAskAlreadyOpen,
+            ReviewRuntimeError::ReviewAskAnswerRequired => Self::ReviewAskAnswerRequired,
             ReviewRuntimeError::ReviewAskLimitReached => Self::ReviewAskLimitReached,
             ReviewRuntimeError::ReviewAskAnswerTimeInvalid => Self::ReviewAskAnswerTimeInvalid,
             ReviewRuntimeError::ReviewAskNotOffered => Self::ReviewAskNotOffered,
@@ -2340,6 +2342,7 @@ impl HttpError {
             | Self::SourceVersionUnavailable
             | Self::ReviewInitiatorRequired
             | Self::ReviewAskAlreadyOpen
+            | Self::ReviewAskAnswerRequired
             | Self::ReviewAskLimitReached
             | Self::ReviewAskAnswerTimeInvalid
             | Self::ReviewAskNotOffered
@@ -2422,6 +2425,7 @@ impl HttpError {
             Self::SourceVersionMismatch => ProblemCode::SourceVersionMismatch,
             Self::SourceVersionUnavailable => ProblemCode::SourceVersionUnavailable,
             Self::ReviewAskAlreadyOpen => ProblemCode::ReviewAskAlreadyOpen,
+            Self::ReviewAskAnswerRequired => ProblemCode::ReviewAskAnswerRequired,
             Self::ReviewAskLimitReached => ProblemCode::ReviewAskLimitReached,
             Self::ReviewAskAnswerTimeInvalid => ProblemCode::ReviewAskAnswerTimeInvalid,
             Self::ReviewAskNotOffered => ProblemCode::ReviewAskNotOffered,
@@ -3620,6 +3624,7 @@ mod tests {
             HttpError::SourceVersionMismatch,
             HttpError::SourceVersionUnavailable,
             HttpError::ReviewAskAlreadyOpen,
+            HttpError::ReviewAskAnswerRequired,
             HttpError::ReviewAskLimitReached,
             HttpError::ReviewAskAnswerTimeInvalid,
             HttpError::ReviewAskNotOffered,

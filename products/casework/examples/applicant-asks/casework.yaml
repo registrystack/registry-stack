@@ -54,6 +54,7 @@ reviewPolicies:
             hours: 48
           onDue: return-to-reviewer
           pauseClocks: true
+          requireAnswerBeforeApproval: true
     clocks: [review-budget]
     retention:
       terminalRetentionDays: 30

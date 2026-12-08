@@ -24,6 +24,7 @@ class TypingContractTests(unittest.TestCase):
             "answerWithin": "ElapsedDuration",
             "onDue": "Literal['return-to-reviewer']",
             "pauseClocks": "bool",
+            "requireAnswerBeforeApproval": "bool",
         })
         self.assertEqual(fields("_ReviewPolicyOptional")["resubmission"], "Literal['first-stage', 'resume-at-returning-stage']")
         self.assertEqual(fields("_ReviewContextAskOptional")["dueAt"], "str")

@@ -126,6 +126,8 @@ pub enum ReviewRuntimeError {
     ReviewAskLimitReached,
     #[error("the answer time precedes the ask or lies in the future")]
     ReviewAskAnswerTimeInvalid,
+    #[error("the required review ask has not been answered")]
+    ReviewAskAnswerRequired,
     #[error("the source does not declare the requested form")]
     ReviewAskFormUnknown,
     #[error("the stage of this task does not offer asks")]
@@ -5118,6 +5120,17 @@ impl PostgresStore {
             unread_messages: None,
         };
         check_task_holder(&task.state, &actor.principal).map_err(map_review_decision_error)?;
+        if matches!(&decision_kind, DecisionKind::Approve { .. })
+            && stage
+                .asks
+                .is_some_and(|asks| asks.require_answer_before_approval)
+            && matches!(
+                task.marker,
+                Some(ReviewTaskMarker::Waiting | ReviewTaskMarker::Expired)
+            )
+        {
+            return Err(ReviewRuntimeError::ReviewAskAnswerRequired);
+        }
         let mut progress = ReviewProgress::new(
             request_id,
             record.initiator.clone(),

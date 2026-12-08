@@ -290,6 +290,8 @@ struct ReviewStageAsksPolicyWire {
     on_due: registry_casework_core::ReviewAskOnDue,
     #[serde(default)]
     pause_clocks: bool,
+    #[serde(default)]
+    require_answer_before_approval: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1301,6 +1303,12 @@ mod fix_round_tests {
         ] {
             assert!(serde_json::from_value::<StageAsks>(value).is_err());
         }
+
+        let required = serde_json::from_value::<StageAsks>(serde_json::json!({
+            "requireAnswerBeforeApproval": true
+        }))
+        .expect("answer requirement");
+        assert!(required.into_inner().require_answer_before_approval);
     }
 
     #[test]

@@ -70,6 +70,7 @@ pub enum CaseworkProblemCode {
     RequestUnprocessable,
     RequestUnsupportedMediaType,
     ReviewAskAlreadyOpen,
+    ReviewAskAnswerRequired,
     ReviewAskAnswerTimeInvalid,
     ReviewAskFormUnknown,
     ReviewAskLimitReached,
@@ -102,7 +103,7 @@ impl CaseworkProblemCode {
     ///
     /// `Unknown` is absent: it carries whatever a newer Casework service
     /// answered, so it names no registered code.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::AbsenceCoverCycle,
         Self::AbsenceInvalidPeriod,
         Self::AbsenceOverlap,
@@ -127,6 +128,7 @@ impl CaseworkProblemCode {
         Self::RequestUnprocessable,
         Self::RequestUnsupportedMediaType,
         Self::ReviewAskAlreadyOpen,
+        Self::ReviewAskAnswerRequired,
         Self::ReviewAskAnswerTimeInvalid,
         Self::ReviewAskFormUnknown,
         Self::ReviewAskLimitReached,
@@ -182,6 +184,7 @@ impl CaseworkProblemCode {
             Self::ReviewPolicyMismatch => REVIEW_POLICY_MISMATCH_PROBLEM,
             Self::ReviewResultExpired => REVIEW_RESULT_EXPIRED_PROBLEM,
             Self::ReviewAskAlreadyOpen => "review.ask-already-open",
+            Self::ReviewAskAnswerRequired => "review.ask-answer-required",
             Self::ReviewAskLimitReached => "review.ask-limit-reached",
             Self::ReviewAskAnswerTimeInvalid => "review.ask-answer-time-invalid",
             Self::ReviewAskFormUnknown => "review.ask-form-unknown",
@@ -235,6 +238,7 @@ impl CaseworkProblemCode {
             REVIEW_POLICY_MISMATCH_PROBLEM => Self::ReviewPolicyMismatch,
             REVIEW_RESULT_EXPIRED_PROBLEM => Self::ReviewResultExpired,
             "review.ask-already-open" => Self::ReviewAskAlreadyOpen,
+            "review.ask-answer-required" => Self::ReviewAskAnswerRequired,
             "review.ask-limit-reached" => Self::ReviewAskLimitReached,
             "review.ask-answer-time-invalid" => Self::ReviewAskAnswerTimeInvalid,
             "review.ask-form-unknown" => Self::ReviewAskFormUnknown,
@@ -315,6 +319,7 @@ impl CaseworkProblemCode {
             Self::RequestMethodNotAllowed => 405,
             Self::IdempotencyKeyReused
             | Self::ReviewAskAlreadyOpen
+            | Self::ReviewAskAnswerRequired
             | Self::ReviewAskLimitReached
             | Self::ReviewAskNotOffered
             | Self::ReviewAskNotOpen
@@ -433,6 +438,10 @@ impl CaseworkProblemCode {
             Self::ReviewAskAlreadyOpen => (
                 "Review ask already open",
                 "Wait for the open ask on this request to be answered or closed before asking again.",
+            ),
+            Self::ReviewAskAnswerRequired => (
+                "Review ask answer required",
+                "Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes.",
             ),
             Self::ReviewAskAnswerTimeInvalid => (
                 "Review ask answer time invalid",
@@ -1104,6 +1113,13 @@ mod tests {
                 422,
                 "Review ask answer time invalid",
                 "Report the time the applicant's answer was committed: not before the ask was made and no more than five minutes ahead of Casework's clock.",
+            ),
+            (
+                "review.ask-answer-required",
+                CaseworkProblemCode::ReviewAskAnswerRequired,
+                409,
+                "Review ask answer required",
+                "Wait for the applicant to answer this task's required ask before approving. You can still reject the request or return it for changes.",
             ),
             (
                 "review.ask-not-offered",

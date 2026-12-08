@@ -7539,6 +7539,93 @@ fn asks_http_project(idp: &MockIdp) -> CaseworkProject {
     asking
 }
 
+#[tokio::test]
+async fn an_unanswered_required_ask_refuses_approval_over_http() {
+    approval_with_an_unanswered_ask_over_http(true).await;
+}
+
+#[tokio::test]
+async fn an_unanswered_ask_allows_approval_by_default_over_http() {
+    approval_with_an_unanswered_ask_over_http(false).await;
+}
+
+async fn approval_with_an_unanswered_ask_over_http(require_answer: bool) {
+    let idp = MockIdp::start().await;
+    let mut project = asks_http_project(&idp);
+    if require_answer {
+        project.review_policies[0].stages[0]
+            .asks
+            .as_mut()
+            .expect("asks policy")
+            .require_answer_before_approval = true;
+    }
+    let (app, _, _, _, _, _, database) = app_with_project(&idp, project).await;
+    let mut input =
+        review_request_for_subject("ask-required-http", "ask-required-http-ref", &idp.issuer());
+    input.context = ReviewContext::Submitted {
+        snapshot: json!({"summary": "Required ask over HTTP"}),
+    };
+    let (_, task) = create_task(&app, &database, &idp, &input).await;
+    let reviewer = reviewer_token(&idp);
+    claim_task_over_http(&app, task, &reviewer, "claim-required-ask").await;
+    let staff = vec![("authorization", format!("Bearer {reviewer}"))];
+    let mut ask_headers = staff.clone();
+    ask_headers.extend([
+        ("if-match", "\"2\"".into()),
+        ("idempotency-key", "open-required-ask".into()),
+    ]);
+    let (status, _, body) = http_json(
+        &app,
+        "POST",
+        with_profile(format!("/v1/review-tasks/{task}/asks"), "staff"),
+        &ask_headers,
+        Some(json!({"text":"Complete the requested form.","wants":[{"kind":"answer"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let asked: ReviewTaskAsked = serde_json::from_slice(&body).expect("asked response");
+
+    let mut decision_headers = staff;
+    decision_headers.extend([
+        ("if-match", format!("\"{}\"", asked.task.revision)),
+        ("idempotency-key", "approve-before-answer".into()),
+    ]);
+    let (status, _, body) = http_json(
+        &app,
+        "POST",
+        with_profile(format!("/v1/review-tasks/{task}/decisions"), "staff"),
+        &decision_headers,
+        Some(json!({"decision":{"type":"approve","outcome":"approved"}})),
+    )
+    .await;
+    if !require_answer {
+        assert_eq!(
+            status,
+            StatusCode::NO_CONTENT,
+            "legacy asks permit approval"
+        );
+        idp.stop().await;
+        return;
+    }
+    assert_eq!(status, StatusCode::CONFLICT);
+    let problem: Value = serde_json::from_slice(&body).expect("problem response");
+    assert_eq!(problem["code"], "review.ask-answer-required");
+    assert_eq!(
+        problem["type"],
+        "https://id.registrystack.org/problems/registry-casework/review/ask-answer-required"
+    );
+    let decisions: i64 = database
+        .query_one(
+            "SELECT count(*) FROM casework_review_decisions WHERE task_id=$1",
+            &[&task],
+        )
+        .await
+        .expect("decision count")
+        .get(0);
+    assert_eq!(decisions, 0, "the HTTP refusal must write no decision");
+    idp.stop().await;
+}
+
 async fn http_json(
     app: &axum::Router,
     method: &str,

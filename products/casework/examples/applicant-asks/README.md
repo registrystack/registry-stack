@@ -1,8 +1,9 @@
 # Ask the applicant during licence review
 
 The first stage offers asks without a deadline. The final stage gives the
-applicant 48 hours to answer and pauses the review clock while the ask is open.
-The trusted producer declares `readsAsks: true`.
+applicant 48 hours to answer, pauses the review clock while the ask is open,
+and refuses approval until the applicant has answered. Rejection and return for
+changes remain available. The trusted producer declares `readsAsks: true`.
 
 Run the offline authoring checks from the repository root.
 

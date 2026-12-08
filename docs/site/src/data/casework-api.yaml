@@ -26,6 +26,7 @@
     - ['`request.unprocessable`', '422', 'The request body does not match the Casework contract.']
     - ['`request.unsupported-media-type`', '415', 'Send a JSON request body with Content-Type application/json.']
     - ['`review.ask-already-open`', '409', 'Wait for the open ask on this request to be answered or closed before asking again.']
+    - ['`review.ask-answer-required`', '409', 'Wait for the applicant to answer this task''s required ask before approving. You can still reject the request or return it for changes.']
     - ['`review.ask-answer-time-invalid`', '422', 'Report the time the applicant''s answer was committed: not before the ask was made and no more than five minutes ahead of Casework''s clock.']
     - ['`review.ask-form-unknown`', '422', 'The review source does not declare the requested form.']
     - ['`review.ask-limit-reached`', '409', 'This review request has reached its limit of 50 asks. Continue the review without opening another ask.']
