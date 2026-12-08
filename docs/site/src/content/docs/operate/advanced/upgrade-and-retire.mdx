@@ -532,9 +532,10 @@ Keep the active v0.55.x seal and back up the database. BReg uses that seal as th
 baseline for the successor. Conversion changes the authored project and its
 package digest while the deployment keeps its database and Record identifiers.
 
-1. Use the [BReg display converter](https://github.com/registrystack/registry-stack/blob/main/products/breg/scripts/convert-display.py)
-   to preview the changes to your project and module YAML files. Pass `--write`
-   to update those authored files after reviewing the preview.
+1. Use Python 3 with PyYAML installed to run the
+   [BReg display converter](https://github.com/registrystack/registry-stack/blob/main/products/breg/scripts/convert-display.py).
+   Pass your authored project and module YAML files to list which files would change.
+   Run again with `--write` in a version-controlled working copy, then review the YAML changes with `git diff`.
 2. With the v0.56.0 tools, run `bregctl test` and `bregctl package` with the original
    seal as `--baseline-package`. Use the test receipt to seal the successor.
 3. Rehearse on an isolated restored copy. In your maintenance window, plan and

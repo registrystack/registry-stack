@@ -1092,8 +1092,9 @@ and its ancestors. Deny other write access in every posture and group write acce
     must record its v0.55 compiler release and become the active package used for the next upgrade.
     Follow [Retain BReg state when upgrading to v0.55.0](../../operate/advanced/upgrade-and-retire/#retain-breg-state-when-upgrading-to-v0550).
     For the v0.56 authoring conversion, keep the exact active v0.55.x seal as the predecessor.
-    The format-only path requires the same governed model, generated DDL and schema fingerprint.
-    Activation checks the retained database catalog under the migration lock before advancing the active package.
+    The format-only path requires the same governed model and generated DDL.
+    Under the migration lock, BReg checks the retained database catalog against the predecessor.
+    It checks the resulting catalog against the successor before advancing the active package.
     Follow [Move a retained BReg database to v0.56.0](../../operate/advanced/upgrade-and-retire/#move-a-retained-breg-database-to-v0560).
     {/* Evidence: crates/registry-breg/src/startup.rs, UnrecognizedDatabase;
          crates/registry-breg/tests/postgres_startup.rs,
