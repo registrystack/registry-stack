@@ -90,8 +90,13 @@ impl BrowserClient {
         origin: &str,
         callback_path: &str,
     ) -> Self {
-        let mut post_logout_redirect_uris = vec![origin.to_owned()];
-        if callback_path == "/session/callback" {
+        let session_callback = callback_path == super::session_run::CALLBACK_PATH;
+        let mut post_logout_redirect_uris = Vec::new();
+        // The HTTPS preview relay serves only the Session landing page.
+        if !session_callback || !origin.starts_with("https://") {
+            post_logout_redirect_uris.push(origin.to_owned());
+        }
+        if session_callback {
             post_logout_redirect_uris.push(format!("{origin}/session/signed-out"));
         }
         Self {

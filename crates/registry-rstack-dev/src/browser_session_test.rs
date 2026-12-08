@@ -883,6 +883,19 @@ async fn public_gateway_journey(
         .unwrap();
     assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
 
+    let refused = browser(Method::GET, "/_rstack/issuer/logout")
+        .query(&[
+            ("client_id", crate::session_run::CLIENT),
+            ("post_logout_redirect_uri", PUBLIC_ORIGIN),
+        ])
+        .header("sec-fetch-site", "same-origin")
+        .header(header::COOKIE, &**issuer_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(refused.headers().get(header::SET_COOKIE).is_none());
+
     let sign_out = browser(Method::POST, "/session/sign-out")
         .header(header::COOKIE, &**session)
         .header(header::ORIGIN, PUBLIC_ORIGIN)
