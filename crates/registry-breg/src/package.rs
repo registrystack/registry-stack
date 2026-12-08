@@ -320,9 +320,10 @@ where
             let matches_scope = matches!(
                 (generation, constraint),
                 (Some(generation), ConstraintSource::Unique { fields, .. })
-                    if fields.iter().map(String::as_str).eq(
-                        generation.scope.iter().map(String::as_str).chain(std::iter::once(field))
-                    )
+                    if fields.split_last().is_some_and(|(generated, scope)| {
+                        generated == field && scope == generation.scope.as_slice()
+                            && scope.iter().all(|id| entity.fields.contains_key(id))
+                    })
             );
             if !matches_scope {
                 return Err(D::Error::custom("invalid generated identifier constraint"));
