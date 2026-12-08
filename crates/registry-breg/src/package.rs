@@ -733,6 +733,7 @@ pub struct VerifiedPredecessorPackage {
     migration_baseline: CompiledRegistryMigrationBaseline,
     translated_proposal_ownership_revision: Option<String>,
     history_schema_descriptor: HistorySchemaDescriptor,
+    legacy_display: bool,
 }
 
 impl VerifiedPredecessorPackage {
@@ -755,6 +756,19 @@ impl VerifiedPredecessorPackage {
     pub(crate) fn crosses_compiler_release(&self, successor: &VerifiedPackage) -> bool {
         successor.manifest().compiler.release.as_deref() == Some(env!("CARGO_PKG_VERSION"))
             && self.manifest.compiler.release != successor.manifest().compiler.release
+    }
+
+    /// During the v0.55 development line, a published predecessor can carry
+    /// legacy display blocks even when the new compiler reports the same release.
+    pub(crate) fn converts_legacy_display_in_same_release(
+        &self,
+        successor: &VerifiedPackage,
+    ) -> bool {
+        let current = env!("CARGO_PKG_VERSION");
+        self.legacy_display
+            && matches!(parse_compiler_release(current), Some([0, 55, _]))
+            && self.manifest.compiler.release.as_deref() == Some(current)
+            && successor.manifest().compiler.release.as_deref() == Some(current)
     }
 
     /// The archived engine markers, governed model, and generated DDL must
@@ -4627,6 +4641,7 @@ fn load_predecessor_closure(
             migration_baseline,
             translated_proposal_ownership_revision: governed.translated_proposal_ownership_revision,
             history_schema_descriptor,
+            legacy_display: sources.has_legacy_display(),
         },
         loaded,
     ))
@@ -5433,6 +5448,10 @@ impl ParsedPackageSources {
         self.memberships()
             .any(|source| !source.historical.is_empty())
     }
+
+    fn has_legacy_display(&self) -> bool {
+        self.memberships().any(|source| source.legacy_display)
+    }
 }
 
 #[cfg(feature = "tooling")]
@@ -5445,7 +5464,7 @@ fn project_rehearsal_baseline(
         capture_compiler_inputs(manifest, loaded, PackageSourceMode::Predecessor)?;
     let release = manifest.compiler.release.as_deref();
     let same_release = release == Some(env!("CARGO_PKG_VERSION"));
-    let archived_display = sources.memberships().any(|source| source.legacy_display)
+    let archived_display = sources.has_legacy_display()
         || !same_release
             && release
                 .and_then(parse_compiler_release)
