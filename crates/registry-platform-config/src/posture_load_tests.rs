@@ -427,15 +427,38 @@ fn the_check_without_a_posture_keeps_the_loopback_argument() {
 
 // Database transport
 
-fn database(transport: Option<&str>, test_only_plaintext: bool) -> DatabaseConfig {
+#[test]
+fn retired_plaintext_flag_is_an_unknown_member() {
+    for posture in [Posture::Development, Posture::Production] {
+        let loader = RuntimeConfigLoader::new(ENVELOPE, declared(posture));
+        for members in [
+            "  testOnlyPlaintext: true\n",
+            "  transport: loopback-plaintext\n  testOnlyPlaintext: true\n",
+            "  transport: loopback-plaintext\n  testOnlyPlaintext: false\n",
+        ] {
+            let document = no_setting().replace("  transport: verified-tls\n", members);
+            let error = parse(&loader, &document).expect_err("the retired member is unknown");
+            assert!(
+                error.diagnostics().iter().any(|diagnostic| {
+                    diagnostic.code == "config.unknown-key"
+                        && diagnostic.path == "/database/testOnlyPlaintext"
+                        && diagnostic
+                            .source
+                            .as_ref()
+                            .is_some_and(|source| source.line.is_some())
+                }),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+fn database(transport: Option<&str>) -> DatabaseConfig {
     let mut text = String::from(
         "runtimeUrlRef: secret:env/DB_RUNTIME\nmigrationUrlRef: secret:env/DB_MIGRATION\n",
     );
     if let Some(transport) = transport {
         text.push_str(&format!("transport: {transport}\n"));
-    }
-    if test_only_plaintext {
-        text.push_str("testOnlyPlaintext: true\n");
     }
     read_block(&text)
 }
@@ -473,7 +496,7 @@ fn transport_with(
 
 #[test]
 fn a_loopback_name_yields_exactly_the_addresses_it_was_checked_as() {
-    let config = database(Some("loopback-plaintext"), false);
+    let config = database(Some("loopback-plaintext"));
     assert_eq!(
         permitted_transport_with(&config, &tcp("localhost"), None, &resolve),
         Ok(PermittedTransport {
@@ -498,7 +521,7 @@ fn a_loopback_name_yields_exactly_the_addresses_it_was_checked_as() {
 
 #[test]
 fn a_loopback_transport_refuses_a_name_with_any_other_answer_and_an_authored_address() {
-    let config = database(Some("loopback-plaintext"), false);
+    let config = database(Some("loopback-plaintext"));
     let partly_elsewhere = |_: &str| -> std::io::Result<Vec<IpAddr>> {
         Ok(vec![
             IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -524,7 +547,7 @@ fn a_loopback_transport_refuses_a_name_with_any_other_answer_and_an_authored_add
 
 #[test]
 fn a_mixed_socket_and_tcp_list_keeps_the_socket_in_its_place() {
-    let config = database(Some("loopback-plaintext"), false);
+    let config = database(Some("loopback-plaintext"));
     let hosts = [
         DatabaseHost::Unix,
         DatabaseHost::Tcp("localhost".to_owned()),
@@ -549,7 +572,7 @@ fn a_private_network_name_yields_the_private_addresses_it_resolved_to() {
     let witness_holder = RuntimeConfigLoader::new(ENVELOPE, declared(Posture::Development))
         .parse_str::<Example>(&every_setting(), |_| None)
         .unwrap();
-    let config = database(Some("private-network-plaintext"), false);
+    let config = database(Some("private-network-plaintext"));
     let answer = permitted_transport_with(
         &config,
         &tcp("db.internal"),
@@ -571,7 +594,7 @@ fn verified_tls_resolves_nothing_and_carries_no_address() {
         panic!("verified-tls looked up {name}");
     };
     for transport in [Some("verified-tls"), None] {
-        let config = database(transport, false);
+        let config = database(transport);
         assert_eq!(
             permitted_transport_with(&config, &tcp("db.example.com"), None, &never),
             Ok(PermittedTransport {
@@ -616,7 +639,7 @@ fn a_host_is_looked_up_once_and_its_answer_judged_under_the_transport_rule() {
             lookups.set(lookups.get() + 1);
             Ok(answer.clone())
         };
-        let config = database(Some(transport), false);
+        let config = database(Some(transport));
         let result = permitted_transport_with(&config, &tcp("localhost"), witness, &counted);
         assert_eq!(
             result.ok().and_then(|permitted| permitted.checked),
@@ -682,7 +705,7 @@ fn the_transport_check_answers_each_host_for_each_transport() {
             ("loopback-plaintext", loopback),
             ("private-network-plaintext", private),
         ] {
-            let config = database(Some(transport), false);
+            let config = database(Some(transport));
             let answer = transport_with(&config, hosts, witness, &resolve);
             assert_eq!(answer.is_ok(), permitted, "{name} under {transport}");
             if !permitted {
@@ -694,7 +717,7 @@ fn the_transport_check_answers_each_host_for_each_transport() {
         }
         // `verified-tls`, written or omitted, takes every host.
         for transport in [Some("verified-tls"), None] {
-            let config = database(transport, false);
+            let config = database(transport);
             assert_eq!(
                 transport_with(&config, hosts, witness, &resolve),
                 Ok(VerifiedTls),
@@ -702,12 +725,12 @@ fn the_transport_check_answers_each_host_for_each_transport() {
             );
         }
     }
-    let config = database(Some("loopback-plaintext"), false);
+    let config = database(Some("loopback-plaintext"));
     assert_eq!(
         transport_with(&config, &[DatabaseHost::Unix], None, &resolve),
         Ok(LoopbackPlaintext)
     );
-    let config = database(Some("private-network-plaintext"), false);
+    let config = database(Some("private-network-plaintext"));
     assert_eq!(
         transport_with(&config, &tcp("10.0.0.5"), witness, &resolve),
         Ok(PrivateNetworkPlaintext)
@@ -717,7 +740,7 @@ fn the_transport_check_answers_each_host_for_each_transport() {
 #[test]
 fn localhost_is_a_plaintext_loopback_host_only_when_it_resolves_only_to_loopback() {
     use DatabaseTransport::LoopbackPlaintext;
-    let config = database(Some("loopback-plaintext"), false);
+    let config = database(Some("loopback-plaintext"));
     let loopback_only = |_: &str| -> std::io::Result<Vec<IpAddr>> {
         Ok(vec![
             IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
@@ -761,7 +784,7 @@ fn localhost_is_a_plaintext_loopback_host_only_when_it_resolves_only_to_loopback
 
 #[test]
 fn a_private_network_transport_is_unreadable_without_the_witness() {
-    let config = database(Some("private-network-plaintext"), false);
+    let config = database(Some("private-network-plaintext"));
     let answer = transport_with(&config, &tcp("10.0.0.5"), None, &resolve);
     assert!(
         matches!(answer, Err(DatabaseTransportError::DevelopmentOnly(_))),
@@ -771,43 +794,6 @@ fn a_private_network_transport_is_unreadable_without_the_witness() {
         answer.unwrap_err().code(),
         "platform.posture.database-private-plaintext"
     );
-}
-
-#[test]
-fn a_transport_beside_test_only_plaintext_is_a_conflict_in_every_build() {
-    let both = database(Some("loopback-plaintext"), true);
-    for test_build in [false, true] {
-        assert_eq!(
-            both.check(test_build),
-            Err(DatabaseTransportError::Conflict),
-            "{test_build}"
-        );
-    }
-    assert_eq!(
-        DatabaseTransportError::Conflict.code(),
-        "platform.database.transport-conflict"
-    );
-}
-
-#[test]
-fn test_only_plaintext_is_refused_outside_test_builds() {
-    let config = database(None, true);
-    assert_eq!(
-        config.check(false),
-        Err(DatabaseTransportError::TestOnlyPlaintext)
-    );
-    assert_eq!(config.check(true), Ok(()));
-    let error = DatabaseTransportError::TestOnlyPlaintext;
-    assert_eq!(error.code(), "platform.database.test-only-plaintext");
-    assert_eq!(
-        error.to_string(),
-        "database.testOnlyPlaintext is accepted only by test builds"
-    );
-    assert_eq!(
-        error.suggested_action(),
-        "Remove it, and set database.transport for a plaintext connection on the same host."
-    );
-    assert_eq!(database(None, false).check(false), Ok(()));
 }
 
 /// A file whose issuer reads its keys from a test issuer.

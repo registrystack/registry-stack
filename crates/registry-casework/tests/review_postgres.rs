@@ -20,7 +20,7 @@ use registry_casework::{
 };
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
-use registry_platform_config::{SecretProvider, SecretResolver};
+use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
@@ -638,8 +638,7 @@ async fn fixture() -> Fixture {
         runtime_url_ref: format!("secret:env/{secret_name}"),
         migration_url_ref: format!("secret:env/{secret_name}"),
         ca_bundle_ref: None,
-        test_only_plaintext: true,
-        transport: None,
+        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
     };
     let migration = PostgresStore::connect_migration(&database_config, &secrets, None)
         .expect("migration store")
@@ -1099,7 +1098,7 @@ async fn configured_completion_worker_retries_a_development_response() {
             "database": {
                 "runtimeUrlRef": fixture.database_reference,
                 "migrationUrlRef": fixture.database_reference,
-                "testOnlyPlaintext": true
+                "transport": "loopback-plaintext"
             },
             "authentication": {"oidc": {"issuers": {"main": {
                 "issuer": "https://identity.example.test",

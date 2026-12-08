@@ -197,7 +197,7 @@ impl MaintainedKoboSource {
                 }},
                 "store": {
                     "runtimeUrlRef": "secret:file/database",
-                    "testOnlyPlaintext": true
+                    "transport": "loopback-plaintext"
                 }
             }))
             .expect("the maintained Kobo runtime renders"),

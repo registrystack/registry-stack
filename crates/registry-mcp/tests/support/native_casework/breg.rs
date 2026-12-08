@@ -134,7 +134,7 @@ impl Breg {
                 "database":{
                     "runtimeUrlRef":format!("secret:file/{prefix}-runtime-url"),
                     "migrationUrlRef":format!("secret:file/{prefix}-migration-url"),
-                    "testOnlyPlaintext":true,
+                    "transport": "loopback-plaintext",
                     "pool":{"maximumConnections":4},
                     "roles":{"migration":databases.breg_roles()[0],"runtime":databases.breg_roles()[1]}
                 },

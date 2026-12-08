@@ -8,6 +8,11 @@
   `access-report.json` in the bundle digest.
 - Local preview sign-in pages make the next action visible, and the Registry Session signed-out page links back to sign-in for a configured application page.
 - External Session sign-in and the local eSignet stand-in accept audience-specific product token scope lists, including separate Casework and BReg source scopes.
+- BREAKING: Remove the test-only `testOnlyPlaintext` key from PostgreSQL
+  configuration. Delete it and use `database.transport: loopback-plaintext`
+  (`store.transport` for Adapter jobs) for a database on the same host.
+  Leave the transport unset to use verified TLS. Private network plaintext
+  requires `private-network-plaintext` and development posture.
 
 ## 0.55.1
 

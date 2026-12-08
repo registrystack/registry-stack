@@ -327,12 +327,6 @@ fn codec(
     Ok(Some(ContinuationCodec::new(key(current)?, previous, ttl)))
 }
 
-pub(crate) fn check_database(config: &DatabaseConfig) -> Result<(), ServeError> {
-    config
-        .check(cfg!(feature = "postgres-test"))
-        .map_err(database_transport_error)
-}
-
 fn database_transport_error(error: registry_platform_config::DatabaseTransportError) -> ServeError {
     let field = error
         .url_member()
@@ -351,7 +345,6 @@ pub(crate) fn pool(
     development: Option<&registry_platform_config::DevelopmentWitness>,
 ) -> Result<Pool, ServeError> {
     let invalid = |what: &str| ServeError::Configuration(format!("database: {what}"));
-    check_database(config)?;
     let (reference, member) = if migration {
         (
             &config.migration_url_ref,
@@ -413,8 +406,7 @@ fn driver_config(
     let (transport, mut postgres) =
         registry_platform_postgres::postgres_connection(config, postgres, development, resolve)
             .map_err(database_transport_error)?;
-    let verified_tls = !config.test_only_plaintext
-        && transport == registry_platform_config::DatabaseTransport::VerifiedTls;
+    let verified_tls = transport == registry_platform_config::DatabaseTransport::VerifiedTls;
     postgres.ssl_mode(if verified_tls {
         tokio_postgres::config::SslMode::Require
     } else {
@@ -1241,7 +1233,6 @@ async fn run_facade(
         runtime,
         crate::govstack::target_attachment,
     )?;
-    check_database(&loaded.runtime.database)?;
     for unserved in &loaded.unserved {
         tracing::warn!(binding = %unserved.binding, reason = %unserved.reason,
             reason_code = unserved.reason_code, "binding not served");
@@ -2311,20 +2302,24 @@ audit: {retentionDays: 90}
         authenticator(&static_key_runtime(), &resolver).await
     }
 
-    #[cfg(not(feature = "postgres-test"))]
     #[test]
-    fn outside_test_builds_plaintext_requires_an_explicit_transport() {
+    fn loopback_database_transport_refuses_a_tls_only_url() {
+        use registry_platform_config::{DatabaseMember, DatabaseTransport, Gated};
         let mut runtime = static_key_runtime();
-        runtime.database.test_only_plaintext = true;
-        let resolver =
-            SecretResolver::new([registry_platform_config::SecretProvider::Environment], "")
-                .unwrap();
-        let error = pool(&runtime.database, &resolver, false, None)
-            .expect_err("test-only transport must refuse");
+        runtime.database.transport =
+            Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap());
+        let error = driver_config(
+            &runtime.database,
+            "postgresql://test@127.0.0.1/registry?sslmode=require",
+            None,
+            DatabaseMember::RuntimeUrl,
+            &registry_platform_config::resolve_database_host,
+        )
+        .unwrap_err();
         assert!(
             error
                 .to_string()
-                .contains("platform.database.test-only-plaintext"),
+                .contains("platform.database.sslmode-transport-mismatch"),
             "{error}"
         );
     }

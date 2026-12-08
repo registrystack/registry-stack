@@ -259,7 +259,7 @@ impl Deployment {
              \x20       jwksSource:\n          type: static\n          documentRef: secret:env/{jwks}\n\
              database:\n  runtimeUrlRef: secret:env/{runtime}\n\
              \x20 migrationUrlRef: secret:env/{migration}\n\
-             \x20 testOnlyPlaintext: true\n\
+             \x20 transport: loopback-plaintext\n\
              taskGrantStatus: unchecked-final-fifteen-minutes\n\
              audit:\n  path: {audit}\n  hashKeyRef: secret:env/{audit_key}\n\
              retention:\n  receiptRetentionDays: 2\n",
@@ -411,10 +411,6 @@ async fn activation_posture_is_fixed_and_status_reports_the_mismatch() {
         let deployment = Deployment::single("activation_posture").await;
         let package = deployment.package("package", POLICY);
         let config = deployment.config("runtime.yaml", &package, ConfigOptions::default());
-        let yaml = std::fs::read_to_string(&config).unwrap();
-        let yaml = yaml.replace("testOnlyPlaintext: true", "transport: loopback-plaintext");
-        assert!(yaml.contains("transport: loopback-plaintext"));
-        std::fs::write(&config, yaml).unwrap();
 
         let path = config.clone();
         ctl(move || activation::apply(&path, None, &[], applied)).expect("initial apply");

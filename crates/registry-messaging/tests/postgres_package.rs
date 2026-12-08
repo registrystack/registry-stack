@@ -233,7 +233,7 @@ impl Deployment {
             "database": {
                 "runtimeUrlRef": self.reference,
                 "migrationUrlRef": self.migration_reference,
-                "testOnlyPlaintext": true
+                "transport": "loopback-plaintext"
             },
             "authentication": {"oidc": {"issuers": {"main": {
                 "issuer": "https://identity.example.test",
@@ -349,10 +349,6 @@ async fn activation_posture_is_fixed_and_loopback_postgres_works_in_production()
         let isolated = isolated_schema().await;
         let deployment = Deployment::new(&isolated);
         let path = deployment.runtime_path();
-        let yaml = std::fs::read_to_string(&path).unwrap();
-        let yaml = yaml.replace("testOnlyPlaintext: true", "transport: loopback-plaintext");
-        assert!(yaml.contains("transport: loopback-plaintext"));
-        std::fs::write(&path, yaml).unwrap();
 
         let config = RuntimeConfig::load(&path, applied).unwrap();
         let activation = apply_activation(&config, &ApplyRequest::default())

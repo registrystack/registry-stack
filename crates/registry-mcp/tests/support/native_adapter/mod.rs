@@ -711,7 +711,7 @@ listener:
 database:
   runtimeUrlRef: secret:env/TEST_DB_URL
   migrationUrlRef: secret:env/TEST_DB_URL
-  testOnlyPlaintext: true
+  transport: loopback-plaintext
 oidc:
   issuers:
     primary:

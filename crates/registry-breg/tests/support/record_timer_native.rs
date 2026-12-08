@@ -4023,7 +4023,7 @@ secretProviders:
 database:
   runtimeUrlRef: secret:file/database-url
   migrationUrlRef: secret:file/migration-database-url
-  testOnlyPlaintext: true
+  transport: loopback-plaintext
   pool:
     maximumConnections: 4
     waitTimeoutMilliseconds: 2000

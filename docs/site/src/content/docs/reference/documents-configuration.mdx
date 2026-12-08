@@ -129,7 +129,7 @@ A loopback HTTP issuer needs no exception. `allowInsecureHttp: true` and
 {/* Evidence: crates/registry-platform-posture/src/lib.rs declared_from;
     crates/registry-platform-config/src/blocks.rs DatabaseTransport, permitted_transport, OidcIssuerConfig;
     crates/registry-platform-postgres/src/lib.rs postgres_connection;
-    crates/registry-documents/src/config.rs loader_with_posture, check_database. */}
+    crates/registry-documents/src/config.rs loader_with_posture. */}
 
 ## Runtime keys
 
@@ -161,7 +161,9 @@ The other blocks are checked, so a deployment written now keeps its meaning when
 - `database.transport` selects the transport for both URLs.
   With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
   set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
-  hostname and refuses `verify-ca`. A plaintext transport refuses `require` and `verify-full`.
+  hostname and refuses `verify-ca`. Use `loopback-plaintext` for a Unix socket, a numeric
+  loopback address, or `localhost`. Development also permits `private-network-plaintext`
+  for private database hosts. A plaintext transport refuses `require` and `verify-full`.
   Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep
   the configured plaintext transport.
 
@@ -169,8 +171,6 @@ The other blocks are checked, so a deployment written now keeps its meaning when
 
 - `database.caBundleRef` is an optional secret reference to a PEM bundle of the CA certificates that sign the database certificate, for a private CA.
   When it is set, these are the only roots trusted; when it is omitted, the system's trusted roots are used.
-- `database.testOnlyPlaintext` is accepted only by builds with the `postgres-test` feature, for the PostgreSQL test suites.
-  An operator build refuses it with `platform.database.test-only-plaintext`.
 - `authentication.oidc.issuers` holds one shared OIDC issuer entry per issuer id (`issuer`, `audience`, `jwksSource`), with `allowedClients` and `scopeClaim` (default `scope`).
   `allowedClients` is required. Write `from-package` to admit exactly the `requesterClients` of the package's access profiles, so the clients are written once, in `documents.yaml`. A list is also accepted, and it must include every client an access profile names, or the runtime refuses to start with `documents.runtime.profile-client-not-allowed`. Clients in the list that no profile names are admitted by the verifier but reach no profile. `unrestricted` and an empty list are refused.
   Each client named under `assertionIssuers` must be one of the admitted clients, or the runtime refuses to start with `documents.runtime.assertion-issuer-client-not-allowed`.

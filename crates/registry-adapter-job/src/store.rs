@@ -559,10 +559,8 @@ pub const LEASE_MARGIN_SECONDS: u64 = 60;
 
 /// Build the connection pool the way the facade's serving runtime does:
 /// the URL resolved from the operator runtime config's secret reference,
-/// TLS required, and plaintext allowed only where the facade allows it,
-/// in a build with this crate's `postgres-test` feature and the
-/// operator's `testOnlyPlaintext` member. The same pool carries the
-/// store's migrations and its passes.
+/// verified TLS by default and the same explicit plaintext transports as the
+/// facade. The same pool carries the store's migrations and its passes.
 ///
 /// # Errors
 ///
@@ -611,10 +609,6 @@ fn build_pool_for(
     reference: &str,
 ) -> Result<Pool, StoreError> {
     let invalid = |what: &str| StoreError::Pool(format!("store: {what}"));
-    config
-        .database_config()
-        .check(cfg!(feature = "postgres-test"))
-        .map_err(job_store_transport_error)?;
     let protected = resolver
         .resolve(reference)
         .map_err(|error| store_secret_error(member.key(), reference, &error))?;
@@ -692,8 +686,7 @@ fn driver_config(
     let (transport, mut postgres) =
         registry_platform_postgres::postgres_connection(&database, postgres, development, resolve)
             .map_err(job_store_transport_error)?;
-    let verified_tls = !config.test_only_plaintext
-        && transport == registry_platform_config::DatabaseTransport::VerifiedTls;
+    let verified_tls = transport == registry_platform_config::DatabaseTransport::VerifiedTls;
     postgres.ssl_mode(if verified_tls {
         tokio_postgres::config::SslMode::Require
     } else {

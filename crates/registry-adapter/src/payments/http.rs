@@ -522,7 +522,6 @@ pub async fn run_only(
     let (loaded, payments, posture) =
         crate::serve::load_serve_configuration(runtime_path, Some(payments_path), declared)?;
     let runtime = loaded.config;
-    crate::serve::check_database(&runtime.database)?;
     let resolver = resolver(&runtime, loaded.development.as_ref())?;
     let prepared = PreparedPayments::prepare(
         &runtime,

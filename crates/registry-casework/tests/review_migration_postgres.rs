@@ -13,7 +13,7 @@ use registry_casework::{
     RuntimeError, StoreError, TemplateChange, MIGRATION_LOCK_KEY,
 };
 use registry_casework_core::{CaseworkProject, ReviewContextProvider, TaskTemplate};
-use registry_platform_config::{SecretProvider, SecretResolver};
+use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use serde_json::json;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
@@ -93,8 +93,7 @@ impl Fixture {
             runtime_url_ref: reference.clone(),
             migration_url_ref: reference,
             ca_bundle_ref: None,
-            test_only_plaintext: true,
-            transport: None,
+            transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
         };
         Self::open(database, &url, url.clone(), schema).await
     }
@@ -119,8 +118,7 @@ impl Fixture {
             runtime_url_ref: secret_ref(&runtime_url),
             migration_url_ref: secret_ref(&url),
             ca_bundle_ref: None,
-            test_only_plaintext: true,
-            transport: None,
+            transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
         };
         Self::open(database, &url, runtime_url, schema).await
     }
@@ -1926,7 +1924,7 @@ async fn serve_refuses_an_unapplied_database_before_listening_or_writing() {
             "database": {
                 "runtimeUrlRef": fixture.database.runtime_url_ref,
                 "migrationUrlRef": fixture.database.migration_url_ref,
-                "testOnlyPlaintext": true
+                "transport": "loopback-plaintext"
             },
             "authentication": {"oidc": {"issuers": {"main": {
                 "issuer": "https://identity.example.test",
@@ -2176,12 +2174,8 @@ async fn activation_posture_is_immutable_and_checked_at_startup() {
 
 #[tokio::test]
 async fn production_connects_to_postgres_with_loopback_plaintext() {
-    use registry_platform_config::{DatabaseTransport, Gated};
     let fixture = Fixture::single("loopback").await;
-    let mut config = fixture.database.clone();
-    config.test_only_plaintext = false;
-    config.transport = Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap());
-    let store = PostgresStore::connect_runtime(&config, &secrets(), None)
+    let store = PostgresStore::connect_runtime(&fixture.database, &secrets(), None)
         .expect("production permits the loopback transport");
     assert_eq!(store.current_user().await.unwrap(), fixture.runtime_user);
 }
@@ -2216,7 +2210,6 @@ async fn private_network_plaintext_connection_requires_a_development_witness() {
         registry_casework::RuntimeConfig::load_file(&runtime, declare(Posture::Development))
             .unwrap();
     let mut config = fixture.database.clone();
-    config.test_only_plaintext = false;
     config.transport = development.config.database.transport;
     let refusal = PostgresStore::connect_runtime(&config, &secrets(), None).unwrap_err();
     assert!(

@@ -355,10 +355,6 @@ async fn loopback_plaintext_database_transport_refuses_a_private_network_host_at
         Some("postgresql://synthetic@10.0.0.5/documents"),
     )
     .await;
-    let document = std::fs::read_to_string(&deployment.runtime)
-        .unwrap()
-        .replace("testOnlyPlaintext: true", "transport: loopback-plaintext");
-    std::fs::write(&deployment.runtime, document).unwrap();
     let error = prepare_with_posture(&deployment.runtime, support::TEST_POSTURE)
         .await
         .unwrap_err();

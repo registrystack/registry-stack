@@ -181,7 +181,7 @@ impl Breg {
             "listener":{"bind":address.to_string()},
                 "identity":{"environment":"test", "instanceId":"native-citizen-proof", "databaseId":"native-citizen-proof"},
                 "secretProviders":{"file":{"root":service.root}},
-                "database":{"runtimeUrlRef":format!("secret:file/database-{database}-1"), "migrationUrlRef":format!("secret:file/database-{database}-0"), "testOnlyPlaintext":true,
+                "database":{"runtimeUrlRef":format!("secret:file/database-{database}-1"), "migrationUrlRef":format!("secret:file/database-{database}-0"), "transport": "loopback-plaintext",
                     "pool":{"maximumConnections":4}, "roles":{"migration":service.roles[0], "runtime":service.roles[1]}},
                 "package":{"root":package},
                 "authentication":{"oidc":{"issuers":{"primary":{"issuer":issuer.issuer(), "audience":"urn:example:applications", "allowedAlgorithm":"ES256", "accessTokenType":"at+jwt", "scopeClaim":"scope", "scopeSeparator":" ", "allowedClients":["application-reader", "citizen-gateway", "citizen-review-page"],

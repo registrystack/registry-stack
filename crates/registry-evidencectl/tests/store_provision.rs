@@ -79,6 +79,24 @@ fn an_unknown_store_is_refused_offline() {
 }
 
 #[test]
+fn offline_check_refuses_the_retired_database_plaintext_key() {
+    let directory = tempfile::tempdir().expect("private test directory");
+    let path = config(directory.path(), "status");
+    let document = std::fs::read_to_string(&path).expect("read test configuration");
+    std::fs::write(
+        &path,
+        document.replace("database:\n", "database:\n  testOnlyPlaintext: false\n"),
+    )
+    .expect("write the retired key");
+    let output = check(&path);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("check report");
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "config.unknown-key");
+    assert_eq!(diagnostic["path"], "/database/testOnlyPlaintext");
+}
+
+#[test]
 fn store_name_requires_a_string() {
     let directory = tempfile::tempdir().expect("private test directory");
     for store in ["true", "3", "2.5"] {

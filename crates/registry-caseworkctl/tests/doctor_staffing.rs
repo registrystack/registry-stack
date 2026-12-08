@@ -78,7 +78,7 @@ async fn doctor_warns_for_one_distinct_member_and_clears_after_a_second_joins() 
         "identity":{"databaseId":"doctor-staffing"},"package":{"root":package},
         "listener":{"bind":"127.0.0.1:8100","tlsTermination":"loopback-plaintext","networkExposure":"private-address"},
         "secretProviders":{"file":{"root":secrets}},
-        "database":{"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/database","testOnlyPlaintext":true},
+        "database":{"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/database","transport": "loopback-plaintext"},
         "authentication":{"oidc":{"issuers":{"main":{"issuer":"https://identity.example.test","audience":"urn:example:casework",
             "allowedClients":["staff"]}}}},
         "audit":{"path":root_path.join("audit.ndjson"),"hashKeyRef":"secret:file/audit-key"}

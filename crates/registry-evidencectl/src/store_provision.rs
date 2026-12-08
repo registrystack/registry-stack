@@ -121,14 +121,6 @@ fn diagnostics(config: &StoreProvisionDocument, defers: impl Fn(&str) -> bool) -
             "Use separate references for the migration and runtime login URLs.",
         ));
     }
-    if config.database.test_only_plaintext && !defers("/database/testOnlyPlaintext") {
-        findings.push(Diagnostic::error(
-            "evidence.store-provision.transport-refused",
-            "/database/testOnlyPlaintext",
-            "testOnlyPlaintext is unavailable for store provisioning",
-            "Use verified TLS or the explicit loopback-plaintext transport.",
-        ));
-    }
     if !defers("/database/transport")
         && provision_transport(&config.database) == DatabaseTransport::PrivateNetworkPlaintext
     {
@@ -177,7 +169,6 @@ pub(crate) fn check(
                     "/store" => "status",
                     "/secretProviders/file/root" => "/deferred",
                     "/database/transport" => "verified-tls",
-                    "/database/testOnlyPlaintext" => "false",
                     _ => DEFAULT_STAND_IN,
                 },
             );

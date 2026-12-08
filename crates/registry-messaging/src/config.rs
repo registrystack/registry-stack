@@ -867,9 +867,6 @@ impl RuntimeConfig {
         if self.database.runtime_url_ref.is_empty() || self.database.migration_url_ref.is_empty() {
             findings.push(RuntimeConfigError::InvalidDatabaseReference);
         }
-        if let Err(error) = self.database.check(cfg!(feature = "postgres-test")) {
-            findings.push(RuntimeConfigError::DatabaseTransport(error));
-        }
     }
 
     /// Each period is bounded when it is read; together the record outlives
@@ -1913,9 +1910,6 @@ impl RuntimeConfigError {
             ]),
             Self::ProfileClientNotAllowed { pointer, .. } => pointer.clone(),
             Self::InvalidDatabaseReference => "/database".to_owned(),
-            Self::DatabaseTransport(DatabaseTransportError::TestOnlyPlaintext) => {
-                "/database/testOnlyPlaintext".to_owned()
-            }
             Self::DatabaseTransport(error) => error.database_pointer().to_owned(),
             Self::RecordRetentionShorterThanPayload => "/retention/recordRetentionDays".to_owned(),
             Self::ReceiptRetentionLongerThanRecord => "/retention/receiptRetentionDays".to_owned(),
@@ -4071,15 +4065,13 @@ pub(crate) mod tests {
         ));
     }
 
-    #[cfg(not(feature = "postgres-test"))]
     #[test]
-    fn plaintext_postgres_is_refused_outside_the_test_build() {
+    fn runtime_refuses_the_retired_plaintext_key() {
         let mut value = base();
         value["database"]["testOnlyPlaintext"] = json!(true);
-        assert!(matches!(
-            load(value).unwrap_err(),
-            RuntimeConfigError::DatabaseTransport(DatabaseTransportError::TestOnlyPlaintext)
-        ));
+        let error = load(value).unwrap_err();
+        assert_eq!(error.code(), "config.unknown-key");
+        assert_eq!(error.pointer(), "/database/testOnlyPlaintext");
     }
 
     #[test]

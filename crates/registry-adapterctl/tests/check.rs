@@ -2177,7 +2177,7 @@ fn check_reports_insecure_issuer_http_in_both_postures() {
 }
 
 #[test]
-fn check_points_database_transport_conflict_at_transport() {
+fn check_points_to_the_retired_database_key() {
     let (root, project) = mutated_project(|root| {
         let runtime = runtime_with_expressions("90").replace(
             "database:\n",
@@ -2187,10 +2187,10 @@ fn check_points_database_transport_conflict_at_transport() {
     });
     let runtime = root.path().join("minimal/runtime.yaml");
     let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
-    assert_refused(exit, &report, "platform.database.transport-conflict");
+    assert_refused(exit, &report, "config.unknown-key");
     assert_eq!(
-        diagnostic_path(&report, "platform.database.transport-conflict"),
-        "/database/transport"
+        diagnostic_path(&report, "config.unknown-key"),
+        "/database/testOnlyPlaintext"
     );
 }
 
@@ -2325,18 +2325,21 @@ fn job_check_refuses_a_non_loopback_plaintext_postgres_source() {
 #[test]
 fn a_refused_check_keeps_the_position_of_the_explicit_jwt_setting() {
     let (root, project) = mutated_project(|root| {
-        let text = runtime_with_expressions("90").replace(
-            "      allowedClients:",
-            "      accessTokenType: JWT\n      allowedClients:",
-        ).replace(
-            "  migrationUrlRef: secret:env/CASE_DB_MIGRATION",
-            "  migrationUrlRef: secret:env/CASE_DB_MIGRATION\n  testOnlyPlaintext: true\n  transport: loopback-plaintext",
-        );
+        let text = runtime_with_expressions("90")
+            .replace("${ADAPTERCTL_TEST_AUDIENCE:-case-api}", "case-api")
+            .replace(
+                "      allowedClients:",
+                "      accessTokenType: JWT\n      allowedClients:",
+            )
+            .replace(
+                "allowedPrivateCidrs:\n",
+                "    partner: {issuer: 'https://partner.example.invalid', audience: partner-api, allowedClients: [partner-client]}\nallowedPrivateCidrs:\n",
+            );
         std::fs::write(root.join("runtime.yaml"), text).unwrap();
     });
     let runtime = root.path().join("minimal/runtime.yaml");
     let (exit, report, _) = run_json(&["check", &project, "--runtime", runtime.to_str().unwrap()]);
-    assert_eq!(exit, ExitCode::from(1), "{report}");
+    assert_refused(exit, &report, "platform.oidc.audiences-differ");
     let settings = report["explicitProductionSettings"]
         .as_array()
         .expect("settings");

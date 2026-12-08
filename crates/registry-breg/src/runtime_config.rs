@@ -635,9 +635,6 @@ impl RuntimeConfigError {
                 "/secretProviders/file/root"
             }
             Self::InvalidDatabase => "/database",
-            Self::DatabaseTransport(DatabaseTransportError::TestOnlyPlaintext) => {
-                "/database/testOnlyPlaintext"
-            }
             Self::DatabaseTransport(error) => error.database_pointer(),
             Self::InvalidPackage => "/package",
             Self::PackageRootUnavailable | Self::UnsafePackageRoot => "/package/root",
@@ -2234,11 +2231,6 @@ impl RuntimeConfig {
         if postgres.get_user() != Some(expected_role.as_str()) {
             return Err(RuntimeConfigError::InvalidDatabase);
         }
-        #[cfg(feature = "postgres-test")]
-        if self.database.transport.test_only_plaintext {
-            return ConnectionConfig::from_test_config(postgres, self.database.pool_bounds)
-                .map_err(|_| RuntimeConfigError::InvalidDatabase);
-        }
         let postgres = match checked_connection(
             &self.database.transport,
             postgres,
@@ -2677,9 +2669,6 @@ pub struct DatabaseConfig {
 
 impl DatabaseConfig {
     fn from_raw(raw: RawRegistryDatabase) -> Result<Self> {
-        raw.database
-            .check(cfg!(feature = "postgres-test"))
-            .map_err(RuntimeConfigError::DatabaseTransport)?;
         let runtime_url_ref = parse_secret_reference(
             raw.database.runtime_url_ref.clone(),
             RuntimeConfigError::InvalidDatabase,
@@ -5632,7 +5621,6 @@ mod tests {
             runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
             migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
             ca_bundle_ref: None,
-            test_only_plaintext: false,
             transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
         };
         let bounds = super::PoolBounds::new(

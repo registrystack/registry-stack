@@ -2087,7 +2087,7 @@ class Journey:
             "identity": {"databaseId": "coordinator-scheduling"}, "package": {"root": str(package)},
             "listener": {"bind": f"127.0.0.1:{port}", "tlsTermination": "development-loopback"},
             "secretProviders": {"file": {"root": str(secrets)}},
-            "database": {"runtimeUrlRef": "secret:file/database", "migrationUrlRef": "secret:file/database", "testOnlyPlaintext": True},
+            "database": {"runtimeUrlRef": "secret:file/database", "migrationUrlRef": "secret:file/database", "transport": "loopback-plaintext"},
             "authentication": {"oidc": {"readsScope": "scheduling:read", "issuers": {"main": {
                 "issuer": self.urls["issuer"], "audience": SCHEDULING_RESOURCE,
                 "scopeClaim": "scope", "allowedClients": ["task-agent", "scheduling-reader"],
@@ -2765,7 +2765,7 @@ class Journey:
         })
         print(f"Casework completion events woke the restarted worker within {elapsed}s; only the unchanged approval sent its notice.", flush=True)
 
-    def messaging_service(self, owner, test_only_plaintext=True, trusted_root_certificate=None):
+    def messaging_service(self, owner, loopback_plaintext=True, trusted_root_certificate=None):
         project = write_messaging(self.root / "messaging")
         package = self.root / "messaging-package"
         self.ctl("messagingctl", "package", project, "--output", package)
@@ -2796,8 +2796,8 @@ class Journey:
         listener.close()
         runtime = self.root / "messaging-runtime.yaml"
         database_config = {"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/database"}
-        if test_only_plaintext:
-            database_config["testOnlyPlaintext"] = True
+        if loopback_plaintext:
+            database_config["transport"] = "loopback-plaintext"
         if trusted_root_certificate is not None:
             database_config["caBundleRef"] = "secret:file/database-root.pem"
         private(runtime, {"apiVersion":"id.registrystack.org/formats/messaging/runtime/v1alpha1","kind":"MessagingRuntimeConfig",

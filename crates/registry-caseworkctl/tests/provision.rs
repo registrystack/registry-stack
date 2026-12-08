@@ -110,7 +110,7 @@ fn deployment(urls: &DatabaseUrls<'_>) -> Deployment {
         database["caBundleRef"] = json!("secret:file/ca");
     }
     if urls.plaintext {
-        database["testOnlyPlaintext"] = json!(true);
+        database["transport"] = json!("loopback-plaintext");
     }
     let config = json!({
         "apiVersion":registry_casework::RUNTIME_CONFIG_API_VERSION,"kind":registry_casework::RUNTIME_CONFIG_KIND,

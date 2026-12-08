@@ -262,7 +262,7 @@ impl QfieldSource {
                 "attemptTimeoutMilliseconds": 3000
             }},
             "secretProviders": {"file": {"root": self.root.path()}},
-            "store": {"runtimeUrlRef": "secret:file/store-url", "testOnlyPlaintext": true}
+            "store": {"runtimeUrlRef": "secret:file/store-url", "transport": "loopback-plaintext"}
         });
         let path = self.root.path().join("runtime.yaml");
         private_file(

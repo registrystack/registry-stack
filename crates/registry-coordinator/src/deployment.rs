@@ -625,13 +625,10 @@ fn driver_config(
 ) -> Result<(tokio_postgres::Config, bool)> {
     let postgres = registry_platform_postgres::parse_runtime_url(url, database, development)
         .map_err(transport_error)?;
-    database
-        .check(cfg!(feature = "postgres-test"))
-        .map_err(transport_error)?;
     let (transport, mut postgres) =
         registry_platform_postgres::postgres_connection(database, postgres, development, resolve)
             .map_err(transport_error)?;
-    if database.test_only_plaintext || transport != DatabaseTransport::VerifiedTls {
+    if transport != DatabaseTransport::VerifiedTls {
         postgres.ssl_mode(tokio_postgres::config::SslMode::Disable);
         return Ok((postgres, false));
     }
@@ -1165,7 +1162,6 @@ mod tests {
             runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
             migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
             ca_bundle_ref: None,
-            test_only_plaintext: false,
             transport: None,
         };
         let (postgres, tls) = super::driver_config(
@@ -1199,7 +1195,6 @@ mod tests {
             runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
             migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
             ca_bundle_ref: None,
-            test_only_plaintext: false,
             transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
         };
         let (postgres, verified_tls) = super::driver_config(

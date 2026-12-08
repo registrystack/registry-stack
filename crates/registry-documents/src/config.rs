@@ -888,7 +888,6 @@ impl RuntimeConfig {
         self.check_listener(&mut findings);
         self.check_metrics_listener(&mut findings);
         self.check_secret_providers(&mut findings);
-        self.check_database(&mut findings);
         self.check_oidc(&mut findings);
         self.check_audit(&mut findings);
         self.check_storage(&mut findings);
@@ -995,21 +994,6 @@ impl RuntimeConfig {
         }
         if let Err(error) = self.audit.key.check(&self.secret_providers) {
             findings.push(Finding::block("/audit/hashKeyRef", &error));
-        }
-    }
-
-    fn check_database(&self, findings: &mut Vec<Finding>) {
-        if let Err(error) = self.database.check(cfg!(feature = "postgres-test")) {
-            findings.push(Finding::new(
-                error.code(),
-                if self.database.test_only_plaintext {
-                    "/database/testOnlyPlaintext"
-                } else {
-                    "/database/transport"
-                },
-                error.to_string(),
-                error.suggested_action(),
-            ));
         }
     }
 
@@ -2996,21 +2980,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn plaintext_database_is_refused_outside_test_builds() {
+    fn runtime_refuses_the_retired_plaintext_key() {
         let text = STARTER_RUNTIME.replace(
             "  migrationUrlRef: secret:file/migration-database-url\n",
             "  migrationUrlRef: secret:file/migration-database-url\n  testOnlyPlaintext: true\n",
         );
         assert_ne!(text, STARTER_RUNTIME);
-        let result = parse(&text);
-        if cfg!(feature = "postgres-test") {
-            assert!(result.is_ok());
-        } else {
-            assert_eq!(
-                codes(result.unwrap_err()),
-                ["platform.database.test-only-plaintext"]
-            );
-        }
+        let RuntimeConfigError::Load(error) = parse(&text).unwrap_err() else {
+            panic!("the shared reader must refuse the retired member");
+        };
+        let diagnostic = error.deciding_diagnostic();
+        assert_eq!(diagnostic.code, "config.unknown-key");
+        assert_eq!(diagnostic.path, "/database/testOnlyPlaintext");
     }
 
     /// The starter document with its audit block replaced by one writing to

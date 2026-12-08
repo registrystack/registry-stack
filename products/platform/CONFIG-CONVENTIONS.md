@@ -474,11 +474,8 @@ Retention windows other than the audit journal's live in a top-level
 value that states what the operator accepts,** not a boolean:
 `tlsTermination: operator-controlled-upstream`, not `insecure: true`.
 *Why:* the value reads as an acknowledgement in review and greps as one.
-Two shared booleans are accepted as they are, because each name already states
-what the operator accepts: `allowInsecureHttp` in the platform
-`OidcIssuerConfig`, for plain-HTTP issuer and key-set URLs, and
-`testOnlyPlaintext` in the platform `DatabaseConfig`, which only a test build
-accepts.
+`allowInsecureHttp` stays a boolean in the shared issuer configuration because
+production posture refuses `true` and development posture reports it as a warning.
 
 **CFG-NAME-8 (SHOULD). A member holding a relative path ends in `File`,
 `Directory`, or `Path`** (`descriptionFile`, not `description`).

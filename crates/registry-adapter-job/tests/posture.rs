@@ -92,28 +92,33 @@ fn job_store_reuses_the_shared_transport_rule() {
         == "platform.posture.database-private-plaintext"
         && diagnostic.path == "/store/transport"));
 
-    for (extra, code) in [
-        ("", "platform.database.transport-host-mismatch"),
-        (
-            "  testOnlyPlaintext: true\n",
-            "platform.database.transport-conflict",
-        ),
-    ] {
-        let parsed = production
-            .parse_str::<JobRuntimeConfig>(&yaml("loopback-plaintext", extra), |_| None)
-            .unwrap();
-        let error = registry_adapter_job::store::build_pool(
-            parsed.config.store.as_ref().unwrap(),
-            &resolver,
-        )
+    let parsed = production
+        .parse_str::<JobRuntimeConfig>(&yaml("loopback-plaintext", ""), |_| None)
+        .unwrap();
+    let error =
+        registry_adapter_job::store::build_pool(parsed.config.store.as_ref().unwrap(), &resolver)
+            .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("platform.database.transport-host-mismatch"),
+        "{error}"
+    );
+    assert!(error.to_string().contains("store.transport"), "{error}");
+    assert!(
+        !error.to_string().contains("write database.transport"),
+        "{error}"
+    );
+
+    let retired = yaml("loopback-plaintext", "  testOnlyPlaintext: true\n");
+    let error = production
+        .parse_str::<JobRuntimeConfig>(&retired, |_| None)
         .unwrap_err();
-        assert!(error.to_string().contains(code), "{error}");
-        assert!(error.to_string().contains("store.transport"), "{error}");
-        assert!(
-            !error.to_string().contains("write database.transport"),
-            "{error}"
-        );
-    }
+    assert!(error
+        .diagnostics()
+        .iter()
+        .any(|finding| finding.code == "config.unknown-key"
+            && finding.path == "/store/testOnlyPlaintext"));
 }
 
 #[cfg(all(feature = "job-file", feature = "signed-coordinator-event"))]
@@ -212,12 +217,7 @@ fn job_check_enforces_and_lists_the_posture() {
     let output = run(None, None);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    for expected in [
-        "platform.database.transport-conflict",
-        "/store/transport",
-        "store.transport and store.testOnlyPlaintext are both set",
-        "Remove store.testOnlyPlaintext, and keep store.transport.",
-    ] {
+    for expected in ["config.unknown-key", "/store/testOnlyPlaintext"] {
         assert!(stderr.contains(expected), "{stderr}");
     }
 }

@@ -185,7 +185,7 @@ fn runtime_json(server: &SftpSourceServer) -> Vec<u8> {
         }}},
         "store": {
             "runtimeUrlRef": "secret:env/JOB_TEST_DB",
-            "testOnlyPlaintext": true
+            "transport": "loopback-plaintext"
         },
         "destinations": {"coordinator-test": {
             "type": "signed-coordinator-event",

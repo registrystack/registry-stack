@@ -599,7 +599,7 @@ class ReservationJourney(native.Journey):
                 "database": {
                     "runtimeUrlRef": "secret:file/database",
                     "migrationUrlRef": "secret:file/database",
-                    "testOnlyPlaintext": True,
+                    "transport": "loopback-plaintext",
                 },
                 "authentication": {
                     "oidc": {

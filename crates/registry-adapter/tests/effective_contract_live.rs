@@ -102,7 +102,7 @@ listener:
 database:
   runtimeUrlRef: secret:env/CONTRACT_TEST_DB_URL
   migrationUrlRef: secret:env/CONTRACT_TEST_DB_URL
-  testOnlyPlaintext: true
+  transport: loopback-plaintext
 oidc:
   issuers:
     primary:

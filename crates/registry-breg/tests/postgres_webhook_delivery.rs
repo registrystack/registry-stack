@@ -3397,7 +3397,7 @@ impl DestinationFixture {
         let config = self.root.path().join("runtime.yaml");
         let config_text = self
             .runtime_config_with_hooks_yaml("")
-            .replace("  pool:\n", "  testOnlyPlaintext: true\n  pool:\n")
+            .replace("  pool:\n", "  transport: loopback-plaintext\n  pool:\n")
             .replace(
                 "package:\n",
                 &format!("package:\n  expectedDigest: {}\n", event.package_digest),

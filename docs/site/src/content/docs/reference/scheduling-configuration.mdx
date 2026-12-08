@@ -233,10 +233,10 @@ The refusal names `schedulingctl apply --runtime-config FILE` to grant the read,
 
 Scheduling uses verified TLS by default.
 `database.caBundleRef` adds a private CA.
-A `postgres-test` build also accepts `database.testOnlyPlaintext: true`.
+Use `database.transport: loopback-plaintext` for a Unix socket, a numeric loopback address, or
+`localhost`. Development also permits `private-network-plaintext` for private database hosts.
 
-{/* Evidence: crates/registry-scheduling/src/config.rs plaintext_postgres_is_refused_outside_the_test_suite;
-    crates/registry-scheduling/src/store.rs test_only_plaintext;
+{/* Evidence: crates/registry-scheduling/src/store.rs driver_config;
     crates/registry-schedulingctl/src/activation.rs ledger-unreadable. */}
 
 ### Split and single role mode

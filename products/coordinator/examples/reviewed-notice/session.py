@@ -449,7 +449,7 @@ def serve(args):
         resource = breg_report.get("resource", breg_report.get("audience"))
         casework_resource = journey.casework_resource
         messaging_url, messaging_runtime = journey.messaging_service(
-            owner, test_only_plaintext=False,
+            owner, loopback_plaintext=False,
             trusted_root_certificate=messaging_database_root,
         )
 

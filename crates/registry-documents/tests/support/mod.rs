@@ -241,7 +241,7 @@ secretProviders:
 database:
   runtimeUrlRef: secret:file/runtime-database-url
   migrationUrlRef: secret:file/migration-database-url
-  testOnlyPlaintext: true
+  transport: loopback-plaintext
 authentication:
   oidc:
     issuers:
