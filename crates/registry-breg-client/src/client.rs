@@ -2892,7 +2892,7 @@ fn breg_response_link(
     })
 }
 
-fn fixed_operation_segments(path: &str) -> Result<Vec<&str>, BaseRegistryClientError> {
+pub(crate) fn fixed_operation_segments(path: &str) -> Result<Vec<&str>, BaseRegistryClientError> {
     if path.len() > MAXIMUM_LOCATION_BYTES
         || !path.starts_with('/')
         || path.ends_with('/')

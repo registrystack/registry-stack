@@ -1517,6 +1517,35 @@ fn proposal_read_metadata_distinguishes_absent_grants_and_malformed_descriptors(
 }
 
 #[test]
+fn malformed_proposal_metadata_profile_ids_are_contract_mismatches() {
+    let mut value = proposal_action_metadata();
+    value["proposals"]["accessProfiles"] = json!(["BAD"]);
+    value["proposals"]["get"]["accessProfiles"] = json!(["BAD"]);
+    let metadata = parse(&value);
+    let list_error = metadata.select_proposals("reviewer").unwrap_err().kind();
+    let get_error = metadata.select_proposal_get("reviewer").unwrap_err().kind();
+    assert_eq!(
+        [list_error, get_error],
+        [BRegMetadataSelectionErrorKind::ContractMismatch; 2]
+    );
+}
+
+#[test]
+fn malformed_proposal_metadata_collection_path_is_a_contract_mismatch() {
+    let mut value = proposal_action_metadata();
+    value["proposals"]["path"] = json!("/v1/Proposals");
+    value["proposals"]["accessProfiles"] = json!(["reviewer"]);
+    let metadata = parse(&value);
+    for profile in ["author", "reviewer"] {
+        assert_eq!(
+            metadata.select_proposals(profile).unwrap_err().kind(),
+            BRegMetadataSelectionErrorKind::ContractMismatch,
+            "{profile}"
+        );
+    }
+}
+
+#[test]
 fn proposal_review_and_application_are_exposed_as_served_or_absent() {
     let older = parse(&proposal_action_metadata());
     assert_eq!(older.actions()[0].review(), None);
