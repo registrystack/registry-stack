@@ -1014,8 +1014,11 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         requires = MODULE.breg_requires_predecessor_successor
         self.assertTrue(requires((0, 55, 1), "bregctl 0.56.0-dev", convert_display=True))
         self.assertTrue(requires((0, 55, 0), "bregctl 0.56.0", convert_display=True))
-        self.assertTrue(requires((0, 55, 1), "bregctl 0.57.0-dev", convert_display=True))
         for predecessor, candidate, convert_display in (
+                ((0, 55, 1), "bregctl 0.56.1-dev", True),
+                ((0, 55, 1), "bregctl 0.56.1", True),
+                ((0, 55, 1), "bregctl 0.57.0-dev", True),
+                ((0, 55, 1), "bregctl 0.57.0", True),
                 ((0, 55, 1), "bregctl 0.56.0-dev", False),
                 ((0, 54, 0), "bregctl 0.56.0-dev", True),
                 ((0, 53, 0), "bregctl 0.56.0-dev", True),
@@ -1024,6 +1027,11 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 (None, "bregctl 0.56.0-dev", False)):
             with self.subTest(predecessor=predecessor, candidate=candidate):
                 self.assertFalse(requires(predecessor, candidate, convert_display=convert_display))
+        # The candidate version is read only for the applicable marked display predecessor.
+        for predecessor, convert_display in (((0, 54, 0), True), ((0, 55, 1), False), (None, False)):
+            with self.subTest(predecessor=predecessor, unread="candidate"):
+                self.assertFalse(requires(predecessor, "bregctl unparsable",
+                                          convert_display=convert_display))
 
     def test_predecessor_refusal_must_keep_the_database_and_name_the_baseline(self) -> None:
         check = MODULE.check_breg_predecessor_refusal
@@ -1034,6 +1042,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                                                      "to bregctl package --baseline-package.")), code)
         for label, result, pattern in (
                 ("verified", bregctl_refusal(code, returncode=0, ok=True), "did not refuse"),
+                ("not ok", bregctl_refusal(code, ok=True), "did not refuse"),
+                ("exit 2", bregctl_refusal(code, returncode=2), "exited 2"),
                 ("old refusal", bregctl_refusal("verify.package.predecessor-sources-refused"),
                  "predecessor-sources-refused"),
                 ("fresh database", bregctl_refusal(code, PREDECESSOR_SUCCESSOR_MESSAGE
