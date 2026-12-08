@@ -1465,6 +1465,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_hosted_public_function_can_use_scheduling_without_giving_staff_its_audience() {
+        let runtime = with_public_function()
+            .replace(
+                "  - id: casework\n    product: casework\n    prefix: /api/casework/\n    audience: https://casework.example/api\n    signIns: [staff]",
+                "  - id: slots\n    product: scheduling\n    prefix: /api/scheduling/\n    audience: https://scheduling.example/api\n    signIns: []",
+            )
+            .replace("{permits: [records:lookup]}", "{appointments: [scheduling:public-availability]}")
+            .replace("[{product: permits, module: breg}]", "[{product: appointments, module: slots}]");
+        let loaded = load(&runtime).expect("the hosted service-only module loads");
+        assert_eq!(loaded.modules[2].id.as_str(), "slots");
+        assert!(!loaded.modules[2].admits("citizen"));
+        assert!(!loaded.modules[2].admits("staff"));
+        assert_eq!(loaded.audience_set("staff"), ["https://api.example/person"]);
+        let signed_caller = runtime.replace(
+            "pages:\n",
+            "    signed:\n      prefix: /api/functions/signed\n      asCaller: [{product: appointments, module: slots}]\n      callers: {page: {signIns: [staff]}}\npages:\n",
+        );
+        found(
+            &signed_caller,
+            &code("empty-module-sign-ins"),
+            "/modules/2/signIns",
+        );
+    }
+
+    #[test]
     fn public_mode_rejects_mixed_authority_and_shared_roles() {
         let runtime = with_public_function();
         for (invalid, suffix, pointer) in [

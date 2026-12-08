@@ -11,7 +11,8 @@ const visibleName = 'Cedar Books'
 const withheldName = 'Hidden Registry Fixture'
 const withheldCode = 'withheld-code-canary'
 const trace = '00-' + 'e'.repeat(32) + '-' + 'f'.repeat(16) + '-01'
-const visitorCanaries = ['visitor-canary', trace]
+const visitorAddress = '192.0.2.55'
+const visitorCanaries = ['visitor-canary', trace, visitorAddress]
 const registrySource = new URL('../../../crates/registry-breg/tests/fixtures/public-read-ceiling/registry.yaml', import.meta.url)
 
 const client = role => `${serviceId}-functions-${role}`
@@ -47,7 +48,7 @@ export async function stagePublicFunctionsPreview(project, generateSchedule) {
     apiVersion: 'id.registrystack.org/formats/platform/session-runtime/v1alpha1', kind: 'PlatformSessionRuntimeConfig',
     personAudience: registryAudience,
     signIns: { staff: { clientId: 'native-staff', clientSecretRef: 'secret:file/staff-client', scopes: ['registry.operate'] } },
-    pages: [{ prefix: '/public/', public: true }, { prefix: '/staff/', signIn: 'staff' }],
+    pages: [{ prefix: '/public/', public: true }, { prefix: '/staff/index.html', signIn: 'staff' }],
     modules: [
       { id: 'directory', product: 'breg', audience: registryAudience, prefix: '/registry/directory/', signIns: ['staff'] },
       { id: 'scheduling', product: 'scheduling', audience: schedulingAudience, prefix: '/registry/scheduling/', signIns: [] },
@@ -111,13 +112,22 @@ export async function stagePublicFunctionsPreview(project, generateSchedule) {
       ctx.log.info('public-handler-visitor-canary')
       const query = new URL(request.url).searchParams
       const label = query.get('name')
-      if (!label || query.has('code')) return Response.json({ code: 'search.name-required' }, { status: 400 })
+      const directory = ctx.asService.directory
       try {
-        const answer = await ctx.asService.directory.list('item', { accessProfile: 'reader', where: { label } })
+        if (query.has('code') || label === null) {
+          // Use the fixed wire operation for these fixture probes so BReg checks the filters.
+          const queryOptions = query.has('code')
+            ? { accessProfile: 'reader' as const, $filter: "code eq 'visitor-canary'" }
+            : { accessProfile: 'reader' as const }
+          const answer = await directory.call('records.item.list', { query: queryOptions, accept: 'application/json' })
+          return Response.json(answer.data)
+        }
+        const answer = await directory.list('item', { accessProfile: 'reader', where: { label } })
         return Response.json(answer, { headers: { 'set-cookie': 'public-fixture=blocked', 'cache-control': 'public, max-age=60' } })
       } catch (error) {
-        if (error instanceof RegistryError && error.status === 400 && error.code === 'query.filter-required') {
-          return Response.json({ code: 'search.filter-refused' }, { status: 400 })
+        if (error instanceof RegistryError && error.status === 400
+          && (error.code === 'query.filter-required' || error.code === 'query.invalid')) {
+          return Response.json({ code: error.code }, { status: 400 })
         }
         throw error
       }
@@ -152,8 +162,16 @@ async function verifyPublicAudit(report) {
   const journal = join(dirname(report.runtimeConfigs.session), 'session-audit.jsonl')
   const session = JSON.parse(await readFile(report.runtimeConfigs.session, 'utf8'))
   const declarationDigest = session.functions.declarationDigest.replace(/^sha256:/u, '')
+  const check = new URL('/check/api/functions/search', `http://${session.checkListener}`)
+  assert.equal(check.hostname, '127.0.0.1')
+  const admission = await fetch(check, {
+    headers: { Origin: 'https://other.invalid', 'x-forwarded-for': visitorAddress },
+    signal: AbortSignal.timeout(2_000),
+  })
+  assert.equal(admission.status, 403, 'The Session service accepted a foreign origin.')
+  await admission.body?.cancel()
   const expected = new Map([
-    ['search:served', 3], ['search:refused-by-product', 1], ['search:failed', 2],
+    ['search:served', 3], ['search:refused-by-product', 3], ['search:refused-at-admission', 1],
     ['slots:served', 1], ['slots:refused-by-product', 4],
   ])
   const deadline = Date.now() + 80_000
@@ -171,7 +189,7 @@ async function verifyPublicAudit(report) {
       const key = record.function + ':' + record.outcome
       counts.set(key, (counts.get(key) ?? 0) + record.count)
     }
-    if ([...expected].every(([key, count]) => counts.get(key) === count)) {
+    if (counts.size === expected.size && [...expected].every(([key, count]) => counts.get(key) === count)) {
       for (const log of [journal, ...(await readdir(report.logs)).filter(name => name.endsWith('.log')).map(name => join(report.logs, name))]) {
         const text = await readFile(log, 'utf8')
         assert.ok(visitorCanaries.every(canary => !text.includes(canary)), 'A log retained a public request canary.')
@@ -206,11 +224,12 @@ export async function publicFunctionsPreview(browser, origin, _journey, report) 
     assert.deepEqual(await context.cookies(), [])
     const json = JSON.stringify(listed.body)
     assert.match(json, /Cedar Books/u)
-    assert.doesNotMatch(json, /Hidden Registry Fixture|withheld-code-canary|published|totalCount/u)
+    assert.doesNotMatch(json, /Hidden Registry Fixture|withheld-code-canary|published/u)
+    assert.equal(listed.body.count, undefined)
     const hidden = await functionCall('search', { name: withheldName })
     assert.equal(hidden.status, 200)
     assert.doesNotMatch(JSON.stringify(hidden.body), /Hidden Registry Fixture/u)
-    for (const [filter, code] of [[{ name: 'Ce' }, 'search.filter-refused'], [{}, 'search.name-required'], [{ code: 'visitor-canary' }, 'search.name-required']]) {
+    for (const [filter, code] of [[{ name: 'Ce' }, 'query.filter-required'], [{}, 'query.filter-required'], [{ code: 'visitor-canary' }, 'query.invalid']]) {
       const refused = await functionCall('search', filter)
       assert.equal(refused.status, 400, code)
       assert.equal(refused.body.code, code)
@@ -248,9 +267,33 @@ export async function publicFunctionsPreview(browser, origin, _journey, report) 
     const withCookie = await functionCall('search', { name: withheldName })
     assert.deepEqual(withCookie.body, hidden.body)
     assert.equal(withCookie.status, hidden.status)
-    await page.goto(new URL('/session/signed-out', origin).href)
+    await Promise.all([
+      page.waitForURL(new URL('/session/signed-out', origin).href),
+      page.evaluate(() => {
+        const form = document.createElement('form')
+        form.action = '/session/sign-out'
+        form.method = 'POST'
+        document.body.append(form)
+        form.submit()
+      }),
+    ])
+    const loggedOut = await context.request.get(new URL('/api/functions/staff', origin).href, {
+      headers: { 'registry-client': 'page' },
+    })
+    assert.equal(loggedOut.status(), 401)
     const returnLink = page.getByRole('link', { name: 'Return to service' })
-    assert.equal(await returnLink.getAttribute('href'), '/session/sign-in?return=%2Fstaff%2F')
+    const signIn = new URL(await returnLink.getAttribute('href'), origin)
+    assert.equal(signIn.pathname, '/session/sign-in')
+    const destination = new URL(signIn.searchParams.get('return'), origin).href
+    assert.equal(destination, staffPage)
+    await returnLink.click()
+    await picker.check()
+    await Promise.all([
+      page.waitForURL(destination),
+      page.getByRole('button', { name: 'Sign in', exact: true }).click(),
+    ])
+    assert.equal(await page.getByRole('heading', { name: 'Staff services' }).count(), 1)
+    assert.equal((await functionCall('staff', {}, { 'registry-client': 'page' })).status, 200)
     await verifyPublicAudit(report)
     return { publicDirectory: true, publicAvailability: true, signedStaffAtSameAddress: true, aggregateAudit: true }
   } finally {

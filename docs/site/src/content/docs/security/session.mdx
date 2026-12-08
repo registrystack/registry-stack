@@ -188,23 +188,27 @@ Only the function's declared BReg and Scheduling products are eligible for a pas
 The pass binds the function, declaration digest, service role, products, and deadline.
 The pass door checks that declaration before it can exchange the pass for a service token.
 BReg and Scheduling enforce the read-only access the owner approved in their product profiles.
+Use `signIns: []` for a module that serves only the public function's service authority.
+That module supplies no browser token audience. Keep it out of `asCaller` declarations.
 
-Set `public: true` on a page you want to serve unsigned.
+Set `public: true` on a page you want to serve unsigned through `GET` and `HEAD`.
+The function can also be called from a service with only signed pages.
 Use `signIn` for a signed page.
 Browser clients and other HTTP clients call the same function path.
 Clients may omit `Registry-Client` or send `Registry-Client: page`.
 When present, `Origin` must match the service origin and `Sec-Fetch-Site` must be `same-origin`.
+`POST`, `PUT`, `PATCH` and `DELETE` require the same-origin `Origin` header.
 A sign-in cookie leaves the public function's authority unchanged.
 
 Session writes one outcome count per function, declaration, and UTC minute to its configured audit destination.
 Each record contains the start and end as Unix seconds, function ID, declaration digest, outcome, and count.
 The outcomes are `served`, `refused-at-admission`, `refused-by-product`, and `failed`.
 The generated gateway and reference host omit public requests from access logs.
-They discard visitor trace headers and send public results and errors with `Cache-Control: no-store`, with only ordinary response headers.
+They discard visitor trace headers on public function calls. Function responses carry `Cache-Control: no-store` and a restricted set of response headers.
 Products keep their read audits under the public service identity.
 
 {/* Evidence: crates/registry-platform-config/src/service_compiler/tests.rs public_mode_refuses_other_callers_and_requires_a_dedicated_service_role;
-    crates/registry-session/src/config.rs public_mode_pages_require_exactly_one_mode;
+    crates/registry-session/src/config.rs public_mode_pages_require_exactly_one_mode, kind_findings;
     crates/registry-session/src/config/functions.rs public_findings;
     crates/registry-session/src/check.rs public_function_call, unsigned_public_page_and_function_do_not_inherit_the_cookie, unsigned_public_admission_uses_a_separate_bucket_and_audit_counts;
     crates/registry-session/tests/functions.rs a_public_get_needs_no_client_marker_and_reaches_only_its_service_identity;
