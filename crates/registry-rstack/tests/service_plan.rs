@@ -194,6 +194,38 @@ fn checks_a_service_offline_with_a_configuration_report() {
 }
 
 #[test]
+fn reports_the_deployment_declaration_digest_without_the_development_ui() {
+    let fixture = Fixture::new();
+    let service = fixture.root.join("service.yaml");
+    let digest = registry_rstack_service::declaration_digest;
+    let expected = digest(SERVICE.as_bytes());
+    assert_eq!(
+        fixture.plan("service.yaml", &[])["deploymentDeclarationDigest"],
+        expected
+    );
+
+    let development = SERVICE.replace(
+        "ui: {project: web, output: dist}",
+        "ui: {project: web, output: dist, dev: {command: [node, dev.cjs], url: 'http://127.0.0.1:5173/staff/'}}",
+    );
+    fs::write(&service, &development).unwrap();
+    let report = fixture.plan("service.yaml", &[]);
+    assert_eq!(report["ui"]["dev"]["url"], "http://127.0.0.1:5173/staff/");
+    assert_ne!(digest(development.as_bytes()), expected);
+    assert_eq!(report["deploymentDeclarationDigest"], expected);
+
+    fs::write(
+        &service,
+        development.replace("output: dist", "output: built"),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.plan("service.yaml", &[])["deploymentDeclarationDigest"],
+        digest(SERVICE.replace("output: dist", "output: built").as_bytes())
+    );
+}
+
+#[test]
 fn emits_native_dev_plan_and_generator_arguments_from_one_register_reference() {
     let fixture = Fixture::new();
     let report = fixture.plan(

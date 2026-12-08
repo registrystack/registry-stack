@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -215,8 +216,11 @@ def generate(args, stage):
     plan = read_json(checked_command(
         [args.rstack_bin, "--format", "json", "service", "plan", str(args.service)], "rstack service plan",
     ), "Service plan")
+    declaration_digest = plan.get("deploymentDeclarationDigest")
+    if not isinstance(declaration_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", declaration_digest):
+        raise BundleError("The service plan has no valid deploymentDeclarationDigest. "
+                          "Use rstack from the same verified source as this generator.")
     values = enable_workloads(read_json(args.values.read_text(encoding="utf-8"), "Helm settings"), plan)
-    declaration_digest = hashlib.sha256(args.service.read_bytes()).hexdigest()
     digest = stage_application(args, stage, plan, declaration_digest, values)
     stage_session(args, stage, values, bool(plan.get("functions")))
     render_chart(args, stage, values)

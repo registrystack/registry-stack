@@ -521,6 +521,12 @@ Prepare the deployment inputs on your build workstation.
 - Set `application.publicOrigin` and `session.upstreams`. Map each Session product route to its declared product and each page route to `pages`. Use `session.ingress` for public ingress. If the gateway terminates TLS, stage `app.crt` and `app.key` in the named gateway TLS Secret.
 
 The command derives `functions.manifest` and `application.bundle.expectedDigest` from the checked export. You can omit both fields from the input values.
+It checks the export's declaration digest against `deploymentDeclarationDigest`
+from `rstack service plan --format json`. The SHA-256 digest covers the validated
+`service.yaml` bytes with only `ui.dev` omitted. The plan prints it as 64
+lowercase hex digits. You can use the same declaration for local development and
+Helm. If the deployed declaration has changed, export the preview again before
+generating the Helm bundle.
 
 ```bash
 python3 -B deploy/helm_service_bundle.py \

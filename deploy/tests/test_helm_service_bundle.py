@@ -101,6 +101,18 @@ class HelmServiceBundleTest(unittest.TestCase):
             "functions": [{"id": SERVICE, "entry": f"functions/{SERVICE}.mjs"}],
             "staticOutput": "web",
         }), encoding="utf-8")
+        (self.bundle / "access-report.json").write_text(json.dumps({
+            "reportVersion": 1, "declarationDigest": self.declaration_digest,
+            "identities": [], "functions": [],
+        }), encoding="utf-8")
+        self.write_preview_report()
+        for name, source in (("rstack", FAKE_TOOL), ("helm", FAKE_TOOL), ("yq", FAKE_TOOL),
+                             ("registry-session", FAKE_SESSION)):
+            executable = self.scratch / name
+            executable.write_text(source, encoding="utf-8")
+            executable.chmod(0o755)
+
+    def write_preview_report(self):
         pairs = sorted(
             (path.relative_to(self.bundle).as_posix(), sha256(path.read_bytes()))
             for path in self.bundle.rglob("*") if path.is_file()
@@ -110,16 +122,12 @@ class HelmServiceBundleTest(unittest.TestCase):
             "status": "exported", "bundleDigest": self.preview_digest,
             "declarationDigest": self.declaration_digest, "files": [name for name, _ in pairs],
         }), encoding="utf-8")
-        for name, source in (("rstack", FAKE_TOOL), ("helm", FAKE_TOOL), ("yq", FAKE_TOOL),
-                             ("registry-session", FAKE_SESSION)):
-            executable = self.scratch / name
-            executable.write_text(source, encoding="utf-8")
-            executable.chmod(0o755)
 
-    def write_plan(self):
+    def write_plan(self, *, deployment_digest=None, ui_output="dist"):
         self.plan.write_text(json.dumps({
             "service": {"publicService": SERVICE, "manifest": "manifest.yaml"},
-            "ui": {"project": "web", "output": "dist"},
+            "ui": {"project": "web", "output": ui_output},
+            "deploymentDeclarationDigest": self.declaration_digest if deployment_digest is None else deployment_digest,
             "products": self.products, "functions": {SERVICE: f"functions/{SERVICE}/index.ts"},
         }), encoding="utf-8")
 
@@ -194,10 +202,53 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.assertNotIn("private-fixture-value", result.stderr)
         self.assertFalse(self.output.exists())
 
-    def test_refuses_a_preview_export_built_from_another_service(self):
-        with self.service.open("a", encoding="utf-8") as source:
-            source.write("\n# Changed since export\n")
-        self.assert_rejected("service.yaml")
+    def test_accepts_the_deployment_export_when_the_source_declares_a_development_ui(self):
+        source = self.service.read_bytes().replace(
+            b"  output: dist\n",
+            b"  output: dist\n  dev:\n    command: [node, dev.cjs]\n    url: http://127.0.0.1:5173/staff/\n",
+        )
+        self.service.write_bytes(source)
+        self.assertNotEqual(sha256(source), self.declaration_digest)
+
+        result = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        metadata = json.loads((self.output / "bundle.json").read_text())
+        self.assertEqual(metadata["declarationDigest"], self.declaration_digest)
+        self.assertEqual(metadata["applicationBundleDigest"], self.preview_digest)
+        self.assertEqual((self.output / "application/access-report.json").read_bytes(),
+                         (self.bundle / "access-report.json").read_bytes())
+
+    def test_refuses_an_export_after_the_deployed_declaration_changes(self):
+        source = self.service.read_bytes().replace(b"  output: dist\n", b"  output: built\n")
+        self.service.write_bytes(source)
+        self.write_plan(deployment_digest=sha256(source), ui_output="built")
+        self.assert_rejected("Export the application again from this service.yaml")
+
+    def test_refuses_a_plan_without_a_checked_deployment_digest(self):
+        plan = json.loads(self.plan.read_text())
+        for name, digest in [("missing", None), ("malformed", "sha256:" + self.declaration_digest)]:
+            with self.subTest(name=name):
+                self.output = self.scratch / name
+                if digest is None:
+                    plan.pop("deploymentDeclarationDigest")
+                else:
+                    plan["deploymentDeclarationDigest"] = digest
+                self.plan.write_text(json.dumps(plan), encoding="utf-8")
+                self.assert_rejected("deploymentDeclarationDigest")
+
+    def test_requires_the_report_to_list_the_exact_export_inventory(self):
+        report = json.loads(self.report.read_text())
+        report["files"].remove("access-report.json")
+        self.report.write_text(json.dumps(report), encoding="utf-8")
+        self.assert_rejected("bundle digest or inventory")
+
+    def test_requires_the_manifest_to_identify_the_planned_service(self):
+        path = self.bundle / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["serviceId"] = "another-service"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        self.write_preview_report()
+        self.assert_rejected("preview manifest does not identify this service.yaml")
 
     def test_refuses_a_modified_application_file(self):
         (self.bundle / "web/index.html").write_text("Modified", encoding="utf-8")

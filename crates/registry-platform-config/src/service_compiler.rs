@@ -685,7 +685,7 @@ pub struct ServicePlan {
     document: Document,
     #[serde(skip)]
     declaration_digest: String,
-    #[serde(skip)]
+    /// SHA-256 of the checked declaration with only `ui.dev` omitted.
     deployment_declaration_digest: String,
 }
 
