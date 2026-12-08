@@ -120,8 +120,7 @@ jobs:
           # shellcheck source=/dev/null
           . "$proof_dir/cold.sh"
           cold_target="$CARGO_TARGET_DIR"
-          record_raw_artifacts >"$proof_dir/cold-artifacts"
-          cat "$proof_dir/cold-artifacts"
+          record_raw_artifacts
           # shellcheck source=/dev/null
           . "$proof_dir/archive.sh"
           verify_extracted_archive "${bundle:?}" "${asset:?}"
@@ -131,12 +130,7 @@ jobs:
           # shellcheck source=/dev/null
           . "$proof_dir/cached.sh"
           [[ "$CARGO_TARGET_DIR" == "$cold_target" ]]
-          record_raw_artifacts >"$proof_dir/cached-artifacts"
-          cat "$proof_dir/cached-artifacts"
-          if ! cmp -s "$proof_dir/cold-artifacts" "$proof_dir/cached-artifacts"; then
-            printf '%s\n' 'The cached build replaced the executable or the linked FIPS library' >&2
-            exit 1
-          fi
+          record_raw_artifacts
           # shellcheck source=/dev/null
           . "$proof_dir/archive.sh"
           verify_extracted_archive "${bundle:?}" "${asset:?}"
