@@ -760,11 +760,13 @@ async fn native_current_source_approval_pattern(
     let project = approval_pattern_project(scratch.path(), &idp, &exported, pattern);
     let binding = project.compile_policy(pattern.id()).unwrap().binding();
     let correction = &mut source["actions"]["correct-address"];
-    let display = correction["display"].as_object_mut().unwrap();
+    let action = correction.as_object_mut().unwrap();
     if let Some(label) = label {
-        display.insert("label".to_owned(), json!(label));
+        action.insert("label".to_owned(), json!(label));
     } else {
-        display.remove("label");
+        action
+            .remove("label")
+            .expect("the maintained Action authors a label");
     }
     correction["execution"]["proposal"]["review"]["policy"] =
         serde_json::to_value(&binding).unwrap();
@@ -1239,7 +1241,7 @@ async fn native_proposal_journey(producer_id: &'static str) {
         .binding();
     let mut source = canonical_source();
     let correction = &mut source["actions"]["correct-address"];
-    correction["display"]["label"] = json!(TITLE);
+    correction["label"] = json!(TITLE);
     correction["execution"]["proposal"]["review"]["policy"] =
         serde_json::to_value(&binding).unwrap();
     let author_profile = &mut source["accessProfiles"]["facility-correction-author"];
