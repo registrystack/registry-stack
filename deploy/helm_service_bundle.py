@@ -12,12 +12,12 @@ import tempfile
 from pathlib import Path
 
 from stack_operator import (
-    BREG_JOB_TEMPLATE, BUNDLE_OPERATIONS, CHART, DIGEST,
-    bundle_operation_values, bundle_release_renders, release_values,
+    BREG_JOB_TEMPLATE, BUNDLE_OPERATIONS, CHART, DIGEST, OperationError,
+    bundle_operation_values, bundle_release_renders, release_values, require_supported_bundle_workloads,
 )
 from state_bundle import DNS_LABEL, BundleError, file_hashes
 
-PRODUCTS = {"breg", "casework", "coordinator", "evidence", "messaging"}
+PRODUCTS = {"breg", "casework", "evidence"}
 DEPLOY = Path(__file__).resolve().parent
 
 
@@ -52,9 +52,10 @@ def write_json(path, data):
 
 
 def enable_workloads(values, plan):
+    products = [item["product"] for item in plan["products"]]
+    require_supported_bundle_workloads(values, products)
     declared = set()
-    for item in plan["products"]:
-        product = item["product"]
+    for product in products:
         if product not in PRODUCTS:
             raise BundleError(f"The reference Helm chart has no workload for {product}.")
         if product in declared:
@@ -258,7 +259,7 @@ def main():
             except OSError:
                 output.rmdir()
                 raise
-    except (BundleError, OSError, KeyError, TypeError, AttributeError, UnicodeError) as error:
+    except (BundleError, OperationError, OSError, KeyError, TypeError, AttributeError, UnicodeError) as error:
         parser.exit(1, f"Helm service bundle: {error}\n")
     print(f"Wrote Helm service bundle to {output}.")
     print(f"Bundle manifest SHA-256 {manifest_sha256}")

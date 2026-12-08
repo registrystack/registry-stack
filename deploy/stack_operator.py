@@ -113,6 +113,17 @@ def successor_job_values(deployed, target):
     return {"breg": breg}
 
 
+def require_supported_bundle_workloads(values, declared=()):
+    """Keep workloads that require a separate shutdown procedure out of reviewed bundles."""
+    for product in ("coordinator", "messaging"):
+        settings = values.get(product)
+        if product in declared or (isinstance(settings, dict) and settings.get("enabled")):
+            raise OperationError(
+                f"Reviewed Helm service bundles do not support {product}. "
+                "Use the ordinary chart deployment procedure for this service."
+            )
+
+
 def release_values(target, *, serve):
     values = copy.deepcopy(target)
     for module in ("breg", "casework", "evidence"):
@@ -1092,6 +1103,10 @@ def bind_service_bundle(args, snapshot):
                        if file in {"values.json", "configmaps.json", *reviewed_manifests} or file.startswith("chart/")}
         if file_hashes(snapshot) != helm_hashes:
             raise OperationError("Helm service bundle changed while staging the reviewed inputs.")
+        values = decode_json(args.values.read_text(encoding="utf-8"), "Reviewed Helm values")
+        if not isinstance(values, dict):
+            raise OperationError("Reviewed Helm values must be a JSON object.")
+        require_supported_bundle_workloads(values)
         maps = decode_json(args.bundle_configmaps.read_text(encoding="utf-8"), "Bundle ConfigMaps")
         if not isinstance(maps, dict) or maps.get("apiVersion") != "v1" or maps.get("kind") != "List":
             raise OperationError("The Helm service bundle must contain a Kubernetes ConfigMap List.")
