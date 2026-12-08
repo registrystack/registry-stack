@@ -79,6 +79,13 @@ fn archived_generated_constraint_must_match_its_record_field_and_ordered_scope()
     assert_eq!(verified.registry().entities(), prepared.registry.entities());
 
     let baseline = serde_json::to_value(predecessor.migration_baseline()).unwrap();
+    let mut reversed_scope = model["recordTypes"]["application"]["constraints"]["generated:number"]
+        ["fields"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(reversed_scope.len(), 3);
+    reversed_scope.swap(0, 1);
     for (case, field, fields, scope) in [
         ("unknown-field", "unknown", json!(["unknown"]), None),
         (
@@ -90,7 +97,7 @@ fn archived_generated_constraint_must_match_its_record_field_and_ordered_scope()
         (
             "wrong-scope-order",
             "number",
-            json!(["applicant", "jurisdiction", "number"]),
+            Value::Array(reversed_scope),
             None,
         ),
         (
