@@ -905,6 +905,7 @@ fn assemble(
         api_version: API_VERSION.to_owned(),
         kind: KIND.to_owned(),
         model: model_name,
+        mode: None,
         model_version: Some(model_version.to_owned()),
         model_revision: Some(model_revision.to_owned()),
         registry,
@@ -924,6 +925,8 @@ fn assemble(
                     .iter()
                     .map(|property| PropertySelection {
                         name: property.name.clone(),
+                        required: false,
+                        representation: None,
                         target: property
                             .target
                             .as_ref()

@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/model-selection/model-selection.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/model-selection/v1
+kind: BRegModelSelection
+model: publicschema
+mode: issued-permission
+registry:
+  id: permission-register
+  title: Issued permissions
+recordTypes:
+  - concept: Authorization
+    classification: restricted
+    properties:
+      - name: registered_subject
+        target: organization
+        required: true
+      - name: registration_authority
+        representation: uri
+        required: true
+      - name: registration_jurisdiction
+        representation: uri
+        required: true
+      - name: authorized_activity
+        required: true
+      - name: valid_from
+        required: true
+      - name: valid_to
+  - concept: Organization
+    properties:
+      - name: name
+        required: true
+      - name: location
+        representation: uri

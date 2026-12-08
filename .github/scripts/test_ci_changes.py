@@ -2504,6 +2504,38 @@ class CiChangesTest(unittest.TestCase):
             self.assertIn(test, breg_job)
             self.assertIn(f"fn {test.rsplit('::', 1)[1]}()", source)
 
+    def test_breg_tutorial_runs_the_publicschema_issued_permission_journey(self) -> None:
+        steps = self.workflow_jobs["breg-tutorial"]["steps"]
+        step = next(
+            step
+            for step in steps
+            if step.get("name") == "Verify the PublicSchema issued-permission journeys"
+        )
+        built = next(
+            step
+            for step in steps
+            if step.get("name") == "Build the Base Registry Engine toolset under test"
+        )
+        self.assertLess(steps.index(built), steps.index(step))
+        self.assertEqual(step["if"], "matrix.shard == '1/2'")
+        for binary in ("rstack", "breg"):
+            self.assertEqual(
+                step["env"][f"{binary.upper()}_BIN"],
+                f"${{{{ github.workspace }}}}/target/debug/{binary}",
+            )
+        source = Path("crates/registry-bregctl/tests/publicschema_issued_permissions.rs")
+        test = "generated_native_and_http_journeys_record_and_conceal_issued_permissions"
+        self.assertIn(f"fn {test}()", source.read_text())
+        self.assertIn(f"--test {source.stem}", step["run"])
+        self.assertIn(f"-- --ignored --exact {test}", step["run"])
+        self.assertIn("grep -q 'test result: ok\\. 1 passed'", step["run"])
+        for path in (
+            source.as_posix(),
+            "products/breg/examples/formats/issued-permission-selection.yaml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["breg_tutorial"])
+
     def test_evidence_starter_authoring_and_fixture_proofs_run_exactly(
         self,
     ) -> None:
