@@ -264,12 +264,15 @@ fn end_session_location<G>(app: &App<G>, kind: &str) -> Option<String> {
 }
 
 async fn signed_out<G: Grants + Redeemer>(State(app): State<Arc<App<G>>>) -> Response {
-    let return_to = app
+    let mut signed_pages = app
         .config
         .pages
         .iter()
+        .filter(|page| page.sign_in.is_some());
+    let return_to = signed_pages
+        .clone()
         .find(|page| page.prefix == "/")
-        .or_else(|| app.config.pages.first())
+        .or_else(|| signed_pages.next())
         .map(|page| page.prefix.as_str());
     html(StatusCode::OK, pages::signed_out(return_to))
 }
