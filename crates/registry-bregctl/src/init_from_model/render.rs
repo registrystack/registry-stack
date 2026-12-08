@@ -17,7 +17,7 @@ mod issued_permissions;
 
 use super::resolve::{
     FieldKind, Plan, PlannedField, Text, ENTITY_JOURNEY_STEPS, FIXTURE_MAX_STEPS_PER_JOURNEY,
-    URI_MAX_LENGTH,
+    JURISDICTION, URI_MAX_LENGTH,
 };
 use super::selection::Selection;
 use crate::{FIXTURE_JOURNEYS_PATH, INIT_RUNTIME_EXAMPLE};
@@ -419,12 +419,17 @@ fn registry(plan: &Plan) -> String {
 
     yaml.comment(
         0,
-        "One entity per selected concept. The first field of each is its identifier: the model \
+        if plan.issued_permissions {
+            "One entity per selected concept. Each issued Record has a caller-supplied code \
+             unique within its jurisdiction. The jurisdiction field binds the verified claim."
+        } else {
+            "One entity per selected concept. The first field of each is its identifier: the model \
          has no identifying property of its own, so the derivation adds one, required and \
          unique, that the caller supplies when a record is created. Every other field is a \
          selected property, under the model's name in kebab case. Each field `operator` may \
          filter by is indexed: the unique identifier and a reference are indexed already, and \
-         every other one gets an `indexes` entry.",
+         every other one gets an `indexes` entry."
+        },
     );
     yaml.line(0, "recordTypes:");
     for entity in &plan.entities {
@@ -447,12 +452,18 @@ fn registry(plan: &Plan) -> String {
         }
         yaml.line(2, "constraints:");
         yaml.line(3, "- type: unique");
-        yaml.string_list(4, "fields", &[entity.identifier.id.as_str()]);
+        if plan.issued_permissions {
+            yaml.string_list(4, "fields", &[JURISDICTION, &entity.identifier.id]);
+        } else {
+            yaml.string_list(4, "fields", &[entity.identifier.id.as_str()]);
+        }
         let indexed: Vec<&PlannedField> = entity
             .fields
             .iter()
             .filter(|field| {
-                field.kind.filterable() && !matches!(field.kind, FieldKind::Reference { .. })
+                field.kind.filterable()
+                    && !matches!(field.kind, FieldKind::Reference { .. })
+                    && !(plan.issued_permissions && field.id == JURISDICTION)
             })
             .collect();
         if !indexed.is_empty() {
@@ -1090,11 +1101,16 @@ fn readme(plan: &Plan) -> String {
     write_unlinked(&mut out, plan);
     let _ = writeln!(out, "## How the project was derived");
     let _ = writeln!(out);
+    let uniqueness = if plan.issued_permissions {
+        "within each jurisdiction"
+    } else {
+        "within its Record type"
+    };
     let _ = writeln!(
         out,
         "- Each selected concept became an entity, named by the concept in kebab case and \
          routed under its plural. The identifier field is added by the derivation, because \
-         the model has no identifying property: it is required, unique, and supplied by the \
+         the model has no identifying property. It is required, unique {uniqueness}, and supplied by the \
          caller when a record is created, as the journeys show."
     );
     let _ = writeln!(

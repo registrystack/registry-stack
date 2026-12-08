@@ -73,10 +73,11 @@
         },
         "representation": {
           "$ref": "#/$defs/PropertyRepresentation",
-          "description": "An alternative to embedding or referencing the property's value."
+          "description": "An alternative to embedding or referencing the property's value. Omission uses the normal model mapping."
         },
         "required": {
-          "description": "Whether a Record or Action needs a value for this property.",
+          "default": false,
+          "description": "Whether a Record or Action needs a value for this property. Omission makes the value optional.",
           "type": "boolean"
         },
         "target": {

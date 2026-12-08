@@ -194,6 +194,14 @@ fn model_selection_registry_title_uses_display_text() {
 }
 
 #[test]
+fn model_selection_documents_optional_property_requiredness() {
+    let documents = documents().expect("the tool schemas generate");
+    let schema: Value = serde_json::from_str(&documents["model-selection.v1.schema.json"]).unwrap();
+    let required = &schema["$defs"]["PropertySelection"]["properties"]["required"];
+    assert_eq!(required["default"], false);
+}
+
+#[test]
 fn model_selection_reporting_requires_a_purpose_and_explicit_fields() {
     let documents = documents().expect("the tool schemas generate");
     let schema = compile(&documents["model-selection.v1.schema.json"]);
