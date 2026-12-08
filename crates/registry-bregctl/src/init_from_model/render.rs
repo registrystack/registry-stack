@@ -11,10 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 
 mod issued_permissions;
 
+use super::fixture_id;
 use super::resolve::{
     FieldKind, Plan, PlannedField, Text, ENTITY_JOURNEY_STEPS, FIXTURE_MAX_STEPS_PER_JOURNEY,
     JURISDICTION, URI_MAX_LENGTH,
@@ -644,37 +644,6 @@ fn runtime_example(plan: &Plan) -> String {
     String::from_utf8(INIT_RUNTIME_EXAMPLE.to_vec())
         .expect("the runtime example is UTF-8")
         .replace(RUNTIME_EXAMPLE_PLACEHOLDER, &plan.registry_id)
-}
-
-/// The fixture grammar's identifier bound, mirroring the private
-/// `MAX_IDENTIFIER_BYTES` in `crates/registry-breg/src/fixtures.rs`: a
-/// journey, step, or capture id holds at most this many bytes.
-const FIXTURE_ID_MAX_BYTES: usize = 64;
-
-/// A journey, step, or capture id built from `prefix` and `name`, held to
-/// the stable-id grammar `crates/registry-breg/src/fixtures.rs` applies to
-/// them: lowercase letters, digits, and hyphens only, starting with a
-/// letter, in at most [`FIXTURE_ID_MAX_BYTES`] bytes. `name` is an entity id
-/// or route, which the project's own identifier grammar additionally allows
-/// to carry `_` and to run up to 64 bytes on its own; this folds `_` to `-`
-/// and, when the combined id would still be too long, truncates it and
-/// appends a short digest of the untruncated id, so two long names sharing a
-/// prefix still produce distinct ids.
-fn fixture_id(prefix: &str, name: &str) -> String {
-    let folded: String = name
-        .chars()
-        .map(|character| if character == '_' { '-' } else { character })
-        .collect();
-    let candidate = format!("{prefix}{folded}");
-    if candidate.len() <= FIXTURE_ID_MAX_BYTES {
-        return candidate;
-    }
-    let digest = crate::hex_lower(&Sha256::digest(candidate.as_bytes()));
-    let suffix = format!("-{}", &digest[..8]);
-    let budget = FIXTURE_ID_MAX_BYTES
-        .saturating_sub(prefix.len())
-        .saturating_sub(suffix.len());
-    format!("{prefix}{}{suffix}", &folded[..budget.min(folded.len())])
 }
 
 /// The capture id a create step for `entity_id` registers, and the id a
@@ -1900,14 +1869,20 @@ recordTypes:
         assert_eq!(capture_id("person_record"), "example-person-record");
         let long_name = "a".repeat(64);
         let over_long = fixture_id("read-", &format!("{long_name}-as-reader"));
-        assert!(over_long.len() <= FIXTURE_ID_MAX_BYTES, "{over_long}");
+        assert!(
+            over_long.len() <= super::super::FIXTURE_ID_MAX_BYTES,
+            "{over_long}"
+        );
         assert!(over_long.starts_with("read-"), "{over_long}");
         // Two long names sharing a prefix must not collide once truncated.
         let other_long = format!("{}b", "a".repeat(63));
         let first = fixture_id("read-", &format!("{long_name}-as-reader"));
         let second = fixture_id("read-", &format!("{other_long}-as-reader"));
         assert_ne!(first, second);
-        assert!(second.len() <= FIXTURE_ID_MAX_BYTES, "{second}");
+        assert!(
+            second.len() <= super::super::FIXTURE_ID_MAX_BYTES,
+            "{second}"
+        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ use registry_platform_config::identity_facts::{valid_purpose, MAXIMUM_NAME_BYTES
 use registry_platform_yaml::{lookalike_local_id_pairs, DisplayText};
 use serde_json::{json, Value};
 
+use super::recording_action_id;
 use super::selection::{
     DerivationMode, EntitySelection, PropertySelection, ReportingSelection, Selection,
     VocabularyMode,
@@ -527,6 +528,26 @@ pub(crate) fn resolve(selection: &Selection, model: &Model) -> Result<Plan, Diag
         &sourced_ids,
     ) {
         return Err(refusal);
+    }
+    if issued_permissions {
+        let mut action_names = BTreeMap::<String, &SourcedId>::new();
+        for id in &sourced_ids {
+            let name = default_api_name(&recording_action_id(&id.value));
+            if let Some(first) = action_names.insert(name.clone(), id) {
+                let mut refusal = diagnostic(
+                    "init.selection.issued-permission-action-name",
+                    &id.path,
+                    &format!(
+                        "both Record types would generate the recording Action API name `{name}`; rename one of their IDs"
+                    ),
+                );
+                refusal.related.push(RelatedDiagnostic {
+                    path: first.path.clone(),
+                    message: "the first Record type is defined here".to_owned(),
+                });
+                return Err(refusal);
+            }
+        }
     }
 
     let mut vocabulary_modes = BTreeMap::new();

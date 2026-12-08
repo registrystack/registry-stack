@@ -296,6 +296,63 @@ fn issued_permission_selection_reserves_the_normalized_jurisdiction_name() {
 }
 
 #[test]
+fn issued_permission_selection_rejects_colliding_action_names_before_writing() {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = scratch.path().join("selection.yaml");
+    let project = scratch.path().join("project");
+    for (first, second) in [
+        (
+            "international-trade-authorizations-from-local-issuing-bodies",
+            "international-trade-authorizations-from-local-is-12f1b69c",
+        ),
+        ("unit-1", "unit1"),
+    ] {
+        fs::write(
+            &source,
+            format!(
+                "apiVersion: id.registrystack.org/formats/breg/model-selection/v1\n\
+                 kind: BRegModelSelection\n\
+                 model: publicschema\n\
+                 mode: issued-permission\n\
+                 registry: {{id: naming-check, title: Naming check}}\n\
+                 recordTypes:\n  \
+                   - {{concept: Organization, id: {first}, route: issuing-bodies, identifierField: code}}\n  \
+                   - {{concept: Organization, id: {second}, route: authority-directory, identifierField: code}}\n"
+            ),
+        )
+        .unwrap();
+        let check = bregctl()
+            .args(["--format", "json", "check", "--file"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        let init = bregctl()
+            .args(["--format", "json", "init"])
+            .arg(&project)
+            .args(["--from", "publicschema", "--selection"])
+            .arg(&source)
+            .output()
+            .unwrap();
+        for output in [check, init] {
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert!(!output.status.success(), "{report}");
+            assert!(
+                report["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| {
+                        entry["code"] == "init.selection.issued-permission-action-name"
+                            && entry["path"] == "/recordTypes/1/id"
+                    }),
+                "{report}"
+            );
+        }
+        assert!(!project.exists());
+    }
+}
+
+#[test]
 #[ignore = "requires source-built rstack and breg and Docker"]
 fn generated_native_and_http_journeys_record_and_conceal_issued_permissions() {
     let scratch = tempfile::tempdir().unwrap();

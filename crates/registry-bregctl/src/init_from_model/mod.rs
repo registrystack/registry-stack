@@ -24,6 +24,7 @@ use std::path::Path;
 
 use registry_breg::Diagnostic;
 use registry_linkml::publicschema;
+use sha2::{Digest, Sha256};
 
 use crate::{
     artifact_report, compile, compiler_findings, diagnostic, init_media_type, tool_diagnostic,
@@ -34,6 +35,32 @@ use crate::{
 #[cfg(feature = "schema")]
 pub(crate) use selection::selection_schema;
 pub(crate) use selection::{ModelName, SELECTION_FORMAT};
+
+/// A journey, step, or capture ID bound, mirroring `MAX_IDENTIFIER_BYTES` in
+/// `crates/registry-breg/src/fixtures.rs`.
+const FIXTURE_ID_MAX_BYTES: usize = 64;
+
+/// A journey, step, or capture ID under the fixture reader's stable-ID
+/// grammar: lowercase letters, digits, and hyphens, starting with a letter.
+/// Authored Record IDs and routes may include `_` and use the full bound.
+/// Fold `_` to `-` and append a digest of the complete ID when truncating it.
+fn fixture_id(prefix: &str, name: &str) -> String {
+    let folded = name.replace('_', "-");
+    let candidate = format!("{prefix}{folded}");
+    if candidate.len() <= FIXTURE_ID_MAX_BYTES {
+        return candidate;
+    }
+    let digest = crate::hex_lower(&Sha256::digest(candidate.as_bytes()));
+    let suffix = format!("-{}", &digest[..8]);
+    let budget = FIXTURE_ID_MAX_BYTES
+        .saturating_sub(prefix.len())
+        .saturating_sub(suffix.len());
+    format!("{prefix}{}{suffix}", &folded[..budget.min(folded.len())])
+}
+
+fn recording_action_id(record_type: &str) -> String {
+    fixture_id("record-", record_type)
+}
 
 pub(crate) fn concept_names(model: ModelName) -> Result<Vec<String>, Diagnostic> {
     let model = match model {
