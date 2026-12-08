@@ -189,9 +189,16 @@ Submit a same-origin form to `POST /session/sign-out` to end the session.
     crates/registry-rstack-dev/src/session_run.rs SessionRuntime;
     crates/registry-rstack-dev/src/esignet_run.rs project;
     products/platform/scripts/service-preview-session-probes.mjs browserSessionProbe. */}
-For a register with Proposals, give an actor a BReg Proposal start route and a profile that can start Proposals.
-The generated client takes its author profiles from the actors with those routes.
-The gateway still checks the actor's declared routes and pins that actor's BReg profile.
+With `preview.actors`, give each actor who files directly a BReg Proposal start route and an author profile.
+The generated client derives its author profiles from those routes.
+For service-side filing, grant the Function's declared service role permission to start Proposals.
+When no actor has a start route, actors with Proposal read routes can use `proposalsAs(profile)`.
+With `preview.actor`, use a BReg profile that can start Proposals when the register offers them.
+The gateway checks the actor's declared routes and pins that actor's BReg profile.
+
+{/* Evidence: clients/typescript/preview/build.mjs generatorArguments;
+    clients/typescript/generate-service.ts generateService;
+    clients/typescript/preview/tests/preview.test.mjs buildFunctionFixture. */}
 
 A path may hold one `{recordId}`, `{record_id}`, `{taskId}`, `{runId}` or `{requestId}` segment, each
 matching only a UUID, and one `{revision}` segment, matching only a Record revision number, for
