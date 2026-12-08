@@ -170,6 +170,24 @@ fn a_fixture_without_typ_signs_a_header_without_typ() {
 }
 
 #[test]
+fn esignet_and_thunderid_substitute_fixtures_name_their_token_provider() {
+    let corpus = corpus();
+    for token_use in ["id", "access"] {
+        for (prefix, provider) in [
+            ("esignet", "esignet"),
+            ("thunderid-esignet-substitute", "thunderid"),
+        ] {
+            let id = format!("{prefix}-{token_use}-token");
+            let fixture = corpus
+                .fixture(&id)
+                .unwrap_or_else(|| panic!("missing {id}"));
+            assert_eq!(fixture.provider, provider);
+            assert_eq!(fixture.token_use, token_use);
+        }
+    }
+}
+
+#[test]
 fn each_declared_algorithm_signs_with_its_own_key() {
     let corpus = corpus();
     let signer = TokenSigner::new();

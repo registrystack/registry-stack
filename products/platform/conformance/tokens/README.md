@@ -24,7 +24,16 @@ A **negative** bearer fixture is a token that every resource server must refuse 
 
 ## Providers covered
 
-Keycloak, ThunderID, Microsoft Entra ID, Supabase Auth and eSignet. One fixture, `rstack-dev-run-user`, holds the shape the development runner signs. One fixture, `identity-only`, is a token built to carry identity and nothing else. Two fixtures, `esignet-standin-id-token` and `esignet-standin-access-token`, are tokens of a stand-in for eSignet that is a second ThunderID. They are not eSignet's own shape, which `esignet-id-token` and `esignet-access-token` take from eSignet's documentation.
+Keycloak, ThunderID, Microsoft Entra ID, Supabase Auth and eSignet. The
+`rstack-dev-run-user` fixture holds the shape the development runner signs.
+The `identity-only` fixture carries identity alone.
+
+The `thunderid-esignet-substitute-id-token` and
+`thunderid-esignet-substitute-access-token` fixtures come from a second
+ThunderID instance used in place of eSignet. The `esignet-id-token` and
+`esignet-access-token` fixtures follow the shapes documented by eSignet.
+The local eSignet stand-in in `rstack dev` follows the documented eSignet
+ID token shape.
 
 ## What a fixture file holds
 

@@ -6,7 +6,7 @@
     {"fixture": "supabase-id-token", "callback": "bound", "breg-review": {"production": "signed-in", "development": "signed-in"}},
     {"fixture": "entra-id-token", "callback": "bound", "breg-review": {"production": "signed-in", "development": "signed-in"}},
     {"fixture": "esignet-id-token", "callback": "foreign-issuer", "breg-review": {"production": "refused", "development": "refused"}},
-    {"fixture": "esignet-standin-id-token", "callback": "foreign-issuer", "breg-review": {"production": "refused", "development": "refused"}},
+    {"fixture": "thunderid-esignet-substitute-id-token", "callback": "foreign-issuer", "breg-review": {"production": "refused", "development": "refused"}},
     {"fixture": "thunderid-id-token", "callback": "missing-nonce", "breg-review": {"production": "refused", "development": "refused"}},
     {"fixture": "thunderid-id-token", "callback": "wrong-nonce", "breg-review": {"production": "refused", "development": "refused"}},
     {"fixture": "thunderid-id-token", "callback": "wrong-audience", "breg-review": {"production": "refused", "development": "refused"}},

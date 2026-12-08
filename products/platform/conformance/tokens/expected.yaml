@@ -749,7 +749,7 @@ rows:
       mcp-edge: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence-oid4vci: { main: refused/scope, basis: observed, target: refused/actor-kind, changedBy: caller-contract, landed: true, targetReason: "no scope and no actor kind, so the token is refused at authentication until the client's kind is declared" }
       evidence-oid4vp: { main: refused/actor-kind, basis: observed, target: refused/actor-kind, changedBy: none }
-  - fixture: esignet-standin-id-token
+  - fixture: thunderid-esignet-substitute-id-token
     against: plain-read
     configuration: default
     products:
@@ -765,7 +765,7 @@ rows:
       mcp-edge: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence-oid4vci: { main: refused/token-type, basis: observed, target: refused/issuer, changedBy: caller-contract, landed: true, targetReason: "the token's issuer is matched to an issuer entry before any other check, and no entry names this issuer" }
       evidence-oid4vp: { main: refused/issuer, basis: observed, target: refused/issuer, changedBy: none }
-  - fixture: esignet-standin-access-token
+  - fixture: thunderid-esignet-substitute-access-token
     against: plain-read
     configuration: default
     products:

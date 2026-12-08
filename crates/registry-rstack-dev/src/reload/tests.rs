@@ -342,6 +342,120 @@ fn status_keeps_the_acknowledged_generation_on_a_failed_build() {
 }
 
 #[test]
+fn a_post_build_scan_error_keeps_watching_and_retries_the_candidate() {
+    use crate::preview::{self, Build, BuildPlan};
+    use std::os::unix::fs::symlink;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let root = scratch.path().join("run");
+    let registry = project.join("registry");
+    let code = project.join("functions/draft/index.ts");
+    let helper = project.join("build-fixture.sh");
+    fs::create_dir_all(code.parent().unwrap()).unwrap();
+    fs::create_dir(&registry).unwrap();
+    crate::private_directory(&root).unwrap();
+    fs::write(&code, "initial function").unwrap();
+    fs::write(
+        &helper,
+        "#!/usr/bin/env bash\nset -euo pipefail\n/bin/mkdir \"$3\"\nprintf '%s' '[\"imports/input.ts\"]' > \"$3/function-inputs.json\"\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("dev.yaml"),
+        "issuer: run\npreview: {actor: tester, page: /, breg: {}}\n",
+    )
+    .unwrap();
+    let service = project.join("service.yaml");
+    fs::write(&service, "functions: {draft: {}}\n").unwrap();
+    let (_, dev_digest) = read_authored_bytes(&project, "dev.yaml").unwrap();
+    let (_, service_digest) = read_authored_bytes(&project, "service.yaml").unwrap();
+    let mut plan = serde_json::to_value(BuildPlan::serving(&["draft"], &[])).unwrap();
+    plan["product"]["project"] = json!(registry);
+    plan["ui"] = json!({"project": project.join("web"), "output": project.join("web/dist")});
+    plan["declarationDigest"] = json!(service_digest.strip_prefix("sha256:").unwrap());
+    let mut input: RunInput = serde_json::from_value(json!({
+        "run_id": "0123456789abcdef0123456789abcdef", "project": project,
+        "ttl_seconds": 300, "application_node": "/bin/bash", "session_binary": "/bin/true",
+        "plan": {"issuer": "run", "products": [
+            {"product": "breg", "project": "registry", "audience": "registry"}
+        ], "people": {}, "journeyFile": "dev-journeys.yaml"},
+        "schema_people": [], "casework_principals": {},
+        "binaries": {"breg": {"runtime": "/bin/true", "tool": "/bin/true"}}
+    }))
+    .unwrap();
+    input.authored_digests = Some(plan::AuthoredDigests {
+        dev: dev_digest,
+        service: Some(service_digest),
+        preview_native: Some(preview::native_source_digest(&registry).unwrap()),
+        preview_projects: BTreeMap::new(),
+    });
+    input.preview = Some(Build {
+        helper,
+        plan: serde_json::from_value(plan).unwrap(),
+    });
+    let input = Arc::new(input);
+    let stop = AtomicBool::new(false);
+    let mut products = ProductRunner::new(Arc::clone(&input), &root, &stop).unwrap();
+    products.capture_preview_project().unwrap();
+    let mut watcher = Watcher::start(&root, &input).unwrap().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let poll = |watcher: &mut Watcher| {
+        watcher.next_poll = Instant::now();
+        watcher.poll(&input, &products, deadline)
+    };
+
+    // The pinned declaration still serves while function code can be rebuilt.
+    // The new import is discovered in the artifact, after the first scan.
+    fs::write(&service, "functions: {draft: {limits: {timeout: 3s}}}\n").unwrap();
+    fs::write(&code, "first updated function").unwrap();
+    symlink("imports", project.join("imports")).unwrap();
+    let outcome = poll(&mut watcher);
+    assert!(root.join("generation-2/function-inputs.json").is_file());
+    assert!(
+        outcome.is_ok(),
+        "watcher returned a fatal error: {outcome:?}"
+    );
+    assert!(watcher.pending.is_none());
+    let failure: Value = read_json(&root.join(POINTER), 1024).unwrap();
+    assert_eq!(failure["generation"], 2);
+    assert_eq!(
+        failure["error"]["message"],
+        "Cannot read watched preview inputs."
+    );
+    let mut report = json!({"status": "ready"});
+    add_status(&root, &mut report).unwrap();
+    assert_eq!(report["functionReload"]["generation"], 1);
+    assert_eq!(report["functionReload"]["watching"], true);
+
+    fs::rename(
+        project.join("imports"),
+        scratch.path().join("transient-loop"),
+    )
+    .unwrap();
+    fs::create_dir(project.join("imports")).unwrap();
+    // Recovery can retry the failed candidate without a further save.
+    poll(&mut watcher).unwrap();
+    let candidate: Value = read_json(&root.join(POINTER), 1024).unwrap();
+    assert_eq!(candidate, json!({"generation": 3}));
+    write_private(
+        &root.join(RECEIPT),
+        br#"{"generation":3,"attempted":3,"lastReload":123,"startupFailed":false}"#,
+    )
+    .unwrap();
+    poll(&mut watcher).unwrap();
+    add_status(&root, &mut report).unwrap();
+    assert_eq!(report["functionReload"]["generation"], 3);
+    assert_eq!(report["functionReload"]["buildError"], Value::Null);
+
+    fs::write(&code, "a later valid function save").unwrap();
+    poll(&mut watcher).unwrap();
+    let later: Value = read_json(&root.join(POINTER), 1024).unwrap();
+    assert_eq!(later, json!({"generation": 4}));
+}
+
+#[test]
 fn no_watch_records_disabled_without_writing_a_generation_pointer() {
     let root = tempfile::tempdir().unwrap();
     let mut report = json!({"status":"ready"});

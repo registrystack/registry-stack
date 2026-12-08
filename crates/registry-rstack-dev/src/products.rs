@@ -3428,6 +3428,7 @@ impl<'a> ProductRunner<'a> {
                     config["listener"]["publicOrigin"] = json!(format!("http://{bind}"));
                 }
                 // The run initializes a disposable database under the development posture.
+                let identity = bounded_breg_identity(identity);
                 config["identity"] = json!({
                     "environment": "local", "instanceId": identity,
                     "databaseId": identity
@@ -4066,6 +4067,19 @@ impl<'a> ProductRunner<'a> {
             || self.ensure_active(),
         )
     }
+}
+
+fn bounded_breg_identity(identity: String) -> String {
+    const MAXIMUM_BYTES: usize = 64;
+    const HASH_PREFIX: &str = "dev-h-";
+    if identity.len() <= MAXIMUM_BYTES {
+        return identity;
+    }
+    // Keep existing database bindings. The hashed form uses a prefix that
+    // cannot occur before the run or project key's lowercase hex digits.
+    let digest = registry_platform_config::sha256_uri(identity.as_bytes());
+    let hex = &digest["sha256:".len()..];
+    format!("{HASH_PREFIX}{}", &hex[..MAXIMUM_BYTES - HASH_PREFIX.len()])
 }
 
 /// Coordinator binds the token endpoint into its live workflows. Keep the
@@ -10637,6 +10651,87 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         );
         assert_eq!(configs[0]["audit"]["path"], configs[1]["audit"]["path"]);
         assert!(keys[0] == keys[1], "the audit key changed on restart");
+    }
+
+    #[test]
+    fn named_breg_run_identities_fit_the_runtime_and_keep_retained_ids() {
+        let scratch = tempfile::tempdir().unwrap();
+        let project_key = crate::project_key(scratch.path(), scratch.path());
+        let boundary = "archive-012345";
+        let shared_prefix = "a".repeat(63);
+        let names = [
+            "vault".to_owned(),
+            boundary.to_owned(),
+            "secondary-archive".to_owned(),
+            format!("{shared_prefix}0"),
+            format!("{shared_prefix}1"),
+        ];
+        let mut runs = Vec::new();
+        for run in ['0', '1'] {
+            let root = scratch.path().join(run.to_string());
+            private_directory(&root).unwrap();
+            let mut input = breg_input(false);
+            input.run_id = run.to_string().repeat(32);
+            input.project_key = Some(project_key.clone());
+            crate::ensure_private(&input.project_state(&root).unwrap(), true).unwrap();
+            input.plan.products.clear();
+            input.plan.people.clear();
+            for name in &names {
+                let id = registry_platform_yaml::LocalId::new(name.as_str()).unwrap();
+                input.plan.products.push(plan::ProductPlan {
+                    id: Some(id.clone()),
+                    product: Product::Breg,
+                    project: PathBuf::from(name),
+                    audience: format!("urn:example:{name}"),
+                });
+                input
+                    .breg_projects
+                    .insert(id, breg_input(false).breg_authority.unwrap());
+            }
+            let input = Arc::new(input);
+            let terminate = AtomicBool::new(false);
+            let runner = ProductRunner::new(Arc::clone(&input), &root, &terminate).unwrap();
+            let mut identities = BTreeMap::new();
+            for entry in &input.plan.products {
+                let resource = entry.resource_name();
+                for name in [resource.clone(), format!("{resource}-test")] {
+                    let config = runner
+                        .project_config(
+                            entry,
+                            &name,
+                            "127.0.0.1:0",
+                            &root.join("package"),
+                            DatabaseUrls {
+                                runtime: "postgresql://runtime@127.0.0.1:5432/run".to_owned(),
+                                migration: "postgresql://migration@127.0.0.1:5432/run".to_owned(),
+                                transport: DatabaseTransport::VerifiedTls,
+                            },
+                        )
+                        .unwrap();
+                    let config =
+                        crate::read_generated_yaml(&config, crate::MAXIMUM_RUN_REPORT_BYTES)
+                            .unwrap();
+                    let identity = &config["identity"];
+                    let instance = identity["instanceId"].as_str().unwrap();
+                    assert!(
+                        registry_platform_yaml::LocalId::new(instance).is_ok(),
+                        "invalid instance ID for {name}"
+                    );
+                    assert_eq!(identity["databaseId"], instance);
+                    let legacy = format!("dev-{project_key}-{name}");
+                    if legacy.len() <= 64 {
+                        assert_eq!(instance, legacy);
+                    }
+                    identities.insert(name, instance.to_owned());
+                }
+            }
+            assert_eq!(
+                identities.values().collect::<BTreeSet<_>>().len(),
+                identities.len()
+            );
+            runs.push(identities);
+        }
+        assert_eq!(runs[0], runs[1]);
     }
 
     #[test]
