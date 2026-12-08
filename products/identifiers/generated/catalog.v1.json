@@ -30,7 +30,7 @@
       "description": "Base Registry Engine fixed Proposal lifecycle event schema, reproduced byte-for-byte from its packaged artifact.",
       "source": {
         "path": "crates/registry-breg/src/proposal_hooks.rs",
-        "sha256": "1d9216f1bcd35554f3d4e879b75ca9e12738793acedc729413429f3cf465d0cc"
+        "sha256": "42adaf49af5231f4e39a34bf44b733f28c1c122e7da86fe81ab675426fa0af9c"
       },
       "artifact": {
         "path": "products/breg/generated/event-schemas/proposal-lifecycle.schema.json",
@@ -6107,20 +6107,20 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v2.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1",
+      "compatibilityLine": "v2",
       "owner": "breg",
       "title": "AccessExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/AccessExplanation.schema.json",
-        "sha256": "2558fd68e3c0e8b21eb27c6bd8eed31618e5706673b1a78473bca1f441acb646"
+        "sha256": "ce093aea4f870136fd77bbda607372e94d39c7512b58a09ff1cd9e2c9639a87c"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/AccessExplanation.schema.json",
-        "sha256": "2558fd68e3c0e8b21eb27c6bd8eed31618e5706673b1a78473bca1f441acb646",
+        "sha256": "ce093aea4f870136fd77bbda607372e94d39c7512b58a09ff1cd9e2c9639a87c",
         "mediaType": "application/schema+json"
       }
     },
@@ -6152,7 +6152,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "d24c34080fbf65f3902ff56674c7257a5c95a55aaff14985aded3a285d63f4f7"
+        "sha256": "583a6cbeb4140efb82bf908e619b026b8576393089884a2a62e9af32a66676bd"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -6161,20 +6161,20 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v2.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1",
+      "compatibilityLine": "v2",
       "owner": "breg",
       "title": "ActionsExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "b38b2a1f508e567d2025610e930a8afb8dcc0321832f1a6c267cb0f328c73065"
+        "sha256": "2174e795510a030b6ca0d7cb8aab8ffd02aef019be36a803d6f21a7872d567ef"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "b38b2a1f508e567d2025610e930a8afb8dcc0321832f1a6c267cb0f328c73065",
+        "sha256": "2174e795510a030b6ca0d7cb8aab8ffd02aef019be36a803d6f21a7872d567ef",
         "mediaType": "application/schema+json"
       }
     },
@@ -6341,20 +6341,20 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/model-explanation/model-explanation.v1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/model-explanation/model-explanation.v2.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1",
+      "compatibilityLine": "v2",
       "owner": "breg",
       "title": "ModelExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "ed6f93c223567aaa02f713c7a547704923525409bfb4a8bc5aac28b1c8bbaebb"
+        "sha256": "97b9965f1061fcebe131902729c5dc2f5b0bd00f55ab905f255fd700f3aeb489"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "ed6f93c223567aaa02f713c7a547704923525409bfb4a8bc5aac28b1c8bbaebb",
+        "sha256": "97b9965f1061fcebe131902729c5dc2f5b0bd00f55ab905f255fd700f3aeb489",
         "mediaType": "application/schema+json"
       }
     },
@@ -6386,11 +6386,11 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "b5be3c0e0c43e05179fa216aaa03239cd3d9fbdabc4614c2cb1300e5b0995079"
+        "sha256": "4d386408c5ab30e4ff0f3155d4343da2f91045722f8259e06257ff73aa8bd457"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "ab7f57a35e76143a672c74a22f08fc956a4acde627202577168be06715ae5b42",
+        "sha256": "66707a7d4cf107184d3abdc68a1c7b03081cd0293b975d57e8fabc7f7bcc712c",
         "mediaType": "application/schema+json"
       }
     },
@@ -6404,29 +6404,29 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "b5be3c0e0c43e05179fa216aaa03239cd3d9fbdabc4614c2cb1300e5b0995079"
+        "sha256": "4d386408c5ab30e4ff0f3155d4343da2f91045722f8259e06257ff73aa8bd457"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "9eb3c63a0ac64856aceb6c6ecfdc45f696cb65ecec824f1c67a1c8f3aabbdefb",
+        "sha256": "bca03d88faca9e6ed10821728e56913a3b842677aa3b86d1bddab5273c648e9e",
         "mediaType": "application/schema+json"
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v1.schema.json",
+      "uri": "https://id.registrystack.org/schemas/breg/proposals-explanation/proposals-explanation.v2.schema.json",
       "kind": "schema",
       "status": "active",
-      "compatibilityLine": "v1",
+      "compatibilityLine": "v2",
       "owner": "breg",
       "title": "ProposalsExplanation",
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "fd17c21bc7c04d687c9b1d34d89704abdeeee0dc3d4e060fcf0269632f9b5027"
+        "sha256": "b9ec88a3b013877e2cb6e0d8fbc81b6202c5933a9c96fa1ef7904f11ef82be33"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "fd17c21bc7c04d687c9b1d34d89704abdeeee0dc3d4e060fcf0269632f9b5027",
+        "sha256": "b9ec88a3b013877e2cb6e0d8fbc81b6202c5933a9c96fa1ef7904f11ef82be33",
         "mediaType": "application/schema+json"
       }
     },
@@ -6494,7 +6494,7 @@
       "description": "Base Registry Engine runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "b5be3c0e0c43e05179fa216aaa03239cd3d9fbdabc4614c2cb1300e5b0995079"
+        "sha256": "4d386408c5ab30e4ff0f3155d4343da2f91045722f8259e06257ff73aa8bd457"
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
@@ -7682,11 +7682,11 @@
       "description": "Registry Scheduling fixture JSON Schema.",
       "source": {
         "path": "crates/registry-scheduling-core/src/schema.rs",
-        "sha256": "7b0439b0479c783a02f1a2b4bd0633fe8440b8b015ca7c8978668f5a988ca1cc"
+        "sha256": "5b1b9cefb2b5b11986d1bb7cbea01a2cbb41d436cbe307f709933a4af8377833"
       },
       "artifact": {
         "path": "products/scheduling/generated/fixture/fixture.schema.json",
-        "sha256": "8b7da475c7231609f485d747244eb0e289fbab1edd15b5e7cb64451ad55c94ae",
+        "sha256": "313a6a62cf5f91be7b96ec9a8e736abafadfccca784430821fbb9e90a9bb51b5",
         "mediaType": "application/schema+json"
       }
     },
@@ -7700,7 +7700,7 @@
       "description": "Registry Scheduling project JSON Schema.",
       "source": {
         "path": "crates/registry-scheduling-core/src/schema.rs",
-        "sha256": "7b0439b0479c783a02f1a2b4bd0633fe8440b8b015ca7c8978668f5a988ca1cc"
+        "sha256": "5b1b9cefb2b5b11986d1bb7cbea01a2cbb41d436cbe307f709933a4af8377833"
       },
       "artifact": {
         "path": "products/scheduling/generated/project/project.schema.json",
@@ -7718,11 +7718,11 @@
       "description": "Registry Scheduling records JSON Schema.",
       "source": {
         "path": "crates/registry-scheduling-core/src/schema.rs",
-        "sha256": "7b0439b0479c783a02f1a2b4bd0633fe8440b8b015ca7c8978668f5a988ca1cc"
+        "sha256": "5b1b9cefb2b5b11986d1bb7cbea01a2cbb41d436cbe307f709933a4af8377833"
       },
       "artifact": {
         "path": "products/scheduling/generated/records/records.schema.json",
-        "sha256": "77ab388672f3d58275b278a94ebdddcf24828565af707f6720646cf1e09608e8",
+        "sha256": "ce403ab0ddbe99a6b7cd21071158d3470dba6c307efb31549bbff20f3fe57194",
         "mediaType": "application/schema+json"
       }
     },
