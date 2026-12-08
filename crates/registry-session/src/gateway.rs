@@ -744,7 +744,7 @@ local signed_response = envoy_on_response
 local visitor_headers = {
   cookie = true, authorization = true, forwarded = true, referer = true,
   ["user-agent"] = true, ["x-forwarded-for"] = true, ["x-request-id"] = true,
-  traceparent = true, tracestate = true, baggage = true
+  ["x-real-ip"] = true, traceparent = true, tracestate = true, baggage = true, b3 = true
 }
 local function remove_headers(headers, response)
   local found = {}
@@ -1415,7 +1415,10 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
         if route.kind.is_machine() {
             check_on(&mut out, MACHINE_FILTER);
         } else {
-            csrf_on(&mut out);
+            // Session checks the exact origin for public functions and counts refusals.
+            if !(route.public && route.kind == Guarded::Function) {
+                csrf_on(&mut out);
+            }
             check_on(&mut out, CHECK_FILTER);
         }
         for filter in &host_filters {
@@ -3549,6 +3552,9 @@ end
                 .as_array()
                 .unwrap()
                 .contains(&json!("set-cookie")));
+            let filters = route["typed_per_filter_config"].as_object().unwrap();
+            assert!(filters.contains_key(CHECK_FILTER));
+            assert_eq!(filters.contains_key(CSRF_FILTER), path == "/find/");
         }
         let logger = &sequence(fragment_of(&generated, "access-log.yaml"))[0];
         assert_eq!(

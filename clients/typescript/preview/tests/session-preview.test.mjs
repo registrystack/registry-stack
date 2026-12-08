@@ -408,8 +408,14 @@ test('a public function reaches Session without an actor and strips visitor and 
   const callId = '1'.repeat(32)
   const pass = 'rsp1_foreign2_' + 'A'.repeat(43)
   const caller = Buffer.from(JSON.stringify({ kind: 'public', via: 'public' })).toString('base64url')
+  let previewOrigin
   const sessionPeer = await listen(t, (request, response) => {
     if (request.url === '/check/api/functions/search') {
+      if (request.headers.origin === 'https://other.example'
+        || (request.method === 'POST' && request.headers.origin !== previewOrigin)) {
+        response.writeHead(403, { 'registry-session-answer': '1' }).end()
+        return
+      }
       response.writeHead(200, {
         'registry-call-pass': pass, 'registry-call-id': callId, 'registry-call-timeout': '9000',
         'registry-call-caller': caller, traceparent: '00-' + callId + '-' + '2'.repeat(16) + '-01',
@@ -436,6 +442,7 @@ test('a public function reaches Session without an actor and strips visitor and 
     preview: { page: '/', functions: ['search', 'staff'], publicFunctions: ['search'], actors: { staff: { breg: {} } } },
   })
   t.after(() => gateway.close())
+  previewOrigin = gateway.origin
   const url = gateway.origin + '/api/functions/'
   assert.equal((await fetch(url + 'search', { headers: { origin: 'https://other.example' } })).status, 403)
   assert.equal((await fetch(url + 'search', { method: 'POST' })).status, 403)
@@ -452,8 +459,9 @@ test('a public function reaches Session without an actor and strips visitor and 
       assert.equal(response.headers.get(name), null, name)
     }
   }
-  assert.deepEqual(sessionPeer.calls.map(call => call.url), ['/check/api/functions/search', '/check/api/functions/search'])
-  assert.equal(sessionPeer.calls[1].headers.cookie, undefined)
+  assert.equal(sessionPeer.calls.length, 4)
+  assert.ok(sessionPeer.calls.every(call => call.url === '/check/api/functions/search'))
+  assert.equal(sessionPeer.calls[3].headers.cookie, undefined)
   assert.equal(host.calls.length, 2)
   for (const call of host.calls) {
     assert.equal(call.headers['registry-call-caller'], caller)

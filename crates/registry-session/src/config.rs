@@ -2234,7 +2234,8 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
             .sign_ins
             .as_ref()
             .is_some_and(|kinds| kinds.is_empty())
-            && !(config.functions().iter().any(|entry| {
+        {
+            let used_by_service = config.functions().iter().any(|entry| {
                 (config.preview_root() || entry.is_public())
                     && entry.as_service.as_ref().is_some_and(|authority| {
                         authority
@@ -2242,17 +2243,19 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
                             .iter()
                             .any(|pair| pair.module == module.id)
                     })
-            }) && !config
+            });
+            let used_by_caller = config
                 .functions()
                 .iter()
-                .any(|entry| entry.as_caller.iter().any(|pair| pair.module == module.id)))
-        {
-            findings.push(Finding::new(
-                "platform.session-runtime.empty-module-sign-ins",
-                &format!("/modules/{index}/signIns"),
-                "an empty module signIns list requires service-only function access",
-                "List the sign-in kinds the module admits, or use it through a public function's service authority and keep it out of asCaller declarations.",
-            ));
+                .any(|entry| entry.as_caller.iter().any(|pair| pair.module == module.id));
+            if !used_by_service || used_by_caller {
+                findings.push(Finding::new(
+                    "platform.session-runtime.empty-module-sign-ins",
+                    &format!("/modules/{index}/signIns"),
+                    "an empty module signIns list requires service-only function access",
+                    "List the sign-in kinds the module admits, or use it through a public function's service authority and keep it out of asCaller declarations.",
+                ));
+            }
         }
         for (position, kind) in module
             .sign_ins

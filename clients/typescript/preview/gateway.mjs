@@ -413,7 +413,7 @@ const unrelayedHeaders = new Set(['authorization', 'connection', 'content-length
 // Every answer gets nosniff.
 const unpassedAnswerHeaders = new Set(['connection', 'content-encoding', 'content-length', 'keep-alive', 'proxy-connection',
   'registry-session-answer', 'registry-function-product-refused', 'set-cookie', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
-const visitorHeaders = new Set(['authorization', 'cookie', 'forwarded', 'user-agent', 'traceparent', 'tracestate', 'baggage',
+const visitorHeaders = new Set(['authorization', 'cookie', 'forwarded', 'referer', 'user-agent', 'traceparent', 'tracestate', 'baggage',
   'x-request-id', 'x-forwarded-for', 'x-real-ip', 'b3', 'grpc-trace-bin'])
 const isVisitorHeader = name => visitorHeaders.has(name) || name.startsWith('x-b3-') || name.startsWith('x-envoy-')
 const sessionCookies = new Set(['__host-registry-session', 'registry-session', '__host-registry-signin', 'registry-signin'])
@@ -865,6 +865,19 @@ export async function startPreviewGateway({
       target.pathname = '/functions/' + name + below
       target.search = query
       checkDeadline()
+      const reportPublicResponse = publicCall
+        ? generation?.handlers?.get(name)?.expectPublicResponse?.(callId)
+        : undefined
+      if (reportPublicResponse !== undefined) {
+        const report = () => {
+          response.off('finish', report)
+          response.off('close', report)
+          reportPublicResponse(response.writableFinished ? response.statusCode : 500)
+        }
+        response.once('finish', report)
+        response.once('close', report)
+        if (response.destroyed) report()
+      }
       dispatched = true
       upstream = await fetchRelay(target, {
         method: request.method, body, headers, redirect: 'manual',
@@ -1025,7 +1038,7 @@ export async function startPreviewGateway({
     if (session !== undefined && rawTarget === '/_rstack/actor') {
       throw new RequestError(404, 'Unknown preview route')
     }
-    // Envoy's CSRF filter runs before Session looks up the page function.
+    // Envoy runs its CSRF filter before Session for signed page functions.
     const functionPrefix = [pageFunctionPrefix, machineFunctionPrefix]
       .find(prefix => rawPath === prefix || rawPath.startsWith(prefix + '/'))
     const machineRoute = functionPrefix === machineFunctionPrefix
@@ -1033,9 +1046,6 @@ export async function startPreviewGateway({
     const functionPolicy = generation?.policy ?? policy
     const [name, ...below] = functionPrefix ? rawPath.slice(functionPrefix.length + 1).split('/') : []
     const publicCall = !machineRoute && (functionPolicy.publicFunctions?.has(name) ?? false)
-    const publicOriginAllowed = (headers['registry-client'] === undefined || headers['registry-client'] === 'page')
-      && (headers.origin === undefined || headers.origin === origin)
-      && (headers['sec-fetch-site'] === undefined || headers['sec-fetch-site'] === 'same-origin')
     // A page function's deadline starts here, before Session admission.
     const pageDeadline = functionPrefix === pageFunctionPrefix && functionPolicy.functions.has(name)
       ? arrived + (generation?.functionTimeouts[name] ?? initialTimeoutFor(name)) : undefined
@@ -1044,7 +1054,7 @@ export async function startPreviewGateway({
     const foreignOrigin = headers.origin !== undefined && headers.origin !== origin
     const pageFunctionWrite = csrfMethods.has(method)
       && (rawPath === pageFunctionPrefix || rawPath.startsWith(pageFunctionPrefix + '/'))
-    if (pageFunctionWrite && csrfSourceAuthority(headers) !== headers.host) {
+    if (!publicCall && pageFunctionWrite && csrfSourceAuthority(headers) !== headers.host) {
       response.writeHead(403, { ...responseSecurity, 'content-type': 'text/plain' }).end('Invalid origin')
       return
     }
@@ -1093,13 +1103,15 @@ export async function startPreviewGateway({
     const assetType = files?.get(rawPath)?.type
     const publicAsset = !devUi && method === 'GET' && rawPath !== '/' && !isApi
       && !scopedSessionPage(rawPath) && assetType !== undefined && assetType !== 'text/html; charset=utf-8'
-    if (publicCall && (!publicOriginAllowed || !cleanFunctionPath(rawPath)
-      || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== origin))) {
-      sendError(response, 403, 'Invalid public function request')
-      return
+    if (publicCall) {
+      if (session === undefined) throw new RequestError(503, 'Session service unavailable')
+      if (!cleanFunctionPath(rawPath)) throw new RequestError(403, 'Invalid public function path')
     }
     const check = sessionRequest(liveRoute?.target)
-    if (publicCall) check.headers.delete('cookie')
+    if (publicCall) {
+      check.headers.delete('cookie')
+      for (const header of sourceHeaders) check.headers.delete(header)
+    }
     const sessionChecked = session === undefined || publicAsset
       || rawPath === machineFunctionPrefix || rawPath.startsWith(machineFunctionPrefix + '/')
       ? undefined : await session.check(check, { deadline: pageDeadline })
@@ -1225,7 +1237,7 @@ export async function startPreviewGateway({
       throw new RequestError(403, 'Open the service page to make this request')
     }
     // Source credentials belong to the private review door.
-    if (sourceHeaders.some(name => Object.hasOwn(headers, name))) {
+    if (!publicCall && sourceHeaders.some(name => Object.hasOwn(headers, name))) {
       throw new RequestError(403, 'A page cannot send a source credential')
     }
     // A function takes any method, on its own path or below it, with a query.

@@ -197,10 +197,10 @@ Use `signIn` for a signed page.
 Browser clients and other HTTP clients call the same function path.
 Clients may omit `Registry-Client` or send `Registry-Client: page`.
 When present, `Origin` must match the service origin and `Sec-Fetch-Site` must be `same-origin`.
-`POST`, `PUT`, `PATCH` and `DELETE` require the same-origin `Origin` header.
+Methods other than `GET` and `HEAD` require the same-origin `Origin` header.
 A sign-in cookie leaves the public function's authority unchanged.
 
-Session writes one outcome count per function, declaration, and UTC minute to its configured audit destination.
+Session counts function requests that reach its check listener and writes one record per outcome, function, declaration, and UTC minute.
 Each record contains the start and end as Unix seconds, function ID, declaration digest, outcome, and count.
 The outcomes are `served`, `refused-at-admission`, `refused-by-product`, and `failed`.
 The generated gateway and reference host omit public requests from access logs.

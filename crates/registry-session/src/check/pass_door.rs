@@ -830,13 +830,7 @@ mod tests {
         let lines = AuditLines::default();
         let runtime = crate::config::functions_tests::with_public_function();
         let harness = Harness::with_functions(&runtime, &lines);
-        let admit = || {
-            harness.call(
-                "POST",
-                "/check/api/functions/renew",
-                &[("registry-client", "page")],
-            )
-        };
+        let admit = || harness.call("GET", "/check/api/functions/renew", &[]);
         let admitted = admit().await;
         assert_eq!(admitted.status, StatusCode::OK);
         let pass = admitted.header("registry-call-pass").expect("public pass");
