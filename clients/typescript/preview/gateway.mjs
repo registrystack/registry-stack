@@ -1016,6 +1016,10 @@ export async function startPreviewGateway({
       if (rawTarget.length > 8192 || !((path === '/authorize' && ['GET', 'POST'].includes(method)) || (path === '/logout' && method === 'GET'))) {
         throw new RequestError(404, 'Unknown preview route')
       }
+      if (path === '/logout' && (request.headersDistinct['sec-fetch-site']?.length !== 1
+        || headers['sec-fetch-site'] !== 'same-origin')) {
+        throw new RequestError(403, 'Issuer sign-out requires same-origin navigation')
+      }
       if (method === 'POST' && headers.origin !== publicOrigin) {
         throw new RequestError(403, 'Invalid origin')
       }
@@ -1027,7 +1031,31 @@ export async function startPreviewGateway({
       const answer = await fetch(issuer + path + (search.length ? '?' + search.join('?') : ''), {
         method, headers: sent, body, redirect: 'manual', signal: AbortSignal.timeout(5000),
       })
-      await sendFetchResponse(response, answer)
+      const browserHeaders = { ...responseSecurity }
+      for (const name of ['cache-control', 'content-type', 'content-security-policy', 'referrer-policy']) {
+        const value = answer.headers.get(name)
+        if (value !== null) browserHeaders[name] = value
+      }
+      const location = answer.headers.get('location')
+      if (location !== null || (answer.status >= 300 && answer.status < 400)) {
+        const destination = location === null ? null : URL.parse(location)
+        const expected = path === '/logout' ? '/session/signed-out' : '/session/callback'
+        if (destination?.origin !== publicOrigin || destination.pathname !== expected
+          || destination.username || destination.password || destination.hash) {
+          await answer.body?.cancel()
+          throw new RequestError(502, 'Invalid issuer redirect')
+        }
+        browserHeaders.location = destination.href
+      }
+      const cookies = answer.headers.getSetCookie().filter(value => value.startsWith(issuerCookie))
+      if (cookies.length === 1) browserHeaders['set-cookie'] = cookies
+      let bytes
+      try {
+        bytes = await readResponseBody(answer)
+      } catch {
+        throw new RequestError(502, 'Cannot read issuer response')
+      }
+      response.writeHead(answer.status, browserHeaders).end(bytes)
       return
     }
     const sessionRequest = (target = rawTarget) => ({ method, target, headers: new Headers(request.headers) })
@@ -1090,10 +1118,13 @@ export async function startPreviewGateway({
     const foreignOrigin = headers.origin !== undefined && headers.origin !== browserOrigin()
     const pageFunctionWrite = csrfMethods.has(method)
       && (rawPath === pageFunctionPrefix || rawPath.startsWith(pageFunctionPrefix + '/'))
+    const referer = request.headersDistinct.referer
+    const source = pageFunctionWrite && publicOrigin !== undefined && referer?.length === 1
+      ? URL.parse(referer[0]) : null
     if (!publicCall && pageFunctionWrite && (publicOrigin === undefined
       ? csrfSourceAuthority(headers) !== headers.host
-      : headers.origin === undefined && !(headers.referer?.startsWith('https://')
-        && csrfSourceAuthority(headers) === publicHost))) {
+      : headers.origin === undefined && (source?.protocol !== 'https:' || source.origin !== publicOrigin
+        || source.username || source.password))) {
       response.writeHead(403, { ...responseSecurity, 'content-type': 'text/plain' }).end('Invalid origin')
       return
     }

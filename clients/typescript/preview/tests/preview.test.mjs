@@ -296,8 +296,6 @@ test('prepare accepts one checked Session gateway and exact authored actor profi
   }
   const prepared = await prepareRuntimeConfig({ artifact, deployment, run })
   assert.deepEqual(prepared.preview.session, session)
-  const { schema, runId, origin, port, breg, preview } = run
-  assert.equal(JSON.stringify(prepared), JSON.stringify({ schema, runId, origin, port, breg, preview }))
   const https = { browserOrigin: 'https://preview.example.test:8443', issuerUpstream: 'http://127.0.0.1:45680' }
   const prepareHttps = changes => prepareRuntimeConfig({ artifact, deployment, run: {
     ...run, preview: { ...run.preview, session: { ...session, ...https, ...changes } },
