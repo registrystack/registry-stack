@@ -122,7 +122,8 @@ export function generateService(description: ServiceDescription, settings: Servi
   const members = memberEntries.map(member => {
     checkRegisterMember(member.name)
     const source = member.setting?.source ?? fileURLToPath(new URL('./generated/' + member.register + '.ts', import.meta.url))
-    return { ...member, hasTypedProposals: registerDetails(member.name, member, source, settings.entry !== 'preview-server') }
+    // Preview authors come from browser routes. A service function can file independently.
+    return { ...member, hasTypedProposals: registerDetails(member.name, member, source, settings.entry === undefined) }
   })
   const bregMembers = members.filter(member => member.kind === 'breg')
   const adapterMembers = members.filter(member => member.kind === 'adapter')

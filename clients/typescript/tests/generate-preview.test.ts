@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -280,18 +281,29 @@ test('the preview generator reserves every connection-prefixed secret name', t =
   }
 })
 
+test('server-side Proposal intake generates a page without author-bound helpers', t => {
+  const { generated, generateFrom } = previewProject(t)
+  const facility = fileURLToPath(new URL('../../../products/breg/generated/facility/generated/openapi.json', import.meta.url))
+  const result = generateFrom(facility, '--preview-function', 'file-correction',
+    '--preview-service-function', 'file-correction=licence-registry:breg')
+  assert.equal(result.status, 0, result.stderr)
+  assert.doesNotMatch(readFileSync(join(generated, 'service.ts'), 'utf8'), /proposalCommands|proposalsAs/u)
+  assert.match(readFileSync(join(generated, 'server.ts'), 'utf8'), /"file-correction"/u)
+})
+
 test('preview generation splits page and function bindings and keeps request credentials out of handlers', t => {
   const { generated, generateFrom, generate, compile } = previewProject(t)
   const facility = fileURLToPath(new URL('../../../products/breg/generated/facility/generated/openapi.json', import.meta.url))
   const supported = generateFrom(facility, '--author-profile', 'licences=facility-correction-author')
   assert.equal(supported.status, 0, supported.stderr)
-  assert.match(readFileSync(join(generated, 'service.ts'), 'utf8'), /facility-correction-author/u)
+  const authoredPage = readFileSync(join(generated, 'service.ts'))
+  assert.match(authoredPage.toString('utf8'), /facility-correction-author/u)
+  // Exact page output for an explicitly declared browser author.
+  assert.equal(createHash('sha256').update(authoredPage).digest('hex'),
+    '394d7dbac03c8638785b6af31106c1e03643ec022033925695b02bc465aeb44f')
   const refused = generateFrom(facility, '--author-profile', 'licences=facility-reader')
   assert.equal(refused.status, 1)
   assert.match(refused.stderr, /cannot start Proposals/u)
-  const unnamed = generateFrom(facility)
-  assert.equal(unnamed.status, 1)
-  assert.match(unnamed.stderr, /has Proposals, so the service description needs authorProfiles/u)
   for (const [flags, message] of [
     [['--preview-function', 'renew', '--preview-function', 'renew'], /duplicate preview function/iu],
     [['--preview-function', 'renew', '--preview-machine-function', 'renew'], /duplicate preview function/iu],

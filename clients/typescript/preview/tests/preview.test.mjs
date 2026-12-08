@@ -1882,7 +1882,7 @@ test('each actor gateway carries only its own credentials and routes', async t =
   ])
 })
 
-test('an actors preview supplies the checked Proposal authors and diagnoses their absence', () => {
+test('an actors preview supplies only the checked Proposal authors', () => {
   const product = { id: 'permits', member: 'permits', project: '/project', profile: 'permit-applicant' }
   const functionProducts = { 'assess-permit': [] }
   const single = generatorArguments({ product, preview: { functions: ['assess-permit'] }, functionProducts }, '/staged')
@@ -1897,17 +1897,37 @@ test('an actors preview supplies the checked Proposal authors and diagnoses thei
   }, '/staged')
   assert.deepEqual(reviewed.flatMap((arg, index) => arg === '--author-profile' ? [reviewed[index + 1]] : []),
     [product.member + '=author', product.member + '=other-author'])
-  const proposals = generationError('The register permits has Proposals, so the service description needs authorProfiles.', true).message
-  // The generator's own diagnostic comes first, then the preview's hint.
-  assert.ok(proposals.startsWith('The register permits has Proposals'), proposals)
-  assert.match(proposals, /\nA preview of a register with Proposals needs an actor/u)
-  assert.match(generationError('The authorProfile "x" cannot start Proposals in permits.', false).message,
+  assert.match(generationError('The authorProfile "x" cannot start Proposals in permits.').message,
     /Select a preview actor whose BReg profile can start Proposals/u)
-  assert.equal(generationError('generator diagnostic', true).message, 'generator diagnostic')
-  assert.match(generationError('', true).message, /Preview client generation failed/u)
+  assert.equal(generationError('generator diagnostic').message, 'generator diagnostic')
+  assert.match(generationError('').message, /Preview client generation failed/u)
 })
 
-async function buildFunctionFixture(t, sources, shared) {
+test('an actors preview builds when only a service function can file a Proposal', async t => {
+  const build = await buildFunctionFixture(t, {
+    'file-correction': [
+      'import { defineFunction } from "../../generated/server.js"',
+      'export default defineFunction("file-correction", async (_request, ctx) => {',
+      '  const { data } = await ctx.asService.licences.call("actions.correct-address.start", {',
+      '    body: { input: { facilityId: "facility-1", city: "Example City" } }, idempotencyKey: "fixture-correction",',
+      '  })',
+      '  return Response.json(data)',
+      '})',
+    ].join('\n'),
+  }, undefined, {
+    actors: { holder: { breg: { get: ['/v1/proposals/{recordId}'] } } },
+    serviceProducts: { 'file-correction': { role: 'intake', products: ['licence-registry'] } },
+    openapi: new URL('../../../../products/breg/generated/facility/generated/openapi.json', import.meta.url).pathname,
+  })
+  const artifact = await build('server-side-intake')
+  const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.preview.actors.holder.breg, { get: ['/v1/proposals/{recordId}'] })
+  assert.deepEqual(manifest.functionServiceProducts, {
+    'file-correction': { role: 'intake', products: ['licence-registry'] },
+  })
+})
+
+async function buildFunctionFixture(t, sources, shared, { actors, serviceProducts, openapi } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-functions-')))
   t.after(() => rm(root, { recursive: true }))
   const file = join(root, 'service.yaml')
@@ -1941,12 +1961,13 @@ async function buildFunctionFixture(t, sources, shared) {
     file, workspaceRoot: root, declarationDigest: createHash('sha256').update(manifest).digest('hex'),
     product: { id: 'licence-registry', member: 'licences', project: root, profile: 'licence-holder', audience: 'urn:preview' },
     ui: { project: ui, output: join(ui, 'dist') }, functions,
-    preview: { page: '/', functions: names, actor: 'holder', breg: {} },
-    functionProducts: Object.fromEntries(names.map(name => [name, ['licence-registry']])),
+    preview: { page: '/', functions: names, ...(actors ? { actors } : { actor: 'holder', breg: {} }) },
+    functionProducts: Object.fromEntries(names.map(name => [name, serviceProducts?.[name] ? [] : ['licence-registry']])),
+    functionServiceProducts: serviceProducts,
     machineFunctions: [], serviceId: 'licensing', manifestFunctions: names.map(manifestItem),
   }
   const env = { RSTACK_BREGCTL_BIN: compiler, BREG_TEST_VERSION: version,
-    BREG_TEST_OPENAPI: new URL('../../tests/fixtures/breg-list.openapi.json', import.meta.url).pathname }
+    BREG_TEST_OPENAPI: openapi ?? new URL('../../tests/fixtures/breg-list.openapi.json', import.meta.url).pathname }
   return async name => {
     const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
     Object.assign(process.env, env)
