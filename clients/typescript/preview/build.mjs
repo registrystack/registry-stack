@@ -58,6 +58,7 @@ export function generatorArguments(plan, staged) {
   const kinds = productKinds(plan)
   const declared = functionProducts(plan)
   const service = functionServiceProducts(plan)
+  const publicFunctions = new Set(plan.preview.publicFunctions ?? [])
   const used = new Set([...Object.values(declared).flat(), ...Object.values(service).flatMap(entry => entry.products)]
     .map(product => kinds.get(product)))
   const products = [...used].filter(kind => kind !== 'breg' && kind !== 'adapter').sort()
@@ -78,7 +79,8 @@ export function generatorArguments(plan, staged) {
     ...(plan.preview.actors === undefined ? [profile].filter(author => author !== null) : plan.proposalAuthorProfiles ?? [])
       .flatMap(author => ['--author-profile', member + '=' + author]),
     ...(products.length ? ['--products', products.join(',')] : []),
-    '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', pageFunction(name)]),
+    '--preview', ...plan.preview.functions.flatMap(name => publicFunctions.has(name)
+      ? ['--preview-public-function', name] : ['--preview-function', pageFunction(name)]),
     ...(plan.preview.coordinatorFunctions ?? []).flatMap(name => ['--preview-machine-function', name]),
     ...Object.entries(service).flatMap(([name, entry]) => ['--preview-service-function',
       name + '=' + entry.products.map(product => product + ':' + kinds.get(product)).join(',')]),

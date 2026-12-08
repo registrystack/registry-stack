@@ -403,6 +403,68 @@ test('an authored sign-in checks the function role before admission without expo
   assert.equal(host.calls[0].headers.authorization, undefined)
 })
 
+test('a public function reaches Session without an actor and strips visitor and host headers', async t => {
+  const trace = '00-' + 'e'.repeat(32) + '-' + 'f'.repeat(16) + '-01'
+  const callId = '1'.repeat(32)
+  const pass = 'rsp1_foreign2_' + 'A'.repeat(43)
+  const caller = Buffer.from(JSON.stringify({ kind: 'public', via: 'public' })).toString('base64url')
+  const sessionPeer = await listen(t, (request, response) => {
+    if (request.url === '/check/api/functions/search') {
+      response.writeHead(200, {
+        'registry-call-pass': pass, 'registry-call-id': callId, 'registry-call-timeout': '9000',
+        'registry-call-caller': caller, traceparent: '00-' + callId + '-' + '2'.repeat(16) + '-01',
+        'x-envoy-auth-headers-to-remove': 'cookie,authorization',
+      }).end()
+      return
+    }
+    response.writeHead(401, { 'cache-control': 'no-store', 'registry-session-answer': '1' }).end()
+  })
+  const host = await listen(t, (_request, response) => {
+    response.writeHead(200, {
+      'content-type': 'application/json', 'cache-control': 'public, max-age=600',
+      'set-cookie': 'application=opaque', 'registry-function-product-refused': 'true',
+      'registry-call-id': callId, traceparent: trace,
+    }).end('{"available":true}')
+  })
+  const session = createSessionGateway({ publicOrigin: sessionPeer.origin, checkOrigin: sessionPeer.origin })
+  const root = await mkdtemp(join(tmpdir(), 'registry-public-function-preview-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Search</p>')
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', breg: host.origin, session, application: host.origin, publicDirectory: root,
+    sessionProducts: { permits: { origin: host.origin, kind: 'breg' } },
+    preview: { page: '/', functions: ['search', 'staff'], publicFunctions: ['search'], actors: { staff: { breg: {} } } },
+  })
+  t.after(() => gateway.close())
+  const url = gateway.origin + '/api/functions/'
+  assert.equal((await fetch(url + 'search', { headers: { origin: 'https://other.example' } })).status, 403)
+  assert.equal((await fetch(url + 'search', { method: 'POST' })).status, 403)
+  for (const method of ['GET', 'POST']) {
+    const response = await fetch(url + 'search', { method, headers: {
+      ...method === 'POST' && { origin: gateway.origin, cookie: sessionCookie },
+      traceparent: trace, tracestate: 'canary=private', baggage: 'canary=private',
+      'x-forwarded-for': '192.0.2.1', 'user-agent': 'visitor-canary',
+    } })
+    assert.equal(response.status, 200)
+    assert.deepEqual(await response.json(), { available: true })
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    for (const name of ['set-cookie', 'registry-function-product-refused', 'registry-call-id', 'traceparent']) {
+      assert.equal(response.headers.get(name), null, name)
+    }
+  }
+  assert.deepEqual(sessionPeer.calls.map(call => call.url), ['/check/api/functions/search', '/check/api/functions/search'])
+  assert.equal(sessionPeer.calls[1].headers.cookie, undefined)
+  assert.equal(host.calls.length, 2)
+  for (const call of host.calls) {
+    assert.equal(call.headers['registry-call-caller'], caller)
+    assert.notEqual(call.headers.traceparent, trace)
+    assert.notEqual(call.headers['user-agent'], 'visitor-canary')
+    for (const name of ['cookie', 'tracestate', 'baggage', 'x-forwarded-for']) assert.equal(call.headers[name], undefined, name)
+  }
+  assert.equal((await fetch(url + 'staff', { headers: { 'registry-client': 'page' } })).status, 401)
+  assert.equal(sessionPeer.calls.at(-1).url, '/session/me')
+})
+
 test('a page function receives only the call pass and caller Session admitted', async t => {
   await checkPageCaller(t, false)
 })

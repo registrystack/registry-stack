@@ -1,5 +1,5 @@
 import { request as sendHttp } from 'node:http'
-import { callTraceparent, newCallId } from './call-pass.mjs'
+import { callTraceparent, newCallId, releasePath } from './call-pass.mjs'
 
 const defaultMaximumResponseBytes = 4 * 1024 * 1024
 const sessionProblemType = 'https://id.registrystack.org/problems/registry-platform/session/'
@@ -13,6 +13,7 @@ const passRequestHeaders = new Set([
   'authorization', 'registry-function-authority', 'registry-declaration-digest', 'registry-bundle-digest',
   'registry-function-status', 'cookie', 'registry-source-profile',
 ])
+const releaseRequestHeaders = new Set([...passRequestHeaders, 'registry-function-product-refused'])
 const reviewRequestHeaders = new Set(['authorization'])
 const publicRequestHeaders = new Set([
   'accept', 'content-type', 'cookie', 'origin', 'sec-fetch-site', 'registry-client',
@@ -435,10 +436,10 @@ export function createSessionGateway({
 
   async function passCheck(request) {
     const pass = presentedPass(request)
-    const result = await door(request, passEndpoint, '/pass', passRequestHeaders, passAllowHeaders)
+    const release = request?.method === 'DELETE' && request?.target === releasePath
+    const result = await door(request, passEndpoint, '/pass', release ? releaseRequestHeaders : passRequestHeaders, passAllowHeaders)
     if (result.kind === 'answer') {
-      if (request?.method === 'DELETE' && request?.target === '/registry-call-pass'
-        && result.response.status === 204 && pass !== undefined) forgetPass(pass)
+      if (release && result.response.status === 204 && pass !== undefined) forgetPass(pass)
       return result
     }
     const entry = pass === undefined ? undefined : passDeadlines.get(pass)

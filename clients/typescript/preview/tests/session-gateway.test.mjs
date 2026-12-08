@@ -363,6 +363,15 @@ test('a checked pass can be released only through the pinned private pass door',
   }])
 })
 
+test('the private pass door preserves the product refusal marker on release', async t => {
+  const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
+  const { session, peer } = await gateway(t, (_request, response) => response.writeHead(204).end())
+  const headers = { authorization: 'Bearer ' + pass, 'registry-function-product-refused': 'true' }
+  await session.passCheck(request('/products/public/v1/availability', { method: 'GET', headers }))
+  await session.passCheck(request('/registry-call-pass', { method: 'DELETE', headers }))
+  assert.deepEqual(peer.calls.map(call => call.headers['registry-function-product-refused']), [undefined, 'true'])
+})
+
 test('the pass check forwards the exact product target and only the pass-door headers', async t => {
   const pass = 'rsp1_abcdefgh_' + 'A'.repeat(43)
   const traceparent = '00-' + '1'.repeat(32) + '-' + '2'.repeat(16) + '-01'
