@@ -269,6 +269,11 @@ pub(crate) fn facts(
     facts
         .access_profiles
         .push(build_profile("explain".to_owned(), &oidc.explain_scope));
+    if let Some(scope) = &oidc.availability_scope {
+        facts
+            .access_profiles
+            .push(build_profile("availability".to_owned(), scope));
+    }
     for (profile_id, profile) in &oidc.appointment_read_profiles {
         facts.access_profiles.push(build_profile(
             bounded_profile_id("appointment-read-", profile_id),

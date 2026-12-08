@@ -43,6 +43,10 @@ pub(super) struct DevFacts {
     pub principal_claims: BTreeMap<String, String>,
 }
 
+/// The isolated Scheduling availability profile that the developer tool
+/// configures in both its offline facts runtime and the serving runtime.
+pub(super) const SCHEDULING_AVAILABILITY_SCOPE: &str = "scheduling:public-availability";
+
 /// Query validated product contracts offline. The temporary runtime
 /// configurations supply only the issuer context and mock paths needed by the
 /// owning tools, which read no database, endpoint, or secret.
@@ -775,6 +779,8 @@ fn runtime_for_facts(
             config["cleanup"] = json!({"erasure": "active"});
         }
         Product::Scheduling => {
+            config["authentication"]["oidc"]["availabilityScope"] =
+                json!(SCHEDULING_AVAILABILITY_SCOPE);
             config["audit"]
                 .as_object_mut()
                 .expect("audit mapping")

@@ -334,7 +334,8 @@ impl BuildPlan {
         }
         super::esignet_run::check_preview_function_entries(
             document.get("functions"),
-            self.page_functions().map(|function| function.id.as_str()),
+            self.page_functions()
+                .map(|function| (function.id.as_str(), self.is_public_function(&function.id))),
         )?;
         check_session_ui_pages(&document, use_dev_ui && self.ui.dev.is_some()).map_err(Into::into)
     }
@@ -364,6 +365,12 @@ impl BuildPlan {
                 .as_array()
                 .is_some_and(|page| page.iter().any(|id| id == function.id.as_str()))
         })
+    }
+
+    fn is_public_function(&self, id: &LocalId) -> bool {
+        self.preview["publicFunctions"]
+            .as_array()
+            .is_some_and(|public| public.iter().any(|name| name == id.as_str()))
     }
 
     pub(super) fn page_service_authorities(
@@ -530,10 +537,15 @@ impl BuildPlan {
                     .function_products
                     .get(&function.id)
                     .map_or(&[] as &[LocalId], Vec::as_slice);
+                let admission = if self.is_public_function(&function.id) {
+                    json!({"public": {}})
+                } else {
+                    json!({"page": {"signIns": [super::session_run::SIGN_IN]}})
+                };
                 let mut entry = json!({
                     "prefix": format!("/api/functions/{name}"),
                     "asCaller": products(callers)?,
-                    "callers": {"page": {"signIns": [super::session_run::SIGN_IN]}},
+                    "callers": admission,
                     "timeoutSeconds": function.timeout_seconds,
                 });
                 if let Some(authority) = self.function_service_products.get(&function.id) {
@@ -725,6 +737,7 @@ impl BuildPlan {
 struct ServedFunctions {
     entries: BTreeMap<LocalId, PathBuf>,
     page: Vec<LocalId>,
+    public: Vec<LocalId>,
     coordinator_only: Vec<LocalId>,
     machine: BTreeSet<LocalId>,
     actors: BTreeMap<LocalId, Vec<String>>,
@@ -734,7 +747,7 @@ struct ServedFunctions {
     manifest: Vec<ManifestFunction>,
 }
 
-/// Serve every function with a page, machine or Coordinator caller. A
+/// Serve every function with a public, page, machine or Coordinator caller. A
 /// function the preview cannot serve, or one that reaches a product the
 /// preview does not route, is refused in service.yaml, with every finding at
 /// once.
@@ -759,6 +772,7 @@ fn serve_functions(
     let mut served = ServedFunctions {
         entries: BTreeMap::new(),
         page: Vec::new(),
+        public: Vec::new(),
         coordinator_only: Vec::new(),
         machine: BTreeSet::new(),
         actors: BTreeMap::new(),
@@ -840,7 +854,10 @@ fn serve_functions(
             ));
         }
         served.entries.insert(id.clone(), entry.clone());
-        if let Some(page) = &function.callers.page {
+        if function.callers.public {
+            served.public.push(id.clone());
+            served.page.push(id.clone());
+        } else if let Some(page) = &function.callers.page {
             served.page.push(id.clone());
             let admitted: Vec<_> = actors
                 .iter()
@@ -1087,14 +1104,14 @@ impl Preview {
         let authored_session = service
             .session
             .as_ref()
-            .map(|file| capture_external_session(file))
+            .map(|file| capture_authored_session(file))
             .transpose()?
             .flatten();
         if service.session.is_some() && authored_session.is_none() {
             return plan::refuse(
                 "/preview",
-                "Checked Session routes are unsupported in local browser previews.",
-                "Use a preview service without Session.",
+                "Checked Session routes need a public page or an external sign-in in local browser previews.",
+                "Declare public pages or an external sign-in, or use a preview service without Session.",
             )
             .map_err(Into::into);
         }
@@ -1288,6 +1305,9 @@ impl Preview {
             .context("the preview is a mapping")?;
         policy.remove("secrets");
         policy.insert("functions".into(), json!(served.page));
+        if !served.public.is_empty() {
+            policy.insert("publicFunctions".into(), json!(served.public));
+        }
         policy.insert(
             "coordinatorFunctions".into(),
             json!(served.coordinator_only),
@@ -1414,7 +1434,7 @@ impl Preview {
     }
 }
 
-fn capture_external_session(file: &Path) -> Result<Option<AuthoredSession>> {
+fn capture_authored_session(file: &Path) -> Result<Option<AuthoredSession>> {
     let bytes = plan::read(file, registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64)?;
     let Some(document) = Reader::new(file.display().to_string()).scan(&bytes)? else {
         return Ok(None);
@@ -1426,7 +1446,10 @@ fn capture_external_session(file: &Path) -> Result<Option<AuthoredSession>> {
                 .is_some_and(|provider| !provider.is_null())
         })
     });
-    Ok(external.then(|| AuthoredSession {
+    let public_page = document["pages"]
+        .as_array()
+        .is_some_and(|pages| pages.iter().any(|page| page["public"] == true));
+    Ok((external || public_page).then(|| AuthoredSession {
         file: file.to_owned(),
         digest: registry_platform_config::sha256_uri(&bytes),
     }))
@@ -2256,14 +2279,38 @@ functions:
             .unwrap();
         }));
         assert!(
-            error.contains("Checked Session routes are unsupported in local browser previews."),
+            error.contains("Checked Session routes need a public page or an external sign-in"),
             "{error}"
         );
         assert!(
-            error.contains("Use a preview service without Session."),
+            error.contains("or use a preview service without Session."),
             "{error}"
         );
         assert!(!error.contains("2870"), "{error}");
+    }
+
+    #[test]
+    fn public_pages_are_captured_with_the_native_staff_sign_in() {
+        let session = concat!(
+            "apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1\n",
+            "kind: PlatformSessionRuntimeConfig\n",
+            "pages: [{prefix: /public/, public: true}, {prefix: /staff/, signIn: staff}]\n",
+            "signIns: {staff: {clientId: staff, clientSecretRef: secret:file/staff, scopes: []}}\n",
+        );
+        let built = build_with(actors(), |root| {
+            fs::write(root.join("session.yaml"), session).unwrap();
+            fs::write(
+                root.join("service.yaml"),
+                format!("{SERVICE}session: session.yaml\n"),
+            )
+            .unwrap();
+        })
+        .unwrap();
+        let captured = built.authored_session.expect("the authored pages");
+        assert_eq!(
+            captured.digest,
+            registry_platform_config::sha256_uri(session.as_bytes())
+        );
     }
 
     #[test]
@@ -2320,7 +2367,7 @@ functions:
             .unwrap();
         }));
         assert!(
-            error.contains("Checked Session routes are unsupported in local browser previews."),
+            error.contains("Checked Session routes need a public page or an external sign-in"),
             "{error}"
         );
     }
@@ -2585,6 +2632,27 @@ functions:
         let input = serde_json::to_value(&built).unwrap();
         assert!(input.get("serviceId").is_none(), "{input}");
         assert_eq!(input["manifestFunctions"], json!([]));
+    }
+
+    #[test]
+    fn preview_public_functions_use_the_page_route_without_an_actor() {
+        let built = build_with(actors(), |root| {
+            declare(
+                root,
+                "",
+                "functions:\n  search:\n    asService: {role: flow, products: [permits]}\n    callers: {public: {}}\n  staff:\n    callers: {page: {}}\n",
+                &["search", "staff"],
+            );
+        })
+        .unwrap();
+        assert_eq!(built.preview["publicFunctions"], json!(["search"]));
+        assert_eq!(built.preview["functions"], json!(["search", "staff"]));
+        assert_eq!(built.preview["coordinatorFunctions"], json!([]));
+        assert!(built.preview["functionActors"].get("search").is_none());
+        assert_eq!(
+            built.preview["functionActors"]["staff"],
+            json!(["applicant", "officer"])
+        );
     }
 
     #[test]

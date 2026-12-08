@@ -254,7 +254,30 @@ pub(super) fn resolve(
     let roles = service_roles
         .as_ref()
         .map_or(&empty_roles, |service| &service.roles);
+    let public_roles: BTreeSet<_> = compiled
+        .as_ref()
+        .into_iter()
+        .flat_map(|service| &service.compiled_functions)
+        .filter(|function| function.callers.public)
+        .filter_map(|function| {
+            function
+                .as_service
+                .as_ref()
+                .map(|identity| identity.role.as_str())
+        })
+        .collect();
     for (name, person) in &people {
+        if person
+            .roles
+            .iter()
+            .any(|role| public_roles.contains(role.as_str()))
+        {
+            return Err(refusal(
+                document,
+                &format!("/people/{}/roles", escape_pointer_segment(name)),
+                "A public function's service role belongs only to its generated client. Remove it from this person's roles.",
+            ).into());
+        }
         let assignment = assign_roles(roles, &person.roles).map_err(|error| {
             refusal(
                 document,

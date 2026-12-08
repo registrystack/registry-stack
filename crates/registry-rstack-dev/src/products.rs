@@ -3507,6 +3507,8 @@ impl<'a> ProductRunner<'a> {
                 config["identity"] = json!({"databaseId": identity});
                 config["authentication"] = json!({"oidc": issuer_set(oidc)});
                 if product == Product::Scheduling {
+                    config["authentication"]["oidc"]["availabilityScope"] =
+                        json!(super::dev_facts::SCHEDULING_AVAILABILITY_SCOPE);
                     config["taskGrantStatus"] = json!("unchecked-final-fifteen-minutes");
                     if let Some(external) = &self.input.plan.external_scheduling {
                         external.task_grant.configure(
