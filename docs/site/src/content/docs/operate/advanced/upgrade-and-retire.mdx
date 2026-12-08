@@ -445,11 +445,11 @@ so a binary that cannot run leaves the installed toolset selected.
 ## Retain BReg state when upgrading to v0.55.0
 
 :::caution[Retained packages with generated Record identifiers]
-The v0.55.0 and v0.55.1 predecessor readers refuse sealed v0.53.0 and v0.54.0 packages with
-generated Record identifiers when you build a successor. `bregctl test` and `bregctl package`
-with `--baseline-package` report `package.baseline.predecessor-unreadable`. If this affects your
-upgrade, keep the original seal and stay on your current Base Registry Engine version until the
-fix ships. [Generated identifier predecessor defect](https://github.com/registrystack/registry-stack/issues/3154)
+The v0.55.0 and v0.55.1 tools refuse packages that contain generated Record identifiers when they
+read them as migration predecessors. This includes the v0.53.0 and v0.54.0 seals in this procedure
+and packages sealed with v0.55.0 or v0.55.1. `bregctl test` and `bregctl package` with
+`--baseline-package` report `package.baseline.predecessor-unreadable`. Keep the original seal
+and stay on your working deployment until the fix ships. [Generated identifier predecessor defect](https://github.com/registrystack/registry-stack/issues/3154)
 :::
 
 Use the sealed package currently active in BReg v0.54.0 as the predecessor. If you have retained
