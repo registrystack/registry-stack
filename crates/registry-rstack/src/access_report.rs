@@ -6,7 +6,6 @@ use registry_rstack_service::{
     access_report::{AccessReport, Change},
     plan, Options,
 };
-use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -57,14 +56,8 @@ pub(super) fn run(args: &Args, format: ReportFormat) -> Result<(), CliFailure> {
             report.to_string().trim_end_matches('\n')
         ))?,
         (ReportFormat::Json, changes) => {
-            #[derive(Serialize)]
-            struct Output {
-                #[serde(flatten)]
-                report: AccessReport,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                changes: Option<Vec<Change>>,
-            }
-            let json = serde_json::to_string(&Output { report, changes })
+            let json = report
+                .into_json(changes)
                 .map_err(|error| CliFailure::operational(error.to_string()))?;
             write_stdout(format_args!("{json}"))?;
         }

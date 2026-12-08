@@ -1117,7 +1117,8 @@ async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch })
   assert.equal(manifest.declarationDigest, sha256(await readFile(join(project, 'service.yaml'))))
   assert.equal(manifest.declarationDigest, report.declarationDigest)
   assert.deepEqual(JSON.parse(await readFile(join(output, 'access-report.json'), 'utf8')), {
-    reportVersion: 1, declarationDigest: manifest.declarationDigest, identities: [], functions: [],
+    apiVersion: 'id.registrystack.org/formats/rstack/access-report/v1alpha1', kind: 'RStackAccessReport',
+    reportVersion: 1, declarationDigest: `sha256:${manifest.declarationDigest}`, identities: [], functions: [],
   })
   const staticOutput = 'project/web/dist'
   assert.equal(manifest.staticOutput, staticOutput)
@@ -1237,9 +1238,13 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, medic
   const accessPath = join(first.output, 'access-report.json')
   const accessBytes = await readFile(accessPath)
   const access = JSON.parse(accessBytes)
-  assert.deepEqual(access, JSON.parse(await command(rstack,
-    ['service', 'access-report', join(project, 'service.yaml'), '--format', 'json'], env)))
-  assert.equal(access.declarationDigest, first.report.declarationDigest)
+  const serviceFile = join(project, 'service.yaml')
+  assert.equal(accessBytes.toString('utf8'), await command(rstack,
+    ['service', 'access-report', serviceFile, '--format', 'json'], env))
+  const comparison = JSON.parse(await command(rstack,
+    ['service', 'access-report', serviceFile, '--against', accessPath, '--format', 'json'], env))
+  assert.deepEqual(comparison, { ...access, changes: [] })
+  assert.equal(access.declarationDigest, `sha256:${first.report.declarationDigest}`)
   const check = JSON.parse(await command(rstack, devArgs('check', project), env))
   assert.deepEqual(check.functionAccess, access.functions)
   const human = await command(rstack, devArgs('check', project).slice(0, -2), env)

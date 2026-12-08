@@ -16,14 +16,14 @@ use std::path::{Component, Path, PathBuf};
 const MANIFEST: &str = "manifest.json";
 const MAXIMUM_MANIFEST_BYTES: u64 = 1024 * 1024;
 
-pub(super) fn write_access_report(built: &Path, report: &AccessReport) -> Result<()> {
+pub(super) fn write_access_report(built: &Path, report: AccessReport) -> Result<()> {
+    let json = report.into_json(None)?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(built.join(BUNDLE_FILE))
         .context("cannot create the preview access report")?;
-    serde_json::to_writer(&mut file, report)?;
-    file.write_all(b"\n")?;
+    writeln!(file, "{json}")?;
     Ok(())
 }
 

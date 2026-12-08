@@ -1,6 +1,8 @@
 {
+  "apiVersion": "id.registrystack.org/formats/rstack/access-report/v1alpha1",
+  "kind": "RStackAccessReport",
   "reportVersion": 1,
-  "declarationDigest": "e64b351d62df51aa7741721fa5e120e4214cfd65de19073eab243bd244e05d14",
+  "declarationDigest": "sha256:e64b351d62df51aa7741721fa5e120e4214cfd65de19073eab243bd244e05d14",
   "identities": [
     {
       "role": "reader",
@@ -18,7 +20,6 @@
     {
       "id": "daily",
       "callers": {
-        "page": null,
         "machine": {
           "roles": []
         },
@@ -98,11 +99,9 @@
         "page": {
           "roles": []
         },
-        "machine": null,
         "coordinator": false
       },
       "asCaller": [],
-      "asService": null,
       "personCanStartServiceCall": false,
       "secrets": [],
       "connections": [],

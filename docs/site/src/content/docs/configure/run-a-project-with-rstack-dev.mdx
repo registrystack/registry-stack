@@ -781,8 +781,10 @@ rstack service access-report service.yaml --since HEAD
 rstack service access-report service.yaml --against previous-report.json
 ```
 
-Save a full baseline for a future comparison with `--format json`. To require review of
-subsequent changes, write `access-report.txt` alongside the declaration and keep it in your project.
+Save a full baseline for a future comparison with `--format json`.
+`--against` reads a saved `RStackAccessReport`, including the `access-report.json` from a preview export.
+JSON reports have a 1 MiB limit. For a larger declaration, use the same `--function ID` when you save and compare a smaller baseline.
+To require review of subsequent changes, write `access-report.txt` alongside the declaration and keep it in your project.
 
 ```sh
 rstack service access-report service.yaml --write
@@ -796,7 +798,10 @@ the kept report after you approve them.
 {/* Evidence: crates/registry-rstack/tests/access_report.rs
     access_report_has_stable_text_and_json_and_filters_by_function,
     access_report_compares_json_and_historical_declarations,
+    saved_access_report_has_the_envelope_that_against_requires,
+    an_expanded_access_report_over_the_read_limit_cannot_be_saved_as_json,
     a_kept_report_is_optional_until_written_and_fails_closed_when_stale;
+    products/platform/scripts/test-service-previews.mjs exportPreview;
     crates/registry-rstack-dev/src/lib.rs write_check_report, export_preview;
     crates/registry-platform-config/src/service_compiler/access_report.rs check_kept. */}
 

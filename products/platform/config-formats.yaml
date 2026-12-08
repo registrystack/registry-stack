@@ -1118,6 +1118,46 @@ formats:
       - pointer: /functions/*/connections
         whenOmitted: closed
     restrictingMembers: [/functions/*/callers, /functions/*/callers/page/roles, /functions/*/callers/machine/roles, /functions/*/asCaller, /functions/*/asService/products]
+  - id: rstack/access-report
+    product: rstack
+    title: Registry Stack function access report
+    files: []
+    syntax: json
+    audience: generated
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/rstack/access-report/v1alpha1
+      kind: RStackAccessReport
+      checkedBy:
+        file: crates/registry-platform-config/src/service_compiler/access_report.rs
+        symbol: FORMAT
+    target:
+      apiVersion: id.registrystack.org/formats/rstack/access-report/v1alpha1
+      kind: RStackAccessReport
+    schema:
+      path: products/platform/generated/dev/access-report.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/rstack/access-report/access-report.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-rstack-dev --features schema --example dev-schema -- --output products/platform/generated/dev
+      driftCheck: products/platform/scripts/check-dev-schemas.sh
+    reader:
+      crate: registry-platform-config
+      file: crates/registry-platform-config/src/service_compiler/access_report.rs
+      function: read_baseline
+      type: AccessReport
+    emittedBy:
+      file: crates/registry-platform-config/src/service_compiler/access_report.rs
+      symbol: into_json
+    check: rstack service access-report {project}/service.yaml --against {file}
+    example: crates/registry-rstack/tests/access-report.golden.json
+    conformance:
+      requiredText: /declarationDigest
+      optionalText: none
+      integer: /functions/1/limits/timeoutSeconds
+      boolean: /functions/0/outbound/enforced
+      set: /functions/1/secrets
+    securityMembers: []
+    restrictingMembers: []
   - id: breg/example-scenarios
     product: breg
     title: Example scenarios

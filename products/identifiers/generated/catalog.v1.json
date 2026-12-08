@@ -7583,16 +7583,34 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/schemas/rstack/access-report/access-report.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Registry Stack function access report",
+      "description": "Development plan, journey, service, and saved function access report JSON Schemas that `rstack` reads.",
+      "source": {
+        "path": "crates/registry-rstack-dev/src/schema.rs",
+        "sha256": "937e1c69c9b5d3f6fac4ed76a5905b0c03577e66a594dd692f0150d99370f528"
+      },
+      "artifact": {
+        "path": "products/platform/generated/dev/access-report.v1alpha1.schema.json",
+        "sha256": "c18de7bb209373b0b4d859700827974ed180e4c6516c893f049a3b798db51e7d",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json",
       "kind": "schema",
       "status": "active",
       "compatibilityLine": "v1alpha1",
       "owner": "platform",
       "title": "Registry Stack development plan",
-      "description": "Development plan, journey, and service JSON Schemas that `rstack dev` reads.",
+      "description": "Development plan, journey, service, and saved function access report JSON Schemas that `rstack` reads.",
       "source": {
         "path": "crates/registry-rstack-dev/src/schema.rs",
-        "sha256": "2b59beddda31e056f775b8cde4256eeeace76bc9a01c0df3b3cbff3197e9a503"
+        "sha256": "937e1c69c9b5d3f6fac4ed76a5905b0c03577e66a594dd692f0150d99370f528"
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
@@ -7625,10 +7643,10 @@
       "compatibilityLine": "v1alpha1",
       "owner": "platform",
       "title": "Registry Stack authored development journeys",
-      "description": "Development plan, journey, and service JSON Schemas that `rstack dev` reads.",
+      "description": "Development plan, journey, service, and saved function access report JSON Schemas that `rstack` reads.",
       "source": {
         "path": "crates/registry-rstack-dev/src/schema.rs",
-        "sha256": "2b59beddda31e056f775b8cde4256eeeace76bc9a01c0df3b3cbff3197e9a503"
+        "sha256": "937e1c69c9b5d3f6fac4ed76a5905b0c03577e66a594dd692f0150d99370f528"
       },
       "artifact": {
         "path": "products/platform/generated/dev/journeys.v1alpha1.schema.json",
@@ -7643,10 +7661,10 @@
       "compatibilityLine": "v1alpha1",
       "owner": "platform",
       "title": "Registry Stack service",
-      "description": "Development plan, journey, and service JSON Schemas that `rstack dev` reads.",
+      "description": "Development plan, journey, service, and saved function access report JSON Schemas that `rstack` reads.",
       "source": {
         "path": "crates/registry-rstack-dev/src/schema.rs",
-        "sha256": "2b59beddda31e056f775b8cde4256eeeace76bc9a01c0df3b3cbff3197e9a503"
+        "sha256": "937e1c69c9b5d3f6fac4ed76a5905b0c03577e66a594dd692f0150d99370f528"
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",

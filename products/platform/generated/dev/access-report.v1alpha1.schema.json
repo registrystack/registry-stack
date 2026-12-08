@@ -1,0 +1,315 @@
+{
+  "$defs": {
+    "Callers": {
+      "additionalProperties": false,
+      "properties": {
+        "coordinator": {
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/RoleCallers"
+        },
+        "page": {
+          "$ref": "#/$defs/RoleCallers"
+        }
+      },
+      "required": [
+        "coordinator"
+      ],
+      "type": "object"
+    },
+    "Change": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "direction": {
+          "$ref": "#/$defs/Direction"
+        }
+      },
+      "required": [
+        "direction",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "CompiledLimits": {
+      "additionalProperties": false,
+      "description": "Bounds on a function's calls.",
+      "properties": {
+        "bodyBytes": {
+          "description": "The largest request body of one call.",
+          "format": "uint32",
+          "maximum": 8388608,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "perCaller": {
+          "description": "Calls one caller may have running at once.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "timeoutSeconds": {
+          "format": "uint32",
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Calls the function may have running at once.",
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "timeoutSeconds",
+        "bodyBytes",
+        "perCaller",
+        "total"
+      ],
+      "type": "object"
+    },
+    "ConnectionKind": {
+      "description": "The private connection protocols a service can declare.",
+      "enum": [
+        "postgres",
+        "tcp"
+      ],
+      "type": "string"
+    },
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "Direction": {
+      "enum": [
+        "widened",
+        "narrowed"
+      ],
+      "type": "string"
+    },
+    "FunctionAccess": {
+      "additionalProperties": false,
+      "properties": {
+        "asCaller": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "asService": {
+          "$ref": "#/$defs/ServiceAuthority"
+        },
+        "callers": {
+          "$ref": "#/$defs/Callers"
+        },
+        "connections": {
+          "items": {
+            "$ref": "#/$defs/ManifestConnection"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "limits": {
+          "$ref": "#/$defs/CompiledLimits"
+        },
+        "outbound": {
+          "$ref": "#/$defs/Outbound"
+        },
+        "personCanStartServiceCall": {
+          "type": "boolean"
+        },
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id",
+        "callers",
+        "asCaller",
+        "personCanStartServiceCall",
+        "secrets",
+        "connections",
+        "limits",
+        "outbound"
+      ],
+      "type": "object"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "ManifestConnection": {
+      "additionalProperties": false,
+      "description": "A function's connection in the bundle manifest.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ConnectionKind"
+        },
+        "name": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "Outbound": {
+      "additionalProperties": false,
+      "properties": {
+        "enforced": {
+          "const": false,
+          "type": "boolean"
+        },
+        "hosts": {
+          "items": {
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$",
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "hosts",
+        "enforced"
+      ],
+      "type": "object"
+    },
+    "RoleCallers": {
+      "additionalProperties": false,
+      "properties": {
+        "roles": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "roles"
+      ],
+      "type": "object"
+    },
+    "ServiceAuthority": {
+      "additionalProperties": false,
+      "properties": {
+        "products": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "role",
+        "products"
+      ],
+      "type": "object"
+    },
+    "ServiceIdentityAccess": {
+      "additionalProperties": false,
+      "properties": {
+        "functions": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "products": {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "role": {
+          "$ref": "#/$defs/LocalId"
+        }
+      },
+      "required": [
+        "role",
+        "products",
+        "functions"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/rstack/access-report/access-report.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/rstack/access-report/v1alpha1",
+      "description": "The format and version this file is written in.",
+      "type": "string"
+    },
+    "changes": {
+      "description": "Differences from the earlier report selected for the command, when supplied.",
+      "items": {
+        "$ref": "#/$defs/Change"
+      },
+      "type": "array"
+    },
+    "declarationDigest": {
+      "$ref": "#/$defs/Digest"
+    },
+    "functions": {
+      "items": {
+        "$ref": "#/$defs/FunctionAccess"
+      },
+      "type": "array",
+      "uniqueItems": true
+    },
+    "identities": {
+      "items": {
+        "$ref": "#/$defs/ServiceIdentityAccess"
+      },
+      "type": "array"
+    },
+    "kind": {
+      "const": "RStackAccessReport",
+      "description": "The kind of document this file is.",
+      "type": "string"
+    },
+    "reportVersion": {
+      "const": 1,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "reportVersion",
+    "declarationDigest",
+    "identities",
+    "functions"
+  ],
+  "title": "Registry Stack function access report",
+  "type": "object"
+}

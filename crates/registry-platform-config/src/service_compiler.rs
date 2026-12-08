@@ -32,20 +32,28 @@ pub const SERVICE_PLAN_VERSION: &str = "v1alpha1";
 
 /// The timeout of a function that declares no `limits`.
 pub const DEFAULT_FUNCTION_TIMEOUT_SECONDS: u32 = 10;
+const MAXIMUM_FUNCTION_TIMEOUT_SECONDS: u32 = 900;
 
 /// The longest timeout a function with a page caller may declare.
 pub const MAXIMUM_PAGE_FUNCTION_TIMEOUT_SECONDS: u32 = 60;
 
 /// The largest request body a function takes when it declares no `bodyBytes`.
 pub const DEFAULT_FUNCTION_BODY_BYTES: u32 = 1_048_576;
+const MAXIMUM_FUNCTION_BODY_BYTES: u32 = 8_388_608;
 
 /// The calls one caller may have running at once when a function declares no
 /// `concurrency.perCaller`.
 pub const DEFAULT_FUNCTION_CONCURRENCY_PER_CALLER: u32 = 8;
+const MAXIMUM_FUNCTION_CONCURRENCY_PER_CALLER: u32 = 64;
 
 /// The calls a function may have running at once when it declares no
 /// `concurrency.total`.
 pub const DEFAULT_FUNCTION_CONCURRENCY_TOTAL: u32 = 32;
+const MAXIMUM_FUNCTION_CONCURRENCY_TOTAL: u32 = 256;
+
+#[cfg(feature = "schema")]
+const HOST_NAME_PATTERN: &str =
+    r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$";
 
 const DEV_FORMAT: FormatSpec = FormatSpec {
     kind: "RStackDev",
@@ -150,7 +158,7 @@ struct FunctionDeclaration {
             "items" = {
                 "type": "string",
                 "maxLength": 253,
-                "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
+                "pattern": HOST_NAME_PATTERN
             }
         ))
     )]
@@ -196,6 +204,7 @@ pub struct CompiledConnection {
 
 /// A function's connection in the bundle manifest.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ManifestConnection {
     pub name: LocalId,
@@ -265,13 +274,13 @@ struct LimitsDeclaration {
         feature = "schema",
         schemars(extend("default" = DEFAULT_FUNCTION_TIMEOUT_SECONDS))
     )]
-    timeout_seconds: Option<BoundedU32<1, 900>>,
+    timeout_seconds: Option<BoundedU32<1, MAXIMUM_FUNCTION_TIMEOUT_SECONDS>>,
     /// The largest request body one call may send, in bytes, from 1 to 8388608. Omit for 1048576.
     #[cfg_attr(
         feature = "schema",
         schemars(extend("default" = DEFAULT_FUNCTION_BODY_BYTES))
     )]
-    body_bytes: Option<BoundedU32<1, 8_388_608>>,
+    body_bytes: Option<BoundedU32<1, MAXIMUM_FUNCTION_BODY_BYTES>>,
     /// How many calls may run at once. Omit for 8 per caller and 32 in all.
     concurrency: Option<ConcurrencyDeclaration>,
     /// Reserved for streamed answers.
@@ -294,13 +303,13 @@ struct ConcurrencyDeclaration {
         feature = "schema",
         schemars(extend("default" = DEFAULT_FUNCTION_CONCURRENCY_PER_CALLER))
     )]
-    per_caller: Option<BoundedU32<1, 64>>,
+    per_caller: Option<BoundedU32<1, MAXIMUM_FUNCTION_CONCURRENCY_PER_CALLER>>,
     /// Calls the function may have running at once, from 1 to 256. Omit for 32.
     #[cfg_attr(
         feature = "schema",
         schemars(extend("default" = DEFAULT_FUNCTION_CONCURRENCY_TOTAL))
     )]
-    total: Option<BoundedU32<1, 256>>,
+    total: Option<BoundedU32<1, MAXIMUM_FUNCTION_CONCURRENCY_TOTAL>>,
 }
 
 /// One function of a service, compiled from its declaration and resolved
@@ -420,15 +429,44 @@ pub struct MachineCallers {
 
 /// Bounds on a function's calls.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledLimits {
+    #[serde(deserialize_with = "read_function_limit::<_, MAXIMUM_FUNCTION_TIMEOUT_SECONDS>")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, MAXIMUM_FUNCTION_TIMEOUT_SECONDS>")
+    )]
     pub timeout_seconds: u32,
     /// The largest request body of one call.
+    #[serde(deserialize_with = "read_function_limit::<_, MAXIMUM_FUNCTION_BODY_BYTES>")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, MAXIMUM_FUNCTION_BODY_BYTES>")
+    )]
     pub body_bytes: u32,
     /// Calls one caller may have running at once.
+    #[serde(
+        deserialize_with = "read_function_limit::<_, MAXIMUM_FUNCTION_CONCURRENCY_PER_CALLER>"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, MAXIMUM_FUNCTION_CONCURRENCY_PER_CALLER>")
+    )]
     pub per_caller: u32,
     /// Calls the function may have running at once.
+    #[serde(deserialize_with = "read_function_limit::<_, MAXIMUM_FUNCTION_CONCURRENCY_TOTAL>")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, MAXIMUM_FUNCTION_CONCURRENCY_TOTAL>")
+    )]
     pub total: u32,
+}
+
+fn read_function_limit<'de, D: serde::Deserializer<'de>, const MAX: u32>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    BoundedU32::<1, MAX>::deserialize(deserializer).map(BoundedU32::get)
 }
 
 /// The SHA-256 of declaration bytes as 64 lower-case hex digits. The live

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Generated JSON Schemas for the development plan, journey and service files the
-//! runner reads.
+//! runner reads, and for saved function access reports.
 //!
 //! Each schema is derived from the types the plan reader decodes and
 //! published with the header the reader checks before decoding them. The
@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use registry_platform_config::service_roles;
+use registry_platform_config::{service_compiler::access_report, service_roles};
 use registry_platform_yaml::{EnvelopeRule, FormatSpec, VersionStatus};
 use serde_json::{json, Map, Value};
 
@@ -29,8 +29,15 @@ struct DevFormat {
     members: fn() -> schemars::Schema,
 }
 
-fn formats() -> [DevFormat; 3] {
+fn formats() -> [DevFormat; 4] {
     [
+        DevFormat {
+            namespace: "rstack",
+            format: "access-report",
+            title: "Registry Stack function access report",
+            spec: access_report::FORMAT,
+            members: access_report::schema,
+        },
         DevFormat {
             namespace: "rstack",
             format: "dev",
@@ -95,9 +102,8 @@ fn current_api_version(spec: &FormatSpec<'static>) -> &'static str {
     }
 }
 
-/// The reader checks `apiVersion` and `kind` and removes them before it
-/// decodes the members, so the derived schema lacks them; the published one
-/// requires both, each with the one value this release reads.
+/// The shared reader checks `apiVersion` and `kind` before decoding the
+/// members. The published schema adds both constants to the derived members.
 fn with_header(mut derived: Value, api_version: &str, kind: &str) -> Value {
     let Value::Object(object) = &mut derived else {
         unreachable!("a reader type derives an object schema")
