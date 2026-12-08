@@ -226,7 +226,7 @@ const BREG_REFERENCES: &[N] = &[
         scope: Scope::BregTarget,
         ..N::global("actions/*/plan/effects/*/clear/*", "BReg field")
     },
-    N::rooted("recordTypes/*/display/titleField", "BReg field"),
+    N::rooted("recordTypes/*/titleField", "BReg field"),
     N::global(
         "actions/*/commitGuards/evidence/*/provider",
         "BReg Evidence provider",
