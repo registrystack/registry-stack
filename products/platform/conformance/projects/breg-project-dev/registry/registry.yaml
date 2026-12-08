@@ -7,30 +7,33 @@ project:
   canonicalBaseIri: https://registry.example.invalid
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Conformance registry
-    description: Minimal product for the development-plan conformance corpus.
+  label: Conformance registry
+  description: Minimal product for the development-plan conformance corpus.
 package:
   sourceRevision: conformance-registry-0.1.0
 datasets:
   records:
-    display: {label: Records, description: Conformance records.}
+    label: Records
+    description: Conformance records.
 reviewAuthorities:
   local-review:
     protocol: id.registrystack.org/protocols/review/v1
-    display: {label: Local review, description: Review authority used by development-plan checks.}
+    label: Local review
+    description: Review authority used by development-plan checks.
 recordTypes:
   record:
     route: records
     primaryDataset: records
     mutationMode: mutable
-    display: {label: Record, description: A conformance record.}
+    label: Record
+    description: A conformance record.
     fields:
       - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 100, classification: internal}
       - {id: owner, type: string, required: true, minimumLength: 1, maximumLength: 100, classification: internal}
 actions:
   review-action:
-    display: {label: Review action, description: Create one conformance record.}
+    label: Review action
+    description: Create one conformance record.
     execution: {mode: immediate}
     inputs:
       - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 100, classification: internal}

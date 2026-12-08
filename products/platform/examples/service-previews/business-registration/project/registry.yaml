@@ -7,28 +7,25 @@ project:
   canonicalBaseIri: https://business-register.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Business register
-    description: Authoritative registered business records.
+  label: Business register
+  description: Authoritative registered business records.
 
 package:
   sourceRevision: business-register-0.1.0
 
 datasets:
   businesses:
-    display:
-      label: Registered businesses
-      description: Businesses registered by an authorized registrar.
+    label: Registered businesses
+    description: Businesses registered by an authorized registrar.
 
 recordTypes:
   business:
     route: businesses
     primaryDataset: businesses
     mutationMode: mutable
-    display:
-      label: Business
-      titleField: legal-name
-      description: One registered business.
+    label: Business
+    titleField: legal-name
+    description: One registered business.
     fields:
       - id: legal-name
         apiName: legalName
@@ -127,9 +124,8 @@ actionPlans:
 
 actions:
   register-business:
-    display:
-      label: Register business
-      description: Create a registered business Record from bounded registrar input.
+    label: Register business
+    description: Create a registered business Record from bounded registrar input.
     execution:
       mode: immediate
     inputs:
@@ -164,9 +160,8 @@ actions:
           label: Supply a nonblank registration number
 
   claim-business:
-    display:
-      label: Claim business
-      description: Consume an issued proof and create the link to the supplied trusted principal.
+    label: Claim business
+    description: Consume an issued proof and create the link to the supplied trusted principal.
     execution:
       mode: immediate
       concurrency: current-revision
@@ -222,9 +217,8 @@ actions:
               value: true
 
   issue-business-claim-proof:
-    display:
-      label: Issue business claim proof
-      description: Open a claim using a fresh operator-issued code after identity proofing.
+    label: Issue business claim proof
+    description: Open a claim using a fresh operator-issued code after identity proofing.
     execution:
       mode: immediate
     inputs:
@@ -260,9 +254,8 @@ actions:
               value: false
 
   deactivate-business-claim:
-    display:
-      label: Deactivate business claim
-      description: End a live membership and make its business eligible for a fresh proof.
+    label: Deactivate business claim
+    description: End a live membership and make its business eligible for a fresh proof.
     execution:
       mode: immediate
       concurrency: current-revision
@@ -310,9 +303,8 @@ accessProfiles:
   business-registrar:
     actorKind: human
     requesterClients: [business-registrar]
-    display:
-      label: Business registrar
-      description: Registers businesses and reads registered business Records.
+    label: Business registrar
+    description: Registers businesses and reads registered business Records.
     principalClaim: sub
     requiredScopes: ["registry:business:register"]
     permissions:

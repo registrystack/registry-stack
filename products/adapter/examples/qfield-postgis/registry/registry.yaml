@@ -6,27 +6,24 @@ project:
   canonicalBaseIri: https://field-sites.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: QField field sites
-    description: Synthetic field sites received from the QField PostGIS example.
+  label: QField field sites
+  description: Synthetic field sites received from the QField PostGIS example.
 
 package:
   sourceRevision: qfield-field-sites-0.1.0
 
 datasets:
   field-sites:
-    display:
-      label: Field sites
-      description: Synthetic sites registered from finalized field submissions.
+    label: Field sites
+    description: Synthetic sites registered from finalized field submissions.
 
 recordTypes:
   field-site:
     route: field-sites
     primaryDataset: field-sites
     mutationMode: create-only
-    display:
-      label: Field site
-      description: One site registered from one finalized field submission.
+    label: Field site
+    description: One site registered from one finalized field submission.
     fields:
       - id: owner
         type: string
@@ -88,9 +85,8 @@ recordTypes:
 
 actions:
   register-site:
-    display:
-      label: Register field site
-      description: Immediately create one site from a finalized field submission.
+    label: Register field site
+    description: Immediately create one site from a finalized field submission.
     execution:
       mode: immediate
     inputs:
@@ -161,9 +157,8 @@ actions:
               fromInput: contacts
 
   propose-site:
-    display:
-      label: Propose field site
-      description: Create one site through a service-owned Proposal with no synthetic external review.
+    label: Propose field site
+    description: Create one site through a service-owned Proposal with no synthetic external review.
     execution:
       mode: proposal
       proposal:

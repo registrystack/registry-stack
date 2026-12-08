@@ -6,31 +6,27 @@ project:
   version: 0.1.0
   defaultLanguage: en
   timezone: UTC
-  display:
-    label: Labelled directory
+  label: Labelled directory
 
 datasets:
   directory:
-    display:
-      label: Directory records
-      description: Entries maintained in the directory.
+    label: Directory records
+    description: Entries maintained in the directory.
 
 recordTypes:
   entry:
     primaryDataset: directory
     route: entries
     mutationMode: create-only
-    display:
-      label: Directory entry
+    label: Directory entry
     fields:
       - id: code
         type: string
         required: true
         maximumLength: 80
         classification: internal
-        display:
-          label: Entry code
-          description: The institution's reference for this entry.
+        label: Entry code
+        description: The institution's reference for this entry.
       - id: active
         type: boolean
         required: true
@@ -41,9 +37,8 @@ recordTypes:
         classification: internal
     hooks:
       - id: entry-created
-        display:
-          label: Entry notification
-          description: Announces a committed directory entry.
+        label: Entry notification
+        description: Announces a committed directory entry.
         phase: after
         trigger: created
         projection: [code]
@@ -53,9 +48,8 @@ recordTypes:
 
 statisticalDatasets:
   entry-counts:
-    display:
-      label: Monthly entry counts
-      description: Counts active entries by recording month.
+    label: Monthly entry counts
+    description: Counts active entries by recording month.
     recordType: entry
     population: active eq true
     period:
@@ -71,8 +65,7 @@ statisticalDatasets:
 
 actions:
   register-entry:
-    display:
-      label: Register entry
+    label: Register entry
     execution:
       mode: proposal
       proposal:
@@ -82,9 +75,8 @@ actions:
           mode: retain
         hooks:
           - id: proposal-submitted
-            display:
-              label: Submission notification
-              description: Announces a submitted entry proposal.
+            label: Submission notification
+            description: Announces a submitted entry proposal.
             transitions: [submitted]
             handler:
               type: url
@@ -95,9 +87,8 @@ actions:
         required: true
         maximumLength: 80
         classification: internal
-        display:
-          label: Entry reference
-          description: The code to give the new entry.
+        label: Entry reference
+        description: The code to give the new entry.
       - id: active
         type: boolean
         required: true
@@ -123,9 +114,8 @@ actions:
 
 accessProfiles:
   directory-editor:
-    display:
-      label: Directory editor
-      description: Maintains and reads directory entries.
+    label: Directory editor
+    description: Maintains and reads directory entries.
     default: true
     principalClaim: registry_principal
     requiredScopes: [directory:write]

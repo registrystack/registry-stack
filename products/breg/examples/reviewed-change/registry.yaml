@@ -6,22 +6,19 @@ project:
   canonicalBaseIri: https://directory.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Reviewed directory
-    description: A contact directory with reviewed name corrections.
+  label: Reviewed directory
+  description: A contact directory with reviewed name corrections.
 
 datasets:
   directory:
-    display:
-      label: Directory
-      description: Institutional contact records.
+    label: Directory
+    description: Institutional contact records.
 
 reviewAuthorities:
   local-review:
     protocol: id.registrystack.org/protocols/review/v1
-    display:
-      label: Directory review
-      description: External review authority bound by deployment configuration.
+    label: Directory review
+    description: External review authority bound by deployment configuration.
 
 recordTypes:
   contact:
@@ -30,9 +27,8 @@ recordTypes:
     mutationMode: mutable
     mutationPolicy:
       patch: proposal-required
-    display:
-      label: Contact
-      description: A contact whose name changes require review.
+    label: Contact
+    description: A contact whose name changes require review.
     fields:
       - id: name
         type: string
@@ -49,9 +45,8 @@ recordTypes:
 
 actions:
   correct-name:
-    display:
-      label: Correct contact name
-      description: Freeze one correction for independent review and automatic application.
+    label: Correct contact name
+    description: Freeze one correction for independent review and automatic application.
     execution:
       mode: proposal
       proposal:

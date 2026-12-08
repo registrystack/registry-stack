@@ -12,28 +12,25 @@ project:
   canonicalBaseIri: https://licence-registry.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Professional licence register
-    description: Professional licences issued by jurisdiction officers and renewed by officers or holders.
+  label: Professional licence register
+  description: Professional licences issued by jurisdiction officers and renewed by officers or holders.
 
 package:
   sourceRevision: licence-registry-0.1.0
 
 datasets:
   licences:
-    display:
-      label: Professional licences
-      description: Authoritative professional licence records.
+    label: Professional licences
+    description: Authoritative professional licence records.
 
 recordTypes:
   licence:
     route: licences
     primaryDataset: licences
     mutationMode: mutable
-    display:
-      label: Licence
-      titleField: licence-number
-      description: A professional licence held by one person in one jurisdiction.
+    label: Licence
+    titleField: licence-number
+    description: A professional licence held by one person in one jurisdiction.
     fields:
       - id: licence-number
         apiName: licenceNumber
@@ -125,9 +122,8 @@ actionPlans:
 
 actions:
   issue:
-    display:
-      label: Issue licence
-      description: Issue a new active licence in the officer's own jurisdiction.
+    label: Issue licence
+    description: Issue a new active licence in the officer's own jurisdiction.
     execution:
       mode: immediate
     inputs:
@@ -204,9 +200,8 @@ actions:
         - code: expiry-not-after-issue
           label: The expiry date must be after the issue date
   renew:
-    display:
-      label: Renew licence
-      description: Move an active licence's expiry later, by at most three years.
+    label: Renew licence
+    description: Move an active licence's expiry later, by at most three years.
     execution:
       mode: immediate
     inputs:
@@ -250,9 +245,8 @@ accessProfiles:
   licence-officer:
     actorKind: human
     requesterClients: [licence-officer]
-    display:
-      label: Licence officer
-      description: Reads, issues and renews licences in the officer's own jurisdiction.
+    label: Licence officer
+    description: Reads, issues and renews licences in the officer's own jurisdiction.
     principalClaim: sub
     requiredScopes: ["registry:licence:officer"]
     permissions:
@@ -295,9 +289,8 @@ accessProfiles:
   licence-holder:
     actorKind: human
     requesterClients: [licence-holder]
-    display:
-      label: Licence holder
-      description: Reads and renews only the holder's own licences.
+    label: Licence holder
+    description: Reads and renews only the holder's own licences.
     principalClaim: sub
     requiredScopes: ["registry:licence:holder"]
     permissions:

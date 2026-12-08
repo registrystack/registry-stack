@@ -5,34 +5,30 @@ project:
   canonicalBaseIri: https://facility-registry.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Facility Registry
-    description: Facilities, operators, assignments, and an administrative directory.
+  label: Facility Registry
+  description: Facilities, operators, assignments, and an administrative directory.
 
 package:
   sourceRevision: facility-registry-0.1.0
 
 datasets:
   facility-registry:
-    display:
-      label: Facility Registry
-      description: Authoritative facility, operator, assignment, and directory records.
+    label: Facility Registry
+    description: Authoritative facility, operator, assignment, and directory records.
 
 reviewAuthorities:
   casework:
     protocol: id.registrystack.org/protocols/review/v1
-    display:
-      label: Casework review authority
-      description: Logical authenticated review authority resolved by deployment configuration.
+    label: Casework review authority
+    description: Logical authenticated review authority resolved by deployment configuration.
 
 recordTypes:
   directory-entry:
     route: directory-entries
     primaryDataset: facility-registry
     mutationMode: mutable
-    display:
-      label: Directory entry
-      description: A contact entry maintained through generated record routes.
+    label: Directory entry
+    description: A contact entry maintained through generated record routes.
     fields:
       - id: name
         type: string
@@ -56,10 +52,9 @@ recordTypes:
     route: operators
     primaryDataset: facility-registry
     mutationMode: mutable
-    display:
-      label: Operator
-      titleField: operator-code
-      description: An organization permitted to operate a facility.
+    label: Operator
+    titleField: operator-code
+    description: An organization permitted to operate a facility.
     fields:
       - id: operator-code
         apiName: operatorCode
@@ -90,10 +85,9 @@ recordTypes:
         route: operators
     mutationPolicy:
       patch: proposal-required
-    display:
-      label: Facility
-      titleField: name
-      description: A registered facility whose corrections require a durable Proposal.
+    label: Facility
+    titleField: name
+    description: A registered facility whose corrections require a durable Proposal.
     fields:
       - id: facility-code
         apiName: facilityCode
@@ -142,9 +136,8 @@ recordTypes:
         fields: [facility]
       - id: by-operator
         fields: [operator]
-    display:
-      label: Facility assignment
-      description: The operator assigned when a facility is registered.
+    label: Facility assignment
+    description: The operator assigned when a facility is registered.
     fields:
       - id: facility
         type: reference
@@ -194,9 +187,8 @@ actionPlans:
 
 actions:
   register-facility:
-    display:
-      label: Register facility
-      description: Create a facility and its initial operator assignment atomically.
+    label: Register facility
+    description: Create a facility and its initial operator assignment atomically.
     execution:
       mode: immediate
     inputs:
@@ -281,9 +273,8 @@ actions:
             jurisdiction:
               fromInput: jurisdiction
   correct-address:
-    display:
-      label: Correct facility address
-      description: Submit a frozen address correction for independent review and later application.
+    label: Correct facility address
+    description: Submit a frozen address correction for independent review and later application.
     execution:
       mode: proposal
       proposal:
@@ -363,9 +354,8 @@ actions:
         - code: invalid-postal-code
           label: Postal code is invalid
   deactivate-facility:
-    display:
-      label: Deactivate facility
-      description: Submit a durable deactivation that requires no external review.
+    label: Deactivate facility
+    description: Submit a durable deactivation that requires no external review.
     execution:
       mode: proposal
       proposal:

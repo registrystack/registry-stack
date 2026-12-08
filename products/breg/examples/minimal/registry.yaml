@@ -6,27 +6,24 @@ project:
   canonicalBaseIri: https://directory.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Local directory
-    description: A small registry maintained through generated CRUD and two Actions.
+  label: Local directory
+  description: A small registry maintained through generated CRUD and two Actions.
 
 package:
   sourceRevision: local-directory-0.1.0
 
 datasets:
   directory:
-    display:
-      label: Directory
-      description: Institutional contact records.
+    label: Directory
+    description: Institutional contact records.
 
 recordTypes:
   contact:
     route: contacts
     primaryDataset: directory
     mutationMode: mutable
-    display:
-      label: Contact
-      description: A named institutional contact.
+    label: Contact
+    description: A named institutional contact.
     fields:
       - id: name
         type: string
@@ -49,9 +46,8 @@ recordTypes:
 
 actions:
   update-contact-email:
-    display:
-      label: Update contact email
-      description: Replace one contact's email address as soon as the Action is invoked.
+    label: Update contact email
+    description: Replace one contact's email address as soon as the Action is invoked.
     execution:
       mode: immediate
     inputs:
@@ -78,9 +74,8 @@ actions:
             email:
               fromInput: email
   register-contact:
-    display:
-      label: Register contact
-      description: Create one contact through a Proposal that applies on submit without external review.
+    label: Register contact
+    description: Create one contact through a Proposal that applies on submit without external review.
     execution:
       mode: proposal
       proposal:

@@ -9,28 +9,25 @@ project:
   canonicalBaseIri: https://applications.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Applications
-    description: Benefit applications awaiting or past review.
+  label: Applications
+  description: Benefit applications awaiting or past review.
 
 package:
   sourceRevision: applications-0.1.0
 
 datasets:
   applications:
-    display:
-      label: Applications
-      description: Applications filed through intake.
+    label: Applications
+    description: Applications filed through intake.
 
 recordTypes:
   application:
     route: applications
     primaryDataset: applications
     mutationMode: create-only
-    display:
-      label: Application
-      titleField: applicant-name
-      description: One benefit application.
+    label: Application
+    titleField: applicant-name
+    description: One benefit application.
     fields:
       - id: applicant-name
         apiName: applicantName
@@ -67,9 +64,8 @@ accessProfiles:
   intake:
     actorKind: service
     requesterClients: [application-intake]
-    display:
-      label: Application intake
-      description: Files applications and reads them back to start their review.
+    label: Application intake
+    description: Files applications and reads them back to start their review.
     principalClaim: sub
     requiredScopes: ["registry:applications:file"]
     permissions:
@@ -82,9 +78,8 @@ accessProfiles:
   follow-up-reader:
     actorKind: service
     requesterClients: [coordinator-application-reader]
-    display:
-      label: Workflow reader
-      description: Reads an application before review and before its notice.
+    label: Workflow reader
+    description: Reads an application before review and before its notice.
     principalClaim: sub
     requiredScopes: ["registry:applications:read"]
     permissions:
@@ -96,9 +91,8 @@ accessProfiles:
   application-reviewer:
     actorKind: human
     requesterClients: [review-desk]
-    display:
-      label: Application reviewer
-      description: Reads the reviewed facts of an application, never its address.
+    label: Application reviewer
+    description: Reads the reviewed facts of an application, never its address.
     principalClaim: sub
     requiredScopes: ["registry:applications:review"]
     permissions:

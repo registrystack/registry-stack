@@ -6,27 +6,24 @@ project:
   canonicalBaseIri: https://organisations.example.gov
   version: 0.1.0
   defaultLanguage: en
-  display:
-    label: Organisation stewardship
-    description: Organisations whose stewards manage who belongs to them, and members who read their facilities.
+  label: Organisation stewardship
+  description: Organisations whose stewards manage who belongs to them, and members who read their facilities.
 
 package:
   sourceRevision: organisation-stewardship-0.1.0
 
 datasets:
   organisations:
-    display:
-      label: Organisations
-      description: "Registered organisations, their stewards and members, and their facilities."
+    label: Organisations
+    description: "Registered organisations, their stewards and members, and their facilities."
 
 recordTypes:
   organization:
     route: organizations
     primaryDataset: organisations
     mutationMode: mutable
-    display:
-      label: Organisation
-      description: A registered organisation.
+    label: Organisation
+    description: A registered organisation.
     fields:
       - id: name
         type: string
@@ -48,9 +45,8 @@ recordTypes:
     primaryDataset: organisations
     mutationMode: mutable
     classification: restricted
-    display:
-      label: Stewardship
-      description: A person named as steward of one organisation.
+    label: Stewardship
+    description: A person named as steward of one organisation.
     membership:
       key: organization
       principal: principal
@@ -86,9 +82,8 @@ recordTypes:
     primaryDataset: organisations
     mutationMode: mutable
     classification: restricted
-    display:
-      label: Membership
-      description: A person's current membership of one organisation.
+    label: Membership
+    description: A person's current membership of one organisation.
     membership:
       key: organization
       principal: principal
@@ -114,9 +109,8 @@ recordTypes:
     route: facilities
     primaryDataset: organisations
     mutationMode: mutable
-    display:
-      label: Facility
-      description: A facility one organisation operates.
+    label: Facility
+    description: A facility one organisation operates.
     fields:
       - id: organization
         type: reference
@@ -141,9 +135,8 @@ actions:
   # and ends stewardships through Actions whose target grants scope every
   # Record they write or name to the registrar's jurisdiction.
   register-facility:
-    display:
-      label: Register facility
-      description: Register a facility of an organisation in your jurisdiction.
+    label: Register facility
+    description: Register a facility of an organisation in your jurisdiction.
     execution:
       mode: immediate
     inputs:
@@ -180,9 +173,8 @@ actions:
             jurisdiction:
               fromInput: jurisdiction
   rename-organisation:
-    display:
-      label: Rename organisation
-      description: Change the name of an organisation in your jurisdiction.
+    label: Rename organisation
+    description: Change the name of an organisation in your jurisdiction.
     execution:
       mode: immediate
     inputs:
@@ -213,9 +205,8 @@ actions:
             name:
               fromInput: name
   name-steward:
-    display:
-      label: Name steward
-      description: "Name a person, by their verified identifier, as steward of an organisation in your jurisdiction."
+    label: Name steward
+    description: "Name a person, by their verified identifier, as steward of an organisation in your jurisdiction."
     execution:
       mode: immediate
     inputs:
@@ -254,9 +245,8 @@ actions:
             jurisdiction:
               fromInput: jurisdiction
   end-stewardship:
-    display:
-      label: End stewardship
-      description: End one active stewardship in your jurisdiction.
+    label: End stewardship
+    description: End one active stewardship in your jurisdiction.
     execution:
       mode: immediate
       concurrency: current-revision
@@ -284,9 +274,8 @@ actions:
             active:
               value: false
   appoint-member:
-    display:
-      label: Appoint member
-      description: "Name a person, by their verified identifier, as a member of an organisation you steward."
+    label: Appoint member
+    description: "Name a person, by their verified identifier, as a member of an organisation you steward."
     execution:
       mode: immediate
     inputs:
@@ -317,9 +306,8 @@ actions:
             active:
               value: true
   remove-member:
-    display:
-      label: Remove member
-      description: End one active membership of an organisation you steward.
+    label: Remove member
+    description: End one active membership of an organisation you steward.
     execution:
       mode: immediate
       concurrency: current-revision
