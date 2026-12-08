@@ -2220,7 +2220,7 @@ def published_tags() -> list[str]:
 
 
 def fetch_release(tag: str, platform: str, download: Path, bin_dir: Path,
-                  binaries: tuple[str, ...]) -> None:
+                  binaries: tuple[str, ...], *, require_provenance: bool = False) -> None:
     """Download, authenticate, and install the previous release's binaries."""
 
     view = json.loads(run(["gh", "release", "view", tag, "--repo", REPOSITORY, "--json",
@@ -2229,18 +2229,49 @@ def fetch_release(tag: str, platform: str, download: Path, bin_dir: Path,
         raise RehearsalError(f"{tag} is not a public, non-prerelease release")
     assets = asset_names(tag, platform, binaries)
     bundle = f"registry-stack-{tag}-SHA256SUMS.sigstore.json"
+    provenance = f"registry-stack-{tag}-SHA256SUMS.intoto.jsonl"
     private_directory(download)
-    patterns = ["SHA256SUMS", bundle, *assets.values()]
+    patterns = ["SHA256SUMS", bundle]
+    if require_provenance:
+        patterns.append(provenance)
+    patterns.extend(assets.values())
     run(["gh", "release", "download", tag, "--repo", REPOSITORY, "--dir", str(download),
          *[argument for pattern in patterns for argument in ("--pattern", pattern)]])
-    run(["cosign", "verify-blob", str(download / "SHA256SUMS"), "--bundle",
-         str(download / bundle), "--certificate-identity", SIGNER_IDENTITY,
-         "--certificate-oidc-issuer", SIGNER_ISSUER])
-    digests = parse_sha256sums((download / "SHA256SUMS").read_text(encoding="utf-8"))
+    checksums = download / "SHA256SUMS"
+    run(["cosign", "verify-blob", str(checksums), "--bundle", str(download / bundle),
+         "--certificate-identity", SIGNER_IDENTITY, "--certificate-oidc-issuer", SIGNER_ISSUER])
+    if require_provenance:
+        run(["gh", "attestation", "verify", str(checksums), "--bundle", str(download / provenance),
+             "--repo", REPOSITORY, "--signer-workflow", f"{REPOSITORY}/.github/workflows/release.yml",
+             "--source-ref", "refs/heads/main", "--deny-self-hosted-runners"])
+    digests = parse_sha256sums(checksums.read_text(encoding="utf-8"))
     verify_assets_by_name(download, list(assets.values()), digests)
     private_directory(bin_dir)
     for binary, asset in assets.items():
         install_asset(download / asset, binary, bin_dir)
+
+
+def rehearse_breg_v055_bridge(work: Path, platform: str, candidate: Side) -> dict[str, Any]:
+    """Exercise the two unmarked predecessor seals covered by the v0.55 bridge."""
+    predecessors = (("v053", "v0.53.0"), ("v054", "v0.54.0"))
+    binaries = product_binaries(["breg"])
+    command = [sys.executable, str(ROOT / "products/breg/scripts/test-released-predecessors.py"),
+               "--postgres-image", POSTGRES_IMAGE]
+    for binary in binaries:
+        command.extend((f"--candidate-{binary}", candidate.path(binary)))
+    for option, tag in predecessors:
+        release = work / tag
+        bin_dir = release / "bin"
+        fetch_release(tag, platform, release / "download", bin_dir, binaries,
+                      require_provenance=True)
+        for binary in binaries:
+            command.extend((f"--{option}-{binary}", str(bin_dir / binary)))
+    print(run(command, env=candidate.env()).stdout, end="", flush=True)
+    return {
+        "from": [tag for _, tag in predecessors],
+        "fromProvenance": "cosign, checksum provenance, and SHA256SUMS verified",
+        "retainedRecordsVerified": True,
+    }
 
 
 def check_binaries(side: Side, expected_version: str | None,
@@ -2262,9 +2293,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--to-bin-dir", type=Path,
                         help="directory holding the selected product binaries "
                              "built from this source")
-    parser.add_argument("--fetch-only", action="store_true",
-                        help="download and authenticate the previous release's binaries "
-                             "into WORK_DIR/from-bin, check their versions, and stop")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fetch-only", action="store_true",
+                      help="download and authenticate the previous release's binaries "
+                           "into WORK_DIR/from-bin, check their versions, and stop")
+    mode.add_argument("--breg-v055-bridge", action="store_true",
+                      help="also rehearse retained BReg seals from v0.53.0 and v0.54.0 "
+                           "when the workspace version is v0.55.x")
     parser.add_argument("--from-tag",
                         help="published release to upgrade from; defaults to the newest "
                              "release at or below the workspace version")
@@ -2360,6 +2395,9 @@ def main(argv: list[str]) -> int:
         keys = Keys(work / "keys")
         postgres = None
         try:
+            if args.breg_v055_bridge and parse_version(version)[:2] == (0, 55):
+                report["bregV055Bridge"] = rehearse_breg_v055_bridge(
+                    work / "breg-v055-bridge", args.platform, new)
             if "messaging" in products or "breg" in products:
                 postgres = Postgres(args.container_name, tls)
             else:
