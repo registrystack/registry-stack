@@ -915,6 +915,28 @@ fn casework_current_bad_references_are_reported_at_the_written_values() {
 }
 
 #[test]
+fn scheduling_window_reference_resolves_to_the_authored_list_entry() {
+    let project = Project::new(&[
+        file(
+            "scheduling.yaml",
+            "kind: SchedulingProject\nofferings:\n  afternoon:\n    arrival:\n      window: <|reference|>after-lunch\n",
+        ),
+        file("records.yaml", "windows:\n  - id: <|window|>after-lunch\n"),
+    ]);
+    let index = ProjectIndex::load_product(project.root(), ProductKind::Scheduling).unwrap();
+    let definitions = index.definitions_at(
+        &project.path("scheduling.yaml"),
+        project.cursor("scheduling.yaml", "reference"),
+    );
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0].path, project.path("records.yaml"));
+    assert_eq!(
+        definitions[0].range.start,
+        project.cursor("records.yaml", "window")
+    );
+}
+
+#[test]
 fn scheduling_reopen_and_messaging_bodies_use_owned_document_contracts() {
     let project=Project::new(&[
         file("scheduling.yaml","kind: SchedulingProject\n"),

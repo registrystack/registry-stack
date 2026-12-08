@@ -659,7 +659,7 @@ const SCHEDULING_DOCUMENTS: &[DocumentRules] = &[
         declarations: &[
             N::global("locations/$key", "Scheduling location"),
             N::global("pools/$key", "Scheduling resource pool"),
-            N::global("windows/$key", "Scheduling arrival window"),
+            N::global("windows/*/id", "Scheduling arrival window"),
             N::scoped("exceptions/$key", "Scheduling exception", 0, "location"),
         ],
         references: &[

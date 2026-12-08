@@ -8,7 +8,7 @@ facts:
     civic-hall:
       timezone: Asia/Bangkok
   windows:
-    household-afternoon-window:
+    - id: household-afternoon-window
       revision: 1
       offering: household-afternoon
       location: civic-hall

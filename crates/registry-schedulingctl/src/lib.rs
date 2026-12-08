@@ -2937,7 +2937,7 @@ mod tests {
              locations:\n  bangkok-counter:\n    timezone: Asia/Bangkok\n\
              pools:\n  service-pool:\n    members:\n      station-1:\n        available: true\n\
              \x20 reserve-pool:\n    members:\n      station_1:\n        available: true\n\
-             windows:\n  service_pool:\n    revision: 1\n    offering: missing-arrival-offering\n\
+             windows:\n  - id: service_pool\n    revision: 1\n    offering: missing-arrival-offering\n\
              \x20   location: bangkok-counter\n    start: 2026-10-10T01:00:00Z\n\
              \x20   end: 2026-10-10T02:00:00Z\n    units: 1\n    unitsPolicy:\n\
              \x20     type: fixed\n      units: 1\n      because: One party uses one unit.\n\
@@ -2959,7 +2959,7 @@ mod tests {
         for (code, path, related) in [
             (
                 "scheduling.records.supply-id-collision",
-                "/windows/service_pool",
+                "/windows/0/id",
                 "/pools/service-pool",
             ),
             (

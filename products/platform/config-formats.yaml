@@ -2065,9 +2065,9 @@ formats:
     conformance:
       requiredText: /name
       optionalText: none
-      integer: /facts/windows/household-afternoon-window/units
+      integer: /facts/windows/0/units
       boolean: none
-      idList: none
+      idList: /facts/windows
     securityMembers: []
     restrictingMembers: []
   - id: scheduling/runtime

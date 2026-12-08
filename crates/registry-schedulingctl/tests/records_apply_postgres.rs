@@ -92,7 +92,7 @@ pools:
         capabilities: []
         available: true
 windows:
-  morning-arrivals:
+  - id: morning-arrivals
     revision: 1
     offering: registry-arrivals
     location: bangkok-counter
@@ -124,7 +124,7 @@ pools:
         capabilities: []
         available: true
 windows:
-  morning-arrivals:
+  - id: morning-arrivals
     revision: 2
     offering: registry-arrivals
     location: bangkok-counter

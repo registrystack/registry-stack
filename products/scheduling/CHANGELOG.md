@@ -2,11 +2,12 @@
 
 ## Unreleased
 
-- BREAKING: Write `locations`, `pools`, `windows`, and `exceptions` as
+- BREAKING: Write `locations`, `pools`, and `exceptions` as
   id-keyed maps in `records.yaml` and fixture `facts`. Move the `id` from
   each list entry to its map key. In each pool, move each member's
-  `resourceId` to its key. In each window, move each subquota's `id` to its
-  key. Replace any explicit empty supply list with `{}` or omit the
+  `resourceId` to its key. Keep `windows` in their authored list order with
+  an `id` in each entry. In each window, move each subquota's `id` to its
+  key. Use `{}` or omit an empty `locations`, `pools`, or `exceptions`
   collection. A window with no subquotas omits `subquotas`. Run
   `schedulingctl check PROJECT` and `schedulingctl test PROJECT` after
   conversion. Apply the converted records against the active package with

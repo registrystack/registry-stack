@@ -27,9 +27,10 @@ These keys are not a frozen contract.
 `scheduling.yaml` is the authored policy: services, openings, holiday sets, offerings, the hold
 policy, and hooks. `records.yaml` holds the runtime records the policy names by identifier:
 locations, resource pools and their members, published windows, and dated exceptions.
-Write each supply collection as a map. Its key is the record's identifier, the member's
-`resourceId`, or the window subquota's identifier.
-Use the same maps under `facts` in files under `fixtures/`.
+Write `locations`, `pools`, and `exceptions` as maps keyed by record ID. A pool's `members`
+map uses the member's `resourceId` as its key. Write `windows` as an ordered list with an `id`
+in each entry. A window's `subquotas` map uses each quota's ID as its key.
+Use the same shapes under `facts` in files under `fixtures/`.
 `runtime.yaml` is the operator's
 deployment file: listener, database, package, identity, task-grant status, audit, retention, and hook
 destinations.

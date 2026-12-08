@@ -190,81 +190,11 @@
           "type": "object"
         },
         "windows": {
-          "additionalProperties": {
-            "additionalProperties": false,
-            "description": "A published arrival window with its capacity. The authoring and stored\nforms share field validation and differ in how they write subquota identity.",
-            "properties": {
-              "because": {
-                "$ref": "#/$defs/DisplayText"
-              },
-              "end": {
-                "format": "date-time",
-                "type": "string"
-              },
-              "leftover": {
-                "$ref": "#/$defs/LeftoverCapacityPolicy",
-                "description": "Declared intent for the window's leftover capacity. Nothing reads it\nin this version, so a declaration is refused at authoring; the field\nstays so a refusal can name it."
-              },
-              "location": {
-                "$ref": "#/$defs/LocalId"
-              },
-              "offering": {
-                "$ref": "#/$defs/LocalId"
-              },
-              "resources": {
-                "description": "Physical requirements reserved once for the window's span. A window\nthat reserves nothing omits the member.",
-                "items": {
-                  "$ref": "#/$defs/WindowResourceRequirement"
-                },
-                "maxItems": 16,
-                "minItems": 1,
-                "type": "array"
-              },
-              "revision": {
-                "format": "uint64",
-                "maximum": 9223372036854775807,
-                "minimum": 1,
-                "type": "integer"
-              },
-              "staffing": {
-                "$ref": "#/$defs/WindowStaffing"
-              },
-              "start": {
-                "format": "date-time",
-                "type": "string"
-              },
-              "subquotas": {
-                "$ref": "#/$defs/AuthoredWindowSubquotas",
-                "description": "Per-channel ceilings within `units`. A window that limits no channel\nomits the member."
-              },
-              "units": {
-                "description": "Published capacity in the unit basis the units policy defines.",
-                "format": "uint32",
-                "maximum": 2147483647,
-                "minimum": 1,
-                "type": "integer"
-              },
-              "unitsPolicy": {
-                "$ref": "#/$defs/RequiredUnitsPolicy"
-              }
-            },
-            "required": [
-              "revision",
-              "offering",
-              "location",
-              "start",
-              "end",
-              "units",
-              "unitsPolicy",
-              "because"
-            ],
-            "type": "object"
+          "items": {
+            "$ref": "#/$defs/WindowRecord"
           },
-          "maxProperties": 256,
-          "propertyNames": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "object"
+          "maxItems": 256,
+          "type": "array"
         }
       },
       "type": "object"
@@ -800,6 +730,80 @@
       "required": [
         "upTo",
         "units",
+        "because"
+      ],
+      "type": "object"
+    },
+    "WindowRecord": {
+      "additionalProperties": false,
+      "description": "A published arrival window with its capacity. The authoring and stored\nforms share field validation and differ in how they write subquota identity.",
+      "properties": {
+        "because": {
+          "$ref": "#/$defs/DisplayText"
+        },
+        "end": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "leftover": {
+          "$ref": "#/$defs/LeftoverCapacityPolicy",
+          "description": "Declared intent for the window's leftover capacity. Nothing reads it\nin this version, so a declaration is refused at authoring; the field\nstays so a refusal can name it."
+        },
+        "location": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "offering": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "resources": {
+          "description": "Physical requirements reserved once for the window's span. A window\nthat reserves nothing omits the member.",
+          "items": {
+            "$ref": "#/$defs/WindowResourceRequirement"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "revision": {
+          "format": "uint64",
+          "maximum": 9223372036854775807,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "staffing": {
+          "$ref": "#/$defs/WindowStaffing"
+        },
+        "start": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "subquotas": {
+          "$ref": "#/$defs/AuthoredWindowSubquotas",
+          "description": "Per-channel ceilings within `units`. A window that limits no channel\nomits the member."
+        },
+        "units": {
+          "description": "Published capacity in the unit basis the units policy defines.",
+          "format": "uint32",
+          "maximum": 2147483647,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "unitsPolicy": {
+          "$ref": "#/$defs/RequiredUnitsPolicy"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "offering",
+        "location",
+        "start",
+        "end",
+        "units",
+        "unitsPolicy",
         "because"
       ],
       "type": "object"

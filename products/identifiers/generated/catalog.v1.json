@@ -7682,11 +7682,11 @@
       "description": "Registry Scheduling fixture JSON Schema.",
       "source": {
         "path": "crates/registry-scheduling-core/src/schema.rs",
-        "sha256": "5b1b9cefb2b5b11986d1bb7cbea01a2cbb41d436cbe307f709933a4af8377833"
+        "sha256": "8fef000331ee979c3960837a28dd25a208fad17e9cb7e5df13fb836f592fa96c"
       },
       "artifact": {
         "path": "products/scheduling/generated/fixture/fixture.schema.json",
-        "sha256": "313a6a62cf5f91be7b96ec9a8e736abafadfccca784430821fbb9e90a9bb51b5",
+        "sha256": "a946d4616036a4d9391984319c174c3418c9058e3d8aae5cbdde794496f1720d",
         "mediaType": "application/schema+json"
       }
     },
@@ -7700,7 +7700,7 @@
       "description": "Registry Scheduling project JSON Schema.",
       "source": {
         "path": "crates/registry-scheduling-core/src/schema.rs",
-        "sha256": "5b1b9cefb2b5b11986d1bb7cbea01a2cbb41d436cbe307f709933a4af8377833"
+        "sha256": "8fef000331ee979c3960837a28dd25a208fad17e9cb7e5df13fb836f592fa96c"
       },
       "artifact": {
         "path": "products/scheduling/generated/project/project.schema.json",
@@ -7718,11 +7718,11 @@
       "description": "Registry Scheduling records JSON Schema.",
       "source": {
         "path": "crates/registry-scheduling-core/src/schema.rs",
-        "sha256": "5b1b9cefb2b5b11986d1bb7cbea01a2cbb41d436cbe307f709933a4af8377833"
+        "sha256": "8fef000331ee979c3960837a28dd25a208fad17e9cb7e5df13fb836f592fa96c"
       },
       "artifact": {
         "path": "products/scheduling/generated/records/records.schema.json",
-        "sha256": "ce403ab0ddbe99a6b7cd21071158d3470dba6c307efb31549bbff20f3fe57194",
+        "sha256": "d84f67366b837032283a6e8311b280b73162f8b936f4aa29d331da7ad0ff2c16",
         "mediaType": "application/schema+json"
       }
     },
