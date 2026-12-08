@@ -5,6 +5,9 @@
 use super::session_receipt::{ServiceProductBinding, ServiceRoleBinding};
 use super::*;
 use crate::function_caller;
+use registry_platform_config::public_function_access::{
+    check_breg_profiles, scheduling_availability_scope,
+};
 use registry_platform_config::service_roles::{ServiceRoles, FORMAT};
 use registry_platform_yaml::{Expect, ExternalId, LocalId, Reader, UniqueList};
 use serde::Deserialize;
@@ -75,10 +78,12 @@ pub(super) struct FunctionBindings {
     pub(super) clients: BTreeMap<String, BTreeSet<String>>,
     pub(super) exchange_keys: BTreeMap<String, registry_platform_config::SecretReference>,
     pub(super) roles: BTreeMap<String, ServiceRole>,
+    pub(super) public_breg_path: Option<PathBuf>,
 }
 
 pub(super) struct ServiceRole {
     pub(super) id: LocalId,
+    pub(super) public: bool,
     /// One target per kind, matching the hosted facts input for the kind.
     pub(super) products: BTreeMap<String, ProductTarget>,
 }
@@ -89,6 +94,52 @@ pub(super) struct ProductTarget {
 }
 
 impl ServiceRole {
+    pub(super) fn check_public_authority(
+        &self,
+        client_id: &str,
+        breg: Option<&Value>,
+        scheduling: Option<&facts_file::IdentityFacts>,
+        granted: &Granted<'_>,
+    ) -> Result<(), String> {
+        for kind in self.products.keys() {
+            let profiles: Vec<_> = granted
+                .iter()
+                .filter(|(product, _)| *product == kind)
+                .map(|(_, profile)| *profile)
+                .collect();
+            let names: Vec<_> = profiles.iter().map(|profile| profile.id.clone()).collect();
+            let checked = match kind.as_str() {
+                "breg" => check_breg_profiles(
+                    breg.ok_or("BReg public access could not be verified for this project.")?,
+                    &names,
+                    client_id,
+                )
+                .map_err(|error| error.to_string())?,
+                "scheduling" => BTreeSet::from([scheduling_availability_scope(
+                    scheduling
+                        .ok_or("Scheduling identity facts are required for public access.")?,
+                    &names,
+                    client_id,
+                )
+                .map_err(|error| error.to_string())?
+                .to_owned()]),
+                _ => return Err("Only BReg and Scheduling support public reads.".to_owned()),
+            };
+            let scopes: BTreeSet<_> = profiles
+                .iter()
+                .flat_map(|profile| &profile.scopes)
+                .collect();
+            if profiles.iter().any(|profile| profile.exchange.is_some())
+                || !checked.iter().eq(scopes)
+            {
+                return Err(format!(
+                    "The {kind} identity facts differ from the checked public profile scopes."
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Keep the resolved product grants before permissions are grouped by audience.
     pub(super) fn receipt(
         &self,
@@ -153,21 +204,23 @@ fn service_refusal(report: registry_platform_yaml::Report) -> ToolingError {
     }
 }
 
+impl FunctionDeclaration {
+    fn public(&self) -> bool {
+        self.callers
+            .as_ref()
+            .is_some_and(|callers| callers.public.is_some())
+    }
+}
+
 fn check_public_functions(
     service: &Document,
     declarations: &BTreeMap<LocalId, FunctionDeclaration>,
     deployment: &IdentityDeployment,
     document: &Document,
 ) -> Result<(), ToolingError> {
-    let is_public = |function: &FunctionDeclaration| {
-        function
-            .callers
-            .as_ref()
-            .is_some_and(|callers| callers.public.is_some())
-    };
     let public_roles: BTreeSet<_> = declarations
         .values()
-        .filter(|function| is_public(function))
+        .filter(|function| function.public())
         .filter_map(|function| {
             function
                 .as_service
@@ -178,7 +231,7 @@ fn check_public_functions(
     let mut errors = Vec::new();
     for (name, function) in declarations {
         let pointer = format!("/functions/{name}");
-        if let Some(callers) = function.callers.as_ref().filter(|_| is_public(function)) {
+        if let Some(callers) = function.callers.as_ref().filter(|_| function.public()) {
             if callers.page.is_some()
                 || callers.machine.is_some()
                 || callers.coordinator.is_some()
@@ -474,6 +527,7 @@ pub(super) fn bind(
             }
         }
         if let Some(identity) = &declaration.as_service {
+            let public = declaration.public();
             let projects = |kind: &str| inventory.get(kind).map(|entry| &entry.projects);
             let valid_role = is_service_role(roles, &identity.role);
             if !valid_role {
@@ -489,8 +543,17 @@ pub(super) fn bind(
                 .entry(format!("{id}-functions-{}", identity.role))
                 .or_insert_with(|| ServiceRole {
                     id: identity.role.clone(),
+                    public,
                     products: BTreeMap::new(),
                 });
+            if public && identity.products.is_empty() {
+                service_error(
+                    &format!("{pointer}/asService/products"),
+                    "identity.deployment.public-function-authority",
+                    "A public function needs at least one product.",
+                    "List BReg or Scheduling under this function's asService.products.",
+                );
+            }
             for (index, product) in identity.products.iter().enumerate() {
                 let at = format!("{pointer}/asService/products/{index}");
                 let matching: Vec<_> = inventory
@@ -518,6 +581,15 @@ pub(super) fn bind(
                     );
                     continue;
                 };
+                if public && !matches!(kind.as_str(), "breg" | "scheduling") {
+                    service_error(
+                        &at,
+                        "identity.deployment.public-function-authority",
+                        "Only BReg and Scheduling support public reads.",
+                        "Remove the product from this function's asService.products.",
+                    );
+                    continue;
+                }
                 if projects(kind).is_some_and(|projects| projects.len() > 1) {
                     service_error(&at, "identity.deployment.ambiguous-function-product",
                         "the identity generator accepts one facts document per product kind",
@@ -542,6 +614,13 @@ pub(super) fn bind(
                         .cloned(),
                     _ => None,
                 };
+                if public && kind.as_str() == "breg" {
+                    bindings.public_breg_path = Some(
+                        service
+                            .decode_at(&format!("/products/breg/projects/{product}/path"))
+                            .map_err(service_refusal)?,
+                    );
+                }
                 role.products.insert(
                     (*kind).clone(),
                     ProductTarget {

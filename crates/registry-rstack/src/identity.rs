@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::store::InvocationLease;
+use registry_platform_canonical_json::parse_json_preserving_integers;
 use registry_platform_config::{substituted_variable_names, DEFAULT_MAX_RUNTIME_CONFIG_BYTES};
 use registry_thunderid_tooling::identity_check;
 use registry_thunderid_tooling::identity_generate::{
@@ -270,13 +271,20 @@ pub(crate) struct DrivenTool {
     pub(crate) _lease: Option<InvocationLease>,
 }
 
+pub(crate) struct BregInspection<'a> {
+    pub(crate) tool: &'a Path,
+    pub(crate) project: PathBuf,
+    pub(crate) revision: String,
+    pub(crate) production: bool,
+}
+
 /// Run each selected product's facts command, then generate. `resolve`
 /// names the tool of the selected release for a product; every lease it
 /// returns is held until generation has finished.
 pub(crate) fn generate_thunderid(
     options: &GenerateOptions,
     resolve: &dyn Fn(&ProductSpec) -> Result<Option<DrivenTool>, Failure>,
-    hosted: impl FnOnce(&[PathBuf]) -> Result<Summary, Failure>,
+    hosted: impl FnOnce(&[PathBuf], Option<BregInspection<'_>>) -> Result<Summary, Failure>,
 ) -> Result<Summary, Failure> {
     if std::fs::symlink_metadata(&options.output).is_ok() {
         return Err(Failure::Domain(format!(
@@ -313,15 +321,27 @@ pub(crate) fn generate_thunderid(
             ))
         })?;
     let mut facts = Vec::new();
+    let mut breg = None;
     for (input, tool) in options.inputs.iter().zip(&tools) {
         let file = scratch
             .path()
             .join(format!("{}-identity-facts.yaml", input.product.name));
-        write_facts(input, &tool.path, &file)?;
+        if let Some(revision) = write_facts(input, &tool.path, &file)? {
+            let project = input
+                .project
+                .as_deref()
+                .expect("BReg identity generation selects a project");
+            breg = Some(BregInspection {
+                tool: &tool.path,
+                project: absolute(project)?,
+                revision,
+                production: input.production,
+            });
+        }
         facts.push(file);
     }
     if options.reuse_keys_from.is_some() {
-        return hosted(&facts);
+        return hosted(&facts, breg);
     }
     match generate_to_directory_with_session_runtime(
         &options.deployment,
@@ -330,7 +350,7 @@ pub(crate) fn generate_thunderid(
         options.expected_issuer.as_deref(),
         options.session_runtime_config.as_deref(),
     ) {
-        Err(ToolingError::FunctionKeyHostRequired) => hosted(&facts),
+        Err(ToolingError::FunctionKeyHostRequired) => hosted(&facts, breg),
         result => result.map_err(refused),
     }
 }
@@ -379,7 +399,7 @@ fn check_version(product: &ProductSpec, binary: &Path) -> Result<(), Failure> {
     )))
 }
 
-fn write_facts(input: &Input, binary: &Path, file: &Path) -> Result<(), Failure> {
+fn write_facts(input: &Input, binary: &Path, file: &Path) -> Result<Option<String>, Failure> {
     let config = absolute(&input.config)?;
     let mut command = tool_command(binary);
     if input.product.substitutes_environment {
@@ -407,12 +427,37 @@ fn write_facts(input: &Input, binary: &Path, file: &Path) -> Result<(), Failure>
     if input.product.takes_production && input.production {
         command.arg("--production");
     }
+    let breg = input.product.name == "breg";
+    if breg {
+        command.args(["--format", "json"]);
+    }
     let name = input.product.binary;
     let output = command
         .output()
         .map_err(|error| Failure::Operational(format!("cannot run {name}: {error}")))?;
+    let breg_report = breg.then(|| breg_facts_report(&output.stdout)).flatten();
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let breg_diagnostics = breg_report
+            .as_ref()
+            .and_then(|report| report["diagnostics"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|diagnostic| {
+                Some(format!(
+                    "{} ({}) {}",
+                    diagnostic["path"].as_str()?,
+                    diagnostic["code"].as_str()?,
+                    diagnostic["message"].as_str()?,
+                ))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let detail = if stderr.trim().is_empty() {
+            &breg_diagnostics
+        } else {
+            stderr.trim()
+        };
         let message = format!(
             "{} ({name}) generate identity-facts failed ({}):\n{}",
             input.product.name,
@@ -420,7 +465,7 @@ fn write_facts(input: &Input, binary: &Path, file: &Path) -> Result<(), Failure>
                 || "terminated by a signal".to_owned(),
                 |code| format!("exit {code}")
             ),
-            bounded(stderr.trim())
+            bounded(detail)
         );
         return Err(if output.status.code() == Some(1) {
             Failure::Domain(message)
@@ -433,7 +478,27 @@ fn write_facts(input: &Input, binary: &Path, file: &Path) -> Result<(), Failure>
             "{name} generate identity-facts reported success but wrote no facts"
         )));
     }
-    Ok(())
+    Ok(breg_report.and_then(|report| {
+        if report["status"] != "complete"
+            || report["ok"] != true
+            || !report["explanation"]["identityFacts"].is_object()
+        {
+            return None;
+        }
+        report["revision"]
+            .as_str()
+            .filter(|revision| !revision.trim().is_empty())
+            .map(str::to_owned)
+    }))
+}
+
+fn breg_facts_report(bytes: &[u8]) -> Option<Value> {
+    let report = parse_json_preserving_integers(bytes).ok()?;
+    (report["apiVersion"] == "id.registrystack.org/formats/breg/ctl-report/v1alpha1"
+        && report["kind"] == "BRegCtlReport"
+        && report["command"] == "generate"
+        && report["version"] == registry_platform_buildinfo::DISPLAY_VERSION)
+        .then_some(report)
 }
 
 /// An operator path made absolute against the launcher's working directory.

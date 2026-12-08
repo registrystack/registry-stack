@@ -53,6 +53,71 @@ fi
 }
 
 #[test]
+fn identity_generation_passes_the_breg_facts_revision_to_the_key_host() {
+    let workspace = Workspace::new();
+    let host = workspace.stub("bregctl", VERSION);
+    let service = workspace.path("deployment/service.yaml");
+    let mut text = fs::read_to_string(&service).unwrap();
+    text.push_str(
+        "  reader: {actorKind: service, accessProfiles: {breg: [case-read]}}\n\
+         service: {publicService: permits, manifest: manifest.yaml}\n\
+         products: {breg: {projects: {permits: {path: ../project-dir}}}}\n\
+         functions: {directory: {callers: {public: {}}, asService: {role: reader, products: [permits]}}}\n",
+    );
+    fs::write(service, text).unwrap();
+    let mut script = fs::read_to_string(&host).unwrap();
+    script.insert_str(
+        script.find("set -euo pipefail\n").unwrap() + "set -euo pipefail\n".len(),
+        r#"
+if [[ "$1" == rstack-dev ]]; then
+    [[ "$2" == hosted-function-identity && "$7" == --facts && -s "$8" ]]
+    [[ "$9" == --bregctl && "${10}" == "$0" ]]
+    [[ "${11}" == --breg-project && "${12}" == /*/project-dir ]]
+    [[ "${13}" == --breg-revision && "${14}" == fixture-revision && "${15}" == --breg-production ]]
+    printf '%s\n' 'host received the BReg facts revision' >&2
+    exit 1
+fi
+"#,
+    );
+    script.push_str(&format!(
+        "printf '%s\\n' '{}'\n",
+        serde_json::json!({
+            "apiVersion": "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+            "kind": "BRegCtlReport",
+            "version": VERSION,
+            "command": "generate",
+            "ok": true,
+            "status": "complete",
+            "revision": "fixture-revision",
+            "explanation": {"identityFacts": {"accessProfiles": 1}},
+        })
+    ));
+    fs::write(&host, script).unwrap();
+    let run = workspace.rstack(
+        &[
+            "identity",
+            "generate",
+            "thunderid",
+            "--deployment",
+            workspace.deployment().to_str().unwrap(),
+            "--output",
+            "generated",
+            "--breg-project",
+            "project-dir",
+            "--breg-runtime-config",
+            "breg-runtime.yaml",
+            "--breg-production",
+        ],
+        Some(&host),
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(run.stderr, b"host received the BReg facts revision\n");
+    let logged = workspace.log("bregctl").unwrap();
+    assert!(logged.contains("--production --format json"), "{logged}");
+    assert!(!workspace.path("generated").exists());
+}
+
+#[test]
 fn identity_generation_passes_the_session_config_to_the_key_host() {
     let workspace = Workspace::new();
     let host = workspace.stub("bregctl", VERSION);

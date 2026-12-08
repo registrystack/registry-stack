@@ -100,6 +100,13 @@ from the products' own configuration and one operator deployment file, and
 `rstack identity check FILE` checks that file or a product's identity facts
 offline. See [Generate ThunderID configuration](../../docs/site/src/content/docs/operate/advanced/generate-identity-configuration.mdx).
 
+Identity generation checks the product grants of public function roles before
+writing the bundle. For BReg, point `--breg-project` at the project named for
+the function in `service.yaml`. The matching `bregctl` checks Record list,
+get and lookup access at the revision that produced the identity facts. For
+Scheduling, the configured runtime must provide the `availability` profile
+with one distinct scope.
+
 For services with functions, `rstack service session-functions` generates the
 Session functions block from the service declaration, the Session modules, and
 the identity receipt. For each `asService` role and product, it checks that the

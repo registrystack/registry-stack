@@ -441,7 +441,7 @@ pub fn inspect_review(
     }
     let package = owner_report(
         &run,
-        casework,
+        casework.product,
         &[
             "check".as_ref(),
             casework.project.as_os_str(),
@@ -516,7 +516,7 @@ fn breg_explanation(
 ) -> Result<BregExplanationReport, ReviewToolFailure> {
     let report = owner_report(
         run,
-        product,
+        product.product,
         &[
             "explain".as_ref(),
             "actions".as_ref(),
@@ -536,15 +536,25 @@ pub fn breg_access_explanation(
     product: &Product,
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<Value, ReviewToolFailure> {
-    let mut report = owner_report(
-        run,
-        product,
-        &[
-            "explain".as_ref(),
-            "access".as_ref(),
-            product.project.as_os_str(),
-        ],
-    )?;
+    breg_access_explanation_at(&product.project, false, None, run)
+}
+
+/// Retrieve the explanation for a selected BReg project, optionally requiring
+/// the same compiled revision as its identity facts.
+pub fn breg_access_explanation_at(
+    project: &Path,
+    production: bool,
+    revision: Option<&str>,
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<Value, ReviewToolFailure> {
+    let mut args = vec!["explain".as_ref(), "access".as_ref(), project.as_os_str()];
+    if production {
+        args.push("--production".as_ref());
+    }
+    let mut report = owner_report(run, "breg", &args)?;
+    if revision.is_some_and(|revision| report["revision"] != revision) {
+        return Err(ReviewToolFailure::Failed);
+    }
     report
         .as_object_mut()
         .and_then(|report| report.remove("explanation"))
@@ -562,7 +572,7 @@ fn breg_contracts(
     let output = scratch.path().join("schemas");
     let report = owner_report(
         run,
-        product,
+        product.product,
         &[
             "generate".as_ref(),
             "schemas".as_ref(),
@@ -632,7 +642,7 @@ fn casework_explanation(
 ) -> Result<CaseworkExplanation, ReviewToolFailure> {
     let report = owner_report(
         run,
-        product,
+        product.product,
         &["explain".as_ref(), product.project.as_os_str()],
     )?;
     serde_json::from_value(report).map_err(|_| ReviewToolFailure::Failed)
@@ -683,10 +693,10 @@ fn exactly_one<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
 
 fn owner_report(
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
-    product: &Product,
+    product: &str,
     args: &[&OsStr],
 ) -> Result<Value, ReviewToolFailure> {
-    let (api, kind) = match product.product {
+    let (api, kind) = match product {
         "breg" => (BREG_CTL_REPORT, "BRegCtlReport"),
         "casework" => (CASEWORK_CTL_REPORT, "CaseworkReport"),
         _ => return Err(ReviewToolFailure::Failed),
@@ -695,7 +705,7 @@ fn owner_report(
         .first()
         .and_then(|arg| arg.to_str())
         .ok_or(ReviewToolFailure::Failed)?;
-    let ReviewToolOutput { exit, report } = run(product.product, args)?;
+    let ReviewToolOutput { exit, report } = run(product, args)?;
     if report["apiVersion"] != api
         || report["kind"] != kind
         || report["command"] != command
@@ -708,7 +718,7 @@ fn owner_report(
     match (exit, report["status"].as_str(), report["ok"].as_bool()) {
         (Some(0), Some("complete"), Some(true)) => Ok(report),
         (Some(1), Some("domain-refusal"), Some(false))
-            if valid_domain_refusal(&report, product.product == "breg") =>
+            if valid_domain_refusal(&report, product == "breg") =>
         {
             Err(ReviewToolFailure::Refused)
         }
