@@ -155,11 +155,16 @@ Declare `product: breg` or `product: documents` on each member route.
 The `id` remains the route's own identifier.
 To migrate an existing runtime, add `product` to each person-audience route and give each host-specific route its own absolute audience URI.
 A host-specific route can omit `product`.
-A page selects a sign-in kind through `signIn`.
-A module's optional `signIns` restricts which kinds reach that route.
+Choose one mode for each page. For example, `signIn: staff` requires a staff session and
+`public: true` admits unsigned `GET` and `HEAD`.
+A module's optional `signIns` restricts which kinds reach its browser route.
+Use `signIns: []` for a service-only module that a public function reaches through `asService`.
+An empty list excludes all browser sessions.
 Products still decide what the person may read or change.
 
 {/* Evidence: crates/registry-session/src/config.rs ModuleConfig, PageConfig, admits;
+    crates/registry-session/src/config.rs kind_findings, public_mode_pages_require_exactly_one_mode;
+    crates/registry-session/src/check.rs unsigned_public_page_and_function_do_not_inherit_the_cookie;
     crates/registry-session/src/offline.rs receipt_findings;
     crates/registry-session/README.md. */}
 
@@ -697,8 +702,10 @@ Session and the chart reject these keys and direct you to `sourceReads`.
 
 ## Configure access logs
 
-For an Envoy connection manager that serves a public page or function, use the generated Session access logs.
-Disable request tracing and router access logs.
+For an Envoy connection manager that serves a public page or function, disable request tracing and router access logs.
+Use only Session's generated `access-log.yaml` on that manager.
+Session generates this fragment when the runtime declares at least one function.
+Leave the manager's access logs empty if the runtime has no functions.
 The generated logs omit public requests.
 Session records public function counts per minute in its audit destination.
 An abrupt stop can lose a pending minute.
@@ -706,11 +713,11 @@ Public pages and functions use a separate bucket with the limits configured unde
 Apply per-client limits, bot controls, denial-of-service protection and geographic restrictions at your ingress.
 
 {/* Evidence: crates/registry-session/src/gateway/verify.rs verify_manager;
-    crates/registry-session/src/gateway.rs public_access_log;
+    crates/registry-session/src/gateway.rs generate, internal, public_access_log;
     crates/registry-session/src/check.rs admit_unsigned_public;
     crates/registry-session/src/public_calls.rs PublicCalls. */}
 
-For connection managers serving signed routes, you can configure additional access logs.
+For connection managers serving only signed routes, you can configure additional access logs.
 If you enable access logs, give each listener `access_log`, connection manager `access_log`, and router `upstream_log` entry an explicit inline format.
 Use an unfiltered `envoy.access_loggers.file` logger with `log_format.json_format` or `log_format.text_format_source.inline_string`.
 Keep the format to literals and stream statistics, as in the example below. The assembly verifier refuses credential headers, external text format sources, `%CEL(...)%`, `%TYPED_CEL(...)%`, `%COALESCE(...)%`, `%SECRET(...)%` and `%FILE_CONTENT(...)%`.

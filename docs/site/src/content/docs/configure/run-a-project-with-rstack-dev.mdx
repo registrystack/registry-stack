@@ -310,8 +310,9 @@ The page keeps keys in memory. Reloading it starts fresh.
 The invoker sends `Registry-Client: page` and same-origin credentials. You can pass a `method`
 (default `POST`), a `path` below the function, `query` parameters, a `body`, extra `headers` and
 an abort `signal`. The invoker sets the authorization-related request headers itself. An answer
-holds `ok`, `status`, `data`, `callId` and `outcomeUnknown`. A problem answer also holds `problem`. The call ID is
-empty before the service assigns one. Use it as a reference when you report an answer.
+holds `ok`, `status`, `data`, `callId` and `outcomeUnknown`. A problem answer also holds `problem`.
+Use `callId` when you report a signed call. It is empty on public answers and on signed answers
+that carry no assigned call ID.
 
 The invoker retries once with the same key after 503 `function.not-started` or Session's
 `session.busy` with `Retry-After`, when the response confirms the call did not start.
@@ -333,7 +334,7 @@ The deadline starts when the gateway receives the call. It uses `limits.timeoutS
 defaults to 10 seconds. Session can hold up to 16 ongoing page function calls per session.
 The actor-address compatibility path holds up to 16 per actor.
 Further calls receive 503 `session.busy` with `Retry-After: 1` until a slot is free.
-The answer's `Registry-Call-Id` identifies the call and its trace.
+For signed calls, the answer's `Registry-Call-Id` identifies the call and its trace.
 
 Each function's `functions/NAME/index.ts` default-exports the result of `defineFunction` from
 `generated/server.ts`. The generated binding types the function names and the products declared for
@@ -353,8 +354,10 @@ export default defineFunction('renew', async (request, ctx) => {
 The handler receives `(request, ctx)`:
 
 - `request`: the call at its public URL under `/api/functions/NAME`, with any method, query and a
-  body up to the function's `limits.bodyBytes`. It has none of the `Authorization`, `Cookie`, `Proxy-Authorization`,
-  `Registry-*`, `X-Envoy-*` and connection headers. Public calls also remove visitor and tracing headers.
+  body up to the function's `limits.bodyBytes`. The binding removes `Authorization`, `Proxy-Authorization`,
+  `Registry-*`, `X-Envoy-*` and connection headers. Only signed page calls can pass application cookies.
+  The gateway and binding strip Session cookies, including names with mixed case. The gateway also strips
+  visitor and tracing headers from public calls.
 - `ctx.asCaller`: for a signed page function, a typed client for each product it declares, acting
   as the person who called. This client requires a signed person.
 - `ctx.caller`: `{ kind: 'person', via: 'page', person }` for a signed page call,
@@ -367,15 +370,15 @@ The handler receives `(request, ctx)`:
 - `ctx.idempotencyKey(label, ...parts)`: a stable key for a write, derived from the incoming
   `Idempotency-Key`, function name, label, parts and the verified caller's identity. For a person
   the identity uses the issuer and subject. For a service it uses the caller's `via`, client ID
-  and role.
+  and role. A public call uses the internal call ID as the key input and `["public"]` as the caller identity.
 - `ctx.signal`: aborts shortly before the deadline, by 10% of the function's timeout and at most
   250 milliseconds. Every client call stops then too.
 - `ctx.afterResponse(promise)`: work that continues after the answer, until it settles or the
   deadline passes.
 - `ctx.callId` and `ctx.basePath`: the call ID, and `/api/functions/NAME`.
 - `ctx.version`: the first 12 characters of the bundle digest.
-- `ctx.log.debug`, `info`, `warn` and `error`: each writes every line of a message to standard
-  error, with its level, the function name and the call ID.
+- `ctx.log.debug`, `info`, `warn` and `error`: write each message line with its level, function name
+  and call ID to standard error. The binding suppresses `ctx.log` output for public calls.
 
 For a keyed product write, the binding derives a stable key from the operation and its position among
 writes to that operation in the call. Use an explicit `ctx.idempotencyKey` with a stable label
@@ -385,14 +388,21 @@ that retries of the call are not deduplicated by a caller-supplied key.
 For writes outside the generated clients, derive a stable key with `ctx.idempotencyKey`.
 Make the system that applies the write use that key to detect repeats.
 
-The binding passes on the function's own answer headers and cookies. It removes any `Registry-*`
-and connection header, adds the call's `Registry-Call-Id`, and adds
-`Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff` unless the function set
-them. The gateway removes any `Set-Cookie` that names one of the session service's cookies, so a
-function cannot sign a browser in or out. A function may set a cookie of its own. Scope it with
-`Path=/api/functions/NAME`, `HttpOnly`, `Secure` and `SameSite`, and never start its name with
-`registry-`. The page's cookies reach the function handler. Both the gateway and the binding
-remove Session-owned cookies, including names with mixed case. Machine calls do not pass cookies.
+For signed page calls, the binding passes on the function's ordinary answer headers and cookies.
+It removes `Registry-*` and connection headers and adds `Registry-Call-Id`.
+It defaults to `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff` when the handler
+leaves those headers unset. The gateway filters Session cookies out of `Set-Cookie`.
+Scope any application cookie with `Path=/api/functions/NAME`, `HttpOnly`, `Secure` and `SameSite`.
+Reserve the `registry-` prefix for the platform.
+
+Public answers carry `Cache-Control: no-store`. The binding and gateway remove `Set-Cookie`
+and `Registry-Call-Id`, and public problems omit the call's `traceId`.
+
+{/* Evidence: clients/typescript/core.ts invokeOnce;
+    clients/typescript/generate-service.ts handlerHeaders, answerHeaders, protectPublicAnswer, hostLog, serveCall;
+    clients/typescript/functions/key.ts functionCallerKey;
+    clients/typescript/preview/gateway.mjs functionRequestHeaders, functionAnswerHeaders, publicAnswerHeaders;
+    deploy/examples/business-registration/host.mjs publicAnswer. */}
 
 #### Report a known outcome
 
@@ -421,10 +431,12 @@ This lets the page client release the retry key even on a custom `5xx` problem.
 If the header carries both values, `unknown` takes precedence.
 {/* Evidence: clients/typescript/generate-service.ts answerHeaders and clients/typescript/core.ts invokeOnce */}
 
-The binding adds the call ID as `traceId`. It maps a refused, busy or unavailable product
-call to a function problem. An unexpected handler error becomes `function.failed`.
-In production, automatic exception reports omit exception details. In `rstack dev`, the binding
-shows the error and stack after removing known secret values and credential patterns.
+For signed page and machine calls, the binding adds the call ID as `traceId`.
+It maps a refused, busy or unavailable product call to a function problem.
+An unexpected handler error becomes `function.failed`.
+In production, automatic exception reports omit exception details.
+In `rstack dev`, the binding can show the error and stack for signed page and machine calls
+after removing known secret values and credential patterns.
 
 A call that runs out of time receives `function.timeout`. Machine and Coordinator callers
 receive 503 with `Retry-After` for timeout, upstream failure and busy problems. For binding
@@ -464,12 +476,12 @@ For other answers, if the handler sets `Content-Length` above `limits.bodyBytes`
 The `rstack dev` gateway reads a function's whole answer before it sends it to the page, up to
 4 MiB once decoded from `gzip`, `deflate`, `br` or `zstd`. Past that it answers 500 with
 `function.answer-too-large`. An answer whose content coding does not decode gets 500 with
-`function.failed`. Both problems carry the call ID as `traceId`, and `outcomeUnknown` is true.
+`function.failed`. For signed calls, both problems carry the call ID as `traceId`.
+Both problems set `outcomeUnknown` to true.
 
-Every answer to a page's function call carries the call's `Registry-Call-Id`, the ID in
-the function's log lines for that call. Refusals, the busy answer and the gateway's own timeout and failure answers carry it too.
-An answer the gateway gives before it routes the call to a function carries none. Examples are a
-refused entry check or an unknown function.
+For signed page calls, `Registry-Call-Id` in the answer matches the ID in the function's log lines.
+Refusals, busy answers and gateway failures can carry this header too.
+An early refusal can omit it, for example when the gateway cannot find the function.
 
 ### Use a private connection
 
@@ -557,6 +569,8 @@ functions:
 - `callers.machine`: with no roles listed, only the service's generated caller client may call
   the function. When roles are listed, only clients holding one of those roles may call it.
 - `callers.coordinator: {}`: every Coordinator project of the service may call the function.
+- `callers.public: {}`: anyone may call the function. Give it a dedicated `asService` role for
+  read-only access and make `public` its only caller kind.
 - `limits`: the bounds of one call, in the table below.
 
 `asCaller` needs a person among the callers. A function that only machines or Coordinator call
@@ -812,7 +826,8 @@ pages:
     signIn: staff
 ```
 
-Set `requesterClients` on the BReg profile to the generated client for the service role.
+Set `requesterClients` on the BReg profile to the generated client ID `<serviceId>-functions-<role>`.
+The service ID comes from `service.publicService`.
 Grant `get`, `list`, or `lookup` only. Limit row and field disclosure in BReg because
 any visitor can make repeated calls. For search, use `requiredFilters` to require
 an equality on the search field and set its `minimumLength`.
@@ -831,6 +846,7 @@ See the [Session public admission and audit rules](../../security/session/#publi
 {/* Evidence: crates/registry-platform-config/src/public_function_access.rs check_breg_profiles, scheduling_availability_scope;
     crates/registry-rstack/src/cli.rs;
     crates/registry-rstack/src/session_functions.rs;
+    crates/registry-thunderid-tooling/src/identity_generate/functions.rs bind;
     crates/registry-breg/tests/http_read_only.rs;
     products/platform/scripts/service-preview-public-functions.mjs stagePublicFunctionsPreview, publicFunctionsPreview. */}
 
