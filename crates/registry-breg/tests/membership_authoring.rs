@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use registry_breg::compiler::{compile_project, CompileProfile};
-use registry_breg::diagnostics::CompileFailure;
+use registry_breg::diagnostics::{CompileFailure, DiagnosticSeverity};
 use registry_breg::{parse_project_yaml, CompiledRegistry};
 use serde_json::{json, Value};
 
@@ -130,14 +130,32 @@ fn a_row_boundary_set_with_a_membership_entry_expands_like_the_inline_form() {
 fn shape_is_refused(entry: Value) {
     let mut project = project();
     *project.pointer_mut(ROWS).unwrap() = json!([entry]);
-    let failure = compile(&project).expect_err("invalid boundary shape is refused");
-    assert!(
-        failure.diagnostics().iter().any(|diagnostic| {
-            diagnostic.message.contains("claim entry")
-                && diagnostic.message.contains("membership entry")
-        }),
-        "{failure:?}"
+    let bytes = serde_json::to_vec_pretty(&project).unwrap();
+    let failure = parse_project_yaml(&bytes).expect_err("invalid boundary shape is refused");
+    let [diagnostic] = failure.diagnostics() else {
+        panic!("expected one boundary diagnostic: {failure:?}");
+    };
+    let document = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(&bytes)
+        .unwrap()
+        .unwrap();
+    let position = document.pointer(&format!("{ROWS}/0")).unwrap().span.start;
+
+    assert_eq!(diagnostic.severity, DiagnosticSeverity::Error);
+    assert_eq!(diagnostic.code, "config.invalid-value");
+    assert_eq!(
+        diagnostic.path,
+        "project.accessProfiles.member.permissions.records[0].rowBoundaries[0]"
     );
+    assert_eq!(
+        diagnostic.message,
+        format!(
+            "expected a claim, fixed-value, or membership row boundary (line {}, column {}); \
+             next: Write exactly one of claim, value, and membership. Use operator: equals for a fixed value.",
+            position.line, position.column
+        )
+    );
+    assert!(diagnostic.related.is_empty());
 }
 
 #[test]
