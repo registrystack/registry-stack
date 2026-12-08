@@ -229,18 +229,126 @@ fn an_expanded_access_report_over_the_read_limit_cannot_be_saved_as_json() {
     ));
 }
 
-#[test]
-fn saved_access_report_cli_and_schema_agree_on_the_closed_json_shape() {
-    let fixture = fixture();
-    let root = fixture.path();
+fn access_report_schema() -> jsonschema::JSONSchema {
     let definition: Value = serde_json::from_str(include_str!(
         "../../../products/platform/generated/dev/access-report.v1alpha1.schema.json"
     ))
     .unwrap();
-    let schema = jsonschema::JSONSchema::options()
+    jsonschema::JSONSchema::options()
         .with_draft(jsonschema::Draft::Draft202012)
         .compile(&definition)
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn against_refuses_duplicate_connection_names_and_identity_roles() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let saved: Value = serde_json::from_str(&stdout(report(root, &["--format", "json"]))).unwrap();
+    let schema = access_report_schema();
+    let connections = "/functions/1/connections";
+    let cases = [
+        (connections, "name", None),
+        (
+            connections,
+            "name",
+            Some(("kind", serde_json::json!("tcp"))),
+        ),
+        ("/identities", "role", None),
+        (
+            "/identities",
+            "role",
+            Some(("products", serde_json::json!(["permits"]))),
+        ),
+    ];
+    let mut results = Vec::new();
+    for (pointer, key, change) in cases {
+        let mut malformed = saved.clone();
+        let rows = malformed
+            .pointer_mut(pointer)
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        let mut duplicate = rows[0].clone();
+        let identical = change.is_none();
+        if let Some((member, value)) = change {
+            assert_ne!(duplicate[member], value);
+            duplicate[member] = value;
+        }
+        let expected_path = format!("{pointer}/{}/{key}", rows.len());
+        rows.push(duplicate);
+        fs::write(root.join("previous.json"), malformed.to_string()).unwrap();
+        let result = report(root, &["--against", "previous.json", "--format", "json"]);
+        results.push((
+            pointer,
+            key,
+            expected_path,
+            identical,
+            schema.is_valid(&malformed),
+            result,
+        ));
+    }
+    let statuses: Vec<_> = results
+        .iter()
+        .map(|(_, _, _, _, _, result)| result.status.code())
+        .collect();
+    assert_eq!(statuses, [Some(1); 4]);
+
+    for (pointer, key, expected_path, identical, schema_accepts, result) in results {
+        // JSON Schema compares whole rows. Only the reader can compare keys
+        // when other members differ.
+        assert_eq!(schema_accepts, !identical, "{expected_path}");
+        assert!(result.stderr.is_empty(), "{result:?}");
+        let refusal: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let diagnostic = &refusal["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "config.duplicate-id", "{refusal}");
+        assert_eq!(diagnostic["path"], expected_path);
+        assert_eq!(
+            diagnostic["related"][0]["path"],
+            format!("{pointer}/0/{key}")
+        );
+    }
+}
+
+#[test]
+fn saved_access_report_sorts_connections_within_each_function() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let service = SERVICE
+        .replace(
+            "connections:\n",
+            "connections:\n  status-source: {kind: tcp}\n",
+        )
+        .replace(
+            "  daily:\n",
+            "  daily:\n    connections: [status-source, address-book]\n",
+        );
+    fs::write(root.join("service.yaml"), service).unwrap();
+    let baseline = stdout(report(root, &["--format", "json"]));
+    let saved: Value = serde_json::from_str(&baseline).unwrap();
+    assert_eq!(
+        saved["functions"][0]["connections"],
+        serde_json::json!([
+            {"name": "address-book", "kind": "postgres"},
+            {"name": "status-source", "kind": "tcp"}
+        ]),
+    );
+    assert_eq!(
+        saved["functions"][1]["connections"][0]["name"],
+        "address-book"
+    );
+    fs::write(root.join("previous.json"), baseline).unwrap();
+    assert_eq!(
+        stdout(report(root, &["--against", "previous.json"])),
+        "No widening or narrowing in the reported access facts.\n"
+    );
+}
+
+#[test]
+fn saved_access_report_cli_and_schema_agree_on_the_closed_json_shape() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let schema = access_report_schema();
     let saved: Value = serde_json::from_str(&stdout(report(root, &["--format", "json"]))).unwrap();
     assert!(schema.is_valid(&saved));
     for (pointer, replacement) in [
