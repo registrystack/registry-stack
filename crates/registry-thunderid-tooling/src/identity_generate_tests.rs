@@ -847,6 +847,58 @@ fn two_functions_share_one_service_role_key_with_only_the_product_scope() {
 }
 
 #[test]
+fn a_public_function_gets_only_its_dedicated_outbound_identity() {
+    let configure = |service: &mut Value| {
+        service["products"] = json!({"breg": {"projects": {"permits": {"path": "registry"}}}});
+        service["roles"]["requester"] = json!({
+            "actorKind": "service", "accessProfiles": {"breg": ["case-read"]}
+        });
+        service["functions"] = json!({"search": {
+            "callers": {"public": {}},
+            "asService": {"role": "requester", "products": ["permits"]}
+        }});
+    };
+    machine_service_deployment(
+        |_, service, _| configure(service),
+        |output, receipt| {
+            let id = &receipt["clients"]["permits-functions-requester"];
+            assert_eq!(id["kind"], "machine");
+            assert!(receipt["clients"].get("permits-functions-caller").is_none());
+            assert_eq!(
+                receipt["functionBindings"]["serviceRoles"]["requester"]["products"]["permits"]["accessProfiles"],
+                json!(["case-read"]),
+            );
+            assert_eq!(
+                grants_for(&deployment_resources(output), &id["sub"]),
+                BTreeMap::from([("urn:breg:example", json!(["records:get", "records:search"]))]),
+            );
+        },
+    )
+    .unwrap();
+    for shared in ["signed function", "authored client"] {
+        let err = machine_service_deployment(
+            |deployment, service, _| {
+                configure(service);
+                if shared == "signed function" {
+                    service["functions"]["staff"] = json!({
+                        "callers": {"page": {}},
+                        "asService": {"role": "requester", "products": ["permits"]}
+                    });
+                } else {
+                    deployment["clients"][0]["roles"] = json!(["requester"]);
+                }
+            },
+            |_, _| {},
+        )
+        .expect_err(shared);
+        assert!(err.report().is_some_and(|report| report
+            .diagnostics()
+            .iter()
+            .any(|finding| finding.code == "identity.deployment.invalid-function-role")));
+    }
+}
+
+#[test]
 fn service_role_receipts_keep_product_scopes_when_the_issuer_combines_the_grants() {
     machine_service_deployment(
         |deployment, service, fixture| {
