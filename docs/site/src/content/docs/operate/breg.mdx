@@ -880,8 +880,10 @@ There is no automatic cascade or clearing of references.
 The PostgreSQL reference-lifecycle constraints first shipped in v0.43.0. That release adopted them in place with a successor built from the deployed package as `--baseline-package`.
 The v0.47.0 upgrade requires a fresh database for packages built before v0.47.0. Rebuild the package with the release you are deploying and run `bregctl apply --package DIR --initial`.
 For the retained-package limitation in v0.54.0, see [BReg deployments with retained state](../advanced/upgrade-and-retire/#breg-deployments-with-retained-state).
+For a supported in-place upgrade that adds the reference-lifecycle constraints, use the `bregctl` from the release you will deploy to build the successor.
+Pass the running deployment's active package as `--baseline-package`.
 Use `bregctl plan` to check the activation prerequisites.
-Before live maintenance, apply the successor to a representative restored-data copy to validate existing links.
+Before live maintenance, apply that successor to a representative restored-data copy to validate existing links.
 If that apply finds an active Record that references a tombstoned target, repair its reference or tombstone that Record through the current package, refresh the restored-data copy, and repeat the validation before you activate the successor in production.
 
 Plan a maintenance window for this upgrade.
