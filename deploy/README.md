@@ -4,7 +4,7 @@ This folder is a public reference. It is not a supported product and has not bee
 
 Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
-The reference release is the chart's `appVersion`. Read it with `helm show chart deploy/helm/registry-stack | yq -r '.appVersion'` from the repository root. Authenticate that release's manifest using the [release verification procedure](../release/VERIFY.md), then use the product image digests it lists. The local BReg values include the reference release's BReg digest. For a source build, use the tools and images from the same commit, push each image to a registry your cluster can pull from, and set its repository and digest in the values. Record the chart revision and the image digests with the installation.
+The chart's `appVersion` gives the reference product image and tool versions. Read it with `helm show chart deploy/helm/registry-stack | yq -r '.appVersion'` from the repository root. Authenticate that release's manifest using the [release verification procedure](../release/VERIFY.md), then use the product image digests it lists. The local BReg values include the reference release's BReg digest. Use this checkout for the chart, preparation scripts and reference host image build. Local checks verified the reference manifest and native Session CLI. Full deployment with the complete reference release image and tool set is still unverified. For a source build, use the tools and product images from the same commit, push each image to a registry your cluster can pull from, and set its repository and digest in the values. Record the chart revision and the image digests with the installation.
 
 The deployment commands use Python 3.11 or newer. Both supported Ubuntu releases provide a suitable Python version. Helm 4 is the only supported Helm version. The install section installs it.
 
@@ -28,7 +28,7 @@ The single-server preparation stores retained application volumes below `/var/li
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
 
-Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Document Store is held from the release. Adapter ships native binaries in v0.52.0, with no image. Check the release manifest before selecting an additional service.
+Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Document Store is held from the release. Check the selected release manifest for Adapter binaries or images and any other additional services.
 
 ## Install one Ubuntu server
 
@@ -305,42 +305,133 @@ Resolve fixture identities to the subjects assigned by the deployed issuer
 before preparing the Action inputs. Submit each input through the application's
 signed-in route or the authorised BReg Action endpoint. Keep a stable
 `Idempotency-Key` per seed submission and retry uncertain results with the
-same actor, key and payload. Record the returned Record identifiers for later
-steps and confirm the seeded data through the intended read profile. Repeat
+same actor, key and complete Action request, including any required target
+conditions. Where an Action returns Record identifiers, retain them for later
+steps. Confirm the seeded data through the intended read profile. Repeat
 the process only on deployments reserved for synthetic data.
 [See the Action and retry example.](https://docs.registrystack.org/configure/breg/#register-and-transfer-a-facility)
 
 ## Serve a signed-in page without service functions
 
+Use this manual preparation path and install a standalone page via Helm. For a
+release that includes BReg, you can pass the manually prepared inputs to the
+ordinary [Stack operator install](#prepare-and-start-breg) with
+`--values`. The reviewed bundle workflow requires a BReg project and generates
+its own Session files. A reviewed bundle for a page-only service with BReg
+would need to generate and review the container-private Session runtime and
+matching Envoy gateway, verify the page upstreams against the service, and
+bind the empty-function manifest and deployment values. Use the manual path
+for this recipe.
+
 Use your service's exported preview bundle with an empty `functions` array
-in its manifest. Build the reference host image from this checkout and pin
-the resulting digest. The same image uses the bundle's static output and
-opens the page listener on loopback port 8200.
+in its manifest. Follow the [host build and bundle digest steps](#build-and-pin-the-reference-host)
+with your own preview project, using the reference host Dockerfile from this
+checkout. Pin the resulting host image digest.
 
 Start with your service's Session runtime file. In its `listener` block,
-explicitly declare `networkExposure`. Define the page route with its
-`signIn` and upstream cluster. Set `RELEASE` to the checkout, `SESSION_BIN`
-to the matching Session CLI, `SERVICE_SESSION` to the runtime file and
-`INPUTS` to the private input directory. Generate the runtime and checked
-gateway with:
+explicitly declare `networkExposure`. Define each page with its `signIn`,
+upstream cluster and prefix rewrite. Use `/run/session-secrets` for the
+runtime's file secret provider and the Session audit claim at
+`/var/lib/session` for its audit file. Set `RELEASE` to the checkout,
+`SESSION_BIN` to the matching Session CLI, `SERVICE_SESSION` to the runtime
+file and `INPUTS` to the private input directory. With TLS terminated at
+the ingress, generate the two files with:
 
 ```bash
 umask 077
 python3 "$RELEASE/deploy/one_host_config.py" \
   --session-bin "$SESSION_BIN" --source "$SERVICE_SESSION" --chart-pages \
   --listen 127.0.0.1:8443 --upstream pages=127.0.0.1:8200 \
-  --output "$INPUTS/one-host"
+  --upstream account-pages=127.0.0.1:8201 --output "$INPUTS/one-host"
 ```
 
-Substitute your declared page cluster for `pages`. Pass additional
-`--upstream` arguments for any checked product routes.
-Add a chart `session.upstreams` entry for each cluster, using `target: pages`
-for the page and the same loopback port as in the command. Use the existing
-`application.bundle` claim, digest and exact manifest input described in
-[the service deployment procedure below](#serve-a-service-project-through-session).
-The rendered application accepts page traffic from Session and has no egress
-rules. Browser requests to any product follow that product's checked
-Session route and access rules.
+This example has two page clusters, `pages` and `account-pages`. Give each
+cluster a distinct Session Pod loopback relay port in the command and values.
+Both routes reach the same application Service port 9200. Its relay forwards
+to the page host on the application Pod's loopback at port 8200. For a single
+page cluster, omit the second entry in both places. If the service has product
+routes, the chart supports served `breg` and `casework` targets. Set a distinct
+Session relay port for each such route and enable the target workload.
+
+Create the release namespace before provisioning claims. Archive the bundle
+directory and the generated `one-host` directory together. Unpack on the
+server and use the [claim preparation steps](#provision-the-session-audit-and-bundle-claims).
+Use the [Session Secret and ingress TLS steps](#provide-session-secrets-and-ingress-tls)
+to create the ConfigMap, runtime Secret and TLS Secret. The ConfigMap
+`directory-session-v1` holds `session.yaml` and `envoy.json` from
+`$SESSION_IN/one-host`. Use the secret file names your runtime refers to in
+the runtime Secret `directory-session-v1`, and the HTTPS ingress certificate
+in `apply-tls`. Supply the issuer's CA in the runtime Secret and set
+`session.caBundleKey` if it uses a private CA.
+
+Save these settings as `values.json`. Substitute your image and bundle
+digests, HTTPS origin, ingress selectors and issuer address. The bundle
+digest is the bare 64-character digest from the export report.
+
+```json
+{
+  "staging": {"image": {
+    "repository": "docker.io/library/busybox",
+    "digest": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec"
+  }},
+  "envoy": {"image": {
+    "repository": "docker.io/envoyproxy/envoy",
+    "digest": "sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed"
+  }},
+  "session": {
+    "enabled": true,
+    "serve": true,
+    "image": {"repository": "ghcr.io/registrystack/registry-session", "digest": "sha256:<session digest>"},
+    "runtimeConfig": {"configMapName": "directory-session-v1"},
+    "runtimeSecrets": {"secretName": "directory-session-v1"},
+    "audit": {"existingClaim": "directory-session-audit"},
+    "gateway": {"config": {"configMapName": "directory-session-v1"}},
+    "upstreams": [
+      {"cluster": "pages", "listenPort": 8200, "target": "pages"},
+      {"cluster": "account-pages", "listenPort": 8201, "target": "pages"}
+    ],
+    "ingress": {
+      "enabled": true,
+      "className": "traefik",
+      "host": "apply.example.org",
+      "tls": {"secretName": "apply-tls"}
+    },
+    "networkPolicy": {
+      "ingress": [{
+        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}}
+      }],
+      "dependencyEgress": [
+        {"to": {"ipBlock": {"cidr": "203.0.113.10/32"}}, "ports": [{"port": 443, "protocol": "TCP"}]}
+      ]
+    }
+  },
+  "application": {
+    "enabled": true,
+    "serve": true,
+    "publicOrigin": "https://apply.example.org",
+    "image": {"repository": "registry.example.org/directory/page-host", "digest": "sha256:<host digest>"},
+    "bundle": {"existingClaim": "directory-bundle-v1", "expectedDigest": "<bundle digest>"}
+  }
+}
+```
+
+Set `SESSION_IN` to the directory holding the staged inputs and `NS` to the
+release namespace. Add the exact manifest from the exported bundle and install:
+
+```bash
+jq --rawfile manifest "$SESSION_IN/bundle/manifest.json" \
+  '.functions.manifest = $manifest' values.json > values-with-manifest.json
+helm upgrade --install directory "$RELEASE/deploy/helm/registry-stack" \
+  --namespace "$NS" --values values-with-manifest.json
+kubectl -n "$NS" rollout status deployment/directory-registry-stack-session --timeout=3m
+kubectl -n "$NS" rollout status deployment/directory-registry-stack-application --timeout=3m
+```
+
+Omit the function upstream, connection mappings, and proxy readiness check.
+The page-only application admits traffic from Session and has an empty egress
+policy. Open a protected page while signed out and confirm that it redirects
+to sign-in. Sign in with an authorised account and check the page and its assets.
 
 ## Serve a service project through Session
 
@@ -349,6 +440,8 @@ Use [Generate and review a Helm service bundle](#generate-and-review-a-helm-serv
 This walkthrough adds the business-registration service project (the [Compose reference host](examples/business-registration/README.md)'s project) to the single server: Registry Session and its gateway as the public front, and the page and function host behind it. The chart's [Session, gateway and application input contract](helm/registry-stack/README.md#session-gateway-and-application-input-contract) defines each input. The CI job `deploy/helm/registry-stack/tests/cluster/run-one-host.sh` is a serving smoke for these values: on a throwaway cluster it serves the project through Session, its gateway and the host, and probes signed-out refusals, the sign-in redirect and function egress on K3s with NetworkPolicy enabled. It provisions the BReg database roles outside the chart. Then `stack_operator.py` installs the release, which runs the BReg plan, initial apply, status and doctor Jobs, and the run checks status, stops the release and reopens it with `install` before it probes. It then runs a chart-only Helm upgrade with the original values and checks that `install` and `stop` refuse the stale bundle while retaining the resulting Helm revision. The chart contract tests render every operator Job from these one-host values, including the successor plan and apply. The examples use the namespace and release `directory`, the public origin `https://apply.example.org` and the issuer `https://identity.example.org`.
 
 Add the Session and application values below to `values.json` before the first `install`. `install` refuses changed inputs for an existing release. To add them to a running installation, run `upgrade` with the changed `values.json`, as [Upgrade a release](OPERATIONS.md#upgrade-a-release) describes; it keeps the active package and activates nothing.
+
+### Build and pin the reference host
 
 On the build workstation, work in a private directory. Set `RELEASE` to the absolute path of a checkout of the same commit or release, and `PREVIEW` to a copy of its `products/platform/examples/service-previews/business-registration` with the client archive in place, as the [Compose reference host](examples/business-registration/README.md) describes, and `BREGCTL` to the matching `bregctl`, which the export uses. Export the preview bundle and build the host image. Push the image to a registry the server can pull from, and pin it by digest:
 
@@ -390,6 +483,8 @@ Copy the bundle and the generated files to the server as for BReg. The archive h
 COPYFILE_DISABLE=1 tar --no-xattrs -cf session-inputs.tar bundle one-host
 scp session-inputs.tar admin@server.example.org:
 ```
+
+### Provision the Session audit and bundle claims
 
 On the server, unpack the inputs, then create the two claims the chart mounts: `session.audit`, which Session writes as UID 65532, and `application.bundle`, which holds the frozen bundle read-only for the host's UID 1000. They follow the layout `prepare_local.py` uses for BReg: local volumes below `/var/lib/registry-stack/storage/<namespace>/<claim>`, bound to this node. Give the bundle claim a versioned name, because a changed bundle needs a new claim.
 
@@ -442,6 +537,8 @@ done
 ```
 
 `sudo k3s kubectl get node` must name this server. If K3s registered it under another name, set `NODE` to that name.
+
+### Provide Session secrets and ingress TLS
 
 Session reads two secret files: `registrar-client`, the `business-registrar` client secret your issuer holds, and `audit-key`, a random audit hash key. Add `https-ca.pem`, the issuer's CA certificate, when the issuer's certificate chains to a private CA. Create them on the server, as for BReg's secrets. Run the block as root, for example from `sudo -i`, so that only root can read the files. `read -rs` takes the client secret without echoing it or keeping it in the shell history:
 

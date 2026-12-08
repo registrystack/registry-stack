@@ -1629,6 +1629,25 @@ class OneHostTest(ChartTest):
         self.assertEqual(secret_names(session), {"session-runtime-inputs"})
         self.assertNotIn("/work/tls", init_containers(session)[0]["args"][0])
 
+    def test_page_only_recipe_renders_as_a_standalone_release(self):
+        guide = (CHART.parents[1] / "README.md").read_text()
+        section = guide.split("## Serve a signed-in page without service functions", 1)[1]
+        example = section.split("## Serve a service project through Session", 1)[0].split("```json\n", 1)[1]
+        values = json.loads(example.split("```", 1)[0]
+                            .replace("<session digest>", "5" * 64)
+                            .replace("<host digest>", "6" * 64)
+                            .replace("<bundle digest>", "7" * 64))
+        values["functions"] = {"manifest": json.dumps({"functions": []})}
+        with tempfile_values(values) as path:
+            docs = render(values=(path,))
+        deployments = of_kind(docs, "Deployment")
+        self.assertEqual({d["metadata"]["name"] for d in deployments}, {self.SESSION, self.APPLICATION})
+        relay = container(named(docs, "Deployment", self.SESSION), "relay")
+        routes = relay_routes(relay_config(relay))
+        target = (self.APPLICATION + self.SVC, 9200)
+        self.assertEqual(routes[("127.0.0.1", 8200)], target)
+        self.assertEqual(routes[("127.0.0.1", 8201)], target)
+
     def test_page_only_application_does_not_require_a_functions_door(self):
         manifest = json.dumps({"functions": []})
         upstreams = [

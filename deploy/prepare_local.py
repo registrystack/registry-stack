@@ -202,6 +202,11 @@ def prepare(args):
     breg = values["breg"]
     if breg["enabled"] is not True or breg["serve"] is not True:
         raise PrepareError("Enable and serve BReg in values.json for this installation.")
+    if "subPath" in breg["package"]:
+        raise PrepareError(
+            "prepare_local.py stages BReg packages at the claim root. "
+            "To use breg.package.subPath, pre-stage the sealed package on a separately provisioned claim."
+        )
     package_claim = breg["package"]["existingClaim"]
     audit_claim = breg["audit"]["existingClaim"]
     if len({"registry-postgres-data", audit_claim, package_claim}) != 3:

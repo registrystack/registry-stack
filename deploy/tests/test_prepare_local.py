@@ -1,13 +1,15 @@
+import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from prepare_local import (
-    PrepareError, database_password, input_file, postgres_manifest, role_password_needed, set_role_passwords, unchanged,
+    PrepareError, database_password, input_file, postgres_manifest, prepare, role_password_needed, set_role_passwords, unchanged,
 )
 
 # Verifiers that PostgreSQL 18.4 stored for synthetic passwords. They cover an
@@ -95,6 +97,19 @@ class InputFileTest(unittest.TestCase):
         self.elsewhere = self.root / "elsewhere"
         self.elsewhere.write_bytes(b"bytes outside the inputs")
         self.elsewhere.chmod(0o600)
+
+    def test_refuses_a_package_subdirectory_before_preparing_resources(self):
+        (self.root / "values.json").write_text(json.dumps({
+            "breg": {"enabled": True, "serve": True, "package": {
+                "existingClaim": "sealed-package", "subPath": "sealed/current",
+            }},
+        }))
+        args = SimpleNamespace(inputs=self.root, postgres_tls_secret="registry-postgres-tls")
+        with patch("prepare_local.command_output") as kube, patch("prepare_local.prepare_directory") as storage:
+            with self.assertRaisesRegex(PrepareError, r"breg\.package\.subPath.*pre-stage"):
+                prepare(args)
+            kube.assert_not_called()
+            storage.assert_not_called()
 
     def test_reads_a_nonempty_regular_file(self):
         values = self.root / "values.json"
