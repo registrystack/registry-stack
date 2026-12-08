@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import {
   callTraceparent, callerHeader, createCallPasses, functionCallHeaders, functionDoorHeaders, functionTimeoutFor, isCallHeader, newCallId, pageCaller,
-  plainSegment, releasePath,
+  plainSegment, publicCallerHeader, releasePath,
 } from './call-pass.mjs'
 import {
   defaultFunctionBodyBytes, functionActors, healthPath, localId, loopbackOrigin, maxFunctionTimeoutSeconds, maxPageFunctionTimeoutSeconds, readAuthorization,
@@ -387,8 +387,6 @@ function checkedPersonCaller(value) {
     return undefined
   }
 }
-const publicCallerHeader = callerHeader({ kind: 'public', via: 'public' })
-
 function validSessionCall(headers, publicCall) {
   if (!(headers instanceof Headers)) return false
   const timeout = Number(headers.get(functionCallHeaders.timeout))

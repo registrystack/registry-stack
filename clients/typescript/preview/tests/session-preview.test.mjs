@@ -465,6 +465,26 @@ test('a public function reaches Session without an actor and strips visitor and 
   assert.equal(sessionPeer.calls.at(-1).url, '/session/me')
 })
 
+test('the preview host omits a public call failure from its per-call logs', async t => {
+  const logs = []
+  const fail = async () => { throw new Error('test handler failure') }
+  const host = await startFunctionHost(new Map([['search', fail], ['staff', fail]]), {
+    authorize: () => 'gateway', coordinatorOnly: new Set(), machineFunctions: new Set(),
+    log: line => logs.push(line),
+  })
+  t.after(() => host.close())
+  const caller = Buffer.from(JSON.stringify({ kind: 'public', via: 'public' })).toString('base64url')
+  assert.equal((await fetch(host.origin + '/functions/search', { headers: {
+    'registry-call-caller': caller, 'registry-call-id': '1'.repeat(32),
+  } })).status, 500)
+  assert.deepEqual(logs, [])
+  assert.equal((await fetch(host.origin + '/functions/staff', { headers: {
+    'registry-call-id': '2'.repeat(32),
+  } })).status, 500)
+  assert.equal(logs.length, 1)
+  assert.match(logs[0], /Function staff call/u)
+})
+
 test('a page function receives only the call pass and caller Session admitted', async t => {
   await checkPageCaller(t, false)
 })

@@ -216,6 +216,40 @@ const TWO_ISSUER_OIDC: &str = "    readsScope: scheduling:read
           documentRef: secret:file/jwks.json";
 
 #[test]
+fn public_availability_identity_facts_take_only_the_configured_scope() {
+    let dir = scratch();
+    let runtime = setup_runtime(
+        dir.path(),
+        &format!("    availabilityScope: calendars:availability\n{TWO_ISSUER_OIDC}"),
+    );
+    let facts_file = dir.path().join("availability-facts.yaml");
+    let output = ctl(&[
+        "generate",
+        "identity-facts",
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+        "--issuer",
+        "staff",
+        "--output",
+        facts_file.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let bytes = std::fs::read(&facts_file).unwrap();
+    let facts = identity_facts::read("availability-facts.yaml", &bytes).unwrap();
+    let profile = facts
+        .access_profiles
+        .iter()
+        .find(|profile| profile.id == "availability")
+        .unwrap();
+    assert_eq!(profile.scopes, ["calendars:availability"]);
+    assert_eq!(profile.selected_by["registry_scopes"], profile.scopes);
+    assert!(facts
+        .access_profiles
+        .iter()
+        .any(|profile| profile.id == "reads"));
+}
+
+#[test]
 fn generate_identity_facts_writes_the_selected_entry() {
     let dir = scratch();
     let runtime = setup_runtime(dir.path(), TWO_ISSUER_OIDC);

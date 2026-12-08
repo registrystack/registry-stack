@@ -626,12 +626,12 @@ fn private_directory(path: &Path) -> Result<()> {
         .with_context(|| format!("cannot create private run directory {}", path.display()))
 }
 
-/// Check that authored Session entries can serve the preview's page functions.
+/// Check that each authored Session entry uses the preview's caller kind.
 pub(super) fn check_preview_function_entries<'a>(
     functions: Option<&Value>,
-    page_functions: impl IntoIterator<Item = &'a str>,
+    page_functions: impl IntoIterator<Item = (&'a str, bool)>,
 ) -> plan::SemanticResult<()> {
-    let expected = page_functions.into_iter().collect::<BTreeSet<_>>();
+    let expected = page_functions.into_iter().collect::<BTreeMap<_, _>>();
     let entries = functions
         .and_then(|functions| functions.get("entries"))
         .and_then(Value::as_object);
@@ -664,39 +664,49 @@ pub(super) fn check_preview_function_entries<'a>(
         "Use a Session file with page function callers for this preview. Keep local machine and Coordinator callers in service.yaml.",
     )?;
 
-    let actual = entries
-        .into_iter()
-        .flatten()
-        .filter(|(_, entry)| entry.pointer("/callers/page").is_some_and(Value::is_object))
-        .map(|(id, _)| id.as_str())
-        .collect::<BTreeSet<_>>();
-    let missing = expected.difference(&actual).copied().collect::<Vec<_>>();
+    let mut details = Vec::new();
+    for (public, caller, other) in [(false, "page", "public"), (true, "public", "page")] {
+        let missing: Vec<_> = expected
+            .iter()
+            .filter_map(|(&id, &is_public)| {
+                let actual = entries
+                    .and_then(|entries| entries.get(id))
+                    .map(|entry| &entry["callers"]);
+                let matches = actual.is_some_and(|actual| {
+                    actual[caller].is_object() && actual.get(other).is_none()
+                });
+                (public == is_public && !matches).then_some(id)
+            })
+            .collect();
+        if !missing.is_empty() {
+            details.push(format!(
+                "Missing Session {caller} callers for {}.",
+                missing.join(", ")
+            ));
+        }
+    }
     let extra = entries
         .into_iter()
         .flat_map(Map::keys)
         .map(String::as_str)
-        .filter(|id| !expected.contains(id))
+        .filter(|id| !expected.contains_key(id))
         .collect::<Vec<_>>();
-    if missing.is_empty() && extra.is_empty() {
+    if details.is_empty() && extra.is_empty() {
         return Ok(());
-    }
-    let mut details = Vec::new();
-    if !missing.is_empty() {
-        details.push(format!(
-            "Missing Session page callers for {}.",
-            missing.join(", ")
-        ));
     }
     if !extra.is_empty() {
         details.push(format!(
-            "Only Session declares page callers for {}.",
+            "Only Session declares callers for {}.",
             extra.join(", ")
         ));
     }
     plan::refuse(
         "/preview",
-        &format!("Session and service.yaml declare different preview page functions. {}", details.join(" ")),
-        "Declare matching page functions in the Session file, or remove the page callers from service.yaml.",
+        &format!(
+            "Session and service.yaml declare different preview page functions. {}",
+            details.join(" ")
+        ),
+        "Declare matching page or public functions in the Session file.",
     )
 }
 
@@ -809,8 +819,8 @@ pub(super) fn project(
         let page_functions = generated["entries"]
             .as_object()
             .into_iter()
-            .flat_map(|entries| entries.keys())
-            .map(String::as_str);
+            .flat_map(|entries| entries.iter())
+            .map(|(id, entry)| (id.as_str(), entry.pointer("/callers/public").is_some()));
         check_preview_function_entries(development.get("functions"), page_functions)?;
         let functions = development
             .get_mut("functions")
@@ -960,12 +970,21 @@ fn bind_preview_service_keys(
         authored.service_identities.len() == generated.service_identities.len(),
         "the authored Session service identities must match the checked preview roles"
     );
+    let public_roles: BTreeSet<_> = generated
+        .entries
+        .iter()
+        .filter(|entry| entry.callers.public.is_some())
+        .filter_map(|entry| entry.as_service.as_ref().map(|authority| &authority.role))
+        .collect();
     for identity in &mut authored.service_identities {
         let local = generated.service_identities.iter()
             .find(|local| local.role == identity.role && local.client_id == identity.client_id)
             .with_context(|| format!("authored Session service client for role {} must match the checked preview client", identity.role))?;
         identity.signing_key_ref = local.signing_key_ref.clone();
         identity.product_signing_keys = local.product_signing_keys.clone();
+        if public_roles.contains(&identity.role) {
+            identity.required_scopes = local.required_scopes.clone();
+        }
     }
     authored.declaration_digest = generated.declaration_digest;
     *functions = serde_json::to_value(authored)?;
@@ -1565,7 +1584,7 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
     fn preview_function_entries_must_match_served_page_callers() {
         let page = json!({"callers": {"page": {"signIns": ["staff"]}}});
         let match_entry = json!({"entries": {"lookup": page.clone()}});
-        check_preview_function_entries(Some(&match_entry), ["lookup"]).unwrap();
+        check_preview_function_entries(Some(&match_entry), [("lookup", false)]).unwrap();
         check_preview_function_entries(None, []).unwrap();
         let unexpected = check_preview_function_entries(Some(&match_entry), []).unwrap_err();
         assert!(unexpected
@@ -1573,14 +1592,16 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             .contains("has no preview page functions"));
 
         let different = json!({"entries": {"other": page}});
-        let error = check_preview_function_entries(Some(&different), ["lookup"]).unwrap_err();
+        let error =
+            check_preview_function_entries(Some(&different), [("lookup", false)]).unwrap_err();
         assert!(error
             .to_string()
             .contains("Missing Session page callers for lookup."));
         assert!(error.to_string().contains("for other."));
 
         let without_page = json!({"entries": {"lookup": {"callers": {}}}});
-        let error = check_preview_function_entries(Some(&without_page), ["lookup"]).unwrap_err();
+        let error =
+            check_preview_function_entries(Some(&without_page), [("lookup", false)]).unwrap_err();
         assert!(error
             .to_string()
             .contains("Missing Session page callers for lookup."));
@@ -1589,10 +1610,21 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl}
             let mut with_machine = match_entry.clone();
             with_machine["entries"]["lookup"]["callers"][caller] =
                 json!([{"clientId": "local-worker"}]);
-            let error =
-                check_preview_function_entries(Some(&with_machine), ["lookup"]).unwrap_err();
+            let error = check_preview_function_entries(Some(&with_machine), [("lookup", false)])
+                .unwrap_err();
             assert!(error.to_string().contains("machine or Coordinator"));
         }
+        let public = json!({"entries": {"lookup": {"callers": {"public": {}}}}});
+        check_preview_function_entries(Some(&public), [("lookup", true)]).unwrap();
+        let error = check_preview_function_entries(Some(&public), [("lookup", false)]).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Missing Session page callers for lookup."));
+        let error =
+            check_preview_function_entries(Some(&match_entry), [("lookup", true)]).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Missing Session public callers for lookup."));
     }
 
     #[test]

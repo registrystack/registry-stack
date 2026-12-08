@@ -59,6 +59,7 @@ export const coordinatorCaller = Object.freeze({ kind: 'service', via: 'coordina
 
 // The caller header's value: base64url, without padding, of the caller's JSON.
 export const callerHeader = caller => Buffer.from(JSON.stringify(caller)).toString('base64url')
+export const publicCallerHeader = callerHeader({ kind: 'public', via: 'public' })
 
 // A function call's deadline, from its arrival at the gateway, when the
 // function declares no timeout.

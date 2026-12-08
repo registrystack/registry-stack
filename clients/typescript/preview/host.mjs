@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { serve } from 'srvx/node'
 import { defaultFunctionBodyBytes } from './config.mjs'
 import {
-  callTraceparent, callerHeader, coordinatorCaller, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId,
+  callTraceparent, callerHeader, coordinatorCaller, functionCallHeaders, functionTimeoutFor, isCallHeader, newCallId, publicCallerHeader,
 } from './call-pass.mjs'
 
 export const maxRequestBodySize = defaultFunctionBodyBytes
@@ -185,6 +185,7 @@ export async function startFunctionHost(handlers, {
         callerKey = serviceCallerKey(headers.get(functionCallHeaders.caller))
         if (callerKey === undefined) return new Response('Caller required', { status: 401 })
       }
+      const publicCall = !machine && headers.get(functionCallHeaders.caller) === publicCallerHeader
       // The handler sees the call's public URL: the page's origin, when the
       // gateway names it, and the function's public path.
       const url = new URL(request.url)
@@ -193,6 +194,7 @@ export async function startFunctionHost(handlers, {
         method: request.method, headers, body: request.body, duplex: 'half', signal: request.signal,
       })
       const call = 'Function ' + name + ' call ' + headers.get(functionCallHeaders.id)
+      const logCall = message => { if (!publicCall) log(call + message) }
       if (typeof handler !== 'function') {
         const { concurrency, bodyBytes } = (generation?.functionLimits ?? functionLimits)[name]
         const scope = active.get(name) ?? { total: 0, callers: new Map() }
@@ -225,12 +227,12 @@ export async function startFunctionHost(handlers, {
           release()
           if (generation) {
             const late = error?.name === 'TimeoutError'
-            log(call + (late ? ' did not answer in time.' : ' failed.'))
+            logCall(late ? ' did not answer in time.' : ' failed.')
             return new Response(late ? 'Function timed out' : 'Function unavailable', {
               status: late ? 504 : 500, headers: { 'registry-function-outcome': 'unknown' },
             })
           }
-          log(call + ' failed.')
+          logCall(' failed.')
           return new Response('Function unavailable', { status: 500 })
         } finally {
           releaseGeneration?.()
@@ -238,9 +240,9 @@ export async function startFunctionHost(handlers, {
       }
       try {
         return await answerInTime(Promise.resolve().then(() => handler(publicRequest)), timeoutFor(name),
-          () => log(call + ' did not answer in time.'))
+          () => logCall(' did not answer in time.'))
       } catch {
-        log(call + ' failed.')
+        logCall(' failed.')
         return new Response('Function unavailable', { status: 500 })
       }
     },

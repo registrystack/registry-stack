@@ -182,6 +182,7 @@ test('the preview names the call headers as the client package does', () => {
   assert.deepEqual({ ...functionDoorHeaders }, {
     authority: 'registry-function-authority', declarationDigest: 'registry-declaration-digest',
     bundleDigest: 'registry-bundle-digest', status: 'registry-function-status',
+    productRefused: 'registry-function-product-refused',
   })
 })
 

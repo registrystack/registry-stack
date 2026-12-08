@@ -3,7 +3,7 @@ import { constants } from 'node:fs'
 import { access, lstat, readFile, realpath, stat } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { functionCallHeaders } from './call-pass.mjs'
+import { functionCallHeaders, publicCallerHeader } from './call-pass.mjs'
 import { previewNotStartedHeader } from './host.mjs'
 import { singleLogLine } from './log.mjs'
 
@@ -19,7 +19,8 @@ function functionProblem(request, status, suffix, title, detail, extraHeaders) {
   headers.set('content-type', 'application/problem+json')
   headers.set('cache-control', 'private, no-store')
   headers.set('x-content-type-options', 'nosniff')
-  const id = request.headers.get(functionCallHeaders.id)
+  const publicCall = request.headers.get(functionCallHeaders.caller) === publicCallerHeader
+  const id = publicCall ? null : request.headers.get(functionCallHeaders.id)
   const trace = id && validTrace.test(id) ? { traceId: id } : {}
   if (trace.traceId) headers.set(functionCallHeaders.id, id)
   return Response.json({
