@@ -1003,7 +1003,7 @@ gh workflow run release-upgrade-rehearsal.yml \
 
 `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py` names the
 earliest predecessor covered by this rehearsal, `v0.54.0`. The script refuses
-to start from any earlier release.
+an earlier `--from-tag`.
 `v0.43.0` continued the forward state path from `v0.42.0`; `v0.44.0` retained
 Evidence and Messaging state while starting the product baselines described
 below; `v0.45.0` retained Messaging state and moved Evidence projects to Adapter
@@ -1043,24 +1043,29 @@ attachment verification schema at startup, in `bregctl doctor`
 (`apply.database.pre-1-0-schema`). For each, keep the old release and its
 database, provision a fresh database, and activate the current package on it;
 for BReg, rebuild the package with the current `bregctl test` and
-`bregctl package`, then run `bregctl apply --package DIR --initial`. The rehearsal omits
-their legs and says why, and a named `--product scheduling` request refuses
-with this guidance as `--product casework` does. Messaging keeps its
+`bregctl package`, then run `bregctl apply --package DIR --initial`. The rehearsal
+continues to omit Scheduling and gives the fresh database guidance if you name
+`--product scheduling`. Messaging keeps its
 version 100 baseline and migrates a `v0.43.0` ledger forward through
 version 101; its leg also checks that the upgraded dispatch job shape refuses
 a leased job without a lease expiry.
 
-Casework and Scheduling state are not rehearsed: `PRODUCTS` in the script
-names no leg for either product. Casework's current review-only contract starts
-with a fresh database and intentionally refuses the retired schema before
-mutation, so an in-place preservation rehearsal would contradict the supported
-transition. Drain or reconcile legacy review work under the release that wrote
-it, retain that database, and provision the current contract on a fresh
-database. Use the maintained Casework fresh-install and logical backup/restore
-checks, `products/casework/scripts/check-review-journeys.sh` and
-`products/casework/scripts/test-backup-restore.sh`, for the current schema. A
-named `--product casework` request refuses with this guidance before
-any network lookup, asset download, or PostgreSQL start.
+Casework joins the default rehearsal from the supported predecessor. The
+starting release activates its standalone review package, accepts a review
+request, and serves the pending reviewer task. The candidate must plan against
+the same package and role-bound database. It applies the package only if the
+plan has pending schema migrations. The rehearsal checks the activation
+history and verifies that the candidate serves the same request, result, and
+pending task.
+
+With `--casework-v053-migration`, the rehearsal also downloads and verifies the
+published v0.53.0 Casework binaries, then creates a separate disposable
+database with them. The `caseworkV053Migration` report records the advance from
+schema 202 through migration 203 and verifies the same retained review state.
+The `casework` report records the ordinary predecessor leg, starting from the
+release selected under `FORWARD_PATH_FLOOR`. For ledgers below version 200,
+drain or reconcile reviews under the writing release, keep that database, and
+provision a fresh database with the current release.
 
 Messaging joins the rehearsal from `v0.38.0`, which is earlier than the floor.
 `MESSAGING_FIRST_RELEASE` in `release/scripts/release_roster.py` owns that

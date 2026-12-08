@@ -121,10 +121,11 @@ STACK_RELEASED = re.compile(r"\Astack:\n(?:  .*\n)*?  status: released\n")
 
 BINARIES = (
     "evidence", "evidencectl", "messaging", "messagingctl", "breg", "bregctl",
+    "casework", "caseworkctl",
 )
 PLATFORMS = ("linux-amd64", "macos-arm64")
-PRODUCTS = ("evidence", "messaging", "breg")
-PRODUCT_CHOICES = (*PRODUCTS, "casework", "scheduling")
+PRODUCTS = ("evidence", "messaging", "breg", "casework")
+PRODUCT_CHOICES = (*PRODUCTS, "scheduling")
 # Keep retired products selectable so a focused request receives their
 # supported transition instead of argparse's generic invalid-choice error.
 BREG_NO_IN_PLACE_UPGRADE = (
@@ -152,7 +153,6 @@ SCHEDULING_NO_IN_PLACE_UPGRADE = (
     "the policy package with schedulingctl plan and schedulingctl apply"
 )
 RETIRED_PRODUCTS = {
-    "casework": CASEWORK_NO_IN_PLACE_UPGRADE,
     "scheduling": SCHEDULING_NO_IN_PLACE_UPGRADE,
 }
 # Download each product only for the platforms that publish its binaries.
@@ -336,6 +336,9 @@ def select_products(requested: list[str] | None, from_tag: str, platform: str,
             else:
                 first = "v{}.{}.{}".format(*BREG_REHEARSAL_FIRST_PREDECESSOR)
                 reason = f"the BReg release rehearsal starts with {first}"
+        elif product == "casework" and start < (0, 54, 0):
+            reason = (CASEWORK_NO_IN_PLACE_UPGRADE if start < (0, 44, 0)
+                      else "the Casework release rehearsal starts with v0.54.0")
         elif product == "messaging" and not release_roster.messaging_in_release(start):
             first = release_roster.MESSAGING_FIRST_RELEASE
             if first is None:
@@ -1617,6 +1620,163 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
 
 
 # ---------------------------------------------------------------------------
+# Casework: activate a package, upgrade its ledger, and read a retained review.
+# ---------------------------------------------------------------------------
+
+
+def advance_casework_schema(new: Side, runtime: list[str], before: dict[str, Any],
+                             *, require_203: bool) -> dict[str, Any]:
+    original = before["active"]
+    digest = original["packageDigest"]
+    plan = new.run_json("caseworkctl", "--format", "json", "plan", *runtime)["plan"]
+    pending = plan["pendingSchemaVersions"]
+    if require_203 and (before["schemaVersion"] != 202 or 203 not in pending):
+        raise RehearsalError("Casework v0.53.0 fixture did not plan migration 203 from schema 202")
+    if (plan["active"] != original or plan["candidatePackageDigest"] != digest
+            or plan["schemaVersion"] != before["schemaVersion"]
+            or plan["planKind"] != "successor" or plan["databaseIdCheck"] != "matches"
+            or plan["runtimeRoleMode"] != "split"):
+        raise RehearsalError("Casework plan did not retain the active package and split database roles")
+
+    refusals = [refusal["code"] for refusal in plan["refusals"]]
+    expected_history = before["history"]
+    if pending:
+        if refusals:
+            raise RehearsalError("Casework plan refused pending schema migrations")
+        applied = new.run_json("caseworkctl", "--format", "json", "apply", *runtime)
+        next_active = applied["activation"]
+        if (applied["schemaVersionsApplied"] != pending
+                or next_active["packageDigest"] != digest
+                or next_active["predecessorPackageDigest"] != digest):
+            raise RehearsalError("Casework apply did not report the planned migrations on the active package")
+        expected_history = [*expected_history, next_active]
+    else:
+        if refusals != ["casework.activation.already-active"]:
+            raise RehearsalError("Casework plan did not confirm the schema and package were already current")
+        next_active = original
+
+    status = new.run_json("caseworkctl", "--format", "json", "status", *runtime)["activation"]
+    if (status["schemaVersion"] != plan["supportedSchemaVersion"]
+            or status["active"] != next_active or status["history"] != expected_history
+            or status["roleMode"] != "split"):
+        raise RehearsalError("Casework status did not show the current schema and retained activation history")
+    return {"predecessorSchemaVersion": before["schemaVersion"],
+            "schemaVersion": status["schemaVersion"], "schemaVersionsApplied": pending,
+            "activePackageDigest": digest, "activationCount": len(status["history"])}
+
+
+def rehearse_casework(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
+                      report: dict[str, Any], *, require_203: bool = False) -> None:
+    private_directory(work)
+    secret_dir = private_directory(work / "secrets")
+    project = work / "project"
+    package = work / "package"
+    old.run("caseworkctl", "init", str(project), "--template", "standalone-decision")
+    built = old.run_json("caseworkctl", "--format", "json", "package", str(project),
+                         "--output", str(package))
+    digest = built["packageDigest"]
+    producer = load_yaml(project / "casework.yaml")["trustedProducers"]["requester"]
+    issuer = producer["issuer"]
+    audience = "urn:example:casework-upgrade-rehearsal"
+    kid = "casework-upgrade-rehearsal-issuer"
+    database = "casework_migration_203" if require_203 else "casework_rehearsal"
+    for role in ("runtime", "migration"):
+        write_secret(secret_dir / f"{role}-database-url",
+                     postgres.url(f"{database}_{role}", secrets.token_hex(16), database))
+    write_secret(secret_dir / "postgres-ca.pem", postgres.ca_file.read_bytes())
+    write_secret(secret_dir / "audit-key", secrets.token_hex(32))
+    write_secret(secret_dir / "jwks.json", json.dumps({"keys": [keys.rsa_jwk(kid)]}))
+    admin = write_secret(work / "admin-url", postgres.admin_url())
+    port = free_port()
+    origin = f"http://127.0.0.1:{port}"
+    runtime_path = work / "runtime.yaml"
+    dump_yaml(runtime_path, {
+        "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
+        "kind": "CaseworkRuntimeConfig",
+        "identity": {"databaseId": "casework-upgrade-rehearsal"},
+        "package": {"root": str(package), "expectedDigest": digest},
+        "listener": {"bind": f"127.0.0.1:{port}", "tlsTermination": "loopback-plaintext"},
+        "secretProviders": {"file": {"root": str(secret_dir)}},
+        "database": {"runtimeUrlRef": "secret:file/runtime-database-url",
+                     "migrationUrlRef": "secret:file/migration-database-url",
+                     "caBundleRef": "secret:file/postgres-ca.pem"},
+        "audit": {"path": str(work / "casework-audit.jsonl"),
+                  "hashKeyRef": "secret:file/audit-key"},
+        "authentication": {"oidc": {"issuers": {"main": {
+            "issuer": issuer, "audience": audience,
+            "allowedClients": ["requester", "administrator", "staff"], "scopeClaim": "scope",
+            "jwksSource": {"type": "static", "documentRef": "secret:file/jwks.json"},
+        }}}},
+    })
+    runtime = ["--runtime-config", str(runtime_path), "--posture", "development"]
+    old.run("caseworkctl", "provision", *runtime, "--admin-url-file", str(admin))
+    old.run("caseworkctl", "apply", *runtime)
+    before = old.run_json("caseworkctl", "--format", "json", "status", *runtime)["activation"]
+    if before["active"]["packageDigest"] != digest or before["roleMode"] != "split":
+        raise RehearsalError("Casework predecessor did not activate its package with split roles")
+
+    def call(method: str, path: str, client: str, scope: str, expected: int,
+             *, body: Any = None, headers: dict[str, str] | None = None) -> Any:
+        token = keys.mint("RS256", kid, {
+            "iss": issuer, "aud": audience, "client_id": client, "scope": scope,
+            "sub": producer["subject"] if client == "requester" else client,
+            "registry_actor_kind": "service" if client == "requester" else "human",
+        })
+        status, _, response = http(method, origin + path, body=body,
+                                   headers={**(headers or {}), "Authorization": f"Bearer {token}"})
+        expect_status(f"Casework {method} {path}", status, response, expected)
+        return response
+
+    def retained(request_id: str, task_id: str) -> tuple[Any, dict[str, Any]]:
+        result = call("GET", f"/v1/review-requests/{request_id}/result",
+                      "requester", "casework:request", 202)
+        task = call("GET", f"/v1/review-tasks/{task_id}", "staff", "casework:staff", 200)
+        # Newer Casework versions add presentation fields to ReviewTask.
+        return result, {key: task[key] for key in ("taskId", "requestId", "revision", "state")}
+
+    ready = origin + "/ready"
+    service = Service(old, "casework", [*runtime, "serve"], work / "casework-from.log", ready)
+    try:
+        call("POST", "/v1/directory/bootstrap", "administrator", "casework:admin", 200,
+             body={"teamId": "decisions-team", "queueId": "decisions",
+                   "staff": [{"issuer": issuer, "subject": "staff"}], "supervisors": []},
+             headers={"If-Match": '"0"', "Idempotency-Key": "rehearsal-bootstrap"})
+        accepted = call("POST", "/v1/review-requests", "requester", "casework:request", 201,
+                        body={"policy": {"id": "decision"},
+                              "subject": {"source": "standalone", "type": "batch",
+                                          "id": "upgrade-rehearsal", "version": "1",
+                                          "digest": "sha256:" + hashlib.sha256(
+                                              b"casework-upgrade-rehearsal").hexdigest()},
+                              "requesterReference": "upgrade-rehearsal",
+                              "context": {"mode": "submitted",
+                                          "snapshot": {"summary": "Check the synthetic batch",
+                                                       "reference": "upgrade-rehearsal"}}},
+                        headers={"Idempotency-Key": "rehearsal-review"})
+        request_id = accepted["requestId"]
+        inbox = call("GET", "/v1/review-tasks?queue=decisions&limit=1",
+                     "staff", "casework:staff", 200)
+        task_ids = [task["taskId"] for task in inbox["items"] if task["requestId"] == request_id]
+        if len(task_ids) != 1:
+            raise RehearsalError("Casework predecessor did not serve the accepted Review request")
+        task_id = task_ids[0]
+        before_view = retained(request_id, task_id)
+    finally:
+        service.stop()
+    before_counts = postgres.row_counts(database)
+    upgraded = advance_casework_schema(new, runtime, before, require_203=require_203)
+    losses = row_count_losses(before_counts, postgres.row_counts(database))
+    if losses:
+        raise RehearsalError("Casework database lost rows across the upgrade: " + "; ".join(losses))
+    service = Service(new, "casework", [*runtime, "serve"], work / "casework-to.log", ready)
+    try:
+        if retained(request_id, task_id) != before_view:
+            raise RehearsalError("Casework did not serve the retained Review request and task unchanged")
+    finally:
+        service.stop()
+    report["casework"] = {**upgraded, "reviewRequestsRetained": 1, "tables": len(before_counts)}
+
+
+# ---------------------------------------------------------------------------
 # Evidence: sign a response, upgrade, sign again, inspect the audit stream.
 
 
@@ -2274,6 +2434,22 @@ def rehearse_breg_v055_bridge(work: Path, platform: str, candidate: Side) -> dic
     }
 
 
+def rehearse_casework_v053_migration(work: Path, platform: str, keys: Keys,
+                                   postgres: Postgres, candidate: Side) -> dict[str, Any]:
+    """Prove migration 203 separately from the supported predecessor path."""
+    tag = "v0.53.0"
+    work = private_directory(work)
+    binaries = product_binaries(["casework"])
+    bin_dir = work / "bin"
+    fetch_release(tag, platform, work / "download", bin_dir, binaries)
+    old = Side("migration fixture", bin_dir, postgres.ca_file, parse_tag(tag))
+    versions = check_binaries(old, tag[1:], binaries)
+    fixture: dict[str, Any] = {}
+    rehearse_casework(work / "rehearsal", keys, postgres, old, candidate, fixture, require_203=True)
+    return {"from": tag, "fromVersions": versions, "fromProvenance": "cosign and SHA256SUMS verified",
+            **fixture["casework"]}
+
+
 def check_binaries(side: Side, expected_version: str | None,
                    binaries: tuple[str, ...]) -> dict[str, str]:
     versions = {}
@@ -2300,6 +2476,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     mode.add_argument("--breg-v055-bridge", action="store_true",
                       help="also rehearse retained BReg seals from v0.53.0, v0.54.0, and v0.55.0 "
                            "when the workspace version is v0.55.x")
+    parser.add_argument("--casework-v053-migration", action="store_true",
+                        help="also prove migration 203 with a verified v0.53.0 Casework fixture")
     parser.add_argument("--from-tag",
                         help="published release to upgrade from; defaults to the newest "
                              "release at or below the workspace version")
@@ -2318,6 +2496,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.fetch_only and args.from_bin_dir is not None:
         parser.error("--fetch-only downloads the release, so it refuses --from-bin-dir")
+    if args.fetch_only and args.casework_v053_migration:
+        parser.error("--casework-v053-migration requires a Casework rehearsal")
     if not args.fetch_only and args.to_bin_dir is None:
         parser.error("--to-bin-dir is required unless --fetch-only is given")
     return args
@@ -2352,6 +2532,8 @@ def main(argv: list[str]) -> int:
         check_forward_path(from_tag, version)
         products, omitted = select_products(args.product, from_tag, args.platform,
                                             args.from_bin_dir is None and not unpublished)
+        if args.casework_v053_migration and "casework" not in products:
+            raise RehearsalError("--casework-v053-migration requires the Casework leg")
         if args.work_dir.exists():
             raise RehearsalError(f"{args.work_dir} already exists")
         work = private_directory(args.work_dir.resolve())
@@ -2398,7 +2580,7 @@ def main(argv: list[str]) -> int:
             if args.breg_v055_bridge and parse_version(version)[:2] == (0, 55):
                 report["bregV055Bridge"] = rehearse_breg_v055_bridge(
                     work / "breg-v055-bridge", args.platform, new)
-            if "messaging" in products or "breg" in products:
+            if any(product in products for product in ("messaging", "breg", "casework")):
                 postgres = Postgres(args.container_name, tls)
             else:
                 Postgres._make_certificates(tls)
@@ -2411,10 +2593,17 @@ def main(argv: list[str]) -> int:
                 elif product == "breg":
                     rehearse_breg(leg_work, keys, postgres, old, new, report)
                     print("breg: successor active and predecessor Record retained", flush=True)
+                elif product == "casework":
+                    rehearse_casework(leg_work, keys, postgres, old, new, report)
+                    print("casework: active package and predecessor Review request retained", flush=True)
                 else:
                     rehearse_evidence(leg_work, keys, tls, old, new, report)
                     print("evidence: predecessor state retained and signed use verified",
                           flush=True)
+            if args.casework_v053_migration:
+                report["caseworkV053Migration"] = rehearse_casework_v053_migration(
+                    work / "casework-v053-migration", args.platform, keys, postgres, new)
+                print("casework: migration 203 and retained Review request verified", flush=True)
         finally:
             if postgres is not None:
                 postgres.remove()

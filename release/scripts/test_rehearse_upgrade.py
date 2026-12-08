@@ -345,15 +345,20 @@ class ProductSelectionTest(unittest.TestCase):
         with unittest.mock.patch.object(
             MODULE.release_roster, "MESSAGING_FIRST_RELEASE", None
         ):
-            for tag, breg_rehearsed in (("v0.35.0", False), ("v0.36.0", False), ("v1.0.0", True)):
+            for tag, current_predecessor in (("v0.35.0", False), ("v0.36.0", False), ("v1.0.0", True)):
                 with self.subTest(tag=tag):
                     products, omitted = MODULE.select_products(
                         None, tag, "linux-amd64", True
                     )
-                    self.assertEqual(products, ["evidence", "breg"] if breg_rehearsed else ["evidence"])
-                    self.assertEqual("breg" in omitted, not breg_rehearsed)
-                    self.assertEqual(set(omitted) - {"breg"}, {"casework", "scheduling", "messaging"})
-                    self.assertEqual(omitted["casework"], MODULE.CASEWORK_NO_IN_PLACE_UPGRADE)
+                    expected_products = ["evidence"]
+                    expected_omissions = {"scheduling", "messaging"}
+                    if current_predecessor:
+                        expected_products.extend(["breg", "casework"])
+                    else:
+                        expected_omissions.update(["breg", "casework"])
+                        self.assertEqual(omitted["casework"], MODULE.CASEWORK_NO_IN_PLACE_UPGRADE)
+                    self.assertEqual(products, expected_products)
+                    self.assertEqual(set(omitted), expected_omissions)
                     self.assertIn("messaging has not joined a release yet",
                                   omitted["messaging"])
                     for downloading in (True, False):
@@ -372,18 +377,16 @@ class ProductSelectionTest(unittest.TestCase):
         self.assertIn("first shipped in v0.36.0", omitted["messaging"])
 
     def test_messaging_joins_the_default_run_from_its_first_release(self) -> None:
-        for tag, breg_rehearsed in (("v0.36.0", False), ("v0.36.2", False), ("v1.0.0", True)):
+        for tag, current_predecessor in (("v0.36.0", False), ("v0.36.2", False), ("v1.0.0", True)):
             with self.subTest(tag=tag):
                 products, omitted = MODULE.select_products(None, tag, "linux-amd64", True)
                 expected_products = ["evidence", "messaging"]
-                expected_omissions = {
-                    "casework": MODULE.CASEWORK_NO_IN_PLACE_UPGRADE,
-                    "scheduling": MODULE.SCHEDULING_NO_IN_PLACE_UPGRADE,
-                }
-                if breg_rehearsed:
-                    expected_products.append("breg")
+                expected_omissions = {"scheduling": MODULE.SCHEDULING_NO_IN_PLACE_UPGRADE}
+                if current_predecessor:
+                    expected_products.extend(["breg", "casework"])
                 else:
                     expected_omissions["breg"] = MODULE.BREG_NO_IN_PLACE_UPGRADE
+                    expected_omissions["casework"] = MODULE.CASEWORK_NO_IN_PLACE_UPGRADE
                 self.assertEqual(products, expected_products)
                 self.assertEqual(omitted, expected_omissions)
 
@@ -400,17 +403,25 @@ class ProductSelectionTest(unittest.TestCase):
                 with self.assertRaisesRegex(Error, "v0.54.0"):
                     MODULE.select_products(["breg"], "v0.53.0", platform, True)
 
+    def test_casework_joins_the_supported_predecessor_on_both_platforms(self) -> None:
+        for platform in MODULE.PLATFORMS:
+            with self.subTest(platform=platform):
+                products, omitted = MODULE.select_products(None, "v0.54.0", platform, True)
+                self.assertIn("casework", products)
+                self.assertNotIn("casework", omitted)
+                self.assertEqual(MODULE.product_binaries(["casework"]), ("casework", "caseworkctl"))
+
     def test_casework_and_scheduling_name_the_fresh_baselines_of_0_44_0(self) -> None:
-        for product in ("casework", "scheduling"):
+        for product, reason in (("casework", MODULE.CASEWORK_NO_IN_PLACE_UPGRADE),
+                                ("scheduling", MODULE.SCHEDULING_NO_IN_PLACE_UPGRADE)):
             with self.subTest(product=product):
-                reason = MODULE.RETIRED_PRODUCTS[product]
                 self.assertIn("0.44.0", reason)
                 self.assertIn("version 200", reason)
                 self.assertIn("fresh database", reason)
+                with self.assertRaisesRegex(Error, "version 200"):
+                    MODULE.select_products([product], "v0.43.0", "linux-amd64", True)
         self.assertIn("0.43.0", MODULE.BREG_NO_IN_PLACE_UPGRADE)
         self.assertIn("attachment verification", MODULE.BREG_NO_IN_PLACE_UPGRADE)
-        with self.assertRaisesRegex(Error, "version 200"):
-            MODULE.select_products(["scheduling"], "v0.43.0", "linux-amd64", True)
 
     def test_a_named_unavailable_product_is_refused(self) -> None:
         with self.assertRaisesRegex(Error, "messaging was first shipped in v0.36.0"):
@@ -505,11 +516,15 @@ class ForwardPathFloorTest(unittest.TestCase):
                                            side_effect=leg("messaging")), \
                 unittest.mock.patch.object(MODULE, "rehearse_breg", create=True,
                                            side_effect=leg("breg")), \
+                unittest.mock.patch.object(MODULE, "rehearse_casework", side_effect=leg("casework")), \
                 unittest.mock.patch.object(MODULE, "rehearse_breg_v055_bridge",
-                                           return_value={"retainedRecordsVerified": True}) as bridge:
+                                           return_value={"retainedRecordsVerified": True}) as bridge, \
+                unittest.mock.patch.object(MODULE, "rehearse_casework_v053_migration",
+                                           return_value={"schemaVersionsApplied": [203]}) as migration:
             status = MODULE.main(arguments)
         seen["fetched"] = fetched.call_args_list
         seen["bridge"] = bridge.call_args_list
+        seen["migration"] = migration.call_args_list
         return status, stdout.getvalue(), stderr.getvalue(), seen
 
     def test_current_source_reads_state_from_v0_54_0(self) -> None:
@@ -537,11 +552,28 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(len(seen["fetched"]), 1)
         self.assertEqual(seen["fetched"][0].args[0], "v0.54.0")
         self.assertEqual(seen["bridge"], [])
+        self.assertEqual(seen["migration"], [])
+        self.assertNotIn("caseworkV053Migration", document)
         from_bin = Path(temporary).resolve() / "work/from-bin"
         self.assertEqual(seen["sides"], [("from", from_bin, "0.54.0"), ("to", built, None)])
         self.assertEqual(seen["legs"],
                          [("evidence", from_bin, built), ("messaging", from_bin, built),
-                          ("breg", from_bin, built)])
+                          ("breg", from_bin, built), ("casework", from_bin, built)])
+
+    def test_optional_casework_migration_does_not_replace_the_predecessor_leg(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            built = root / "bin"
+            report = root / "report.json"
+            status, _, stderr, seen = self.run_main(
+                ["--product", "casework", "--casework-v053-migration", "--platform", "linux-amd64",
+                 "--to-bin-dir", str(built), "--work-dir", str(root / "work"), "--report", str(report)])
+            document = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(document["from"], "v0.54.0")
+        self.assertEqual(seen["legs"], [("casework", root / "work/from-bin", built)])
+        self.assertEqual(len(seen["migration"]), 1)
+        self.assertEqual(document["caseworkV053Migration"], {"schemaVersionsApplied": [203]})
 
     def test_the_optional_breg_bridge_runs_only_on_v0_55(self) -> None:
         for version in ("0.55.0", "0.55.2", "0.56.0"):
@@ -582,7 +614,7 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(seen["fetched"][0].args[0], "v0.54.0")
         self.assertEqual(seen["fetched"][0].args[4],
                          ("evidence", "evidencectl", "messaging", "messagingctl",
-                          "breg", "bregctl"))
+                          "breg", "bregctl", "casework", "caseworkctl"))
         self.assertEqual(document["fromVersions"]["breg"], "breg 0.54.0")
         self.assertEqual(document["fromVersions"]["bregctl"], "bregctl 0.54.0")
         self.assertEqual(seen["sides"], [("from", work.resolve() / "from-bin", "0.54.0")])
@@ -624,7 +656,8 @@ class ForwardPathFloorTest(unittest.TestCase):
                                                return_value=["0.53.0", "0.54.0"]), \
                     unittest.mock.patch.dict(MODULE.PRODUCT_PLATFORMS,
                                              {"evidence": ("linux-amd64",),
-                                              "breg": ("linux-amd64",)}), \
+                                              "breg": ("linux-amd64",),
+                                              "casework": ("linux-amd64",)}), \
                     unittest.mock.patch.object(MODULE, "fetch_release", side_effect=AssertionError("download")), \
                     unittest.mock.patch.object(MODULE, "Keys", side_effect=AssertionError("keys")), \
                     unittest.mock.patch.object(MODULE, "Postgres", side_effect=AssertionError("container")):
@@ -639,6 +672,7 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertIn("evidence", document["omitted"])
         self.assertIn("messaging", document["omitted"])
         self.assertIn("breg", document["omitted"])
+        self.assertIn("casework", document["omitted"])
         self.assertNotIn("evidence", document)
         self.assertNotIn("messaging", document)
 
@@ -874,6 +908,47 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertFalse(release_only)
             fields = MODULE.load_yaml(manifest)["recordTypes"]["contact"]["fields"]
             self.assertEqual([field["id"] for field in fields], ["notes"])
+
+
+class CaseworkUpgradeTest(unittest.TestCase):
+    DIGEST = "sha256:" + "a" * 64
+
+    def test_applies_migration_203_to_the_same_active_package(self) -> None:
+        original = {"activationId": "before", "packageDigest": self.DIGEST}
+        successor = {"activationId": "after", "packageDigest": self.DIGEST,
+                     "predecessorPackageDigest": self.DIGEST}
+        before = {"active": original, "history": [original], "schemaVersion": 202}
+        plan = {"active": original, "candidatePackageDigest": self.DIGEST,
+                "schemaVersion": 202, "supportedSchemaVersion": 203,
+                "pendingSchemaVersions": [203], "planKind": "successor",
+                "databaseIdCheck": "matches", "runtimeRoleMode": "split", "refusals": []}
+        apply = {"activation": successor, "schemaVersionsApplied": [203]}
+        status = {"active": successor, "history": [original, successor],
+                  "schemaVersion": 203, "roleMode": "split"}
+        new = unittest.mock.Mock()
+        new.run_json.side_effect = [{"plan": plan}, apply, {"activation": status}]
+
+        updated = MODULE.advance_casework_schema(new, [], before, require_203=True)
+
+        self.assertEqual(updated["schemaVersionsApplied"], [203])
+        self.assertEqual(updated["activePackageDigest"], self.DIGEST)
+        self.assertEqual([call.args[3] for call in new.run_json.call_args_list],
+                         ["plan", "apply", "status"])
+
+    def test_does_not_count_an_already_current_fixture_as_migration_203(self) -> None:
+        active = {"activationId": "before", "packageDigest": self.DIGEST}
+        before = {"active": active, "history": [active], "schemaVersion": 203}
+        plan = {"active": active, "candidatePackageDigest": self.DIGEST,
+                "schemaVersion": 203, "supportedSchemaVersion": 203,
+                "pendingSchemaVersions": [], "planKind": "successor",
+                "databaseIdCheck": "matches", "runtimeRoleMode": "split",
+                "refusals": [{"code": "casework.activation.already-active"}]}
+        new = unittest.mock.Mock()
+        new.run_json.return_value = {"plan": plan}
+
+        with self.assertRaisesRegex(Error, "migration 203"):
+            MODULE.advance_casework_schema(new, [], before, require_203=True)
+        self.assertEqual(new.run_json.call_count, 1)
 
 
 class MessagingUpgradeTest(unittest.TestCase):
@@ -2332,12 +2407,13 @@ class GateWiringTest(unittest.TestCase):
                          "release/scripts/rehearse-upgrade.py",
                          "products/breg/scripts/test-released-predecessors.py",
                          "sigstore/cosign-installer@", "--platform linux-amd64", "--breg-v055-bridge",
+                         "--casework-v053-migration", "--features registry-breg/runtime",
                          "-p registry-messaging -p registry-messagingctl",
-                         "-p registry-breg -p registry-bregctl"):
+                         "-p registry-breg -p registry-bregctl",
+                         "-p registry-casework -p registry-caseworkctl"):
             self.assertTrue(required in workflow, f"workflow lacks {required!r}")
         for refused in ("--from-bin-dir", "contents: write", "id-token: write"):
             self.assertFalse(refused in workflow, f"workflow carries {refused!r}")
-        self.assertNotIn("-p registry-casework", workflow)
 
     def test_forward_path_floor_is_current_for_the_workspace(self) -> None:
         MODULE.check_floor_is_current(MODULE.released_versions(ROOT),
