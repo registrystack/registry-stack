@@ -1,6 +1,6 @@
 import { execFile, fork } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, lstat, readFile, realpath } from 'node:fs/promises'
+import { access, lstat, readFile, realpath, stat } from 'node:fs/promises'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { functionCallHeaders } from './call-pass.mjs'
@@ -56,8 +56,10 @@ async function resolveSandbox() {
   if (process.platform !== 'linux') return { availability: 'requires-linux' }
   let executable
   for (const directory of (process.env.PATH ?? '/usr/bin:/bin').split(delimiter)) {
+    if (!directory) continue
     const candidate = resolve(directory, 'bwrap')
     try {
+      if (!(await stat(candidate)).isFile()) continue
       await access(candidate, constants.X_OK)
       executable = candidate
       break

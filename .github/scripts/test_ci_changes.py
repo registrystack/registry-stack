@@ -2911,11 +2911,15 @@ class CiChangesTest(unittest.TestCase):
                 self.assertTrue(classify(self.workspace, (path,))["breg_tutorial"])
 
     def test_casework_managed_journey_keeps_pinned_node_under_uv(self) -> None:
+        steps = self.workflow_jobs["casework-tutorial"]["steps"]
         step = next(
             step
-            for step in self.workflow_jobs["casework-tutorial"]["steps"]
+            for step in steps
             if "--database managed" in step.get("run", "")
         )
+        setup = next(step for step in steps if step.get("uses", "").startswith("actions/setup-node@"))
+        self.assertEqual(setup["with"]["node-version"], "24.11.0")
+        self.assertLess(steps.index(setup), steps.index(step))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             pinned, system, tools = (root / name for name in ("pinned", "system", "tools"))
@@ -4787,6 +4791,7 @@ on:
             "clients/typescript/registry-generate.js",
             "clients/typescript/preview/host.mjs",
             "clients/typescript/preview/tests/multi-project.test.mjs",
+            ".github/scripts/prepare-preview-sandbox.sh",
             "products/platform/examples/service-previews/medical-renewal/dev.yaml",
             "products/platform/scripts/test-service-previews.mjs",
             "products/platform/scripts/service-preview-session-probes.mjs",

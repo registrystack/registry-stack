@@ -624,6 +624,7 @@ pub(super) struct Grant {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct BregRole {
     pub kind: registry_platform_config::identity_facts::ActorKind,
     #[serde(serialize_with = "serialize_scope_free_profiles")]
@@ -2994,6 +2995,19 @@ mod tests {
             "kind": "human", "scope_free_profiles": ["first", "first"]
         }))
         .is_err());
+    }
+
+    #[test]
+    fn private_breg_role_snapshot_refuses_an_unrecognized_member() {
+        let saved = json!({"kind": "human", "scope_free_profiles": ["operator"]});
+        let decoded: BregRole = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), saved);
+        let mut malformed = saved;
+        malformed["requiredScopes"] = json!(["unexpected"]);
+        let refusal = serde_json::from_value::<BregRole>(malformed).err().unwrap();
+        assert!(refusal
+            .to_string()
+            .contains("unknown field `requiredScopes`"));
     }
 
     fn read_snapshot_fixture_plan(root: &Path) -> Result<AuthoredPlan> {

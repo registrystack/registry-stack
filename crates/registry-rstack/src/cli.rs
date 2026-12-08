@@ -364,7 +364,7 @@ enum DevCommand {
         /// Lifetime after readiness, from 1s to 24h. Defaults to 8h.
         #[arg(long, value_name = "DURATION")]
         ttl: Option<String>,
-        /// Serve the built preview with its page policy, ignoring ui.dev.
+        /// Serve the built preview with its page policy, ignoring ui.dev. Require a working sandbox for functions.
         #[arg(long)]
         strict: bool,
         /// Disable built page and function reloads for this development run.

@@ -15,8 +15,11 @@ keeps the run host key and actor credentials out of the child configuration.
 
 - Build the initial preview with `registry-preview build PLAN ARTIFACT_DIRECTORY`.
 - For a reload, build into a fresh `generation-<n>` directory directly
-  under the run directory with `registry-preview build-functions PLAN DIRECTORY`.
-  It writes the ordinary `manifest.json` and bundled `functions/<id>.mjs`.
+  under the run directory. Use `registry-preview build-generation PLAN DIRECTORY`
+  for built pages and any function modules, or `registry-preview build-functions PLAN DIRECTORY`
+  while the development UI server supplies the pages. The generation carries the ordinary
+  `manifest.json` and any bundled `functions/<id>.mjs` files.
+  The page gateway also observes a built generation in a preview with no functions.
   The plan supplies the new declaration digest and function limits and keeps
   the identities and wiring that the active run provisioned.
 - Write every declared development secret to `secret-<name>` inside the new

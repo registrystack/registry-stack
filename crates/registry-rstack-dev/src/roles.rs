@@ -795,6 +795,46 @@ mod tests {
     }
 
     #[test]
+    fn private_breg_role_snapshot_contains_exactly_the_assigned_scope_free_profiles() {
+        let mut facts = facts();
+        facts
+            .access_profiles
+            .push(serde_json::from_value(json!({"id": "unassigned", "scopes": []})).unwrap());
+        let facts = BTreeMap::from([(
+            "breg".to_owned(),
+            crate::dev_facts::DevFacts {
+                facts,
+                breg_access: None,
+                principal_claims: BTreeMap::new(),
+            },
+        )]);
+        let roles = serde_json::from_value(json!({"staff": {
+            "actorKind": "human", "claims": ["district"],
+            "accessProfiles": {"breg": ["operator", "publisher"]}
+        }}))
+        .unwrap();
+        let person = serde_json::from_value(json!({
+            "subject": "synthetic-staff", "client": "staff", "roles": ["staff"],
+            "claims": {"breg": {"district": "central"}}
+        }))
+        .unwrap();
+        let products = [crate::plan::ProductPlan {
+            id: None,
+            product: Product::Breg,
+            project: ".".into(),
+            audience: "urn:test:breg".to_owned(),
+        }];
+
+        let person = resolve_person(person, &roles, &facts, &products, true).unwrap();
+        let grant = person.grant_for(&products[0]).unwrap();
+        assert_eq!(grant.scopes, ["statistics:publish"]);
+        assert_eq!(
+            serde_json::to_value(grant.breg_role.as_ref().unwrap()).unwrap(),
+            json!({"kind": "human", "scope_free_profiles": ["operator"]})
+        );
+    }
+
+    #[test]
     fn synthetic_context_needs_disjoint_profile_admission_and_preserves_exact_scopes() {
         let facts = facts();
         let fixture = TokenFixture {
