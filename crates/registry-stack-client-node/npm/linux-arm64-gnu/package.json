@@ -1,6 +1,6 @@
 {
   "name": "@registrystack/client-node-linux-arm64-gnu",
-  "version": "0.55.1",
+  "version": "0.55.2",
   "description": "Registry Stack unified native clients for Linux arm64 glibc.",
   "license": "Apache-2.0",
   "publishConfig": { "access": "public" },

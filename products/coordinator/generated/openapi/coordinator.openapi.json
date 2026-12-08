@@ -1212,7 +1212,7 @@
   "info": {
     "description": "Registry Coordinator HTTP contract. Refusals use the closed problem vocabulary.",
     "title": "Registry Coordinator",
-    "version": "0.55.1"
+    "version": "0.55.2"
   },
   "openapi": "3.1.0",
   "paths": {

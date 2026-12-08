@@ -1444,7 +1444,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "registry-evidence-authoring"
-version = "0.55.1"
+version = "0.55.2"
 dependencies = [
  "anyhow",
  "jsonschema",
@@ -1475,7 +1475,7 @@ dependencies = [
 
 [[package]]
 name = "registry-evidence-verifier"
-version = "0.55.1"
+version = "0.55.2"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1494,7 +1494,7 @@ dependencies = [
 
 [[package]]
 name = "registry-platform-canonical-json"
-version = "0.55.1"
+version = "0.55.2"
 dependencies = [
  "ryu-js",
  "serde",
@@ -1504,7 +1504,7 @@ dependencies = [
 
 [[package]]
 name = "registry-platform-crypto"
-version = "0.55.1"
+version = "0.55.2"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -1526,7 +1526,7 @@ dependencies = [
 
 [[package]]
 name = "registry-platform-sdjwt"
-version = "0.55.1"
+version = "0.55.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1542,7 +1542,7 @@ dependencies = [
 
 [[package]]
 name = "registry-platform-text"
-version = "0.55.1"
+version = "0.55.2"
 dependencies = [
  "hex",
  "icu_casemap",
@@ -1553,7 +1553,7 @@ dependencies = [
 
 [[package]]
 name = "registry-platform-x509"
-version = "0.55.1"
+version = "0.55.2"
 dependencies = [
  "base64 0.23.1",
  "der 0.8.2",
@@ -1568,7 +1568,7 @@ dependencies = [
 
 [[package]]
 name = "registry-platform-yaml"
-version = "0.55.1"
+version = "0.55.2"
 dependencies = [
  "registry-platform-text",
  "saphyr-parser",
