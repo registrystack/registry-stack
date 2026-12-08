@@ -1513,30 +1513,39 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     shutil.copytree(BREG_EXAMPLE, project)
     project_path = project / "registry.yaml"
     model = load_yaml(project_path)
-    model["recordTypes"]["contact"]["fields"].append({
-        "id": "code", "type": "string", "required": True, "minimumLength": 12,
-        "maximumLength": 12, "classification": "internal",
-        "generate": {"type": "random", "prefix": "REF-", "length": 8},
-    })
+    model["recordTypes"]["contact"]["fields"].extend([
+        {"id": "code", "type": "string", "required": True, "minimumLength": 12,
+         "maximumLength": 12, "classification": "internal",
+         "generate": {"type": "random", "prefix": "REF-", "length": 8}},
+        {"id": "number", "type": "string", "required": True, "minimumLength": 8,
+         "maximumLength": 32, "classification": "internal",
+         "generate": {"type": "sequence", "prefix": "SEQ-", "minimumDigits": 4,
+                      "scope": ["jurisdiction"]}},
+    ])
     editor = model["accessProfiles"]["directory-editor"]
-    editor["permissions"]["records"][0]["readableFields"].append("code")
+    editor["permissions"]["records"][0]["readableFields"].extend(["code", "number"])
     dump_yaml(project_path, model)
     journey_path = project / "tests/journeys.yaml"
     journeys = load_yaml(journey_path)
     journey = journeys["journeys"][0]
     journey["steps"] = journey["steps"][:2]
+    first_number = "SEQ-0001"
+    for step in journey["steps"]:
+        step["expect"]["fields"]["number"] = first_number
     dump_yaml(journey_path, journeys)
     create, read = journey["steps"]
+    seed = create["request"]["data"]
+    retained_jurisdiction = seed["jurisdiction"]
     claims = create["claims"]
     issuer = load_yaml(example_runtime)["authentication"]["oidc"]["issuers"]["primary"]
 
-    def token() -> str:
+    def token(jurisdiction: str) -> str:
         return keys.mint("EdDSA", BREG_KID, {
             "iss": issuer["issuer"], "aud": issuer["audience"],
             "sub": claims["principal"], "client_id": issuer["allowedClients"][0],
             "registry_actor_kind": "service", "registry_principal": claims["principal"],
             "registry_purpose": claims["purpose"], "scope": " ".join(claims["scopes"]),
-            **claims["directClaims"],
+            **claims["directClaims"], "jurisdiction": jurisdiction,
         }, lifetime=COMMAND_TIMEOUT_SECONDS)
 
     credentials = work / "schema-test-credentials.yaml"
@@ -1554,7 +1563,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         runtime = runtime_config(name, f"breg_{name}", empty_package)
         side.run("bregctl", "provision", "--runtime-config", str(runtime),
                  "--admin-url-file", str(admin_url))
-        write_secret(secret_dir / "schema-test-token", token())
+        write_secret(secret_dir / "schema-test-token", token(retained_jurisdiction))
         baseline_args = ["--baseline-package", str(baseline)] if baseline else []
         receipt = work / f"{name}-receipt.json"
         output = work / name
@@ -1581,13 +1590,13 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         data = body["data"]
         return {key: data[key] for key in ("recordId", "revisionId", "domainData")}
 
+    contacts = origin + "/v1/records/contacts"
     service = Service(old, "breg", old_runtime, work / "breg-from.log", origin + "/ready")
     try:
-        headers = {"Authorization": f"Bearer {token()}"}
-        contacts = origin + "/v1/records/contacts"
+        headers = {"Authorization": f"Bearer {token(retained_jurisdiction)}"}
         created = record("POST", contacts, 201,
                          headers={**headers, "Idempotency-Key": create["id"]},
-                         body={"data": create["request"]["data"]})
+                         body={"data": seed})
         contact = f"{contacts}/{created['recordId']}"
         before = record("GET", contact, 200, headers=headers)
         code = before["domainData"].get("code")
@@ -1609,26 +1618,41 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         raise RehearsalError("BReg migration plan did not bind the predecessor package")
     if release_only:
         check_breg_release_only_plan(previous_tool, candidate_tool, model_changes, migration_statements)
+    new_runtime = ["--runtime-config",
+                   str(runtime_config("runtime-to", "breg_rehearsal", successor, digest))]
+    new.run("bregctl", "verify", *new_runtime)
     target = ["--package", str(successor), "--expected-digest", digest]
     plan = new.run_json("bregctl", "plan", *old_runtime, *target, "--format", "json")
     if (plan["activePackageDigest"] != old_digest or plan["packageDigest"] != digest
             or plan["activation"] != "successor" or plan["pending"] is not True):
         raise RehearsalError("BReg plan did not name the active predecessor and pending successor")
     new.run("bregctl", "apply", *old_runtime, *target)
-    new_runtime = ["--runtime-config",
-                   str(runtime_config("runtime-to", "breg_rehearsal", successor, digest))]
+    # The retained jurisdiction continues its sequence while the new jurisdiction starts independently.
+    expected_allocations = (("zone-b", first_number), (retained_jurisdiction, "SEQ-0002"),
+                            ("zone-b", "SEQ-0002"))
     service = Service(new, "breg", new_runtime, work / "breg-to.log", origin + "/ready")
     try:
         status = new.run_json("bregctl", "status", *new_runtime, "--format", "json")
         if status["activePackageDigest"] != digest or status["maintenanceStatus"] != "ready":
             raise RehearsalError("BReg status did not show the successor active and ready")
-        after = record("GET", contact, 200, headers={"Authorization": f"Bearer {token()}"})
+        after = record("GET", contact, 200,
+                       headers={"Authorization": f"Bearer {token(retained_jurisdiction)}"})
         if after != before:
             raise RehearsalError("BReg Record changed across the upgrade")
+        for jurisdiction, number in expected_allocations:
+            key = f"successor-{jurisdiction}-{number}"
+            allocated = record("POST", contacts, 201,
+                               headers={"Authorization": f"Bearer {token(jurisdiction)}",
+                                        "Idempotency-Key": key},
+                               body={"data": {**seed, "jurisdiction": jurisdiction,
+                                              "email": f"{key}@example.test"}})["domainData"]
+            if (allocated.get("jurisdiction"), allocated.get("number")) != (jurisdiction, number):
+                raise RehearsalError(f"BReg successor did not allocate {number} in {jurisdiction}")
     finally:
         service.stop()
     report["breg"] = {"predecessorPackageDigest": old_digest, "activePackageDigest": digest,
                       "recordsRetained": 1, "releaseOnly": release_only,
+                      "successorVerified": True, "scopedSequenceAllocations": len(expected_allocations),
                       "modelChanges": model_changes, "migrationStatements": migration_statements}
 
 

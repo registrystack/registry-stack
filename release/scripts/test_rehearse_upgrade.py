@@ -856,6 +856,116 @@ def dump_json(path: Path, document: object) -> None:
 
 
 class BregSuccessorRehearsalTest(unittest.TestCase):
+    def test_v056_dispatch_rehearses_scoped_breg_state_from_signed_v0551(self) -> None:
+        predecessor_digest = "sha256:" + "a" * 64
+        successor_digest = "sha256:" + "b" * 64
+        models, records, allocations = {}, {}, []
+        counters: dict[str, int] = {}
+        lookups: list[str] = []
+
+        def binaries(side, expected_version, names):
+            version = "0.55.1" if side.label == "from" else "0.56.0-dev"
+            if side.label == "from":
+                self.assertEqual(expected_version, version)
+            return {name: f"{name} {version}" for name in names}
+
+        def bregctl_json(side, binary, command, *args):
+            self.assertEqual(binary, "bregctl")
+            if command == "package":
+                models[side.label] = MODULE.load_yaml(Path(args[0]) / "registry.yaml")
+                output = Path(args[args.index("--output") + 1]) / "package"
+                output.mkdir(parents=True)
+                if side.label == "from":
+                    return {"packageDigest": predecessor_digest}
+                dump_json(output / "package.json", {"manifest": {"migrationPlan": {
+                    "fromPackageDigest": predecessor_digest, "changes": [], "statements": [],
+                }}})
+                return {"packageDigest": successor_digest}
+            if command == "plan":
+                return {"activePackageDigest": predecessor_digest, "packageDigest": successor_digest,
+                        "activation": "successor", "pending": True}
+            self.assertEqual(command, "status")
+            return {"activePackageDigest": successor_digest, "maintenanceStatus": "ready"}
+
+        def http(method, url, *, headers, body=None):
+            if method == "GET":
+                identifier = urlsplit(url).path.rsplit("/", 1)[-1]
+                lookups.append(identifier)
+                record = records[identifier]
+                self.assertEqual(headers["Authorization"], f"Bearer {record['domainData']['jurisdiction']}")
+                return 200, {}, {"data": record}
+            self.assertEqual(method, "POST")
+            domain = {**body["data"], "code": "REF-FIXTURE1"}
+            jurisdiction = domain["jurisdiction"]
+            self.assertEqual(headers["Authorization"], f"Bearer {jurisdiction}")
+            if any(field["id"] == "number" for field in models["from"]["recordTypes"]["contact"]["fields"]):
+                counters[jurisdiction] = counters.get(jurisdiction, 0) + 1
+                domain["number"] = f"SEQ-{counters[jurisdiction]:04d}"
+            key = headers["Idempotency-Key"]
+            self.assertNotIn(key, {allocation[0] for allocation in allocations})
+            allocations.append((key, jurisdiction, domain.get("number")))
+            identifier = f"contact-{len(records) + 1}"
+            record = {"recordId": identifier, "revisionId": "rev-1", "domainData": domain}
+            records[identifier] = record
+            return 201, {}, {"data": record}
+
+        patch = unittest.mock.patch.object
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as temporary, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr), \
+                patch(MODULE, "workspace_version", return_value="0.56.0"), \
+                patch(MODULE, "FORWARD_PATH_FLOOR", (0, 55, 1)), \
+                patch(MODULE, "released_versions", return_value=["0.54.0", "0.55.0", "0.55.1"]), \
+                patch(MODULE, "published_tags", return_value=["v0.54.0", "v0.55.0", "v0.55.1"]), \
+                patch(MODULE, "fetch_release") as fetch, patch(MODULE, "check_binaries", side_effect=binaries), \
+                patch(MODULE, "Keys") as keys, patch(MODULE, "Postgres") as postgres, \
+                patch(MODULE, "rehearse_breg_v055_bridge") as bridge, patch(MODULE, "Service"), \
+                patch(MODULE, "http", side_effect=http), patch(MODULE.Side, "run", autospec=True) as cli, \
+                patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
+            root = Path(temporary).resolve()
+            work = root / "work"
+            report = root / "report.json"
+            keys.return_value.ed25519_jwk.return_value = {}
+            keys.return_value.mint.side_effect = lambda _alg, _kid, claims, **_: claims["jurisdiction"]
+            postgres.return_value.ca_file.read_bytes.return_value = b"fixture CA"
+            postgres.return_value.admin_url.return_value = "synthetic admin URL"
+            postgres.return_value.url.return_value = "synthetic database URL"
+            status = MODULE.main([
+                "--product", "breg", "--breg-v055-bridge", "--platform", "linux-amd64",
+                "--to-bin-dir", str(root / "bin"), "--work-dir", str(work), "--report", str(report),
+            ])
+            self.assertEqual(status, 0, stderr.getvalue())
+            fetch.assert_called_once_with("v0.55.1", "linux-amd64", work / "download", work / "from-bin",
+                                          ("breg", "bregctl"))
+            bridge.assert_not_called()
+            document = MODULE.load_yaml(report)
+            self.assertEqual(document["from"], "v0.55.1")
+            self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
+            self.assertEqual(models["from"], models["to"])
+            self.assertTrue(document["breg"]["releaseOnly"])
+            self.assertEqual(document["breg"]["recordsRetained"], 1)
+            self.assertEqual(lookups, ["contact-1", "contact-1"])
+
+            with self.subTest(check="pre-activation verification"):
+                commands = [call.args[2:] for call in cli.call_args_list if call.args[0].label == "to"]
+                self.assertEqual([command[0] for command in commands], ["provision", "test", "verify", "apply"])
+                verification = MODULE.load_yaml(Path(commands[2][2]))
+                activation = MODULE.load_yaml(Path(commands[3][2]))
+                self.assertEqual(verification["package"]["expectedDigest"], successor_digest)
+                self.assertEqual(activation["package"]["expectedDigest"], predecessor_digest)
+                self.assertTrue(document["breg"]["successorVerified"])
+            with self.subTest(check="independent sequence allocation"):
+                self.assertEqual([allocation[1:] for allocation in allocations], [
+                    ("zone-a", "SEQ-0001"), ("zone-b", "SEQ-0001"),
+                    ("zone-a", "SEQ-0002"), ("zone-b", "SEQ-0002"),
+                ])
+                fields = {field["id"]: field for field in models["from"]["recordTypes"]["contact"]["fields"]}
+                self.assertEqual(fields["code"]["generate"], {"type": "random", "prefix": "REF-", "length": 8})
+                self.assertEqual(fields["number"]["generate"], {
+                    "type": "sequence", "prefix": "SEQ-", "minimumDigits": 4, "scope": ["jurisdiction"],
+                })
+                self.assertEqual(document["breg"]["scopedSequenceAllocations"], 3)
+
     def test_release_only_upgrade_requires_zero_sql_only_for_the_verified_pair(self) -> None:
         check = MODULE.check_breg_release_only_plan
         check("bregctl 0.54.0", "bregctl 0.55.0-dev", 0, 0)
