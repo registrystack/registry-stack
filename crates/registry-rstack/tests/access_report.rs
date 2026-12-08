@@ -5,6 +5,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+const API_VERSION: &str = "id.registrystack.org/formats/rstack/access-report/v1alpha1";
+const KIND: &str = "RStackAccessReport";
+
 const SERVICE: &str = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
 kind: RStackService
 service: {manifest: manifest.yaml, publicService: permits}
@@ -92,6 +95,204 @@ fn changed_service() -> String {
     SERVICE
         .replace("products: [permits]", "products: [coordinator, permits]")
         .replace("    secrets: [sms-api-key]\n", "")
+}
+
+#[test]
+fn saved_access_report_has_the_envelope_that_against_requires() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let json = stdout(report(root, &["--format", "json"]));
+    let saved: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(saved["apiVersion"], API_VERSION);
+    assert_eq!(saved["kind"], KIND);
+    fs::write(root.join("previous.json"), json).unwrap();
+
+    let comparison: Value = serde_json::from_str(&stdout(report(
+        root,
+        &["--against", "previous.json", "--format", "json"],
+    )))
+    .unwrap();
+    assert_eq!(comparison["apiVersion"], API_VERSION);
+    assert_eq!(comparison["kind"], KIND);
+    assert_eq!(comparison["declarationDigest"], saved["declarationDigest"]);
+    assert_eq!(comparison["changes"], serde_json::json!([]));
+    fs::write(root.join("previous.json"), comparison.to_string()).unwrap();
+    assert_eq!(
+        stdout(report(root, &["--against", "previous.json"])),
+        "No widening or narrowing in the reported access facts.\n"
+    );
+}
+
+#[test]
+fn against_refuses_missing_and_wrong_access_report_envelopes() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let saved: Value = serde_json::from_str(&stdout(report(root, &["--format", "json"]))).unwrap();
+    for (field, replacement, code, path) in [
+        ("apiVersion", None, "config.missing-envelope", ""),
+        ("kind", None, "config.missing-envelope", ""),
+        (
+            "kind",
+            Some("SyntheticOtherKind"),
+            "config.wrong-kind",
+            "/kind",
+        ),
+        (
+            "apiVersion",
+            Some("id.registrystack.org/formats/rstack/access-report/v123"),
+            "config.unsupported-api-version",
+            "/apiVersion",
+        ),
+    ] {
+        let mut malformed = saved.clone();
+        match replacement {
+            Some(value) => malformed[field] = Value::from(value),
+            None => {
+                malformed.as_object_mut().unwrap().remove(field);
+            }
+        }
+        fs::write(root.join("previous.json"), malformed.to_string()).unwrap();
+        let result = report(root, &["--against", "previous.json", "--format", "json"]);
+        assert_eq!(result.status.code(), Some(1), "{field}: {result:?}");
+        assert!(result.stderr.is_empty(), "{result:?}");
+        let refusal: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(refusal["diagnostics"][0]["code"], code, "{refusal}");
+        assert_eq!(refusal["diagnostics"][0]["path"], path, "{refusal}");
+    }
+}
+
+#[test]
+fn saved_access_report_has_the_shared_document_size_limit() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let saved = stdout(report(root, &["--format", "json"]));
+    let mut bytes = saved.into_bytes();
+    bytes.resize(registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES, b' ');
+    fs::write(root.join("previous.json"), &bytes).unwrap();
+    stdout(report(root, &["--against", "previous.json"]));
+
+    bytes.push(b' ');
+    fs::write(root.join("previous.json"), &bytes).unwrap();
+    let result = report(root, &["--against", "previous.json", "--format", "json"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let refusal: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(refusal["diagnostics"][0]["code"], "yaml.too-large");
+}
+
+#[test]
+fn an_expanded_access_report_over_the_read_limit_cannot_be_saved_as_json() {
+    use std::fmt::Write as _;
+
+    let fixture = fixture();
+    let root = fixture.path();
+    let mut service = SERVICE.to_owned();
+    for index in 0..4000 {
+        let id = format!("size-function-{index:04}");
+        writeln!(service, "  {id}: {{}}").unwrap();
+        let directory = root.join("functions").join(id);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("index.ts"), "export {};").unwrap();
+    }
+    fs::write(root.join("service.yaml"), service).unwrap();
+    let human = stdout(report(root, &[]));
+    assert!(human.contains("Function size-function-3999"));
+
+    let refusal = report(root, &["--format", "json"]);
+    assert_eq!(
+        refusal.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&refusal.stderr)
+    );
+    assert!(refusal.stderr.is_empty());
+    let failure: Value = serde_json::from_slice(&refusal.stdout).unwrap();
+    assert_eq!(failure["status"], "refused");
+    let message = failure["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("1 MiB") && message.contains("--function"),
+        "{message}"
+    );
+
+    let filtered = stdout(report(
+        root,
+        &["--format", "json", "--function", "size-function-0000"],
+    ));
+    fs::write(root.join("previous.json"), filtered).unwrap();
+    stdout(report(
+        root,
+        &[
+            "--against",
+            "previous.json",
+            "--function",
+            "size-function-0000",
+        ],
+    ));
+}
+
+#[test]
+fn saved_access_report_cli_and_schema_agree_on_the_closed_json_shape() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let definition: Value = serde_json::from_str(include_str!(
+        "../../../products/platform/generated/dev/access-report.v1alpha1.schema.json"
+    ))
+    .unwrap();
+    let schema = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&definition)
+        .unwrap();
+    let saved: Value = serde_json::from_str(&stdout(report(root, &["--format", "json"]))).unwrap();
+    assert!(schema.is_valid(&saved));
+    for (pointer, replacement) in [
+        ("/apiVersion", Value::from("unsupported")),
+        ("/kind", Value::from("AnotherKind")),
+        ("/declarationDigest", Value::from("invalid-digest")),
+        (
+            "/declarationDigest",
+            Value::from(
+                saved["declarationDigest"]
+                    .as_str()
+                    .unwrap()
+                    .trim_start_matches("sha256:"),
+            ),
+        ),
+        ("/functions/0/callers/machine", Value::Null),
+        ("/functions/0/limits/total", Value::from(0)),
+        ("/functions/0/limits/total", Value::from(257)),
+        ("/functions/0/outbound/enforced", Value::Bool(true)),
+        (
+            "/functions/0/outbound/hosts",
+            serde_json::json!(["not a host"]),
+        ),
+        (
+            "/functions/1/secrets",
+            serde_json::json!(["sms-api-key", "sms-api-key"]),
+        ),
+        (
+            "/functions/1/callers/page",
+            serde_json::json!({"roles": ["clerk"], "unknown": true}),
+        ),
+    ] {
+        let mut malformed = saved.clone();
+        *malformed.pointer_mut(pointer).unwrap() = replacement;
+        assert!(!schema.is_valid(&malformed), "{pointer}");
+        fs::write(root.join("previous.json"), malformed.to_string()).unwrap();
+        let result = report(root, &["--against", "previous.json", "--format", "json"]);
+        assert_eq!(result.status.code(), Some(1), "{pointer}: {result:?}");
+    }
+
+    fs::write(
+        root.join("previous.json"),
+        serde_norway::to_string(&saved).unwrap(),
+    )
+    .unwrap();
+    let result = report(root, &["--against", "previous.json", "--format", "json"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let refusal: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        refusal["diagnostics"][0]["code"],
+        "rstack.service.access-report-baseline"
+    );
 }
 
 #[test]

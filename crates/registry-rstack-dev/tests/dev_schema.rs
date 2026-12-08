@@ -26,10 +26,15 @@ const EXAMPLES: &[(&str, &str)] = &[
         "service.v1alpha1.schema.json",
         "products/platform/conformance/projects/breg-project-dev/service.yaml",
     ),
+    (
+        "access-report.v1alpha1.schema.json",
+        "crates/registry-rstack/tests/access-report.golden.json",
+    ),
 ];
 
 /// The identifiers the catalog records, in file-name order.
-const IDENTIFIERS: [&str; 3] = [
+const IDENTIFIERS: [&str; 4] = [
+    "https://id.registrystack.org/schemas/rstack/access-report/access-report.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json",
@@ -207,7 +212,7 @@ fn the_plan_schema_names_the_rstack_dev_format() {
     let schema: Value = serde_json::from_str(&documents["dev.v1alpha1.schema.json"])
         .expect("a generated schema is JSON");
 
-    assert_eq!(schema["$id"], IDENTIFIERS[0]);
+    assert_eq!(schema["$id"], IDENTIFIERS[1]);
     assert_eq!(
         schema["properties"]["apiVersion"]["const"],
         "id.registrystack.org/formats/rstack/dev/v1alpha1"
@@ -272,7 +277,7 @@ fn the_service_schema_matches_the_authored_header_and_closed_product_shape() {
     let documents = documents().expect("the development schemas generate");
     let document = &documents["service.v1alpha1.schema.json"];
     let published: Value = serde_json::from_str(document).unwrap();
-    assert_eq!(published["$id"], IDENTIFIERS[2]);
+    assert_eq!(published["$id"], IDENTIFIERS[3]);
     assert_eq!(
         published["properties"]["apiVersion"]["const"],
         "id.registrystack.org/formats/rstack/service/v1alpha1"

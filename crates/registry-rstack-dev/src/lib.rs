@@ -1695,7 +1695,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         runner.capture_preview_project()?;
         runner.check()?;
         runner.build_preview(&built, true)?;
-        preview_export::write_access_report(&built, &access_report)?;
+        preview_export::write_access_report(&built, access_report)?;
         preview_export::export_bundle(&built, &output)
     })()
     .with_context(|| {

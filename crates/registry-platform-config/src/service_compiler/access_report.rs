@@ -7,84 +7,132 @@ use super::{
     manifest_connections, resolve_connections, resolve_functions, CompiledConnection,
     CompiledFunction, CompiledLimits, ConnectionKind, ManifestConnection, ProductRef, ServicePlan,
 };
-use registry_platform_yaml::{Diagnostic, LocalId, Related, Report, Source};
+use registry_platform_yaml::{
+    ApiVersion, Diagnostic, Digest, EnvelopeRule, Expect, FormatSpec, LocalId, Reader, Related,
+    Report, Source, UniqueList, MAXIMUM_DOCUMENT_BYTES,
+};
 use rustix::fs::{open, Mode, OFlags};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
+use std::hash::Hash;
 use std::io::{self, Read, Write as _};
 use std::path::Path;
 
 pub const REPORT_VERSION: u32 = 1;
 pub const BUNDLE_FILE: &str = "access-report.json";
+const API_VERSION: &str = "id.registrystack.org/formats/rstack/access-report/v1alpha1";
+const KIND: &str = "RStackAccessReport";
+pub const FORMAT: FormatSpec<'static> = FormatSpec {
+    kind: KIND,
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(API_VERSION)],
+        retired_api_versions: &[],
+    },
+    removed_keys: &[],
+};
 const KEPT_FILE: &str = "access-report.txt";
-// Reports expand compact function declarations with their effective defaults.
-const MAXIMUM_REPORT_BYTES: u64 = 64 * 1024 * 1024;
+// The human report expands compact declarations with their effective defaults.
+const MAXIMUM_KEPT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccessReport {
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    api_version: String,
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    kind: String,
+    #[cfg_attr(feature = "schema", schemars(extend("const" = REPORT_VERSION)))]
     report_version: u32,
-    declaration_digest: String,
-    identities: Vec<Identity>,
+    declaration_digest: Digest,
+    identities: Vec<ServiceIdentityAccess>,
+    #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))]
     functions: Vec<FunctionAccess>,
+    /// Differences from the earlier report selected for the command, when supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    changes: Option<Vec<Change>>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Identity {
+struct ServiceIdentityAccess {
     role: LocalId,
-    products: BTreeSet<LocalId>,
-    functions: BTreeSet<LocalId>,
+    products: UniqueList<LocalId>,
+    functions: UniqueList<LocalId>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FunctionAccess {
     id: LocalId,
     callers: Callers,
-    as_caller: BTreeSet<LocalId>,
+    as_caller: UniqueList<LocalId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     as_service: Option<ServiceAuthority>,
     person_can_start_service_call: bool,
-    secrets: BTreeSet<LocalId>,
+    secrets: UniqueList<LocalId>,
     connections: Vec<ManifestConnection>,
     limits: CompiledLimits,
     outbound: Outbound,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Callers {
+    #[serde(skip_serializing_if = "Option::is_none")]
     page: Option<RoleCallers>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     machine: Option<RoleCallers>,
     coordinator: bool,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct RoleCallers {
-    roles: BTreeSet<LocalId>,
+    roles: UniqueList<LocalId>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct ServiceAuthority {
     role: LocalId,
-    products: BTreeSet<LocalId>,
+    products: UniqueList<LocalId>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Outbound {
-    hosts: BTreeSet<String>,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("items" = {
+            "type": "string",
+            "maxLength": 253,
+            "pattern": super::HOST_NAME_PATTERN
+        }))
+    )]
+    hosts: UniqueList<String>,
+    #[cfg_attr(feature = "schema", schemars(extend("const" = false)))]
     enforced: bool,
+}
+
+#[cfg(feature = "schema")]
+pub fn schema() -> schemars::Schema {
+    schemars::schema_for!(AccessReport)
 }
 
 impl From<&ServicePlan> for AccessReport {
     fn from(plan: &ServicePlan) -> Self {
         Self::from_functions(
-            plan.deployment_declaration_digest().to_owned(),
+            plan.deployment_declaration_digest(),
             &plan.compiled_functions,
             &plan.connections,
         )
@@ -117,37 +165,41 @@ impl AccessReport {
             &connections,
         )?;
         let digest = deployment_digest(bytes, document, &declaration_digest(bytes))?;
-        Ok(Self::from_functions(digest, &functions, &connections))
+        Ok(Self::from_functions(&digest, &functions, &connections))
     }
 
     fn from_functions(
-        declaration_digest: String,
+        declaration_digest: &str,
         compiled: &[CompiledFunction],
         connections: &BTreeMap<LocalId, CompiledConnection>,
     ) -> Self {
-        let mut identities = BTreeMap::new();
+        let mut identities = BTreeMap::<LocalId, (BTreeSet<LocalId>, BTreeSet<LocalId>)>::new();
         let mut functions = Vec::with_capacity(compiled.len());
         for function in compiled {
             let access = FunctionAccess::from_function(function, connections);
             if let Some(authority) = &access.as_service {
-                let identity =
-                    identities
-                        .entry(authority.role.clone())
-                        .or_insert_with(|| Identity {
-                            role: authority.role.clone(),
-                            products: BTreeSet::new(),
-                            functions: BTreeSet::new(),
-                        });
-                identity.products.extend(authority.products.iter().cloned());
-                identity.functions.insert(access.id.clone());
+                let (products, functions) = identities.entry(authority.role.clone()).or_default();
+                products.extend(authority.products.iter().cloned());
+                functions.insert(access.id.clone());
             }
             functions.push(access);
         }
         Self {
+            api_version: API_VERSION.to_owned(),
+            kind: KIND.to_owned(),
             report_version: REPORT_VERSION,
-            declaration_digest,
-            identities: identities.into_values().collect(),
+            declaration_digest: Digest::new(format!("sha256:{declaration_digest}"))
+                .expect("the compiler returns a SHA-256 digest"),
+            identities: identities
+                .into_iter()
+                .map(|(role, (products, functions))| ServiceIdentityAccess {
+                    role,
+                    products: list_from_set(products),
+                    functions: list_from_set(functions),
+                })
+                .collect(),
             functions,
+            changes: None,
         }
     }
 
@@ -158,6 +210,18 @@ impl AccessReport {
     /// Keep a function's own facts and the shared service identity header.
     pub fn retain_function(&mut self, id: &str) {
         self.functions.retain(|function| function.id.as_str() == id);
+    }
+
+    /// Render a JSON report within the read-back limit, including its final newline.
+    pub fn into_json(mut self, changes: Option<Vec<Change>>) -> io::Result<String> {
+        self.changes = changes;
+        let json = serde_json::to_string(&self)?;
+        if json.len() >= MAXIMUM_DOCUMENT_BYTES {
+            return Err(io::Error::other(
+                "The JSON access report exceeds 1 MiB. Use --function to save a smaller comparison report.",
+            ));
+        }
+        Ok(json)
     }
 
     pub fn read_baseline(path: &Path) -> Result<Self, Report> {
@@ -173,15 +237,17 @@ impl AccessReport {
                 "The comparison report must contain a valid function access report of version 1.",
             )
         };
-        let bytes = read_report(path).map_err(|_| read())?;
-        let report: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let bytes = read_report(path, MAXIMUM_DOCUMENT_BYTES as u64).map_err(|_| read())?;
+        let decoded = Reader::new(path.display().to_string())
+            .with_hook(&mut crate::AuthoredExpressions)
+            .decode::<Self>(&bytes, &Expect::one(&FORMAT))?;
+        // The shared reader also understands YAML. Saved comparison reports
+        // have a JSON contract, including JSON's quoting and punctuation.
+        let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        serde_json::from_slice::<IgnoredAny>(json).map_err(|_| invalid())?;
+        let report = decoded.value;
         let ids = report.functions.iter().map(|function| &function.id);
         if report.report_version != REPORT_VERSION
-            || report.declaration_digest.len() != 64
-            || !report
-                .declaration_digest
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
             || ids.collect::<BTreeSet<_>>().len() != report.functions.len()
             || report.functions.iter().any(|function| {
                 function.outbound.enforced
@@ -195,10 +261,10 @@ impl AccessReport {
 
     pub fn check_kept(&self, service_file: &Path) -> Result<(), Report> {
         let path = service_file.with_file_name(KEPT_FILE);
-        let kept = match read_report(&path) {
-            Ok(bytes) => bytes,
+        let kept = match read_report(&path, MAXIMUM_KEPT_BYTES) {
+            Ok(bytes) if bytes.len() as u64 <= MAXIMUM_KEPT_BYTES => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => return Err(file_error(
+            Ok(_) | Err(_) => return Err(file_error(
                 &path,
                 "rstack.service.access-report-read",
                 "The kept access report could not be read as a bounded regular file.",
@@ -309,7 +375,11 @@ impl AccessReport {
 impl fmt::Display for AccessReport {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(output, "Function access report v{}", self.report_version)?;
-        writeln!(output, "Declaration digest: {}", self.declaration_digest)?;
+        writeln!(
+            output,
+            "Declaration digest: {}",
+            self.declaration_digest.hex()
+        )?;
         if !self.identities.is_empty() {
             writeln!(output)?;
         }
@@ -344,7 +414,7 @@ impl FunctionAccess {
         let mut connections = manifest_connections(inventory, function);
         connections.sort_by(|left, right| left.name.cmp(&right.name));
         let roles = |ids: &[LocalId]| RoleCallers {
-            roles: ids.iter().cloned().collect(),
+            roles: list_from_set(ids.iter().cloned().collect()),
         };
         Self {
             id: function.id.clone(),
@@ -371,11 +441,11 @@ impl FunctionAccess {
                 }),
             person_can_start_service_call: function.callers.page.is_some()
                 && function.as_service.is_some(),
-            secrets: function.secrets.iter().cloned().collect(),
+            secrets: list_from_set(function.secrets.iter().cloned().collect()),
             connections,
             limits: function.limits.clone(),
             outbound: Outbound {
-                hosts: function.outbound.iter().cloned().collect(),
+                hosts: list_from_set(function.outbound.iter().cloned().collect()),
                 enforced: false,
             },
         }
@@ -460,7 +530,7 @@ impl FunctionAccess {
             authority
                 .iter()
                 .map(|authority| authority.role.clone())
-                .collect::<BTreeSet<_>>()
+                .collect::<Vec<_>>()
         };
         compare_set(
             &self.id,
@@ -469,15 +539,14 @@ impl FunctionAccess {
             &roles(&self.as_service),
             changes,
         );
-        let empty = BTreeSet::new();
         let old_products = earlier
             .as_service
             .as_ref()
-            .map_or(&empty, |authority| &authority.products);
+            .map_or(&[][..], |authority| &authority.products);
         let new_products = self
             .as_service
             .as_ref()
-            .map_or(&empty, |authority| &authority.products);
+            .map_or(&[][..], |authority| &authority.products);
         compare_set(
             &self.id,
             "service product",
@@ -493,8 +562,8 @@ impl FunctionAccess {
             changes,
         );
         compare_set(&self.id, "secret", &earlier.secrets, &self.secrets, changes);
-        let old_connections = earlier.connections.iter().map(connection_name).collect();
-        let connections = self.connections.iter().map(connection_name).collect();
+        let old_connections: Vec<_> = earlier.connections.iter().map(connection_name).collect();
+        let connections: Vec<_> = self.connections.iter().map(connection_name).collect();
         compare_set(
             &self.id,
             "connection",
@@ -532,11 +601,17 @@ impl FunctionAccess {
     }
 }
 
-fn product_names(products: &[ProductRef]) -> BTreeSet<LocalId> {
-    products
-        .iter()
-        .map(|product| product.name.clone())
-        .collect()
+fn product_names(products: &[ProductRef]) -> UniqueList<LocalId> {
+    list_from_set(
+        products
+            .iter()
+            .map(|product| product.name.clone())
+            .collect(),
+    )
+}
+
+fn list_from_set<T: Eq + Hash>(items: BTreeSet<T>) -> UniqueList<T> {
+    UniqueList::new(items.into_iter().collect()).expect("a set has no repeated entries")
 }
 
 fn list(items: impl IntoIterator<Item = impl fmt::Display>) -> String {
@@ -568,13 +643,16 @@ fn connection_name(connection: &ManifestConnection) -> String {
     format!("{} ({kind})", connection.name)
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Change {
     direction: Direction,
     detail: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 enum Direction {
     Widened,
@@ -610,14 +688,16 @@ impl fmt::Display for Change {
 fn compare_set<T: fmt::Display + Ord>(
     id: &LocalId,
     name: &str,
-    earlier: &BTreeSet<T>,
-    current: &BTreeSet<T>,
+    earlier: &[T],
+    current: &[T],
     changes: &mut Vec<Change>,
 ) {
-    for added in current.difference(earlier) {
+    let earlier: BTreeSet<_> = earlier.iter().collect();
+    let current: BTreeSet<_> = current.iter().collect();
+    for added in current.difference(&earlier) {
         changes.push(Change::widened(format!("{id} adds {name} {added}")));
     }
-    for removed in earlier.difference(current) {
+    for removed in earlier.difference(&current) {
         changes.push(Change::narrowed(format!("{id} removes {name} {removed}")));
     }
 }
@@ -681,18 +761,14 @@ fn compare_callers(
     }
 }
 
-fn read_report(path: &Path) -> io::Result<Vec<u8>> {
+fn read_report(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = File::from(open(path, flags, Mode::empty())?);
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("expected a regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(MAXIMUM_REPORT_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAXIMUM_REPORT_BYTES {
-        return Err(io::Error::other("report exceeds the size limit"));
-    }
+    file.take(limit + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
