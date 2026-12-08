@@ -5252,11 +5252,11 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     assert_eq!(diagnostic["path"], "/preview");
     assert_eq!(
         diagnostic["message"],
-        "Checked Session routes are unsupported in local browser previews."
+        "Checked Session routes need a public page, public function or external sign-in in local browser previews."
     );
     assert_eq!(
         diagnostic["suggestedAction"],
-        "Use a preview service without Session."
+        "Declare a public page, public function or external sign-in, or use a preview service without Session."
     );
     assert!(!state.exists());
 
