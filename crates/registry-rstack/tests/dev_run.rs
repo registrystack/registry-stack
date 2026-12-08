@@ -1667,17 +1667,19 @@ fn check_accepts_a_project_with_encrypted_fields_without_allocating_state() {
     project(scratch.path(), "");
     let registry = scratch.path().join("registry.yaml");
     let source = fs::read_to_string(&registry).unwrap();
+    let restricted_record =
+        "mutationMode: mutable\n    classification: restricted\n    label: Record\n";
     let encrypted = source
-        .replacen(
-            "mutationMode: mutable\n    display: {label: Record",
-            "mutationMode: mutable\n    classification: restricted\n    display: {label: Record",
-            1,
-        )
+        .replacen("mutationMode: mutable\n    label: Record\n", restricted_record, 1)
         .replacen(
             "- {id: name, type: string, required: true, minimumLength: 1, maximumLength: 100, classification: internal}\n      - {id: owner",
             "- {id: name, type: string, required: true, minimumLength: 1, maximumLength: 100, classification: restricted, encrypted: true}\n      - {id: owner",
             1,
         );
+    assert!(
+        encrypted.contains(restricted_record),
+        "the encrypted fixture must classify its Record type as restricted"
+    );
     assert_eq!(encrypted.matches("encrypted: true").count(), 1);
     fs::write(&registry, encrypted).unwrap();
 
@@ -3797,7 +3799,7 @@ fn managed_restart_adds_a_first_encrypted_field_and_keeps_records() {
                     "    primaryDataset: directory\n",
                     "    mutationMode: mutable\n",
                     "    classification: restricted\n",
-                    "    display: {label: Confidential note}\n",
+                    "    label: Confidential note\n",
                     "    fields:\n",
                     "      - {id: note, type: string, maximumLength: 120, classification: restricted, encrypted: true}\n",
                     "      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}\n",

@@ -143,9 +143,8 @@ roles:
     route: applications
     primaryDataset: businesses
     mutationMode: mutable
-    display:
-      label: Application
-      description: One application bound to its verified applicant.
+    label: Application
+    description: One application bound to its verified applicant.
     fields:
       - id: applicant-subject
         apiName: applicantSubject

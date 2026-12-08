@@ -179,9 +179,8 @@ roles:
   business-automation:
     actorKind: service
     requesterClients: [register-business-functions-caller-automation, register-business-functions-automation]
-    display:
-      label: Business automation
-      description: Calls the development function as a machine identity.
+    label: Business automation
+    description: Calls the development function as a machine identity.
     principalClaim: sub
     requiredScopes: ["registry:business:register"]
     permissions:
