@@ -417,8 +417,8 @@ The host image holds the host code, its proxy bootstrap and locked dependencies.
 function it serves comes from the bundle, through the function's own
 `defineFunction` binding.
 
-The bundle holds exactly the preview's `manifest.json`, the compiled
-`functions/register-business.mjs` and every file of the manifest's
+The bundle holds the preview's `manifest.json`, the checked `access-report.json`,
+the compiled `functions/register-business.mjs` and every file of the manifest's
 `staticOutput` directory, including `index.html`, `app.js` and `service.css`.
 The host serves the page the manifest's `preview.page` names at `/`, here
 `index.html`, and every other HTML, CSS, JavaScript, icon, image or font file
