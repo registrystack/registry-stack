@@ -7,7 +7,9 @@
 //! expanded when the file is read, and an empty list means every row, so a
 //! reference never resolves to an empty list.
 
-use registry_breg::contract::{parse_module_yaml, parse_project_yaml, RegistryProject};
+use registry_breg::contract::{
+    parse_module_yaml, parse_project_yaml, EntityPermissionSource, RegistryProject,
+};
 use registry_breg::{compile_project, CompileFailure, CompileProfile, CompiledRegistry};
 use serde_json::{json, Value};
 
@@ -203,11 +205,20 @@ fn a_set_lists_at_least_one_boundary_and_is_never_unrestricted() {
 fn an_unresolved_reference_never_decodes_to_an_empty_list() {
     // The reader expands references before typed decoding. A path that
     // reaches the typed model without it must be refused, because an empty
-    // list means every row.
-    serde_json::from_value::<RegistryProject>(inline())
-        .expect("the same project written inline decodes, so only the reference is refused");
-    let value = by_reference();
-    let decoded = serde_json::from_value::<RegistryProject>(value);
+    // list means every row. The record permission is decoded on its own so
+    // the bypass reaches only the typed row reach, not the project envelope
+    // that the reader alone assembles.
+    const PERMISSION: &str = "/accessProfiles/reader/permissions/records/0";
+    let permission = |value: Value| {
+        value
+            .pointer(PERMISSION)
+            .unwrap_or_else(|| panic!("{PERMISSION} exists"))
+            .clone()
+    };
+    let inline_permission = serde_json::from_value::<EntityPermissionSource>(permission(inline()))
+        .expect("the same permission written inline decodes, so only the reference is refused");
+    assert_eq!(inline_permission.row_boundaries.len(), 1);
+    let decoded = serde_json::from_value::<EntityPermissionSource>(permission(by_reference()));
     let error = decoded.expect_err("a reference that reaches the typed model is refused");
     assert!(
         error.to_string().contains("a row boundary set reference"),
