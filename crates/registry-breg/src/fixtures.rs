@@ -1884,7 +1884,7 @@ fn validate_claims(
     let boundary_claims = profile
         .row_boundaries
         .iter()
-        .map(|boundary| boundary.claim.as_str())
+        .filter_map(crate::contract::RowBoundarySource::claim)
         .filter(|name| !crate::consent::is_reserved_claim(name))
         .collect::<BTreeSet<_>>();
     let invalid_direct_claim = claims.direct_claims.iter().any(|(name, value)| {
@@ -4380,9 +4380,10 @@ fn assert_exact_claims(
     let actual_names = profile
         .row_boundaries
         .iter()
-        .filter(|boundary| !crate::consent::is_reserved_claim(&boundary.claim))
-        .filter(|boundary| mapped.direct_claim(&boundary.claim).is_some())
-        .map(|boundary| boundary.claim.clone())
+        .filter_map(crate::contract::RowBoundarySource::claim)
+        .filter(|claim| !crate::consent::is_reserved_claim(claim))
+        .filter(|claim| mapped.direct_claim(claim).is_some())
+        .map(str::to_owned)
         .collect::<BTreeSet<_>>();
     if actual_names != claims.direct_claims.keys().cloned().collect() {
         return Err(FixtureError::AuthorityWideningRefused);

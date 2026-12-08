@@ -168,21 +168,20 @@ fn assert_matches_contract(label: &str, kind: &str, explanation: &Value) {
         panic!("{report}");
     }
 
-    let previous_format = match kind {
+    let previous_version = match kind {
         "ModelExplanation"
         | "AccessExplanation"
         | "ActionsExplanation"
-        | "ProposalsExplanation" => {
-            format!("{}/v1", api_version.strip_suffix("/v2").unwrap())
-        }
-        "AccessPreview" => format!("{api_version}alpha4"),
-        "RoutesExplanation" | "EventsExplanation" => format!("{api_version}alpha6"),
-        "QueriesExplanation" => format!("{api_version}alpha5"),
-        "LifecycleExplanation" => format!("{api_version}alpha10"),
+        | "ProposalsExplanation" => "v1",
+        "AccessPreview" => "v1alpha4",
+        "RoutesExplanation" | "EventsExplanation" => "v1alpha6",
+        "QueriesExplanation" => "v1alpha5",
+        "LifecycleExplanation" => "v1alpha10",
         _ => panic!("unknown contract {kind}"),
     };
     let mut previous = explanation.clone();
-    previous["apiVersion"] = json!(previous_format);
+    let (namespace, _) = api_version.rsplit_once('/').unwrap();
+    previous["apiVersion"] = json!(format!("{namespace}/{previous_version}"));
     let errors = schema
         .validate(&previous)
         .expect_err("the prior discriminator is refused");
@@ -635,6 +634,41 @@ fn access_contract_refuses_the_previous_version_and_a_missing_timer_inventory() 
         !schema.is_valid(&missing),
         "AccessExplanation accepts a report without its timer inventory"
     );
+}
+
+#[test]
+fn access_contract_describes_the_checked_public_profile() {
+    let fixture = fixture_path("crates/registry-breg/tests/fixtures/public-read-ceiling");
+    let explanation = explain("access", &fixture);
+    assert_matches_contract("public read ceiling", "AccessExplanation", &explanation);
+    let profiles = explanation["recordTypes"][0]["profiles"]
+        .as_array()
+        .unwrap();
+    let index = profiles
+        .iter()
+        .position(|profile| profile["id"] == "reader")
+        .unwrap();
+    let public = &profiles[index];
+    assert_eq!(public["actorKind"], "service");
+    assert_eq!(public["requesterClients"], json!(["portal"]));
+    assert_eq!(public["allowCount"], false);
+    assert_eq!(public["revisionAccess"], false);
+    assert_eq!(
+        public["requiredFilters"],
+        json!([{"fields":["label"],"minimumLength":4}])
+    );
+    assert_eq!(
+        public["rowBoundaries"],
+        json!([{"field":"published","operator":"equals","value":true}])
+    );
+    assert_eq!(
+        public["lookups"],
+        json!([{"claimMapping":{},"selector":"by-code","valueOrigin":"request"}])
+    );
+
+    let mut invalid = explanation;
+    invalid["recordTypes"][0]["profiles"][index]["rowBoundaries"][0]["claim"] = json!("published");
+    assert!(!load_schema("AccessExplanation").is_valid(&invalid));
 }
 
 #[test]

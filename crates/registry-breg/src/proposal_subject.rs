@@ -62,7 +62,7 @@ fn bounded_off_field(
         && !rows.iter().any(|row| {
             row.field == field
                 && row.operator == BoundaryOperator::Equals
-                && row.claim == principal_claim
+                && row.claim() == Some(principal_claim)
         })
 }
 

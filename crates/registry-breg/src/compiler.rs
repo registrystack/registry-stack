@@ -6512,17 +6512,20 @@ fn validate_profiles(
                     "an encrypted field cannot be a row-boundary field",
                 ));
             }
-            if boundary.claim.is_empty()
-                || !boundaries.insert((
-                    boundary.field.as_str(),
-                    boundary.claim.as_str(),
-                    boundary.operator,
-                ))
+            let field_type = if boundary.field == "id" {
+                Some(&FieldTypeSource::Uuid)
+            } else {
+                fields
+                    .get(boundary.field.as_str())
+                    .map(|field| &field.field_type)
+            };
+            if field_type.is_some_and(|field_type| !boundary.valid_operand_for(field_type))
+                || !boundaries.insert(boundary)
             {
                 errors.push(Diagnostic::error(
                     "breg.access-profile.row-boundary-invalid",
                     "recordTypes[].accessProfiles[].rowBoundaries",
-                    "row boundaries must be direct, non-empty, and duplicate-free",
+                    "row boundaries must be unique and use a nonempty claim or a fixed value of the field's type",
                 ));
             }
         }
@@ -9397,7 +9400,7 @@ fn required_filter_alternatives(
     filter_fields: &[CompiledQueryFilterField],
     kind: CompiledQueryKind,
     errors: &mut Vec<Diagnostic>,
-) -> Vec<Vec<String>> {
+) -> Vec<crate::model::CompiledRequiredFilter> {
     let equality = filter_fields
         .iter()
         .filter(|field| {
@@ -9407,7 +9410,37 @@ fn required_filter_alternatives(
         })
         .map(|field| field.field.as_str())
         .collect::<BTreeSet<_>>();
-    for alternative in &profile.required_filters {
+    for (index, alternative) in profile.required_filters.iter().enumerate() {
+        if let Some(minimum_length) = alternative.minimum_length {
+            if kind == CompiledQueryKind::List
+                && !alternative.fields.iter().all(|field_id| {
+                    let field_type = entity
+                        .fields
+                        .get(field_id)
+                        .map(|field| &field.field_type)
+                        .or_else(|| {
+                            entity
+                                .derived_fields
+                                .get(field_id)
+                                .map(|field| &field.logical.field_type)
+                        });
+                    match field_type {
+                        Some(
+                            FieldTypeSource::String { max_length, .. }
+                            | FieldTypeSource::Text { max_length },
+                        ) => minimum_length <= *max_length,
+                        Some(FieldTypeSource::VocabularyCode { .. }) => true,
+                        _ => false,
+                    }
+                })
+            {
+                errors.push(Diagnostic::error(
+                    "breg.access-profile.required-filters-minimum-length-invalid",
+                    format!("recordTypes[id={}].accessProfiles[id={}].requiredFilters[{index}].minimumLength", entity.id, profile.id),
+                    "minimumLength requires string, text, or vocabulary-code fields and must fit each field's maximum length",
+                ));
+            }
+        }
         for field in &alternative.fields {
             // A field outside filterableFields is reported by the profile
             // validation, so this reports only a filterable field that
@@ -9432,7 +9465,17 @@ fn required_filter_alternatives(
     profile
         .required_filters
         .iter()
-        .map(|alternative| alternative.fields.iter().cloned().collect())
+        .map(|alternative| {
+            use crate::model::CompiledRequiredFilter;
+            let fields = alternative.fields.iter().cloned().collect();
+            match alternative.minimum_length {
+                Some(minimum_length) => CompiledRequiredFilter::MinimumLength {
+                    fields,
+                    minimum_length,
+                },
+                None => CompiledRequiredFilter::Fields(fields),
+            }
+        })
         .collect()
 }
 

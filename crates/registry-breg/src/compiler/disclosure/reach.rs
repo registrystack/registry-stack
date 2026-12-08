@@ -851,7 +851,10 @@ fn describe_row_boundaries(grant: &crate::contract::AccessProfileSource) -> Stri
                 BoundaryOperator::Equals => "equals",
                 BoundaryOperator::In => "in",
             };
-            format!("`{}` {operator} claim `{}`", boundary.field, boundary.claim)
+            match boundary.claim() {
+                Some(claim) => format!("`{}` {operator} claim `{claim}`", boundary.field),
+                None => format!("`{}` {operator} a fixed value", boundary.field),
+            }
         })
         .chain(grant.membership_boundaries.iter().map(|boundary| {
             format!(

@@ -187,6 +187,11 @@ pub(crate) enum FieldValue<'a> {
     Text(&'a str),
 }
 
+/// A scalar that fits the authority context installed by the runtime.
+pub(crate) fn valid_authority_value(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+}
+
 /// The single no-I/O value/type rule used by import validation, mutations,
 /// and PostgreSQL claim-boundary construction.
 pub(crate) fn validate_field_value(value: FieldValue<'_>, field_type: &FieldTypeSource) -> bool {

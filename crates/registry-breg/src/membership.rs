@@ -997,7 +997,7 @@ pub(crate) fn validate_write_admission(
         && !has_membership
         && !row_boundaries
             .iter()
-            .any(|row| row.claim == principal_claim)
+            .any(|row| row.claim() == Some(principal_claim))
     {
         errors.push(Diagnostic::error(
             "breg.access.open-write-without-principal-boundary",

@@ -132,7 +132,7 @@ struct Grant<'a> {
 }
 
 fn boundary_claims(boundaries: &[RowBoundarySource]) -> impl Iterator<Item = &str> {
-    boundaries.iter().map(|boundary| boundary.claim.as_str())
+    boundaries.iter().filter_map(RowBoundarySource::claim)
 }
 
 impl<'a> Grant<'a> {

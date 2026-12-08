@@ -529,9 +529,10 @@ fn fixture_journey_bytes(registry: &CompiledRegistry) -> Vec<u8> {
     let direct_claims = profile
         .row_boundaries
         .iter()
-        .map(|boundary| {
+        .filter_map(|boundary| boundary.claim())
+        .map(|claim| {
             (
-                boundary.claim.clone(),
+                claim.to_owned(),
                 Value::String("fixture-boundary".to_owned()),
             )
         })

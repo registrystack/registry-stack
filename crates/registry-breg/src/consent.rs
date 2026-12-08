@@ -597,10 +597,13 @@ fn validate_reserved_claims(
                 refuse_claim(&format!("{path}.principalClaim"), errors);
             }
             for boundary in &profile.row_boundaries {
-                if !is_reserved_claim(&boundary.claim) {
+                let Some(claim) = boundary.claim() else {
+                    continue;
+                };
+                if !is_reserved_claim(claim) {
                     continue;
                 }
-                let feed = boundary.claim == RECIPIENTS_CLAIM
+                let feed = claim == RECIPIENTS_CLAIM
                     && boundary.operator == BoundaryOperator::In
                     && entity
                         .consent_record
@@ -636,7 +639,8 @@ fn validate_reserved_claims(
                 requirements
                     .row_boundaries
                     .iter()
-                    .any(|boundary| is_reserved_claim(&boundary.claim))
+                    .filter_map(RowBoundarySource::claim)
+                    .any(is_reserved_claim)
             })
         {
             refuse_claim(
@@ -696,13 +700,13 @@ pub(crate) fn compile(
                 if profile
                     .row_boundaries
                     .iter()
-                    .any(|boundary| boundary.claim == RECIPIENTS_CLAIM)
+                    .any(|boundary| boundary.claim() == Some(RECIPIENTS_CLAIM))
                 {
-                    profile.row_boundaries.push(RowBoundarySource {
-                        field: compiled.decision_field.clone(),
-                        claim: claim.clone(),
-                        operator: BoundaryOperator::In,
-                    });
+                    profile.row_boundaries.push(RowBoundarySource::for_claim(
+                        compiled.decision_field.clone(),
+                        claim.clone(),
+                        BoundaryOperator::In,
+                    ));
                 }
             }
             entity.consent_record = Some(compiled);
@@ -948,7 +952,7 @@ fn subject_bound_through_link(
                         .filter(|target| target.entity == link.id)
                         .any(|target| {
                             target.row_boundaries.iter().any(|boundary| {
-                                boundary.claim == claim
+                                boundary.claim() == Some(claim)
                                     && boundary.operator == BoundaryOperator::Equals
                                     && link.fields.get(&boundary.field).is_some_and(|field| {
                                         principal_field(field.field_type.clone())
@@ -991,7 +995,8 @@ pub(crate) fn validate_action_permission(
         target
             .row_boundaries
             .iter()
-            .any(|boundary| is_reserved_claim(&boundary.claim))
+            .filter_map(RowBoundarySource::claim)
+            .any(is_reserved_claim)
     }) {
         refuse_claim(
             "project.accessProfiles[].permissions.actions[].targets[].rowBoundaries",
@@ -1035,7 +1040,8 @@ pub(crate) fn validate_proposal_permission(
         target
             .row_boundaries
             .iter()
-            .any(|boundary| is_reserved_claim(&boundary.claim))
+            .filter_map(RowBoundarySource::claim)
+            .any(is_reserved_claim)
     }) {
         refuse_claim(
             "accessProfiles[].permissions.proposals[].targets[].rowBoundaries",

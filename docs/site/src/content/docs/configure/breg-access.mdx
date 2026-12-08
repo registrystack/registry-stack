@@ -158,6 +158,27 @@ under an `in` boundary can move a row between the caller's allowed values, which
 points out. Write
 `rowBoundaries: unrestricted` only for deliberately registry-wide authority.
 
+Use `value` to pin a grant to one value from the reviewed project. For a Boolean field named
+`published`, this boundary admits rows where `published` is `true`.
+
+```yaml
+rowBoundaries:
+  - field: published
+    operator: equals
+    value: true
+```
+
+A fixed boundary takes exactly one scalar in the Record field's JSON wire type. Use a Boolean or
+an integer for those types. Use a string for textual fields and for types such as decimal, date or
+UUID that use strings on the wire. The compiler checks the field's type and limits. A string
+boundary value must be nonempty, use at most 512 bytes and contain no control characters. BReg
+supplies the value from the compiled package on every request under the grant.
+
+{/* Evidence: crates/registry-breg/src/contract.rs, RowBoundaryValue and valid_operand_for;
+    crates/registry-breg/src/data.rs, valid_authority_value;
+    crates/registry-breg/tests/postgres_required_filters.rs,
+    a_public_read_profile_keeps_its_filter_projection_and_row_ceiling. */}
+
 When many grants reach rows the same way, declare the boundaries once under `rowBoundarySets` and
 reference the set wherever `rowBoundaries` is written. The facility template declares one set, and
 every grant above refers to it:
@@ -349,7 +370,7 @@ The key gives no profile any access.
 
 - lacks a required scope (`breg.access.requirements-scope-missing`);
 - widens the allowed purposes, which includes an empty purpose list (`breg.access.requirements-purpose-widened`);
-- omits a required row boundary, with the exact field, claim, and operator binding (`breg.access.requirements-row-boundary-missing`).
+- omits a required row boundary with the exact field, operand and operator (`breg.access.requirements-row-boundary-missing`).
 
 {/* Evidence: crates/registry-breg/src/access.rs check_profile,
     breg.access.requirements-scope-missing, breg.access.requirements-purpose-widened,
@@ -398,8 +419,15 @@ An alternative counts as met only when the filter is a top-level `and` of predic
 included, and every field of the alternative has an `eq` predicate with a non-null value. A predicate
 under `or` or `not` does not count, and neither do `ne`, comparisons, `in`, `startswith`, or a test for
 null. Other predicates may sit beside the required ones. `$count` is held to the same rule. A
-`cursor` cursor carries the first page's filter under its signature, so a continuation page
+`cursor` carries the first page's filter under its signature, so a continuation page
 cannot drop or change it.
+
+Add `minimumLength` to an alternative to require that many characters in each of its equality
+terms. For instance, `fields: [facility-code]` with `minimumLength: 4` accepts `F-001` and treats
+`F-1` as too short. Every equality term for a named field in the top-level conjunction needs
+the required length. A list still needs only one complete alternative. When none qualifies, BReg
+returns `400 query.filter-required` before executing the query. Review the configured lengths in
+`bregctl explain access`.
 
 `bregctl check` refuses a `requiredFilters` that:
 
@@ -407,6 +435,8 @@ cannot drop or change it.
   (`breg.access-profile.required-filters-field-not-filterable`);
 - names a field that cannot take an `eq` filter
   (`breg.access-profile.required-filters-field-not-equality-filterable`);
+- sets `minimumLength` on a field other than string, text or vocabulary-code, or sets a minimum
+  above a field's maximum length (`breg.access-profile.required-filters-minimum-length-invalid`);
 - sits on a grant without `list`
   (`breg.access-profile.required-filters-list-required`);
 - sits on a grant with `allowDataExport: true`
@@ -417,9 +447,10 @@ cannot drop or change it.
   (`breg.access-profile.required-filters-empty`, `breg.access-profile.required-filters-duplicate`,
   `breg.access-profile.required-filters-too-many`).
 
-Two mistakes are refused when the file is read. An empty `requiredFilters` gets
+An empty `requiredFilters` gets
 `config.invalid-value`: omit the key to put no criteria on lists. A field repeated within one
-alternative gets `config.duplicate-item` at the repeat.
+alternative gets `config.duplicate-item` at the repeat. `minimumLength` accepts 1 through 1,024
+characters, within the query grammar's separate 1,024-byte literal limit.
 
 Check the edited project:
 
@@ -440,9 +471,10 @@ can ask for the right criteria before it searches. The ODRL export omits the gra
 permission, with the reason `required-filters`, and still exports its `get`.
 
 {/* Evidence: crates/registry-breg/src/api/mod.rs, required_filters_satisfied() and read_query();
-    crates/registry-breg/src/compiler.rs, validate_required_filters();
+    crates/registry-breg/src/compiler.rs, validate_required_filters() and required_filter_alternatives();
     crates/registry-breg/src/problem.rs, QueryFilterRequired;
     crates/registry-breg/tests/http_read_only.rs, a_list_that_pins_no_alternative_is_refused_before_any_query;
+    crates/registry-breg/tests/http_read_only.rs, each_equality_term_in_a_bounded_alternative_needs_enough_characters;
     crates/registry-breg/tests/required_filters_compile.rs;
     crates/registry-breg/src/odrl_export.rs, omission_reasons();
     crates/registry-breg/tests/odrl_export.rs, a_grant_with_required_filters_omits_its_list_grant_only. */}

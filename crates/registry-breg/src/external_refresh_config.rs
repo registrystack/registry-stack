@@ -178,7 +178,8 @@ impl ExternalRefreshConfig {
         let target_claim_names = profile
             .row_boundaries
             .iter()
-            .map(|boundary| boundary.claim.clone())
+            .filter_map(RowBoundarySource::claim)
+            .map(str::to_owned)
             .collect::<BTreeSet<_>>();
         if let Some(missing) = target_claim_names
             .iter()
@@ -991,11 +992,11 @@ pub(crate) mod tests {
             link: "holder".to_owned(),
             root_record_type: "licence".to_owned(),
             from_field: "holder-id".to_owned(),
-            row_boundaries: vec![RowBoundarySource {
-                field: "zone".to_owned(),
-                claim: "zone".to_owned(),
-                operator: BoundaryOperator::Equals,
-            }],
+            row_boundaries: vec![RowBoundarySource::for_claim(
+                "zone".to_owned(),
+                "zone".to_owned(),
+                BoundaryOperator::Equals,
+            )],
             row_boundary_fields: BTreeSet::from(["zone".to_owned()]),
             target_claim_names: BTreeSet::from(["zone".to_owned()]),
             primary_projection: projection,

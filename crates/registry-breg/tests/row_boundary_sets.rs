@@ -9,6 +9,7 @@
 
 use registry_breg::contract::{
     parse_module_yaml, parse_project_yaml, EntityPermissionSource, RegistryProject,
+    RowBoundarySource,
 };
 use registry_breg::{compile_project, CompileFailure, CompileProfile, CompiledRegistry};
 use serde_json::{json, Value};
@@ -147,6 +148,64 @@ fn each_site_takes_the_reference_on_its_own() {
             serde_json::to_value(read(&inline()).unwrap()).unwrap(),
             "{site}"
         );
+    }
+}
+
+#[test]
+fn a_fixed_boundary_in_a_set_compiles_as_the_same_inline_predicate() {
+    let fixed = json!({"field":"district","operator":"equals","value":"north"});
+    let mut referenced = by_reference();
+    referenced["rowBoundarySets"] = json!({SET: [fixed.clone()]});
+    let mut written = inline();
+    for site in SITES {
+        set(&mut written, site, json!([fixed.clone()]));
+    }
+    let referenced = compile(&compilable(referenced)).expect("the fixed boundary compiles");
+    let written = compile(&compilable(written)).expect("the inline fixed boundary compiles");
+    assert_eq!(
+        serde_json::to_value(referenced).unwrap(),
+        serde_json::to_value(written).unwrap(),
+    );
+}
+
+#[test]
+fn a_fixed_boundary_matches_one_scalar_of_the_field_type() {
+    for boundary in [
+        json!({"field":"district","operator":"equals","value":false}),
+        json!({"field":"district","operator":"equals","value":7}),
+        json!({"field":"district","operator":"equals","value":""}),
+        json!({"field":"district","operator":"equals","value":"x".repeat(33)}),
+    ] {
+        let mut written = compilable(inline());
+        set(&mut written, SITES[0], json!([boundary]));
+        let failure = compile(&written).expect_err("the fixed value must fit the declared field");
+        assert!(
+            failure.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == "breg.access-profile.row-boundary-invalid"
+            }),
+            "{failure:?}"
+        );
+    }
+}
+
+#[test]
+fn a_compiled_boundary_preserves_the_claim_shape_and_refuses_mixed_operands() {
+    let old = boundary();
+    let decoded: RowBoundarySource = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(decoded.claim(), Some("districts"));
+    assert_eq!(serde_json::to_value(decoded).unwrap(), old);
+
+    for invalid in [
+        json!({"field":"district","claim":"districts","operator":"equals","value":"north"}),
+        json!({"field":"district","operator":"equals"}),
+        json!({"field":"district","operator":"in","value":"north"}),
+        json!({"field":"district","operator":"equals","value":null}),
+        json!({"field":"district","operator":"equals","value":["north"]}),
+    ] {
+        let mut written = by_reference();
+        written["rowBoundarySets"] = json!({SET: [invalid.clone()]});
+        assert!(read(&written).is_err(), "{invalid}");
+        assert!(serde_json::from_value::<RowBoundarySource>(invalid).is_err());
     }
 }
 

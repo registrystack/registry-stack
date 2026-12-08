@@ -4882,7 +4882,20 @@ pub struct SelectorProfileSource {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct RequiredFilterSource {
     pub fields: UniqueSet<String>,
+    /// Minimum number of characters in each named text equality term.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_bounded_u32::<_, 1, MAX_REQUIRED_FILTER_MINIMUM_LENGTH>"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, MAX_REQUIRED_FILTER_MINIMUM_LENGTH>")
+    )]
+    pub minimum_length: Option<u32>,
 }
+
+pub(crate) const MAX_REQUIRED_FILTER_MINIMUM_LENGTH: u32 = crate::query::MAX_LITERAL_BYTES as u32;
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -6068,7 +6081,7 @@ pub struct AccessProfileSource {
     pub sortable_fields: UniqueSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_queries: Option<SpatialQueryPermissionSource>,
-    /// Compiled claim boundaries. An empty array imposes no claim restriction.
+    /// Compiled direct boundaries. An empty array imposes no direct restriction.
     pub row_boundaries: Vec<RowBoundarySource>,
     /// Current active membership required for each stored reference key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -6152,13 +6165,72 @@ pub enum ProvenanceFieldSource {
     SourceReferences,
 }
 
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct RowBoundarySource {
     pub field: String,
-    pub claim: String,
+    #[serde(flatten)]
+    pub(crate) operand: RowBoundaryOperand,
     pub operator: BoundaryOperator,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(untagged)]
+pub(crate) enum RowBoundaryOperand {
+    Claim { claim: String },
+    Fixed { value: RowBoundaryValue },
+}
+
+/// A fixed boundary uses a scalar in the Record field's JSON wire type.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum RowBoundaryValue {
+    Boolean(bool),
+    Integer(#[cfg_attr(feature = "schema", schemars(range(min = i64::MIN, max = i64::MAX)))] i64),
+    String(String),
+}
+
+impl RowBoundaryValue {
+    pub(crate) fn as_wire_value(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Boolean(value) => value.to_string().into(),
+            Self::Integer(value) => value.to_string().into(),
+            Self::String(value) => value.as_str().into(),
+        }
+    }
+}
+
+impl RowBoundarySource {
+    pub(crate) fn for_claim(field: String, claim: String, operator: BoundaryOperator) -> Self {
+        Self {
+            field,
+            operand: RowBoundaryOperand::Claim { claim },
+            operator,
+        }
+    }
+
+    pub fn claim(&self) -> Option<&str> {
+        match &self.operand {
+            RowBoundaryOperand::Claim { claim } => Some(claim),
+            RowBoundaryOperand::Fixed { .. } => None,
+        }
+    }
+
+    pub(crate) fn valid_operand_for(&self, field_type: &FieldTypeSource) -> bool {
+        match &self.operand {
+            RowBoundaryOperand::Claim { claim } => !claim.is_empty(),
+            RowBoundaryOperand::Fixed { value } => {
+                self.operator == BoundaryOperator::Equals
+                    && crate::data::valid_authority_value(&value.as_wire_value())
+                    && crate::data::validate_field_value(
+                        crate::data::FieldValue::Json(
+                            &serde_json::to_value(value).expect("a row boundary scalar serializes"),
+                        ),
+                        field_type,
+                    )
+            }
+        }
+    }
 }
 
 /// Stored fields that establish a current membership fact.
@@ -6273,7 +6345,7 @@ pub struct AccessRequirementsSource {
     /// When nonempty, every profile must restrict purpose to a nonempty subset of these values. Empty imposes no purpose requirement.
     #[serde(default)]
     pub allowed_purposes: UniqueSet<String>,
-    /// Every profile must include these exact field, verified-claim, and operator bindings.
+    /// Every profile must include these exact field, operand, and operator bindings.
     #[serde(default)]
     pub row_boundaries: Vec<RowBoundarySource>,
 }
@@ -8101,7 +8173,7 @@ fn read_with_value_types<T: DeserializeOwned>(
                         } else {
                             &base
                         },
-                        "Record type accessRequirements.rowBoundaries accepts claim entries only.",
+                        "Record type accessRequirements.rowBoundaries accepts claim and fixed-value entries.",
                         "Use a membership entry in rowBoundaries on a grant.",
                     ));
                     // Keep the item index while decoding the rest of the document.

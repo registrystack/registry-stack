@@ -347,7 +347,7 @@
       }
     ]
   },
-  "rowMatching": "all claim-bound and current membership row predicates must hold; rowBoundaries written as unrestricted mean no claim-bound row restriction; Proposal caller ownership additionally limits Proposal operations",
+  "rowMatching": "All claim, fixed-value and current membership row predicates must hold. Unrestricted rowBoundaries impose no direct or membership predicate. Proposal caller ownership also limits Proposal operations.",
   "rowReach": [
     {
       "ownerOnly": false,

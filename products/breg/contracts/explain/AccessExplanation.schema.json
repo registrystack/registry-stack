@@ -134,13 +134,12 @@
                   "$ref": "#/$defs/LocalId"
                 },
                 "rowBoundaries": {
-                  "description": "Unrestricted means neither claim nor membership boundaries are present. Consent conditions still apply.",
+                  "description": "Unrestricted means the grant has no direct or membership boundary. Consent conditions still apply.",
                   "items": {
                     "type": "object",
                     "additionalProperties": false,
                     "required": [
                       "field",
-                      "claim",
                       "operator"
                     ],
                     "properties": {
@@ -150,12 +149,40 @@
                       "claim": {
                         "type": "string"
                       },
+                      "value": {
+                        "type": ["boolean", "integer", "string"],
+                        "minimum": -9223372036854775808,
+                        "maximum": 9223372036854775807
+                      },
                       "operator": {
                         "enum": [
                           "equals",
                           "in"
                         ]
                       }
+                    },
+                    "if": {"required": ["value"]},
+                    "then": {"properties": {"claim": false, "operator": {"const": "equals"}}},
+                    "else": {"required": ["claim"]}
+                  }
+                },
+                "requiredFilters": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["fields"],
+                    "properties": {
+                      "fields": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "uniqueItems": true,
+                        "items": {"$ref": "#/$defs/LocalId"}
+                      },
+                      "minimumLength": {"type": "integer", "minimum": 1, "maximum": 1024}
                     }
                   }
                 },
@@ -191,7 +218,7 @@
                   }
                 }
               },
-              "x-registry-passthrough": "The inspector retains the compiled AccessProfileSource members unchanged except rowBoundaries and allowCount. Only those explicit defaults and the profile id are pinned here; other members follow the compiled contract."
+              "x-registry-passthrough": "The inspector retains the compiled AccessProfileSource members, with explicit defaults for rowBoundaries and allowCount. Members without a declared schema follow the compiled contract."
             }
           }
         }
@@ -328,7 +355,7 @@
           },
           "rowBoundaries": {
             "type": "array",
-            "x-registry-passthrough": "The inspector retains the claim boundary list. Membership restrictions are carried in membershipBoundaries."
+            "x-registry-passthrough": "The inspector retains the direct boundary list. Membership restrictions appear in membershipBoundaries."
           }
         },
         "x-registry-passthrough": "bregctl writes each row-reach explanation as the engine holds it; the target Record type, profile, source path, surface, and row boundaries are pinned. Other members follow RowReachExplanation."

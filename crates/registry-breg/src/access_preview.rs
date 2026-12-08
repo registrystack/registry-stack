@@ -168,7 +168,7 @@ fn synthetic_claims(
                 profile
                     .row_boundaries
                     .iter()
-                    .any(|boundary| boundary.claim == name)
+                    .any(|boundary| boundary.claim() == Some(name.as_str()))
                     || profile
                         .lookups
                         .iter()
@@ -182,7 +182,7 @@ fn synthetic_claims(
                     let binding = profile
                         .row_boundaries
                         .iter()
-                        .find(|b| b.claim == name)
+                        .find(|boundary| boundary.claim() == Some(name.as_str()))
                         .map(|b| (b.field.as_str(), b.operator == BoundaryOperator::In))
                         .or_else(|| {
                             profile

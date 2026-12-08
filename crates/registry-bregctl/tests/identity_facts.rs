@@ -381,7 +381,7 @@ fn native_inventory_report_matches_the_independently_compiled_external_views_pro
                 profile
                     .row_boundaries
                     .iter()
-                    .map(|boundary| boundary.claim.as_str()),
+                    .filter_map(|boundary| boundary.claim()),
             );
         }
     }

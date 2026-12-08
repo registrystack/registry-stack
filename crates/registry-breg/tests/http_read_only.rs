@@ -2536,6 +2536,57 @@ async fn a_list_that_pins_no_alternative_is_refused_before_any_query() {
 }
 
 #[tokio::test]
+async fn each_equality_term_in_a_bounded_alternative_needs_enough_characters() {
+    let source = PROJECT.replace(
+        "          filterableFields: [label, jurisdiction]",
+        "          filterableFields: [label, jurisdiction]\n          requiredFilters:\n            - {fields: [label, jurisdiction], minimumLength: 3}\n            - {fields: [jurisdiction], minimumLength: 6}",
+    );
+    assert_ne!(source, PROJECT);
+    let harness = Harness::from_project(&source, true);
+    let metadata = body_json(
+        harness
+            .send(
+                Method::GET,
+                "/v1/registry?accessProfile=caseworker",
+                Some(caseworker_claims("case-management")),
+            )
+            .await,
+    )
+    .await;
+    let checked =
+        registry_breg_client::BRegMetadata::from_slice(&serde_json::to_vec(&metadata).unwrap())
+            .expect("the existing client accepts metadata for a length-bounded profile");
+    let alternatives = &checked
+        .operation("records.case.list")
+        .unwrap()
+        .query()
+        .unwrap()
+        .required_filters;
+    assert_eq!(alternatives[0].fields, ["jurisdiction", "label"]);
+    assert_eq!(alternatives[1].fields, ["jurisdiction"]);
+    for query in [
+        "&$filter=label%20eq%20'%C3%A9%C3%A9'%20and%20jurisdiction%20eq%20'area'",
+        "&$filter=label%20eq%20'Label'%20and%20jurisdiction%20eq%20'a'",
+        "&$filter=label%20eq%20'Label'%20and%20label%20eq%20'a'%20and%20jurisdiction%20eq%20'area'",
+    ] {
+        let response = required_filters_list(&harness, query).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        assert_eq!(body_json(response).await["code"], "query.filter-required");
+    }
+    assert_eq!(harness.records.calls(), 0);
+    assert_eq!(harness.records.refusal_calls(), 3);
+
+    for query in [
+        "&$filter=label%20eq%20'%C3%A9%C3%A9%C3%A9'%20and%20jurisdiction%20eq%20'area'",
+        "&$filter=jurisdiction%20eq%20'area-a'",
+    ] {
+        let response = required_filters_list(&harness, query).await;
+        assert_eq!(response.status(), StatusCode::OK, "{query}");
+    }
+    assert_eq!(harness.records.calls(), 2);
+}
+
+#[tokio::test]
 async fn the_refusal_and_its_example_fit_the_documented_problem_schema() {
     let harness = required_filters_harness();
     let openapi = body_json(
