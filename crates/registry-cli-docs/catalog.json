@@ -30909,7 +30909,7 @@
               "name": "export-preview",
               "invocation": "rstack dev export-preview",
               "about": "Build a project's service preview and export the bundle a host serves outside rstack dev",
-              "long_about": "Build a project's service preview and export the bundle a host serves outside rstack dev. Writes exactly the preview manifest, each compiled function and every file of the manifest's static output into a new directory, and prints the bundle digest a deployment pins with the declaration digest of the checked service.yaml. Starts no service.",
+              "long_about": "Build a project's service preview and export the bundle a host serves outside rstack dev. Writes the preview manifest, access-report.json, each compiled function and every file of the manifest's static output into a new directory. Prints the bundle digest a deployment pins with the declaration digest of the checked service.yaml. Starts no service.",
               "usage": "rstack dev export-preview [OPTIONS] --output <DIRECTORY> <PROJECT>",
               "arguments": [
                 {

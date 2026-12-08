@@ -1047,6 +1047,10 @@ fn root_and_dev_help_need_no_installation_or_binary_overrides() {
             ][..],
         ),
         (
+            &["dev", "export-preview", "--help"][..],
+            &["access-report.json", "--output"][..],
+        ),
+        (
             &["dev", "stop", "--help"][..],
             &[
                 "--recover",
