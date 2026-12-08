@@ -4794,6 +4794,7 @@ on:
             ".github/scripts/prepare-preview-sandbox.sh",
             "products/platform/examples/service-previews/medical-renewal/dev.yaml",
             "products/platform/scripts/test-service-previews.mjs",
+            "products/platform/scripts/service-preview-public-functions.mjs",
             "products/platform/scripts/service-preview-session-probes.mjs",
             # The end-to-end export check serves the bundle with the reference host.
             "deploy/examples/business-registration/host.mjs",
@@ -4805,6 +4806,8 @@ on:
             "crates/registry-caseworkctl/src/main.rs",
             "crates/registry-coordinator/src/lib.rs",
             "crates/registry-session/src/lib.rs",
+            "crates/registry-scheduling/src/lib.rs",
+            "crates/registry-schedulingctl/src/main.rs",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
@@ -4818,11 +4821,17 @@ on:
         self.assertIn('RSTACK_TEST_MULTI_PROJECT_CLIENT="${RUNNER_TEMP}/${name}"', browser["run"])
         self.assertIn('node --test "${client_dir}/preview/tests/multi-project.test.mjs"', browser["run"])
         self.assertIn("test-service-previews.mjs", browser["run"])
+        self.assertIn("--public-functions", browser["run"])
         self.assertIn("service-preview-session-probes.mjs", browser["run"])
         build = next(step for step in steps if step.get("name") == "Build the preview launcher and product tools")
-        for package in ("registry-casework", "registry-caseworkctl", "registry-coordinator", "registry-session"):
+        for package in (
+            "registry-casework", "registry-caseworkctl", "registry-coordinator", "registry-session",
+            "registry-scheduling", "registry-schedulingctl",
+        ):
             self.assertIn(f"-p {package}", build["run"])
-        for name in ("CASEWORK", "CASEWORKCTL", "COORDINATOR", "COORDINATORCTL", "SESSION"):
+        for name in (
+            "CASEWORK", "CASEWORKCTL", "COORDINATOR", "COORDINATORCTL", "SESSION", "SCHEDULING", "SCHEDULINGCTL",
+        ):
             self.assertIn(f"RSTACK_{name}_BIN", browser["env"])
         # A candidate whose release ships the Coordinator installs it and must
         # pass permit-review; only one without it may skip, through the roster.

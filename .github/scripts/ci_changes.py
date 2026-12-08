@@ -218,14 +218,16 @@ def literal_assignments(path: Path) -> dict[str, Any]:
     return values
 
 
-# The service previews start these products: BReg in every example, and
-# Casework and the Coordinator in permit-review.
+# The service previews start these products: BReg in every example, Casework
+# and the Coordinator in permit-review, and Scheduling in public-functions.
 SERVICE_PREVIEW_PRODUCT_PACKAGES = frozenset({
     "registry-breg",
     "registry-bregctl",
     "registry-casework",
     "registry-caseworkctl",
     "registry-coordinator",
+    "registry-scheduling",
+    "registry-schedulingctl",
     "registry-session",
 })
 # One job builds these CI-profile binaries for every job that runs them,
@@ -460,6 +462,7 @@ SERVICE_PREVIEW_INPUTS = (
     "clients/typescript/registry-generate.js",
     "clients/typescript/preview/**",
     "products/platform/examples/service-previews/**",
+    "products/platform/scripts/service-preview-public-functions.mjs",
     "products/platform/scripts/service-preview-session-probes.mjs",
     "products/platform/scripts/test-service-previews.mjs",
     "products/platform/scripts/sync-preview-static-types.mjs",

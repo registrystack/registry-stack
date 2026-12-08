@@ -113,8 +113,8 @@ const server = createServer((request, response) => {
   } else {
     swaps.push(request.headers)
     response.writeHead(403, { 'content-type': 'application/problem+json' }).end(JSON.stringify({
-      type: 'https://id.registrystack.org/problems/breg/profile-refused', title: 'Forbidden', status: 403,
-      code: 'breg.profile-refused',
+      type: 'https://id.registrystack.org/problems/registry-breg/profile/not-authorized', title: 'Forbidden', status: 403,
+      code: 'profile.not-authorized',
     }))
   }
 })

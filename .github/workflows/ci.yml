@@ -4567,7 +4567,7 @@ jobs:
           cargo build --locked --bins --features registry-breg/runtime
           -p registry-rstack -p registry-breg -p registry-bregctl
           -p registry-casework -p registry-caseworkctl -p registry-coordinator
-          -p registry-session
+          -p registry-scheduling -p registry-schedulingctl -p registry-session
 
       - name: Check service preview browser route parity
         if: needs.changes.outputs.service_previews == 'true'
@@ -4596,6 +4596,8 @@ jobs:
           RSTACK_CASEWORKCTL_BIN: ${{ github.workspace }}/target/debug/caseworkctl
           RSTACK_COORDINATOR_BIN: ${{ github.workspace }}/target/debug/coordinator
           RSTACK_COORDINATORCTL_BIN: ${{ github.workspace }}/target/debug/coordinatorctl
+          RSTACK_SCHEDULING_BIN: ${{ github.workspace }}/target/debug/scheduling
+          RSTACK_SCHEDULINGCTL_BIN: ${{ github.workspace }}/target/debug/schedulingctl
           RSTACK_SESSION_BIN: ${{ github.workspace }}/target/debug/registry-session
         run: |
           set -euo pipefail
@@ -4609,6 +4611,10 @@ jobs:
             "${GITHUB_WORKSPACE}/target/debug/rstack" \
             "${client_dir}/node_modules/playwright-core/index.mjs" \
             "${RUNNER_TEMP}/${name}"
+          node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
+            "${GITHUB_WORKSPACE}/target/debug/rstack" \
+            "${client_dir}/node_modules/playwright-core/index.mjs" \
+            "${RUNNER_TEMP}/${name}" --public-functions
           node "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-session-probes.mjs" \
             "${GITHUB_WORKSPACE}/target/debug/rstack" \
             "${RSTACK_SESSION_BIN}" "${RSTACK_BREGCTL_BIN}" "${RSTACK_BREG_BIN}" \

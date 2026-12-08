@@ -2392,13 +2392,17 @@ impl Plan {
             require(
                 self.people
                     .values()
+                    .chain(self.function_identities.values())
                     .any(|person| person.grant_for(entry).is_some()),
                 "/people",
                 format!(
                     "The plan must define at least one grant for {}.",
                     entry.key()
                 ),
-                format!("Add a {} grant to at least one test person.", entry.key()),
+                format!(
+                    "Grant {} to a test person or a preview function's service role.",
+                    entry.key()
+                ),
             )?;
         }
         if let Some(binding) = &self.external_scheduling {

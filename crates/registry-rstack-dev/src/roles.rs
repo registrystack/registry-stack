@@ -8,13 +8,17 @@ use std::{
 use anyhow::Result;
 use registry_platform_config::{
     identity_facts::{IdentityFacts, ACTOR_KIND_CLAIM},
+    public_function_access::{check_breg_profiles, scheduling_availability_scope},
     service_roles::{assign_roles, decode_role_document, derive_roles_with_purposes, ServiceRoles},
 };
 use registry_platform_yaml::{escape_pointer_segment, Document, Report, Severity, UniqueList};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::plan::{Grant, Plan, Product, TestPerson};
+use super::{
+    dev_facts::DevFacts,
+    plan::{Grant, Plan, Product, ProductPlan, TestPerson},
+};
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -437,6 +441,15 @@ pub(super) fn resolve(
                     &format!("Function service role {id}: {message}"),
                 )
             })?;
+            if public_roles.contains(id.as_str()) {
+                check_public_grants(&identity, &products, &facts).map_err(|message| {
+                    refusal(
+                        document,
+                        "/preview",
+                        &format!("Public service role {id}: {message}"),
+                    )
+                })?;
+            }
             Ok::<_, Report>((id, identity))
         })
         .collect::<Result<_, _>>()?;
@@ -478,6 +491,59 @@ pub(super) fn resolve(
             None
         };
     Ok((plan, service_digest, review_access))
+}
+
+fn check_public_grants(
+    identity: &TestPerson,
+    products: &[ProductPlan],
+    facts: &BTreeMap<String, DevFacts>,
+) -> Result<(), String> {
+    let mut audiences = BTreeSet::new();
+    for (product, grant) in products
+        .iter()
+        .filter_map(|product| identity.grant_for(product).map(|grant| (product, grant)))
+    {
+        if !audiences.insert(&product.audience) {
+            return Err(
+                "Each product reached by a public identity needs a distinct audience.".to_owned(),
+            );
+        }
+        let facts = facts
+            .get(product.key())
+            .ok_or_else(|| format!("{} has no checked identity facts.", product.key()))?;
+        let mut profiles = vec![grant.profile.clone()];
+        profiles.extend_from_slice(&grant.additional_profiles);
+        let scopes = match product.product {
+            Product::Breg => {
+                let explanation = facts
+                    .breg_access
+                    .as_ref()
+                    .and_then(|report| report.get("explanation"))
+                    .ok_or_else(|| {
+                        "BReg did not return a checked access explanation.".to_owned()
+                    })?;
+                check_breg_profiles(explanation, &profiles, &identity.client)
+            }
+            Product::Scheduling => {
+                scheduling_availability_scope(&facts.facts, &profiles, &identity.client)
+                    .map(|scope| BTreeSet::from([scope.to_owned()]))
+            }
+            other => {
+                return Err(format!(
+                    "{} is outside the public function read contract.",
+                    other.name()
+                ))
+            }
+        }
+        .map_err(|error| error.to_string())?;
+        if scopes != grant.scopes.iter().cloned().collect() {
+            return Err(format!(
+                "{} carries scopes outside its checked public profiles.",
+                product.key()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn resolve_person(

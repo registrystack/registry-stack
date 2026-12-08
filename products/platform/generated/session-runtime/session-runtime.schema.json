@@ -816,50 +816,20 @@
       ],
       "description": "A page route: pages under the prefix are public or need a session of one kind.",
       "else": {
-        "properties": {
-          "upstream": {
-            "properties": {
-              "prefixRewrite": {
-                "pattern": "[^/]$"
-              }
-            }
-          }
-        }
+        "required": [
+          "signIn"
+        ]
       },
       "if": {
         "properties": {
-          "prefix": {
-            "pattern": "/$"
+          "public": {
+            "const": true
           }
-        }
-      },
-      "oneOf": [
-        {
-          "properties": {
-            "public": {
-              "const": false
-            }
-          },
-          "required": [
-            "signIn"
-          ]
         },
-        {
-          "not": {
-            "required": [
-              "signIn"
-            ]
-          },
-          "properties": {
-            "public": {
-              "const": true
-            }
-          },
-          "required": [
-            "public"
-          ]
-        }
-      ],
+        "required": [
+          "public"
+        ]
+      },
       "properties": {
         "match": {
           "$ref": "#/$defs/PageMatch",
@@ -899,14 +869,10 @@
         "prefix"
       ],
       "then": {
-        "properties": {
-          "upstream": {
-            "properties": {
-              "prefixRewrite": {
-                "pattern": "/$"
-              }
-            }
-          }
+        "not": {
+          "required": [
+            "signIn"
+          ]
         }
       },
       "type": "object"

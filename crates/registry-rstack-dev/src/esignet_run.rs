@@ -706,7 +706,11 @@ pub(super) fn check_preview_function_entries<'a>(
             "Session and service.yaml declare different preview page functions. {}",
             details.join(" ")
         ),
-        "Declare matching page or public functions in the Session file.",
+        if expected.values().any(|public| *public) {
+            "Declare matching page or public functions in the Session file."
+        } else {
+            "Declare matching page functions in the Session file, or remove the page callers from service.yaml."
+        },
     )
 }
 

@@ -22,6 +22,7 @@ import {
   stageCurrentSourcePreview,
 } from './service-preview-current-source.mjs'
 import { esignetPreview, stageEsignetPreview } from './service-preview-esignet.mjs'
+import { publicFunctionsPreview, stagePublicFunctionsPreview } from './service-preview-public-functions.mjs'
 
 const execute = promisify(execFile)
 const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
@@ -1782,16 +1783,17 @@ async function main() {
   const devUiOnly = process.argv.includes('--dev-ui')
   const builtUiOnly = process.argv.includes('--built-ui')
   const esignetOnly = process.argv.includes('--esignet')
+  const publicFunctionsOnly = process.argv.includes('--public-functions')
   const currentSourceOnly = process.argv.includes('--current-source')
   const currentSourceEsignet = process.argv.includes('--current-source-esignet')
   const currentSourcePageService = process.argv.includes('--current-source-page-as-service')
   const inputs = process.argv.slice(2)
     .filter(input => ![
       '--dev-ui', '--built-ui', '--current-source', '--current-source-esignet',
-      '--current-source-page-as-service', '--esignet',
+      '--current-source-page-as-service', '--esignet', '--public-functions',
     ].includes(input))
   assert.ok(inputs.length === 3 && inputs.every(isAbsolute),
-    'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz [--dev-ui | --built-ui | --current-source | --current-source-esignet | --current-source-page-as-service | --esignet]')
+    'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz [--dev-ui | --built-ui | --current-source | --current-source-esignet | --current-source-page-as-service | --esignet | --public-functions]')
   const [rstack, browserModule, clientTarball] = inputs
   const examples = process.env.RSTACK_PREVIEW_EXAMPLES_DIR ?? sourceExamples
   const roots = [process.env.RSTACK_PREVIEW_INSTALL_ROOT, process.env.RSTACK_PREVIEW_BIN_DIR]
@@ -1947,6 +1949,17 @@ async function main() {
 
   try {
     await mkdir(state, { mode: 0o700 })
+    if (publicFunctionsOnly) {
+      assert.ok(!managed, 'The public function journeys need the source-build product binaries.')
+      const project = await installProject('medical-renewal', 'public-functions')
+      const schedulingctl = env.RSTACK_SCHEDULINGCTL_BIN ?? join(dirname(rstack), 'schedulingctl')
+      await stagePublicFunctionsPreview(project, path => command(schedulingctl, ['init', path, '--template', 'standalone-exact-time'], env))
+      keepScratch = true
+      assert.equal((await dev('check', project)).ok, true)
+      const { result } = await runProject(project, 'search', null, undefined, publicFunctionsPreview)
+      console.log(JSON.stringify(result))
+      return
+    }
     if (esignetOnly) {
       console.log(JSON.stringify(await runEsignetRegistration()))
       return
