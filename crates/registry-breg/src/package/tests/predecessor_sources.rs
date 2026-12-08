@@ -567,6 +567,99 @@ fn predecessor_sources_read_the_original_display_shape_and_lock() {
     assert_eq!(digest, module_source_digest(&module.id, sealed_form, &[]));
 }
 
+#[cfg(feature = "runtime")]
+#[test]
+fn same_release_successor_allows_only_the_v055_legacy_display_conversion() {
+    use crate::migration::{successor_plan_is_empty, successor_plan_is_empty_with_predecessor};
+
+    let source = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/breg/examples/minimal/registry.yaml"
+    ));
+    let request = PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "local-directory-0.1.0".to_owned(),
+        schema_fingerprint:
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+        project: PackageSourceFile {
+            path: "source/project.yaml".to_owned(),
+            bytes: source.to_vec(),
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: FIXTURE_JOURNEYS_PATH.to_owned(),
+            bytes: b"journeys: []".to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let current_release = env!("CARGO_PKG_VERSION");
+    let v055 = matches!(parse_compiler_release(current_release), Some([0, 55, _]));
+
+    for (name, legacy_display) in [("modern", false), ("legacy", true)] {
+        let mut prepared = prepare_package(request.clone()).unwrap();
+        if legacy_display {
+            let mut historical = registry_platform_yaml::Reader::new("registry.yaml")
+                .scan(source)
+                .unwrap()
+                .unwrap()
+                .to_json_value();
+            let project = historical["project"].as_object_mut().unwrap();
+            let label = project.remove("label").unwrap();
+            let description = project.remove("description").unwrap();
+            project.insert(
+                "display".to_owned(),
+                json!({ "label": label, "description": description }),
+            );
+
+            let bytes = serde_json::to_vec(&historical).unwrap();
+            let path = prepared.manifest.sources.project.clone();
+            let entry = prepared
+                .manifest
+                .files
+                .iter_mut()
+                .find(|entry| entry.path == path)
+                .unwrap();
+            *entry = file_entry(&path, PackageFileRole::SourceProject, &bytes).unwrap();
+            prepared.files.insert(path, bytes);
+        }
+
+        let predecessor_dir = root.path().join(name);
+        prepared.publish_to_directory(&predecessor_dir).unwrap();
+        let predecessor = load_predecessor_package(&predecessor_dir, &context).unwrap();
+        let successor = prepare_package(PackageBuildRequest {
+            from_package_digest: Some(predecessor.package_digest().to_owned()),
+            migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+                prior_baseline: Box::new(predecessor.migration_baseline().clone()),
+            },
+            ..request.clone()
+        })
+        .unwrap();
+        let successor_dir = root.path().join(format!("{name}-successor"));
+        successor.publish_to_directory(&successor_dir).unwrap();
+        let verified = load_package(&successor_dir, &context).unwrap();
+        let manifest = verified.manifest();
+        assert_eq!(manifest.compiler.release.as_deref(), Some(current_release));
+        assert!(!predecessor.crosses_compiler_release(&verified));
+        assert!(predecessor.matches_engine_only_successor(&verified));
+        assert_eq!(
+            predecessor.schema_fingerprint(),
+            manifest.schema_fingerprint
+        );
+        assert!(manifest.migration_plan.changes.is_empty());
+        assert!(manifest.migration_plan.statements.is_empty());
+        assert!(successor_plan_is_empty(&verified));
+        assert_eq!(
+            successor_plan_is_empty_with_predecessor(&verified, &predecessor),
+            !(legacy_display && v055),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn archived_v052_notification_projects_an_undeclared_hook_profile() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -292,6 +292,7 @@ pub fn successor_plan_is_empty(package: &VerifiedPackage) -> bool {
 enum SuccessorPlanContent {
     Empty,
     MetadataOnly,
+    LegacyDisplayOnly,
     V051ProposalStoreUpgrade,
     Other,
 }
@@ -318,6 +319,8 @@ fn successor_plan_content(
             SuccessorPlanContent::MetadataOnly
         } else if archive.schema_fingerprint() != package.manifest().schema_fingerprint {
             SuccessorPlanContent::V051ProposalStoreUpgrade
+        } else if archive.converts_legacy_display_in_same_release(package) {
+            SuccessorPlanContent::LegacyDisplayOnly
         } else {
             SuccessorPlanContent::Empty
         };
@@ -528,7 +531,9 @@ pub(crate) fn package_ledger_entry(
         migration_kind: if current.is_some()
             && (matches!(
                 successor_plan_content(package, predecessor),
-                SuccessorPlanContent::MetadataOnly | SuccessorPlanContent::V051ProposalStoreUpgrade
+                SuccessorPlanContent::MetadataOnly
+                    | SuccessorPlanContent::LegacyDisplayOnly
+                    | SuccessorPlanContent::V051ProposalStoreUpgrade
             ) || (installs_record_timer_store(package) && compiler_checksums.is_empty()))
         {
             MigrationKind::MetadataOnly
@@ -1390,15 +1395,13 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
     } else {
         None
     };
-    let upgrades_proposal_store = if current.is_some() && !role_change {
-        match successor_plan_content(request.package, request.verified_predecessor) {
-            SuccessorPlanContent::Empty => return Err(MigrationError::EmptyPlan),
-            SuccessorPlanContent::V051ProposalStoreUpgrade => true,
-            SuccessorPlanContent::MetadataOnly | SuccessorPlanContent::Other => false,
-        }
-    } else {
-        false
-    };
+    let successor_plan = (current.is_some() && !role_change)
+        .then(|| successor_plan_content(request.package, request.verified_predecessor));
+    if successor_plan == Some(SuccessorPlanContent::Empty) {
+        return Err(MigrationError::EmptyPlan);
+    }
+    let upgrades_proposal_store =
+        successor_plan == Some(SuccessorPlanContent::V051ProposalStoreUpgrade);
 
     let compiler_checksums = compiler_statement_checksums(compiler_statements);
     let mut ledger = match current {
@@ -1699,7 +1702,11 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
     };
     let predecessor_catalog = request
         .verified_predecessor
-        .filter(|archive| !role_change && archive.crosses_compiler_release(request.package))
+        .filter(|archive| {
+            !role_change
+                && (archive.crosses_compiler_release(request.package)
+                    || successor_plan == Some(SuccessorPlanContent::LegacyDisplayOnly))
+        })
         .map(|archive| {
             ExpectedManagedCatalog::compiled(
                 &request
