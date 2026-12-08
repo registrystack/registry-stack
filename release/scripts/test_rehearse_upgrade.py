@@ -856,6 +856,22 @@ def dump_json(path: Path, document: object) -> None:
     path.write_text(json.dumps(document), encoding="utf-8")
 
 
+PREDECESSOR_SUCCESSOR_MESSAGE = (
+    "This package was sealed by the previous release. Keep the database. Convert the "
+    "authored project, build a successor with this package as `--baseline-package`, "
+    "then plan and apply it."
+)
+
+
+def bregctl_refusal(code: str, message: str = PREDECESSOR_SUCCESSOR_MESSAGE, *,
+                    returncode: int = 1, ok: bool = False) -> Any:
+    document = {"ok": ok, "diagnostics": [{
+        "code": code, "path": "package", "message": message,
+        "suggestedAction": "correct-package-build"}]}
+    return MODULE.subprocess.CompletedProcess(
+        ["bregctl", "verify"], returncode, stdout=json.dumps(document), stderr="")
+
+
 class BregSuccessorRehearsalTest(unittest.TestCase):
     def test_v056_dispatch_rehearses_scoped_breg_state_from_signed_v0551(self) -> None:
         predecessor_digest = "sha256:" + "a" * 64
@@ -910,6 +926,12 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             records[identifier] = record
             return 201, {}, {"data": record}
 
+        def bregctl(side, binary, command, *args, **kwargs):
+            if side.label == "to" and command == "verify" and "--format" in args:
+                self.assertEqual(kwargs, {"check": False})
+                return bregctl_refusal(MODULE.BREG_PREDECESSOR_SUCCESSOR_REQUIRED)
+            return unittest.mock.MagicMock()
+
         patch = unittest.mock.patch.object
         stderr = io.StringIO()
         with tempfile.TemporaryDirectory() as temporary, \
@@ -921,7 +943,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 patch(MODULE, "fetch_release") as fetch, patch(MODULE, "check_binaries", side_effect=binaries), \
                 patch(MODULE, "Keys") as keys, patch(MODULE, "Postgres") as postgres, \
                 patch(MODULE, "rehearse_breg_v055_bridge") as bridge, patch(MODULE, "Service"), \
-                patch(MODULE, "http", side_effect=http), patch(MODULE.Side, "run", autospec=True) as cli, \
+                patch(MODULE, "http", side_effect=http), patch(MODULE.Side, "run", autospec=True, side_effect=bregctl) as cli, \
                 patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
             root = Path(temporary).resolve()
             work = root / "work"
@@ -963,12 +985,19 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
 
             with self.subTest(check="pre-activation verification"):
                 commands = [call.args[2:] for call in cli.call_args_list if call.args[0].label == "to"]
-                self.assertEqual([command[0] for command in commands], ["provision", "test", "verify", "apply"])
-                verification = MODULE.load_yaml(Path(commands[2][2]))
-                activation = MODULE.load_yaml(Path(commands[3][2]))
+                self.assertEqual([command[0] for command in commands],
+                                 ["verify", "provision", "test", "verify", "apply"])
+                retained = MODULE.load_yaml(Path(commands[0][2]))
+                verification = MODULE.load_yaml(Path(commands[3][2]))
+                activation = MODULE.load_yaml(Path(commands[4][2]))
+                self.assertEqual(commands[0][3:], ("--format", "json"))
+                self.assertEqual(commands[0][2], commands[4][2])
+                self.assertEqual(retained["package"]["expectedDigest"], predecessor_digest)
                 self.assertEqual(verification["package"]["expectedDigest"], successor_digest)
                 self.assertEqual(activation["package"]["expectedDigest"], predecessor_digest)
                 self.assertTrue(document["breg"]["successorVerified"])
+                self.assertEqual(document["breg"]["predecessorVerifyRefusal"],
+                                 "verify.package.predecessor-successor-required")
             with self.subTest(check="independent sequence allocation"):
                 self.assertEqual([allocation[1:] for allocation in allocations], [
                     ("zone-a", "SEQ-0001"), ("zone-b", "SEQ-0001"),
@@ -980,6 +1009,43 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     "type": "sequence", "prefix": "SEQ-", "minimumDigits": 4, "scope": ["jurisdiction"],
                 })
                 self.assertEqual(document["breg"]["scopedSequenceAllocations"], 3)
+
+    def test_only_a_marked_v055_display_predecessor_requires_a_successor_from_v056(self) -> None:
+        requires = MODULE.breg_requires_predecessor_successor
+        self.assertTrue(requires((0, 55, 1), "bregctl 0.56.0-dev", convert_display=True))
+        self.assertTrue(requires((0, 55, 0), "bregctl 0.56.0", convert_display=True))
+        self.assertTrue(requires((0, 55, 1), "bregctl 0.57.0-dev", convert_display=True))
+        for predecessor, candidate, convert_display in (
+                ((0, 55, 1), "bregctl 0.56.0-dev", False),
+                ((0, 54, 0), "bregctl 0.56.0-dev", True),
+                ((0, 53, 0), "bregctl 0.56.0-dev", True),
+                ((0, 55, 0), "bregctl 0.55.1-dev", True),
+                ((0, 55, 1), "bregctl 0.55.1", True),
+                (None, "bregctl 0.56.0-dev", False)):
+            with self.subTest(predecessor=predecessor, candidate=candidate):
+                self.assertFalse(requires(predecessor, candidate, convert_display=convert_display))
+
+    def test_predecessor_refusal_must_keep_the_database_and_name_the_baseline(self) -> None:
+        check = MODULE.check_breg_predecessor_refusal
+        code = "verify.package.predecessor-successor-required"
+        self.assertEqual(MODULE.BREG_PREDECESSOR_SUCCESSOR_REQUIRED, code)
+        self.assertEqual(check(bregctl_refusal(code)), code)
+        self.assertEqual(check(bregctl_refusal(code, "Retain the database and pass this package "
+                                                     "to bregctl package --baseline-package.")), code)
+        for label, result, pattern in (
+                ("verified", bregctl_refusal(code, returncode=0, ok=True), "did not refuse"),
+                ("old refusal", bregctl_refusal("verify.package.predecessor-sources-refused"),
+                 "predecessor-sources-refused"),
+                ("fresh database", bregctl_refusal(code, PREDECESSOR_SUCCESSOR_MESSAGE
+                                                   + " Or create a fresh database."), "fresh database"),
+                ("no baseline", bregctl_refusal(code, "Keep the database and rebuild the package."),
+                 "--baseline-package"),
+                ("no retention", bregctl_refusal(code, "Build with `--baseline-package`."),
+                 "keep the database"),
+                ("not JSON", MODULE.subprocess.CompletedProcess(["bregctl"], 1, stdout="refused",
+                                                                stderr=""), "JSON")):
+            with self.subTest(label), self.assertRaisesRegex(Error, pattern):
+                check(result)
 
     def test_release_only_upgrade_requires_zero_sql_only_for_the_verified_pair(self) -> None:
         check = MODULE.check_breg_release_only_plan

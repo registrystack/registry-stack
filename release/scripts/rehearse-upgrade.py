@@ -1450,6 +1450,8 @@ BREG_EXAMPLE = ROOT / "products/breg/examples/minimal"
 BREG_V055_REGISTRY = ROOT / "release/fixtures/breg-v055-registry.yaml"
 BREG_DISPLAY_CONVERTER = ROOT / "products/breg/scripts/convert-display.py"
 BREG_KID = "upgrade-rehearsal-breg-issuer"
+BREG_PREDECESSOR_SUCCESSOR_REQUIRED = "verify.package.predecessor-successor-required"
+BREG_KEEP_DATABASE = re.compile(r"\b(keep|retain)\b[^.]*\bdatabase\b", re.IGNORECASE)
 
 
 def prepare_breg_predecessor(project: Path, release: tuple[int, int, int] | None) -> bool:
@@ -1477,6 +1479,38 @@ def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: st
         {"id": "notes", "type": "string", "maximumLength": 120, "classification": "internal"})
     dump_yaml(manifest, model)
     return False
+
+
+def breg_requires_predecessor_successor(predecessor: tuple[int, int, int] | None,
+                                        candidate_tool: str, *, convert_display: bool) -> bool:
+    """Whether the candidate must refuse a marked v0.55.x display seal with successor guidance."""
+    candidate = parse_version(candidate_tool.split()[-1].removesuffix("-dev"))
+    return (convert_display and predecessor is not None and predecessor[:2] == (0, 55)
+            and candidate >= (0, 56, 0))
+
+
+def check_breg_predecessor_refusal(result: subprocess.CompletedProcess[str]) -> str:
+    """Check that the candidate's verify keeps the database and names the baseline package."""
+    try:
+        document = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RehearsalError(f"bregctl verify did not print JSON: {exc}") from exc
+    if result.returncode == 0 or document.get("ok") is not False:
+        raise RehearsalError("candidate bregctl verify did not refuse the retained predecessor package")
+    diagnostics = document.get("diagnostics", [])
+    matching = [item for item in diagnostics if item.get("code") == BREG_PREDECESSOR_SUCCESSOR_REQUIRED]
+    if not matching:
+        codes = [item.get("code") for item in diagnostics]
+        raise RehearsalError(f"candidate bregctl verify refused the retained predecessor with {codes}, "
+                             f"expected {BREG_PREDECESSOR_SUCCESSOR_REQUIRED}")
+    message = str(matching[0].get("message", ""))
+    if "fresh database" in message.lower():
+        raise RehearsalError("BReg predecessor refusal still says to create a fresh database")
+    if "--baseline-package" not in message:
+        raise RehearsalError("BReg predecessor refusal does not name --baseline-package")
+    if not BREG_KEEP_DATABASE.search(message):
+        raise RehearsalError("BReg predecessor refusal does not tell the operator to keep the database")
+    return BREG_PREDECESSOR_SUCCESSOR_REQUIRED
 
 
 def check_breg_release_only_plan(previous_tool: str, candidate_tool: str,
@@ -1628,6 +1662,11 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
 
     previous_tool = report["fromVersions"]["bregctl"]
     candidate_tool = report["toVersions"]["bregctl"]
+    predecessor_refusal = None
+    if breg_requires_predecessor_successor(old.release, candidate_tool, convert_display=convert_display):
+        # Strict verification still refuses the retained seal; its guidance must keep the database.
+        refused = new.run("bregctl", "verify", *old_runtime, "--format", "json", check=False)
+        predecessor_refusal = check_breg_predecessor_refusal(refused)
     successor_project = work / "successor-project"
     shutil.copytree(predecessor_project, successor_project)
     release_only = prepare_breg_successor(successor_project, previous_tool, candidate_tool,
@@ -1675,7 +1714,8 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         service.stop()
     report["breg"] = {"predecessorPackageDigest": old_digest, "activePackageDigest": digest,
                       "recordsRetained": 1, "releaseOnly": release_only,
-                      "successorVerified": True, "scopedSequenceAllocations": len(expected_allocations),
+                      "successorVerified": True, "predecessorVerifyRefusal": predecessor_refusal,
+                      "scopedSequenceAllocations": len(expected_allocations),
                       "modelChanges": model_changes, "migrationStatements": migration_statements}
 
 
