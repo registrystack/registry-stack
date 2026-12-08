@@ -781,6 +781,58 @@ under `gateway.service.machineCheckPort`. The command checks those settings.
 The YAML includes references to service identity keys. Mount those key files
 under Session's declared file secret provider.
 
+### Serve a public search
+
+In `service.yaml`, give the search function a dedicated service role. This example
+references a BReg project named `directory` and its `reader` access profile.
+
+```yaml
+roles:
+  directory-reader:
+    actorKind: service
+    accessProfiles:
+      breg: [reader]
+functions:
+  search:
+    callers:
+      public: {}
+    asService:
+      role: directory-reader
+      products: [directory]
+```
+
+In `session.yaml`, assign the unsigned page its own prefix.
+
+```yaml
+pages:
+  - prefix: /public/
+    public: true
+  - prefix: /staff/
+    signIn: staff
+```
+
+Set `requesterClients` on the BReg profile to the generated client for the service role.
+Grant `get`, `list`, or `lookup` only. Limit row and field disclosure in BReg because
+any visitor can make repeated calls. For search, use `requiredFilters` to require
+an equality on the search field and set its `minimumLength`.
+
+If the role reads Scheduling availability, select the single `availability` profile
+and set `authentication.oidc.availabilityScope` in Scheduling's runtime configuration.
+Supply the Scheduling identity facts used to generate the receipt with `--facts FILE`
+when checking the service or generating or checking the Session functions block.
+
+Run `rstack service check service.yaml` to see the products and profiles checked for the public role.
+If it reports another reachable BReg profile, restrict that profile's clients or use a
+scope reserved for the public reader. In development, open `/public/index.html` at the reported
+application address. The `staff` page on that address uses its own sign-in.
+See the [Session public admission and audit rules](../../security/session/#public-functions-and-pages).
+
+{/* Evidence: crates/registry-platform-config/src/public_function_access.rs check_breg_profiles, scheduling_availability_scope;
+    crates/registry-rstack/src/cli.rs;
+    crates/registry-rstack/src/session_functions.rs;
+    crates/registry-breg/tests/http_read_only.rs;
+    products/platform/scripts/service-preview-public-functions.mjs stagePublicFunctionsPreview, publicFunctionsPreview. */}
+
 ### Review the access declared for each function
 
 Run the access report from the directory containing your service declaration.

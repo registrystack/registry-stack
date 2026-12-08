@@ -45,17 +45,10 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         "if": {"required": ["match"], "properties": {"match": {"const": "exact"}}},
         "then": {"properties": {"prefix": {"pattern": "^/$"}}}
     }]);
-    runtime["$defs"]["PageConfig"]["oneOf"] = json!([
-        {
-            "required": ["signIn"],
-            "properties": {"public": {"const": false}}
-        },
-        {
-            "required": ["public"],
-            "properties": {"public": {"const": true}},
-            "not": {"required": ["signIn"]}
-        }
-    ]);
+    let page = &mut runtime["$defs"]["PageConfig"];
+    page["if"] = json!({"required": ["public"], "properties": {"public": {"const": true}}});
+    page["then"] = json!({"not": {"required": ["signIn"]}});
+    page["else"] = json!({"required": ["signIn"]});
     let sign_in = &mut runtime["properties"]["signIns"]["additionalProperties"];
     sign_in["oneOf"] = json!([
         {"required": ["clientSecretRef"]},

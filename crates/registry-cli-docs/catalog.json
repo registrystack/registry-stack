@@ -30008,6 +30008,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--facts <FILE>",
+                  "description": "Scheduling identity facts when checking a public availability function",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--deny-warnings",
                   "description": "Exit 1 for an unaccepted warning",
                   "always_required": false,
@@ -30181,6 +30190,15 @@
                   "display": "--identity <IDENTITY>",
                   "description": "Generated identity-receipt.json from this deployment",
                   "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--facts <FILE>",
+                  "description": "Scheduling identity facts used to generate the receipt for public availability",
+                  "always_required": false,
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
