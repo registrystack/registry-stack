@@ -859,9 +859,10 @@ impl VerifiedPackage {
 /// The recovery path when an older package format requires a fresh database.
 pub const FRESH_DATABASE_PATH: &str = "create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`";
 
-/// The recovery path for a retained package that a supported predecessor
-/// release sealed in the authored `display` format.
-pub const PREDECESSOR_SUCCESSOR_PATH: &str = "Keep the database. Convert the authored project with this release's `convert-display.py`, build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the original package, run `bregctl verify` on the successor, then `bregctl plan` and `bregctl apply` it";
+/// The refusal and recovery path for a retained package that a supported
+/// predecessor release sealed in the authored `display` format. Startup,
+/// the package refusal and `bregctl` guidance share this text.
+pub const PREDECESSOR_SUCCESSOR_PATH: &str = "the package was sealed by a supported predecessor release in the authored `display` format, which this release reads only as the baseline for a successor. Keep the database. Convert the authored project with this release's `convert-display.py`, build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the original package, run `bregctl verify` on the successor, then `bregctl plan` and `bregctl apply` it";
 
 /// Value-free failures. Paths, source values, SQL, key material, signatures,
 /// and deployment bindings are deliberately absent from both Display and Debug.
@@ -923,10 +924,7 @@ pub enum PackageError {
     /// A package a supported predecessor release sealed, whose only source
     /// refusal is the authored `display` format this release reads only as a
     /// successor baseline. Its database is retained.
-    #[error(
-        "the package was sealed by a supported predecessor release in the authored `display` format, which this release reads only as the baseline for a successor. {path}",
-        path = PREDECESSOR_SUCCESSOR_PATH
-    )]
+    #[error("{path}", path = PREDECESSOR_SUCCESSOR_PATH)]
     PredecessorAuthoredDisplay,
     #[error(
         "the package was built before this release and predates the required Record timer store. It cannot be upgraded in place: {path}",
