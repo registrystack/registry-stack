@@ -9,9 +9,11 @@ on your own infrastructure.
 
 The chart's `appVersion` gives the reference Registry Stack release. Use its
 [authenticated release manifest](../../../release/VERIFY.md) for product
-image digests. The chart-cluster CI job tests this checkout's chart and
-binaries together on K3s. When using source builds, use the tools and images
-from the same commit and pin the images by digest.
+image digests and matching product tools. Use this checkout for the chart,
+preparation scripts and reference host build. Local checks verified the
+reference manifest and native Session CLI. The chart-cluster CI job tests
+the chart with binaries built from the same checkout. Full deployment with
+the complete reference release image and tool set is still unverified.
 
 This chart deploys eight independently controlled workloads:
 
@@ -42,7 +44,7 @@ directory. Use a real directory with the package ownership and permissions
 BReg requires. The serving Pod and lifecycle Jobs mount it read-only at
 `/var/lib/breg/package`. The operator carries a successor's own subdirectory
 to the candidate mount during upgrade. The single-server `prepare_local.py`
-recipe stages the package at the claim root.
+recipe stages the package at the claim root and refuses `breg.package.subPath`.
 
 ## Ownership boundary
 

@@ -832,11 +832,19 @@ class RealSessionTest(unittest.TestCase):
             text = before + "modules:\n" + after.split("modules:\n", 1)[1]
             before, after = text.split("functions:\n", 1)
             text = before + "pages:\n" + after.split("pages:\n", 1)[1]
+            text = text.replace("signIns:\n  registrar:", """  - prefix: /account/
+    signIn: registrar
+    upstream:
+      cluster: account-pages
+      prefixRewrite: /
+signIns:
+  registrar:""")
             source.write_text(text.replace("passCheckListener: 127.0.0.1:8124\n", "")
                               .replace("    passCheckPort: 8124\n", ""))
             command = [
                 sys.executable, "-I", str(SCRIPT), "--session-bin", os.environ["REGISTRY_SESSION_BIN"],
                 "--source", str(source), "--chart-pages", "--listen", "127.0.0.1:8443", *UPSTREAMS,
+                "--upstream", "account-pages=127.0.0.1:8201",
             ]
             for mode in ("--output", "--check"):
                 result = subprocess.run([*command, mode, str(root / "out")], capture_output=True, text=True)
