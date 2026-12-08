@@ -91,6 +91,9 @@ the component is not served in this release.
 {{- if not (and $root.Values.application.enabled $root.Values.application.serve) -}}
 {{- fail (printf "%s targets %s, which needs the application host served in this release." .owner .target) -}}
 {{- end -}}
+{{- if and (eq .target "functions") (not (include "registry-stack.functionsDoorEnabled" $root)) -}}
+{{- fail (printf "%s targets functions, which needs declared functions in the application manifest." .owner) -}}
+{{- end -}}
 {{- $port := ternary 9200 9300 (eq .target "pages") -}}
 {{- dict "host" (printf "%s%s" (include "registry-stack.applicationName" $root) $suffix) "port" $port "podPort" $port "component" "application" | toJson -}}
 {{- else -}}

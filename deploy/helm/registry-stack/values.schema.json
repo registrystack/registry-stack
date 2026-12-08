@@ -221,7 +221,8 @@
           "properties": {
             "existingClaim": {"$ref": "#/definitions/dnsName"},
             "expectedDigest": {"$ref": "#/definitions/digest"},
-            "mountPath": {"const": "/var/lib/breg/package"}
+            "mountPath": {"const": "/var/lib/breg/package"},
+            "subPath": {"$ref": "#/definitions/packageSubPath"}
           }
         },
         "audit": {
@@ -248,7 +249,8 @@
               "type": "object", "additionalProperties": false, "required": ["existingClaim", "expectedDigest"],
               "properties": {
                 "existingClaim": {"$ref": "#/definitions/requiredDnsName"},
-                "expectedDigest": {"$ref": "#/definitions/requiredDigest"}
+                "expectedDigest": {"$ref": "#/definitions/requiredDigest"},
+                "subPath": {"$ref": "#/definitions/packageSubPath"}
               }
             },
             "ttlSecondsAfterFinished": {"type": "integer", "minimum": 60, "maximum": 604800},
@@ -692,6 +694,11 @@
     }
   ],
   "definitions": {
+    "packageSubPath": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+      "maxLength": 1024
+    },
     "extensionLabel": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63},
     "extensionLabels": {
       "type": "object", "minProperties": 1, "additionalProperties": {"type": "string"}

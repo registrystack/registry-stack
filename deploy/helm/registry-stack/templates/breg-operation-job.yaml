@@ -129,7 +129,7 @@ spec:
             - --runtime-config
             - /etc/breg-runtime/runtime.yaml
             - --package
-            - /var/lib/breg/package
+            - {{ $targetPath }}
             - --expected-digest
             - {{ .Values.breg.package.expectedDigest | quote }}
           {{- with .Values.breg.operation.expectedDatabaseId }}
@@ -195,10 +195,16 @@ spec:
               readOnly: true
             - name: package
               mountPath: {{ .Values.breg.package.mountPath }}
+              {{- with .Values.breg.package.subPath }}
+              subPath: {{ . | quote }}
+              {{- end }}
               readOnly: true
             {{- if $candidate }}
             - name: candidate
               mountPath: {{ $targetPath }}
+              {{- with $candidate.subPath }}
+              subPath: {{ . | quote }}
+              {{- end }}
               readOnly: true
             {{- end }}
             - name: audit

@@ -1004,17 +1004,17 @@ export async function startHost(directory, expectedDigest, {
   secretsDir = defaultSecretsDir, connectionsDir = defaultConnectionsDir, manifestSha256,
   functionsListen, report = logOutcome,
 } = {}) {
-  const functionListener = listenOptions(functionsListen, functionsPort)
   const origin = checkedPublicOrigin(publicOrigin)
-  const door = checkedProductsUrl(productsUrl)
   const bundle = await readBundle(directory)
   if (bundle.digest !== expectedDigest) throw new HostError('The preview bundle digest differs from the deployment pin.')
   if (manifestSha256 !== undefined && bundle.manifestDigest !== manifestSha256) {
     throw new HostError('The preview manifest digest differs from the deployment pin.')
   }
+  const functionListener = bundle.functions.length ? listenOptions(functionsListen, functionsPort) : undefined
+  const door = functionListener ? checkedProductsUrl(productsUrl) : undefined
   const secrets = await functionSecrets(bundle.functions, secretsDir)
   const connections = await mountedConnections(bundle.connections, connectionsDir, secretsDir)
-  if (functionListener.node) await clearStaleSocket(functionListener.node.path)
+  if (functionListener?.node) await clearStaleSocket(functionListener.node.path)
   const checked = checkedModules(bundle.root, bundle.modules)
   let modules
   try {
@@ -1044,10 +1044,13 @@ export async function startHost(directory, expectedDigest, {
     console.error('The reference host could not answer a request.')
     return new Response(null, { status: 500 })
   }
-  const listeners = [
-    serve({ ...options, ...functionListener, error, fetch: request => gatewayCall(request, host) }),
-    serve({ ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets, bundle.pagePath) }),
-  ]
+  const functions = functionListener
+    ? serve({ ...options, ...functionListener, error, fetch: request => gatewayCall(request, host) })
+    : undefined
+  const staticPages = serve({
+    ...options, port: pagesPort, fetch: request => requestPage(request, bundle.assets, bundle.pagePath),
+  })
+  const listeners = functions ? [functions, staticPages] : [staticPages]
   // A host that stops answers each new call with its function's notStarted answer, lets the
   // calls in flight end, then closes its listeners once their answers are sent.
   let closing
@@ -1071,9 +1074,8 @@ export async function startHost(directory, expectedDigest, {
     checked.deregister()
     throw error
   }
-  const [functions, staticPages] = listeners
   return {
-    functionsOrigin: functionListener.node ? undefined : new URL(functions.url).origin,
+    functionsOrigin: functions && !functionListener.node ? new URL(functions.url).origin : undefined,
     pagesOrigin: new URL(staticPages.url).origin,
     close,
   }

@@ -1,7 +1,8 @@
 {{- if and .Values.application.enabled .Values.application.serve }}
 {{- if not (and .Values.session.enabled .Values.session.serve) }}
-{{- fail "The application needs the Session gateway's functions door served in this release." }}
+{{- fail "The application needs the Session gateway served in this release." }}
 {{- end }}
+{{- $functionsDoor := include "registry-stack.functionsDoorEnabled" . }}
 {{- $mappings := .Values.functions.connections }}
 {{- $postgres := dict }}
 {{- range $name, $mapping := $mappings }}
@@ -9,22 +10,20 @@
 {{- $_ := set $postgres $name $mapping.secretName }}
 {{- end }}
 {{- end }}
-{{- if not .Values.application.networkPolicy.dns.enabled }}
+{{- if and $functionsDoor (not .Values.application.networkPolicy.dns.enabled) }}
 {{- fail "Set application.networkPolicy.dns.enabled=true so the application can resolve the proxy and connection relays." }}
 {{- end }}
+{{- /* The relay publishes the page listener on the Pod port. */}}
+{{- $listeners := list (include "registry-stack.envoyTcpListener" (dict "name" "pages" "address" "0.0.0.0" "port" 9200 "cluster" "pages") | fromYaml) }}
+{{- $clusters := list (include "registry-stack.envoyCluster" (dict "name" "pages" "address" "127.0.0.1" "port" 8200) | fromYaml) }}
+{{- if $functionsDoor }}
 {{- $session := .Values.application.productsDoorHost | default (printf "%s.%s.svc.cluster.local" (include "registry-stack.sessionName" .) .Release.Namespace) }}
 {{- if or (gt (len $session) 253) (not (regexMatch "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" $session)) }}
 {{- fail "application.productsDoorHost: use a name or an IPv4 address for the products door." }}
 {{- end }}
-{{- /* The relay publishes the page and function listeners on Pod ports and
-carries the host's product calls to the gateway's functions door. */}}
-{{- $listeners := list
-  (include "registry-stack.envoyTcpListener" (dict "name" "pages" "address" "0.0.0.0" "port" 9200 "cluster" "pages") | fromYaml)
-  (include "registry-stack.envoyTcpListener" (dict "name" "functions" "address" "0.0.0.0" "port" 9300 "cluster" "functions") | fromYaml) }}
-{{- $clusters := list
-  (include "registry-stack.envoyCluster" (dict "name" "pages" "address" "127.0.0.1" "port" 8200) | fromYaml)
-  (include "registry-stack.envoyCluster" (dict "name" "functions" "address" "127.0.0.1" "port" 8300) | fromYaml) }}
-{{- if include "registry-stack.functionsDoorEnabled" . }}
+{{- /* Publish the function listener and relay product calls to the Session door. */}}
+{{- $listeners = append $listeners (include "registry-stack.envoyTcpListener" (dict "name" "functions" "address" "0.0.0.0" "port" 9300 "cluster" "functions") | fromYaml) }}
+{{- $clusters = append $clusters (include "registry-stack.envoyCluster" (dict "name" "functions" "address" "127.0.0.1" "port" 8300) | fromYaml) }}
 {{- $listeners = append $listeners (include "registry-stack.envoyTcpListener" (dict "name" "functions_door" "address" "127.0.0.1" "port" 8130 "cluster" "functions_door") | fromYaml) }}
 {{- $clusters = append $clusters (include "registry-stack.envoyCluster" (dict "name" "functions_door" "type" "STRICT_DNS" "address" $session "port" 8130) | fromYaml) }}
 {{- end }}
@@ -105,12 +104,14 @@ spec:
               value: {{ .Values.application.bundle.expectedDigest | quote }}
             - name: REGISTRY_FUNCTIONS_MANIFEST_SHA256
               value: {{ .Values.functions.manifest | sha256sum | quote }}
+            {{- if $functionsDoor }}
             - name: REGISTRY_FUNCTIONS_LISTEN
               value: "127.0.0.1:8300"
             - name: REGISTRY_FUNCTIONS_EGRESS_PROXY
               value: {{ printf "http://%s:3128" (include "registry-stack.functionEgressName" .) | quote }}
             - name: REGISTRY_FUNCTIONS_PRODUCTS_URL
               value: "127.0.0.1:8130"
+            {{- end }}
             - name: REGISTRY_FUNCTIONS_PUBLIC_ORIGIN
               value: {{ .Values.application.publicOrigin | quote }}
           # The page listener answers through the relay.
@@ -152,9 +153,11 @@ spec:
             - name: pages
               containerPort: 9200
               protocol: TCP
+            {{- if $functionsDoor }}
             - name: functions
               containerPort: 9300
               protocol: TCP
+            {{- end }}
           securityContext:
             {{- include "registry-stack.oneHostContainerSecurityContext" $ids | nindent 12 }}
           resources:

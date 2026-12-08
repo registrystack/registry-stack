@@ -1050,6 +1050,11 @@ class SchemaRefusalTest(ChartTest):
             "at '/breg/hostAliases/0/hostnames'", "minItems",
         )
 
+    def test_breg_package_subpath_requires_a_relative_directory(self):
+        for path in ("/sealed", "../sealed", "sealed/../other", "sealed//current"):
+            with self.subTest(path=path):
+                self.assert_refused(["--set-string", f"breg.package.subPath={path}"], "breg/package/subPath")
+
     def test_operator_reference_is_bounded(self):
         for product in ("breg", "casework", "evidence"):
             self.assert_refused(
@@ -1134,7 +1139,7 @@ class FunctionsConnectionsTest(ChartTest):
         for name, valid in (("a", True), ("a" + "-" * 28 + "9", True), ("a" + "-" * 29, False)):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 manifest = Path(tmp) / "manifest.json"
-                manifest.write_text(json.dumps({"functions": [], "connections": {name: {"kind": "tcp"}}}))
+                manifest.write_text(json.dumps({"functions": [{}], "connections": {name: {"kind": "tcp"}}}))
                 result = helm_template([
                     "--set-file", f"functions.manifest={manifest}",
                     "--set-json", f"functions.connections={json.dumps({name: self.MAPPINGS['unused-tcp']})}",
@@ -1267,6 +1272,13 @@ class OneHostTest(ChartTest):
             "app.kubernetes.io/instance": RELEASE,
             "app.kubernetes.io/component": component,
         }}
+
+    def test_page_only_host_refuses_a_function_upstream(self):
+        manifest = json.dumps({"functions": []})
+        self.assert_refused(
+            ["--set-json", f"functions.manifest={json.dumps(manifest)}"],
+            "needs declared functions", values=(ONE_HOST,),
+        )
 
     def test_lint_passes(self):
         result = run([HELM, "lint", str(CHART), "--values", str(ONE_HOST)])
@@ -1626,6 +1638,7 @@ class OneHostTest(ChartTest):
         docs = render_one_host([
             "--set-json", f"functions.manifest={json.dumps(manifest)}",
             "--set-json", f"session.upstreams={json.dumps(upstreams)}",
+            "--set", "application.networkPolicy.dns.enabled=false",
         ])
         session = named(docs, "Deployment", self.SESSION)
         init = {c["name"]: c for c in init_containers(session)}
@@ -1633,14 +1646,17 @@ class OneHostTest(ChartTest):
         self.assertNotIn("/gateway/internalDoors/functions", init["stage-runtime-inputs"]["args"][0])
         self.assertEqual([port["name"] for port in named(docs, "Service", self.SESSION)["spec"]["ports"]], ["http"])
         application = named(docs, "Deployment", self.APPLICATION)
-        self.assertNotIn(("127.0.0.1", 8130), relay_routes(relay_config(container(application, "relay"))))
+        self.assertEqual(relay_routes(relay_config(container(application, "relay"))),
+                         {("0.0.0.0", 9200): ("127.0.0.1", 8200)})
+        service = named(docs, "Service", self.APPLICATION)
+        self.assertEqual([port["name"] for port in service["spec"]["ports"]], ["pages"])
+        policy = named(docs, "NetworkPolicy", self.APPLICATION)
+        self.assertEqual(policy["spec"]["egress"], [])
+        self.assertEqual([rule_port_numbers(rule) for rule in policy["spec"]["ingress"]], [{9200}])
+        self.assertFalse(any(d.get("metadata", {}).get("labels", {}).get("app.kubernetes.io/component")
+                             == "function-egress" for d in docs))
         session_ingress = named(docs, "NetworkPolicy", self.SESSION)["spec"]["ingress"]
-        app_egress = named(docs, "NetworkPolicy", self.APPLICATION)["spec"]["egress"]
-        self.assertIn({
-            "to": [{"podSelector": self.selector("function-egress")}],
-            "ports": [{"protocol": "TCP", "port": 3128}],
-        }, app_egress)
-        for rule in session_ingress + app_egress:
+        for rule in session_ingress:
             ports = rule_port_numbers(rule)
             self.assertIsNotNone(ports)
             self.assertNotIn(8130, ports)
@@ -2363,15 +2379,29 @@ class OperatorRenderTest(OperatorValues):
                 self.assertEqual(rendered, digest)
                 self.assertEqual(job["kind"], "Job")
 
+    def test_breg_package_subpath_is_shared_by_serving_and_initial_apply(self):
+        self.target["breg"]["package"]["subPath"] = "sealed/current"
+        self.args.values.write_text(json.dumps(self.target))
+        deployment = named(render_one_host(["--set-string", "breg.package.subPath=sealed/current"]),
+                           "Deployment", "pilot-registry-stack-breg")
+        job, _, _ = self.installation().render_job("apply-initial")
+        for workload in (deployment, job):
+            mounts = pod_spec(workload)["containers"][0]["volumeMounts"]
+            package = next(mount for mount in mounts if mount["name"] == "package")
+            self.assertEqual(package["subPath"], "sealed/current")
+            self.assertTrue(package["readOnly"])
+
     def test_successor_jobs_render_the_candidate_on_the_active_runtime(self):
         # Helm records the active release; the values file stages the successor
         # with its own package and runtime, as the upgrade command reads them.
         deployed = self.operator.release_values(self.target, serve=True)["breg"]
+        deployed["package"]["subPath"] = "sealed/current"
         active_runtime = deployed["runtimeConfig"]["configMapName"]
         active_claim = deployed["package"]["existingClaim"]
         candidate = "sha256:" + "c" * 64
         self.target["breg"]["package"] = {
             **self.target["breg"]["package"], "existingClaim": "candidate-package", "expectedDigest": candidate,
+            "subPath": "sealed/next",
         }
         self.target["breg"]["runtimeConfig"] = {**self.target["breg"]["runtimeConfig"], "configMapName": "staged-runtime"}
         self.args.values.write_text(json.dumps(self.target))
@@ -2382,6 +2412,9 @@ class OperatorRenderTest(OperatorValues):
                 self.assertEqual(rendered, candidate)
                 pod = job["spec"]["template"]["spec"]
                 command = pod["containers"][0]["args"]
+                mounts = {mount["name"]: mount for mount in pod["containers"][0]["volumeMounts"]}
+                self.assertEqual(mounts["package"]["subPath"], "sealed/current")
+                self.assertEqual(mounts["candidate"]["subPath"], "sealed/next")
                 self.assertEqual(command[command.index("--expected-digest") + 1], candidate)
                 self.assertEqual(command[command.index("--package") + 1], "/var/lib/breg/candidate")
                 volumes = {volume["name"]: volume for volume in pod["volumes"]}

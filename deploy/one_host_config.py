@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Generate the chart's Session runtime file and gateway from the Compose source.
+"""Generate the chart's Session runtime file and gateway from the service runtime file.
 
-The Compose reference host's session.yaml is the one source. The chart's copy
-can take the public and issuer origins and the chart functions-door addresses. The matching registry-session CLI checks the file,
-generates the standalone Envoy gateway and verifies it, exactly as the Compose
-recipe does. --check regenerates and compares byte for byte.
+The service's checked Session runtime file supplies the routes. The chart's copy
+can take the public and issuer origins and the chart listener addresses.
+The matching registry-session CLI checks the file, generates the standalone
+Envoy gateway and verifies it, exactly as the Compose recipe does. --check regenerates and compares byte for byte.
 
 With --breg-runtime and --identity-deployment, the BReg runtime file and the
 identity deployment beside it take the same origins, in the members that hold
@@ -392,7 +392,15 @@ def generate(args, stage):
     runtime = stage / "session.yaml"
     runtime_text = override_origins(source, args.public_origin, args.issuer_origin)
     addresses = {}
-    if args.chart_functions_door or args.chart_review_door:
+    if args.chart_pages:
+        function_paths = {("functions",), ("gateway", "functionHost"), ("gateway", "internalDoors", "functions")}
+        plain_blocks = {(), ("gateway",), ("gateway", "internalDoors")}
+        for index, path, raw, _ in walk(runtime_text.splitlines()):
+            if raw is None and path in plain_blocks:
+                raise ConfigError(f"--chart-pages needs plain gateway and top-level keys at line {index + 1}.")
+            if path in function_paths:
+                raise ConfigError("--chart-pages needs a page-only Session source without function settings.")
+    if args.chart_pages or args.chart_functions_door or args.chart_review_door:
         addresses[("listener", "networkExposure")] = "container-private"
     if args.chart_functions_door:
         addresses.update({
@@ -402,7 +410,7 @@ def generate(args, stage):
     if args.chart_review_door:
         addresses[("gateway", "internalDoors", "review")] = "0.0.0.0:8131"
     if addresses:
-        runtime_text = set_members(runtime_text, addresses, "Session chart doors")
+        runtime_text = set_members(runtime_text, addresses, "Session chart listener and doors")
     runtime.write_text(runtime_text, encoding="utf-8")
     check_session(args, runtime)
     gateway = stage / "envoy.json"
@@ -422,11 +430,14 @@ def generate(args, stage):
 def parse(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--session-bin", required=True, help="registry-session from the release the chart runs")
-    parser.add_argument("--source", required=True, help="the Compose reference host's session.yaml")
+    parser.add_argument("--source", required=True, help="the service's Session runtime file")
     parser.add_argument("--public-origin", help="the chart's public origin, when it differs from the source")
     parser.add_argument("--issuer-origin", help="the issuer origin, when it differs from the source")
-    parser.add_argument("--chart-functions-door", action="store_true",
-                        help="replace the Compose functions sockets with the chart gateway and relay ports")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--chart-pages", action="store_true",
+                      help="set container-private listener exposure for a page-only Session source")
+    mode.add_argument("--chart-functions-door", action="store_true",
+                      help="replace the Compose functions sockets with the chart gateway and relay ports")
     parser.add_argument("--chart-review-door", action="store_true",
                         help="replace the Compose review socket with the chart gateway port")
     parser.add_argument("--listen", required=True, help="gateway loopback listener, 127.0.0.1:<session.gateway.listenPort>")
@@ -434,8 +445,8 @@ def parse(argv):
     parser.add_argument("--tls-certificate", help="certificate path inside the gateway container, under /run/tls")
     parser.add_argument("--tls-key", help="key path inside the gateway container, under /run/tls")
     parser.add_argument("--identity-receipt", help="identity generator receipt to check the runtime file against")
-    parser.add_argument("--breg-runtime", help="the Compose BReg runtime file, to write the chart's breg-runtime.yaml")
-    parser.add_argument("--identity-deployment", help="the Compose identity deployment, to write the chart's copy")
+    parser.add_argument("--breg-runtime", help="the service's BReg runtime file, to write the chart's breg-runtime.yaml")
+    parser.add_argument("--identity-deployment", help="the service's identity deployment, to write the chart's copy")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--output", help="new directory for session.yaml and envoy.json")
     target.add_argument("--check", help="directory to compare with a fresh generation")
