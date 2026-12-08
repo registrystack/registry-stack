@@ -31,7 +31,7 @@ use registry_casework_client::{
 };
 use registry_casework_core::*;
 
-use registry_platform_config::{SecretProvider, SecretResolver};
+use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use registry_platform_httputil::{
     probe::{HEALTH_PATH, READY_PATH},
     FetchUrlPolicy,
@@ -621,8 +621,7 @@ async fn app_with_posture(
         runtime_url_ref: format!("secret:env/{secret_name}"),
         migration_url_ref: format!("secret:env/{secret_name}"),
         ca_bundle_ref: None,
-        test_only_plaintext: true,
-        transport: None,
+        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
     };
     PostgresStore::connect_migration(&database_config, &secrets, None)
         .expect("migration store")

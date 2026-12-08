@@ -363,10 +363,6 @@
           "$ref": "#/$defs/SecretReference",
           "description": "The runtime connection reference of the item table's database."
         },
-        "testOnlyPlaintext": {
-          "description": "Plaintext connections for the loopback test database only;\nrefused when true in any build without the job host's test\nfeature.",
-          "type": "boolean"
-        },
         "transport": {
           "$ref": "#/$defs/DatabaseTransport",
           "description": "PostgreSQL transport. Absent means verified TLS.",

@@ -20,7 +20,7 @@ entries:
       - {path: crates/registry-documents/tests/postgres_startup.rs, name: a_prepared_runtime_serves_documents_only_to_a_verified_caller}
   - id: DOCUMENTS-SEC-03
     tests:
-      - {path: crates/registry-documents/src/config.rs, name: plaintext_database_is_refused_outside_test_builds}
+      - {path: crates/registry-documents/src/config.rs, name: runtime_refuses_the_retired_plaintext_key}
   - id: DOCUMENTS-SEC-04
     tests:
       - {path: crates/registry-documents/src/config.rs, name: disabled_content_verification_requires_declared_development}

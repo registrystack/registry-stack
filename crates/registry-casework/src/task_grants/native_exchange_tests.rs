@@ -15,7 +15,9 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use registry_evidence::{runtime::EvidenceRuntime, server as evidence_server};
-use registry_platform_config::{write_package, SecretProvider, SecretResolver};
+use registry_platform_config::{
+    write_package, DatabaseTransport, Gated, SecretProvider, SecretResolver,
+};
 use registry_platform_httputil::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenProvider};
 use registry_thunderid_tooling::{container::Session, description::*, local, render};
 use std::{
@@ -1159,8 +1161,7 @@ async fn fixture(
         runtime_url_ref: format!("secret:env/{name}"),
         migration_url_ref: format!("secret:env/{name}"),
         ca_bundle_ref: None,
-        test_only_plaintext: true,
-        transport: None,
+        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
     };
     let store = PostgresStore::connect_migration(&db_config, &secrets, None)
         .unwrap()

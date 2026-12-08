@@ -159,7 +159,7 @@ fn operator(binary: &Path, args: &[&std::ffi::OsStr], log: &Path) -> Value {
         let rendered_error = String::from_utf8_lossy(&error_report);
         let rendered_report = String::from_utf8_lossy(&report);
         for field in [
-            "database.testOnlyPlaintext",
+            "database.transport",
             "database",
             "connections",
             "eventSources",

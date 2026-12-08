@@ -69,10 +69,6 @@ async fn activation_posture_mismatch_is_reported_by_status_plan_and_apply() {
                 .await,
             1
         );
-        let document = std::fs::read_to_string(&runtime).unwrap();
-        assert!(document.contains("testOnlyPlaintext: true"));
-        let document = document.replace("testOnlyPlaintext: true", "transport: loopback-plaintext");
-        std::fs::write(&runtime, document).unwrap();
         let (code, report) = json(&runtime, &["apply", "--posture", applied]);
         assert_eq!(code, 0, "{report}");
         for (command, expected_exit, severity) in [

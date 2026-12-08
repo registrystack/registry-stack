@@ -1380,9 +1380,6 @@ impl RuntimeConfig {
         if self.database.runtime_url_ref.is_empty() || self.database.migration_url_ref.is_empty() {
             findings.push(RuntimeConfigError::InvalidDatabaseReference);
         }
-        if let Err(error) = self.database.check(cfg!(feature = "postgres-test")) {
-            findings.push(RuntimeConfigError::DatabaseTransport(error));
-        }
     }
 
     fn check_review_completion_destinations(&self, findings: &mut Vec<RuntimeConfigError>) {
@@ -2860,17 +2857,20 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "postgres-test"))]
     #[test]
-    fn ordinary_builds_refuse_the_test_only_database_transport() {
+    fn runtime_refuses_the_retired_plaintext_key() {
         let root = tempfile::tempdir().unwrap();
         let mut value = operator_value(root.path(), root.path());
         value["database"]["testOnlyPlaintext"] = json!(true);
-        let config = read_operator(&value, root.path());
-        let findings = config.findings(None);
-        assert!(findings.iter().any(|finding| finding.code()
-            == "platform.database.test-only-plaintext"
-            && finding.pointer() == "/database/testOnlyPlaintext"));
+        let path = write_operator(&value, root.path());
+        let error = RuntimeConfig::loader(TEST_POSTURE)
+            .load::<RuntimeConfig>(&path)
+            .unwrap_err();
+        assert!(error
+            .diagnostics()
+            .iter()
+            .any(|finding| finding.code == "config.unknown-key"
+                && finding.path == "/database/testOnlyPlaintext"));
     }
 
     /// Resolve the verifier of a runtime file whose static key set is `document`.
@@ -5013,9 +5013,6 @@ impl RuntimeConfigError {
                 "metricsListener.bind"
             }
             Self::InvalidDatabaseReference => "database",
-            Self::DatabaseTransport(DatabaseTransportError::TestOnlyPlaintext) => {
-                "database.testOnlyPlaintext"
-            }
             Self::DatabaseTransport(error) => error.database_field(),
             Self::DevelopmentOnly(_) => "authentication.oidc.issuers",
             Self::InvalidAuditDestination(error) => audit_field(error),

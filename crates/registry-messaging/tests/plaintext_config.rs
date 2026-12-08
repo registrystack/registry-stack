@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The shipped feature set refuses the test-only PostgreSQL transport switch.
-#![cfg(not(feature = "postgres-test"))]
-
+//! The runtime rejects the retired PostgreSQL transport key during startup.
 use std::{path::Path, process::Command};
 
 #[test]
@@ -10,7 +8,7 @@ use std::{path::Path, process::Command};
     clippy::disallowed_methods,
     reason = "the test edits a maintained fixture, not operator configuration"
 )]
-fn the_default_feature_runtime_refuses_test_only_plaintext() {
+fn runtime_refuses_the_retired_plaintext_key() {
     let root = tempfile::tempdir_in(
         std::fs::canonicalize(std::env::temp_dir()).expect("canonical temporary root"),
     )
@@ -39,9 +37,6 @@ fn the_default_feature_runtime_refuses_test_only_plaintext() {
         .expect("the default-feature runtime executes");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("platform.database.test-only-plaintext"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("config.unknown-key"), "{stderr}");
     assert!(stderr.contains("testOnlyPlaintext"), "{stderr}");
 }

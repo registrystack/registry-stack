@@ -502,10 +502,9 @@ fn driver_config(
     if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
         return Err(StoreError::Configuration);
     }
-    config.check(cfg!(feature = "postgres-test"))?;
     let (transport, mut postgres) =
         registry_platform_postgres::postgres_connection(config, postgres, witness, resolve)?;
-    let verified_tls = transport == DatabaseTransport::VerifiedTls && !config.test_only_plaintext;
+    let verified_tls = transport == DatabaseTransport::VerifiedTls;
     postgres.ssl_mode(if verified_tls {
         tokio_postgres::config::SslMode::Require
     } else {
@@ -526,7 +525,6 @@ mod driver_config_tests {
             runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
             migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
             ca_bundle_ref: None,
-            test_only_plaintext: false,
             transport: None,
         };
         let (postgres, tls) = driver_config(
@@ -559,7 +557,6 @@ mod driver_config_tests {
             runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
             migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
             ca_bundle_ref: None,
-            test_only_plaintext: false,
             transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
         };
         let (postgres, verified_tls) = driver_config(

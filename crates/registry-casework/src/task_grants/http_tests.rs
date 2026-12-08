@@ -7,7 +7,7 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
-use registry_platform_config::{SecretProvider, SecretResolver};
+use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use registry_platform_oidc::{JwksFetcher, JwksFetcherConfig, TokenVerifierConfig};
 use std::collections::BTreeMap;
 use std::sync::{
@@ -190,8 +190,7 @@ async fn fixture_for_role_with_templates(
         runtime_url_ref: format!("secret:env/{name}"),
         migration_url_ref: format!("secret:env/{name}"),
         ca_bundle_ref: None,
-        test_only_plaintext: true,
-        transport: None,
+        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
     };
     let (audit, audit_capture) = crate::CaseworkAudit::capture();
     let store = PostgresStore::connect_migration(&config, &secrets, None)
@@ -608,7 +607,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
             "listener": {"bind": api_addr.to_string(), "tlsTermination": "loopback-plaintext"},
             "metricsListener": {"bind": metrics_addr.to_string()},
             "database": {"runtimeUrlRef": "secret:file/url", "migrationUrlRef": "secret:file/url",
-                         "testOnlyPlaintext": true},
+                         "transport": "loopback-plaintext"},
             "secretProviders": {"file": {"root": secrets}},
             "authentication": {"oidc": {"issuers": {"main": {
               "issuer": ISSUER, "audience": "urn:casework:test", "scopeClaim": "scope",

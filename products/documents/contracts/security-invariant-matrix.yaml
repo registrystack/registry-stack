@@ -52,14 +52,15 @@ invariants:
       A production deployment connects to PostgreSQL in plaintext, exposing
       database credentials and document metadata on the network.
     enforcementPoint: >-
-      The runtime configuration accepts testOnlyPlaintext only in builds with
-      the postgres-test feature; an operator build refuses the member.
+      The shared runtime configuration defaults to verified TLS. Production
+      permits explicit plaintext only over a Unix socket or loopback, and
+      refuses the retired test-only key during decoding.
     refusal: >-
-      Refuse the configuration at /database/testOnlyPlaintext before any
-      connection is attempted.
+      Refuse the configuration with config.unknown-key at
+      /database/testOnlyPlaintext before attempting a connection.
     negativeTest:
       path: crates/registry-documents/src/config.rs
-      name: plaintext_database_is_refused_outside_test_builds
+      name: runtime_refuses_the_retired_plaintext_key
   - id: DOCUMENTS-SEC-04
     state: enforced
     threat: >-

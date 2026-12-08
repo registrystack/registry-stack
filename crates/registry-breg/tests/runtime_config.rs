@@ -1608,9 +1608,8 @@ fn database_without_a_trusted_root_reads_as_absent() {
     assert!(config.database().ca_bundle_ref().is_none());
 }
 
-#[cfg(not(feature = "postgres-test"))]
 #[test]
-fn database_test_only_plaintext_is_refused_outside_test_builds_with_its_fix() {
+fn database_refuses_the_retired_plaintext_key() {
     let _guard = environment_lock();
     let fixture = RuntimeFixture::new();
     let config_path = fixture.path("runtime.yaml");
@@ -1623,20 +1622,14 @@ fn database_test_only_plaintext_is_refused_outside_test_builds_with_its_fix() {
     let error =
         load_runtime_config(&config_path, PRODUCTION_POSTURE).expect_err("plaintext is refused");
 
-    assert_eq!(
-        error,
-        RuntimeConfigError::DatabaseTransport(
-            registry_platform_config::DatabaseTransportError::TestOnlyPlaintext
-        )
-    );
     let [diagnostic] =
         <[_; 1]>::try_from(error.diagnostics(None)).expect("the refusal reports one diagnostic");
-    assert_eq!(diagnostic.code, "platform.database.test-only-plaintext");
+    assert_eq!(diagnostic.code, "config.unknown-key");
     assert_eq!(diagnostic.path, "/database/testOnlyPlaintext");
-    assert!(
-        diagnostic.suggested_action.contains("database.transport"),
-        "the refusal names the fix"
-    );
+    assert!(diagnostic
+        .source
+        .as_ref()
+        .is_some_and(|source| source.line.is_some()));
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_breg"))
         .env_remove("REGISTRY_STACK_POSTURE")
@@ -1647,28 +1640,27 @@ fn database_test_only_plaintext_is_refused_outside_test_builds_with_its_fix() {
         .expect("the default-feature runtime executes");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("platform.database.test-only-plaintext"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("config.unknown-key"), "{stderr}");
     assert!(stderr.contains("testOnlyPlaintext"), "{stderr}");
 }
 
-#[cfg(feature = "postgres-test")]
 #[test]
-fn database_test_only_plaintext_connects_without_tls_in_test_builds() {
+fn named_loopback_database_transport_disables_tls() {
     let _guard = environment_lock();
     let fixture = RuntimeFixture::new();
     let config_path = fixture.path("runtime.yaml");
     fs::write(
         &config_path,
-        runtime_with_database_members(&fixture, "  testOnlyPlaintext: true\n"),
+        runtime_with_database_members(&fixture, "  transport: loopback-plaintext\n"),
     )
     .expect("runtime config writes");
-    std::env::set_var("BREG_RUNTIME_CONFIG_DATABASE_URL", DATABASE_URL_CANARY);
+    std::env::set_var(
+        "BREG_RUNTIME_CONFIG_DATABASE_URL",
+        DATABASE_URL_CANARY.replace("db.example", "127.0.0.1"),
+    );
     std::env::set_var(
         "BREG_RUNTIME_CONFIG_MIGRATION_DATABASE_URL",
-        MIGRATION_DATABASE_URL_CANARY,
+        MIGRATION_DATABASE_URL_CANARY.replace("db.example", "127.0.0.1"),
     );
 
     let config =
@@ -1679,7 +1671,7 @@ fn database_test_only_plaintext_connects_without_tls_in_test_builds() {
         config.migration_database_connection_config(),
     ] {
         let debug = format!("{:?}", connection.expect("connection configures"));
-        assert!(debug.contains("TestOnlyPlaintext"), "{debug}");
+        assert!(debug.contains("tls_policy: Plaintext,"), "{debug}");
     }
 }
 
@@ -2094,10 +2086,12 @@ fn runtime_config_errors_expose_stable_value_free_metadata() {
         ),
         (
             RuntimeConfigError::DatabaseTransport(
-                registry_platform_config::DatabaseTransportError::TestOnlyPlaintext,
+                registry_platform_config::DatabaseTransportError::HostMismatch(
+                    registry_platform_config::DatabaseTransport::LoopbackPlaintext,
+                ),
             ),
-            "platform.database.test-only-plaintext",
-            "/database/testOnlyPlaintext",
+            "platform.database.transport-host-mismatch",
+            "/database/transport",
         ),
         (RuntimeConfigError::Secret, "breg.runtime.secret", ""),
         (

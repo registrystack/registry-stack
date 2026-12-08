@@ -122,7 +122,7 @@ fn write_runtime(
              \x20       impactProjection: count-only\n\
              database:\n  runtimeUrlRef: secret:env/{database_secret}\n\
              \x20 migrationUrlRef: secret:env/{database_secret}\n\
-             \x20 testOnlyPlaintext: true\n\
+             \x20 transport: loopback-plaintext\n\
              taskGrantStatus: unchecked-final-fifteen-minutes\n\
              audit:\n  path: {audit}\n  hashKeyRef: secret:env/{audit_secret}\n\
              retention:\n  receiptRetentionDays: 2\n",

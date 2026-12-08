@@ -986,13 +986,8 @@ fn driver_config(
         return Err(StoreError::Configuration);
     }
     bound_database_connection(&mut postgres);
-    config.check(cfg!(feature = "postgres-test"))?;
-    let (transport, mut postgres) = if config.test_only_plaintext {
-        // The postgres-test transport uses NoTls without restricting the host.
-        (DatabaseTransport::LoopbackPlaintext, postgres)
-    } else {
-        registry_platform_postgres::postgres_connection(config, postgres, witness, resolve)?
-    };
+    let (transport, mut postgres) =
+        registry_platform_postgres::postgres_connection(config, postgres, witness, resolve)?;
     postgres.ssl_mode(match transport {
         DatabaseTransport::VerifiedTls => tokio_postgres::config::SslMode::Require,
         DatabaseTransport::LoopbackPlaintext | DatabaseTransport::PrivateNetworkPlaintext => {
@@ -1014,7 +1009,6 @@ mod driver_config_tests {
             runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
             migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
             ca_bundle_ref: None,
-            test_only_plaintext: false,
             transport: None,
         };
         let (postgres, tls) = driver_config(
@@ -1047,7 +1041,6 @@ mod driver_config_tests {
             runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
             migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
             ca_bundle_ref: None,
-            test_only_plaintext: false,
             transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
         };
         let (postgres, transport) = driver_config(

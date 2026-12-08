@@ -124,7 +124,7 @@ impl Casework {
                 "package":{"root":package},
                 "listener":{"bind":address.to_string(),"tlsTermination":"loopback-plaintext","networkExposure":"private-address"},
                 "secretProviders":{"file":{"root":root}},
-                "database":{"runtimeUrlRef":"secret:file/casework-database-url","migrationUrlRef":"secret:file/casework-database-url","testOnlyPlaintext":true},
+                "database":{"runtimeUrlRef":"secret:file/casework-database-url","migrationUrlRef":"secret:file/casework-database-url","transport": "loopback-plaintext"},
                 "authentication":{"oidc":{
                     "issuers":{"main":{
                         "issuer":issuer.issuer(),"audience":CASEWORK_AUDIENCE,"allowInsecureHttp":true,

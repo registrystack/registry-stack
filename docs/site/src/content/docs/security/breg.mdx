@@ -974,8 +974,8 @@ and its ancestors. Deny other write access in every posture and group write acce
         crates/registry-breg/src/runtime_config.rs, review_client_respects_the_runtime_posture;
         crates/registry-breg/tests/postgres_action_evidence.rs, real_evidence_service_resolves_exact_selector_and_commits_verified_postgres_result. */}
 7. Use TLS to PostgreSQL and an HTTPS issuer.
-   `database.testOnlyPlaintext` is refused unless BReg was built with its test-only PostgreSQL
-   feature.
+   The database defaults to `verified-tls`. Use `loopback-plaintext` for a Unix socket,
+   a numeric loopback address, or `localhost`. Private-network plaintext requires development posture.
    Loopback HTTP is accepted for an issuer in either posture. Non-loopback
    HTTP requires development and `allowInsecureHttp: true` in the issuer's entry
    (`BREG-RES-17`).

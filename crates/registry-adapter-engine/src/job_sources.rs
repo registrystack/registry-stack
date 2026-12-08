@@ -325,29 +325,6 @@ impl JobRuntimeConfig {
                 &mut config.posture,
             );
             config.posture.decide(path)?;
-            if let Some(store) = &config.store {
-                store
-                    .database_config()
-                    .check(cfg!(feature = "postgres-test"))
-                    .map_err(|error| {
-                        let pointer = if matches!(
-                            error,
-                            registry_platform_config::DatabaseTransportError::Conflict
-                        ) {
-                            "/store/transport"
-                        } else {
-                            "/store/testOnlyPlaintext"
-                        };
-                        let (message, action) = job_store_transport_diagnostic(&error);
-                        registry_platform_config::RuntimeConfigError::at_pointer(
-                            path,
-                            error.code(),
-                            pointer,
-                            message,
-                            action,
-                        )
-                    })?;
-            }
             config.check_secret_references(path)?;
             Ok(config)
         })
@@ -803,11 +780,6 @@ pub struct JobStoreConfig {
     /// roots; absent, the platform roots alone.
     #[serde(default)]
     pub ca_bundle_ref: Option<SecretReference>,
-    /// Plaintext connections for the loopback test database only;
-    /// refused by the job host in any build without its `postgres-test`
-    /// feature, the way the facade database refuses it.
-    #[serde(default)]
-    pub test_only_plaintext: bool,
     /// PostgreSQL transport. Absent means verified TLS.
     #[serde(default)]
     pub transport:
@@ -829,7 +801,6 @@ impl JobStoreConfig {
                 .ca_bundle_ref
                 .as_ref()
                 .map(|reference| reference.as_str().to_owned()),
-            test_only_plaintext: self.test_only_plaintext,
             transport: self.transport.clone(),
         }
     }
@@ -864,14 +835,6 @@ pub fn job_store_transport_diagnostic(
     use registry_platform_config::{DatabaseTransport, DatabaseTransportError};
     match error {
         DatabaseTransportError::Url(..) => (error.message(), error.suggested_action()),
-        DatabaseTransportError::Conflict => (
-            "store.transport and store.testOnlyPlaintext are both set",
-            "Remove store.testOnlyPlaintext, and keep store.transport.",
-        ),
-        DatabaseTransportError::TestOnlyPlaintext => (
-            "store.testOnlyPlaintext is accepted only by test builds",
-            "Remove store.testOnlyPlaintext, and set store.transport for a plaintext connection on the same host.",
-        ),
         DatabaseTransportError::DevelopmentOnly(_) => (
             "store.transport is accepted only when the process declares development",
             "Write store.transport: verified-tls, and give the database a certificate the runtime trusts. For a laptop or test run, declare development with REGISTRY_STACK_POSTURE=development or --posture development.",
@@ -2135,7 +2098,6 @@ sources: {file: {}}
             serde_json::from_str(with_store).expect("the store block reads");
         assert!(read.sources.is_some(), "the sources block still reads");
         let store = read.store.expect("the store block reads typed");
-        assert!(!store.test_only_plaintext);
         assert!(store.ca_bundle_ref.is_none());
         let with_ca_bundle = r#"{
                 "id": "job-deployment",

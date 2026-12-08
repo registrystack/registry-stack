@@ -424,11 +424,6 @@ struct JobStore {
     /// roots; absent, the platform roots alone.
     #[serde(default)]
     ca_bundle_ref: Option<SecretReference>,
-    /// Plaintext connections for the loopback test database only;
-    /// refused when true in any build without the job host's test
-    /// feature.
-    #[serde(default)]
-    test_only_plaintext: Option<bool>,
     /// PostgreSQL transport. Absent means verified TLS.
     #[serde(default)]
     transport: Option<registry_platform_config::Gated<registry_platform_config::DatabaseTransport>>,

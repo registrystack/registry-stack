@@ -171,9 +171,9 @@ Declare `file: {root: ABSOLUTE_DIRECTORY}` before you use `secret:file/name`, an
 At least one is required, and the runtime does not fall back from one provider to another.
 
 `database.runtimeUrlRef` supplies the service connection and `database.migrationUrlRef` the operator-run migration connection, each a PostgreSQL URL held in a secret.
-The runtime requires TLS on both.
+`database.transport` defaults to `verified-tls` for both URLs. Use `loopback-plaintext` for a Unix socket,
+a numeric loopback address, or `localhost`. Development also permits `private-network-plaintext` for private database hosts.
 `database.caBundleRef` optionally selects the PEM bundle of a private CA.
-`database.testOnlyPlaintext: true` is accepted only by a build that carries the `postgres-test` feature.
 
 Each entry under `authentication.oidc.issuers` requires `issuer`, `audience`, and `allowedClients`.
 `allowedClients` is required. Write `from-package` to admit exactly the requester clients of the package's access profiles, so the clients are written once, in the package. A list is also accepted. It lists at least one distinct client and must include every requester client that an access profile names, or the runtime refuses to start with `messaging.runtime.profile-client-not-allowed`. A profile that no admitted client could reach is refused at load.
@@ -200,7 +200,7 @@ External tamper evidence and complete off-host retention are deployment responsi
 A failed writer remains unhealthy until restart and makes `/ready` fail.
 
 {/* Evidence: crates/registry-messaging/src/config.rs, RuntimeConfig, retired_api_versions and the allowedClients refusal for unrestricted;
-    products/messaging/generated/runtime/runtime.schema.json, assertionIssuers, hashKeyRef and testOnlyPlaintext. */}
+    products/messaging/generated/runtime/runtime.schema.json, assertionIssuers, hashKeyRef and transport. */}
 {/* TODO[evidence]: the 16-authority cap on assertionIssuers and the failed-writer /ready behaviour have no cited test. */}
 
 ## Retention

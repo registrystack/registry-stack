@@ -981,24 +981,6 @@ pub(crate) fn load_runtime_for_check(
         for diagnostic in diagnostics {
             report.push(rewrite(&diagnostic));
         }
-        if let Err(error) = loaded.config.database.check(false) {
-            let path = if matches!(
-                error,
-                registry_platform_config::DatabaseTransportError::Conflict
-            ) {
-                "/database/transport"
-            } else {
-                "/database/testOnlyPlaintext"
-            };
-            let diagnostic = check.error_at(
-                ADAPTER_RUNTIME_KIND,
-                error.code(),
-                path,
-                error.to_string(),
-                error.suggested_action(),
-            );
-            report.push(rewrite(&diagnostic));
-        }
     }
     for diagnostic in &check.diagnostics {
         report.push(rewrite(diagnostic));

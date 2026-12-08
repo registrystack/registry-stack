@@ -442,7 +442,6 @@ mod tests {
             runtime_url_ref: "secret:file/url".to_owned(),
             migration_url_ref: "secret:file/url".to_owned(),
             ca_bundle_ref: None,
-            test_only_plaintext: false,
             transport: None,
         };
         let resolver = SecretResolver::new([SecretProvider::File], root.path()).unwrap();

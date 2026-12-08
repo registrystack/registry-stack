@@ -5,7 +5,7 @@ use chrono::{TimeDelta, Utc};
 use registry_casework::*;
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
-use registry_platform_config::{SecretProvider, SecretResolver};
+use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -220,8 +220,7 @@ impl Fixture {
             runtime_url_ref: format!("secret:env/{variable}"),
             migration_url_ref: format!("secret:env/{variable}"),
             ca_bundle_ref: None,
-            test_only_plaintext: true,
-            transport: None,
+            transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
         };
         let (audit, capture) = CaseworkAudit::capture();
         let migration = PostgresStore::connect_migration(&config, &secrets, None)

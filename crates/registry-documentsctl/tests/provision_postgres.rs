@@ -80,7 +80,7 @@ secretProviders:
 database:
   runtimeUrlRef: secret:file/runtime-database-url
   migrationUrlRef: secret:file/migration-database-url
-  testOnlyPlaintext: true
+  transport: loopback-plaintext
 authentication:
   oidc:
     issuers:
@@ -177,13 +177,13 @@ async fn provision_then_apply_then_serve_with_split_roles() {
     // without reaching the issuer.
     const ALLOWED_CLIENTS: &str =
         "        allowedClients: [civil-registry-app, citizen-portal, case-portal, partner-portal]\n";
-    assert!(document.contains("  testOnlyPlaintext: true\n"));
+    assert!(document.contains("  transport: loopback-plaintext\n"));
     assert!(document.contains(ALLOWED_CLIENTS));
     std::fs::write(
         &runtime,
         document
             .replace(
-                "  testOnlyPlaintext: true\n",
+                "  transport: loopback-plaintext\n",
                 "  caBundleRef: secret:file/postgres-ca.pem\n",
             )
             .replace(

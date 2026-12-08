@@ -592,7 +592,9 @@ fn startup_in_production_logs_one_line_for_a_clean_report() {
 fn posture_codes_are_recognised_by_their_second_segment() {
     assert!(is_posture_code("platform.posture.insecure-issuer-http"));
     assert!(is_posture_code("breg.posture.placeholder-identity"));
-    assert!(!is_posture_code("platform.database.test-only-plaintext"));
+    assert!(!is_posture_code(
+        "platform.database.transport-host-mismatch"
+    ));
     assert!(!is_posture_code("platform.activation.posture-mismatch"));
     assert!(!is_posture_code("config.unknown-key"));
     assert!(!is_posture_code("posture"));

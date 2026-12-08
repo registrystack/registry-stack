@@ -3,7 +3,7 @@ use chrono::{TimeDelta, Utc};
 use registry_casework::{CaseworkService, DatabaseConfig, PostgresStore, ServiceError, StoreError};
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
-use registry_platform_config::{SecretProvider, SecretResolver};
+use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use serde_json::json;
 use std::{collections::BTreeSet, env};
 use tokio_postgres::NoTls;
@@ -107,8 +107,7 @@ async fn fixture() -> Fixture {
         runtime_url_ref: format!("secret:env/{secret_name}"),
         migration_url_ref: format!("secret:env/{secret_name}"),
         ca_bundle_ref: None,
-        test_only_plaintext: true,
-        transport: None,
+        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
     };
     let migration = PostgresStore::connect_migration(&config, &secrets, None)
         .expect("migration store")

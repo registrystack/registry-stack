@@ -4,7 +4,7 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use registry_platform_config::{SecretProvider, SecretResolver};
+use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use std::{collections::BTreeMap, time::Duration};
 use tokio_postgres::error::SqlState;
 use tower::ServiceExt;
@@ -48,8 +48,7 @@ async fn store_for_schema(schema: &str, application_name: &str) -> PostgresStore
         runtime_url_ref: format!("secret:env/{secret_name}"),
         migration_url_ref: format!("secret:env/{secret_name}"),
         ca_bundle_ref: None,
-        test_only_plaintext: true,
-        transport: None,
+        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
     };
     let store = PostgresStore::connect_runtime(&config, &secrets, None)
         .expect("connect lock-order store")

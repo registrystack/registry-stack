@@ -713,7 +713,7 @@ fn write_runtime(root: &Path, package: &Path, database: &str, providers: Value) 
         "database": {
             "runtimeUrlRef": database,
             "migrationUrlRef": database,
-            "testOnlyPlaintext": true
+            "transport": "loopback-plaintext"
         },
         "authentication": {"oidc": {"issuers": {"main": {
             "issuer": ISSUER,

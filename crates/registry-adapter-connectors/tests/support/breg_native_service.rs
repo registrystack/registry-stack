@@ -592,7 +592,7 @@ impl Breg {
                 "database": {
                     "runtimeUrlRef": format!("secret:file/database-{database}-1"),
                     "migrationUrlRef": format!("secret:file/database-{database}-0"),
-                    "testOnlyPlaintext": true,
+                    "transport": "loopback-plaintext",
                     "pool": {"maximumConnections": 4},
                     "roles": {"migration": service.roles[0], "runtime": service.roles[1]}
                 },

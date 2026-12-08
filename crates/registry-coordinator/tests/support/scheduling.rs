@@ -191,7 +191,7 @@ impl Scheduling {
                 "package":{"root":package},
                 "listener":{"bind":address.to_string(),"tlsTermination":"development-loopback"},
                 "secretProviders":{"file":{"root":root.path()}},
-                "database":{"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/database","testOnlyPlaintext":true},
+                "database":{"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/database","transport": "loopback-plaintext"},
                 "authentication":{"oidc":{"readsScope":"scheduling:read","issuers":{"main":{
                     "issuer":"https://scheduling-issuer.example.invalid","audience":AUDIENCE,
                     "scopeClaim":"scope","allowedClients":[CLIENT],

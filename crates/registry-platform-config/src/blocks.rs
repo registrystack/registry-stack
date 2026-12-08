@@ -439,12 +439,8 @@ pub struct DatabaseConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "SecretReference"))]
     pub ca_bundle_ref: Option<String>,
-    /// Allow a plaintext connection. Refused outside test builds.
-    #[serde(default)]
-    pub test_only_plaintext: bool,
     /// How the connection is protected. Absent means `verified-tls`. A
-    /// plaintext transport must match the database hosts, and cannot be
-    /// written beside `testOnlyPlaintext`.
+    /// plaintext transport must match the database hosts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Gated<DatabaseTransport>"))]
     pub transport: Option<Gated<DatabaseTransport>>,
@@ -516,7 +512,6 @@ impl fmt::Debug for DatabaseConfig {
                 "ca_bundle_ref",
                 &self.ca_bundle_ref.as_ref().map(|_| "<redacted>"),
             )
-            .field("test_only_plaintext", &self.test_only_plaintext)
             .field("transport", &self.transport)
             .finish()
     }
@@ -668,10 +663,6 @@ pub enum DatabaseTransportError {
     HostMismatch(DatabaseTransport),
     /// The transport is development-only and the caller holds no witness.
     DevelopmentOnly(DevelopmentOnlyRefused),
-    /// `transport` and `testOnlyPlaintext` are both written.
-    Conflict,
-    /// `testOnlyPlaintext` in a build that is not a test build.
-    TestOnlyPlaintext,
     /// A keyword connection string writes every host the driver dials as an
     /// IP address in brackets, such as `host=[::1]` or `host=[127.0.0.1]`.
     /// The driver would look the bracketed text up as a name and never
@@ -724,8 +715,6 @@ impl DatabaseTransportError {
             Self::Url(error, _) => error.code(),
             Self::HostMismatch(_) => "platform.database.transport-host-mismatch",
             Self::DevelopmentOnly(refused) => refused.setting.code,
-            Self::Conflict => "platform.database.transport-conflict",
-            Self::TestOnlyPlaintext => "platform.database.test-only-plaintext",
             Self::BracketedHost(_) => "platform.database.bracketed-host",
         }
     }
@@ -742,10 +731,6 @@ impl DatabaseTransportError {
                 "Name a Unix socket, a loopback address, or localhost where it resolves only to loopback addresses, or write database.transport: verified-tls."
             }
             Self::DevelopmentOnly(refused) => refused.setting.production,
-            Self::Conflict => "Remove database.testOnlyPlaintext, and keep database.transport.",
-            Self::TestOnlyPlaintext => {
-                "Remove it, and set database.transport for a plaintext connection on the same host."
-            }
             Self::BracketedHost(_) => {
                 "Write the IP address host without brackets in a keyword connection string, such as host=::1; brackets belong only in a URL authority."
             }
@@ -763,8 +748,6 @@ impl DatabaseTransportError {
             Self::DevelopmentOnly(_) => {
                 "the database transport is accepted only when the process declares development"
             }
-            Self::Conflict => "database.transport and database.testOnlyPlaintext are both set",
-            Self::TestOnlyPlaintext => "database.testOnlyPlaintext is accepted only by test builds",
             Self::BracketedHost(_) => {
                 "the database host is an IP address written in brackets in a keyword connection string"
             }
@@ -793,20 +776,6 @@ impl fmt::Display for DatabaseTransportError {
 impl std::error::Error for DatabaseTransportError {}
 
 impl DatabaseConfig {
-    /// The checks every posture applies to the transport: `transport` is not
-    /// written beside `testOnlyPlaintext`, and `testOnlyPlaintext` is
-    /// written only in a test build, which the product states with
-    /// `test_build`.
-    pub fn check(&self, test_build: bool) -> Result<(), DatabaseTransportError> {
-        if self.test_only_plaintext && self.transport.is_some() {
-            return Err(DatabaseTransportError::Conflict);
-        }
-        if self.test_only_plaintext && !test_build {
-            return Err(DatabaseTransportError::TestOnlyPlaintext);
-        }
-        Ok(())
-    }
-
     /// The named transport, defaulting to verified TLS, before checking hosts.
     pub fn declared_transport(
         &self,

@@ -26,7 +26,7 @@ use registry_messaging::package::{package_inputs, write_package_inputs};
 use registry_messaging::runtime::{apply_activation, serve_from_path, RuntimeError};
 use registry_messaging::store::{PostgresStore, StoreError};
 use registry_messaging_client::{MessagingClient, MessagingClientConfig};
-use registry_platform_config::{SecretProvider, SecretResolver};
+use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use registry_platform_testing::verify_postgres_schema_equivalence;
 use serde_json::json;
 use support::{
@@ -76,8 +76,7 @@ fn database(reference: &str) -> DatabaseConfig {
         runtime_url_ref: reference.to_owned(),
         migration_url_ref: reference.to_owned(),
         ca_bundle_ref: None,
-        test_only_plaintext: true,
-        transport: None,
+        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
     }
 }
 
@@ -736,7 +735,7 @@ fn write_runtime(
         "database": {
             "runtimeUrlRef": database_reference,
             "migrationUrlRef": database_reference,
-            "testOnlyPlaintext": true
+            "transport": "loopback-plaintext"
         },
         "authentication": {"oidc": {"issuers": {"main": {
             "issuer": "https://identity.example.test",

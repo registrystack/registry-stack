@@ -37,7 +37,7 @@ pub fn parse_runtime_url(
     witness: Option<&DevelopmentWitness>,
 ) -> Result<Config, DatabaseTransportError> {
     let transport = database.declared_transport(witness)?;
-    if transport == DatabaseTransport::VerifiedTls && !database.test_only_plaintext {
+    if transport == DatabaseTransport::VerifiedTls {
         return parse_database_url(input, true);
     }
     parse_connection_string(input, DatabaseSslModePolicy::Plaintext).map_err(Into::into)
@@ -460,7 +460,6 @@ mod tests {
             runtime_url_ref: "secret:file/runtime".to_owned(),
             migration_url_ref: "secret:file/migration".to_owned(),
             ca_bundle_ref: None,
-            test_only_plaintext: false,
             transport: Some(
                 registry_platform_config::Gated::everywhere(DatabaseTransport::LoopbackPlaintext)
                     .unwrap(),

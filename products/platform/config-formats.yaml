@@ -4810,7 +4810,7 @@ formats:
         whenOmitted: closed
       - pointer: /database/runtimeUrlRef
         whenOmitted: refused
-      - pointer: /database/testOnlyPlaintext
+      - pointer: /database/transport
         whenOmitted: closed
       - pointer: /oidc/issuers
         whenOmitted: refused
@@ -5078,7 +5078,7 @@ formats:
         whenOmitted: closed
       - pointer: /store/runtimeUrlRef
         whenOmitted: refused
-      - pointer: /store/testOnlyPlaintext
+      - pointer: /store/transport
         whenOmitted: closed
       - pointer: /secretProviders
         whenOmitted: closed

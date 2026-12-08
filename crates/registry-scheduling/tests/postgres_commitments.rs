@@ -19,7 +19,9 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Timelike, Utc};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use registry_platform_audit::{AuditHashSecret, AuditKeyHasher};
-use registry_platform_config::{SecretProvider, SecretReference, SecretResolver};
+use registry_platform_config::{
+    DatabaseTransport, Gated, SecretProvider, SecretReference, SecretResolver,
+};
 use registry_platform_crypto::delivery_signature::{
     verify, DeliveryKey, DeliveryKeys, SignedContent, DELIVERY_TOLERANCE,
 };
@@ -433,8 +435,7 @@ async fn fixture_publishing_with_hook_and_status(
         runtime_url_ref: format!("secret:env/{secret_name}"),
         migration_url_ref: format!("secret:env/{secret_name}"),
         ca_bundle_ref: None,
-        test_only_plaintext: true,
-        transport: None,
+        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
     };
     let migration_store =
         PostgresStore::connect_migration(&database, &secrets, None).expect("the migration store");
@@ -6432,7 +6433,7 @@ fn sealed_deployment(
         "database": {
             "runtimeUrlRef": format!("secret:env/{secret_name}"),
             "migrationUrlRef": format!("secret:env/{secret_name}"),
-            "testOnlyPlaintext": true,
+            "transport": "loopback-plaintext",
         },
         "authentication": {"oidc": {"issuers": {"main": {
             "issuer": ISSUER,
@@ -11380,8 +11381,7 @@ async fn refuses_a_pre_1_0_ledger_at_migrate_and_readiness(version: i64) {
         runtime_url_ref: format!("secret:env/{secret_name}"),
         migration_url_ref: format!("secret:env/{secret_name}"),
         ca_bundle_ref: None,
-        test_only_plaintext: true,
-        transport: None,
+        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
     };
     let store =
         PostgresStore::connect_migration(&database, &secrets, None).expect("the migration store");

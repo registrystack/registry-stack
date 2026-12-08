@@ -805,13 +805,8 @@ impl RuntimeConfig {
         &self,
         error: registry_platform_config::DatabaseTransportError,
     ) -> CoordinatorError {
-        let field = if self.database.test_only_plaintext && error.url_member().is_none() {
-            "database.testOnlyPlaintext"
-        } else {
-            error.database_field()
-        };
         CoordinatorError::new(error.code(), error.to_string())
-            .at("runtime.yaml", field)
+            .at("runtime.yaml", error.database_field())
             .suggest(error.suggested_action())
     }
 
@@ -832,9 +827,6 @@ impl RuntimeConfig {
                     )
                 })
                 .unwrap_or_else(|error| errors.push(error));
-        }
-        if let Err(error) = self.database.check(cfg!(feature = "postgres-test")) {
-            errors.push(self.database_transport_error(error));
         }
         if !self.namespace.starts_with("coordinator_")
             || self.namespace.len() > 60
@@ -1687,10 +1679,6 @@ pub fn runtime_schema() -> Result<String> {
         "type":"object", "maxProperties":16,
         "propertyNames":{"$ref":"#/$defs/LocalId"}, "additionalProperties":{"$ref":"#/$defs/TriggerKeyConfig"}
     });
-    schema["properties"]["database"] = json!({"allOf":[
-        {"$ref":"#/$defs/DatabaseConfig"},
-        {"properties":{"testOnlyPlaintext":{"const":false}}}
-    ], "unevaluatedProperties":false});
     // Distinct roots and digests per pin, and one package per workflow id, are
     // load-time checks: JSON Schema compares whole items only.
     schema["$defs"]["DeploymentConfig"]["properties"]["packages"] = json!({
@@ -1908,9 +1896,6 @@ fn serialize_database<S: serde::Serializer>(
     if let Some(transport) = &database.transport {
         map.serialize_entry("transport", transport)?;
     }
-    if database.test_only_plaintext {
-        map.serialize_entry("testOnlyPlaintext", &true)?;
-    }
     map.end()
 }
 
@@ -1949,22 +1934,18 @@ mod loopback_tests {
     }
 
     #[test]
-    fn test_only_plaintext_is_rejected_in_an_operator_build() {
+    fn runtime_refuses_the_retired_plaintext_key() {
         let example =
             include_str!("../../../products/coordinator/examples/single-flow-runtime.yaml");
         let document = example.replace("database:\n", "database:\n  testOnlyPlaintext: true\n");
-        let config = RuntimeConfig::loader()
+        let error = RuntimeConfig::loader()
             .parse_str::<RuntimeConfig>(&document, |_| None)
-            .unwrap()
-            .config;
-        if cfg!(feature = "postgres-test") {
-            config.validate().unwrap();
-        } else {
-            assert_eq!(
-                config.validate().unwrap_err().code,
-                "platform.database.test-only-plaintext"
-            );
-        }
+            .unwrap_err();
+        assert!(error
+            .diagnostics()
+            .iter()
+            .any(|finding| finding.code == "config.unknown-key"
+                && finding.path == "/database/testOnlyPlaintext"));
     }
 
     #[test]

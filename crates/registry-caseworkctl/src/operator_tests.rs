@@ -131,7 +131,7 @@ fn apply_reports_a_schema_newer_than_this_binary_with_its_own_refusal() {
     runtime["secretProviders"]["environment"] = json!({});
     runtime["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
         json!(["operator-test"]);
-    runtime["database"] = json!({"runtimeUrlRef":format!("secret:env/{secret}"),"migrationUrlRef":format!("secret:env/{secret}"),"testOnlyPlaintext":true});
+    runtime["database"] = json!({"runtimeUrlRef":format!("secret:env/{secret}"),"migrationUrlRef":format!("secret:env/{secret}"),"transport": "loopback-plaintext"});
     let config = project.join("runtime.yaml");
     std::fs::write(&config, serde_norway::to_string(&runtime).unwrap()).unwrap();
     let invoke = |command: &str, posture: &str, extra: &[&str]| {

@@ -34,7 +34,7 @@ checkout, as the [overview](../../start/documents/#status) explains.
   object versioning. Without one, the bytes are held in PostgreSQL.
 
 {/* Evidence: crates/registry-documents/src/store.rs, PostgreSQL 17 refusal, connect_reference,
-    and tls_connector; crates/registry-documents/src/config.rs, check_database;
+    and tls_connector; crates/registry-documents/src/config.rs, check_secret_providers;
     products/documents/generated/runtime/runtime.schema.json;
     crates/registry-documents/src/verification.rs, activate_verifier;
     crates/registry-platform-objectstore/src/verifier.rs, HttpVerifier. */}

@@ -151,7 +151,7 @@ The guarantees hold only when you meet these obligations.
 1. Run PostgreSQL 17 or newer.
    Activation and startup refuse older servers.
 2. Use verified TLS for PostgreSQL across the network in production.
-   Only a `postgres-test` build accepts `database.testOnlyPlaintext`.
+   `database.transport: loopback-plaintext` is available for a Unix socket or loopback.
 3. Bind the listener to a loopback or private address, or declare
    `networkExposure: container-private`.
    Anything else refuses to start.
@@ -192,12 +192,12 @@ The guarantees hold only when you meet these obligations.
     Declare only issuer and JWKS addresses you intend Scheduling to reach (SCHEDULING-RES-10).
 
 {/* Evidence: crates/registry-scheduling/src/store.rs refuse_pre_1_0_schema, UnsupportedPostgres;
-    crates/registry-scheduling/src/config.rs plaintext_postgres_is_refused_outside_the_test_suite,
+    crates/registry-scheduling/src/config.rs runtime_refuses_the_retired_plaintext_key,
     listener_requires_a_private_address_or_explicit_container_network, task_grant_status_refused,
     retention_days, default_claim_owner_retention_days, DEFAULT_RECEIPT_RETENTION_DAYS,
     runtime_reads_the_explicit_http_issuer_opt_in;
     crates/registry-scheduling/tests/plaintext_config.rs
-    the_default_feature_runtime_refuses_test_only_plaintext;
+    runtime_refuses_the_retired_plaintext_key;
     crates/registry-scheduling/src/http.rs request_body_limit_default, without_hsts, no-store;
     crates/registry-scheduling/src/store/activation.rs TriggerPrivilege;
     crates/registry-schedulingctl/src/lib.rs schedulingctl.activation.applied-unaudited;

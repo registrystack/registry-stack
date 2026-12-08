@@ -27,7 +27,7 @@ use registry_casework_core::{
     ReviewResultFeedPage, ReviewResultStatus, ReviewRetentionPolicy, ReviewStagePolicy,
     ReviewTaskPage, SubjectBinding,
 };
-use registry_platform_config::{SecretProvider, SecretResolver};
+use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use registry_platform_crypto::delivery_signature::{
     sign, verify, DeliveryKey, DeliveryKeys, SignedContent, DELIVERY_TOLERANCE,
 };
@@ -490,8 +490,7 @@ async fn fixture_for_issuer(
         runtime_url_ref: format!("secret:env/{secret_name}"),
         migration_url_ref: format!("secret:env/{secret_name}"),
         ca_bundle_ref: None,
-        test_only_plaintext: true,
-        transport: None,
+        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
     };
     PostgresStore::connect_migration(&database_config, &secrets, None)
         .expect("payment migration store")

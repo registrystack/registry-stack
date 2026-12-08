@@ -1213,9 +1213,6 @@ impl RuntimeConfig {
         if self.database.runtime_url_ref.is_empty() || self.database.migration_url_ref.is_empty() {
             findings.push(RuntimeConfigError::InvalidDatabaseReference);
         }
-        if let Err(error) = self.database.check(cfg!(feature = "postgres-test")) {
-            findings.push(RuntimeConfigError::DatabaseTransport(error));
-        }
     }
 
     fn check_reminder_destinations(&self, findings: &mut Vec<RuntimeConfigError>) {
@@ -2153,9 +2150,6 @@ impl RuntimeConfigError {
                 "metricsListener.bind"
             }
             Self::InvalidDatabaseReference => "database",
-            Self::DatabaseTransport(DatabaseTransportError::TestOnlyPlaintext) => {
-                "database.testOnlyPlaintext"
-            }
             Self::DatabaseTransport(error) => error.database_field(),
             Self::InvalidAuditDestination(error) => audit_field(error),
             Self::HookDestinationInventoryMismatch => "destinations.hooks",
@@ -4917,9 +4911,8 @@ holdPolicy:
         assert!(!error.to_string().contains(canary));
     }
 
-    #[cfg(not(feature = "postgres-test"))]
     #[test]
-    fn plaintext_postgres_is_refused_outside_the_test_suite() {
+    fn runtime_refuses_the_retired_plaintext_key() {
         let root = canonical_tempdir();
         let (_, mut document) = development(root.path());
         document["database"]["testOnlyPlaintext"] = serde_json::json!(true);
@@ -4928,7 +4921,7 @@ holdPolicy:
         assert_eq!(
             refusal(&error),
             (
-                "platform.database.test-only-plaintext".to_owned(),
+                "config.unknown-key".to_owned(),
                 "/database/testOnlyPlaintext".to_owned()
             )
         );
