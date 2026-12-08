@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://id.registrystack.org/schemas/breg/model-explanation/model-explanation.v1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/breg/model-explanation/model-explanation.v2.schema.json",
   "title": "ModelExplanation",
   "description": "Wire shape of the native compiled model inspector and module closure.",
   "type": "object",
@@ -17,7 +17,6 @@
     "recordTypes",
     "actions",
     "statisticalDatasets",
-    "display",
     "reviewAuthorities",
     "datasets",
     "accessProfiles",
@@ -25,7 +24,7 @@
   ],
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/breg/model-explanation/v1"
+      "const": "id.registrystack.org/formats/breg/model-explanation/v2"
     },
     "requiresPostgis": {
       "type": "boolean",
@@ -75,19 +74,55 @@
     "externalViews": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["recordTypes", "projections", "views", "grants", "refresh"],
+      "required": [
+        "recordTypes",
+        "projections",
+        "views",
+        "grants",
+        "refresh"
+      ],
       "properties": {
-        "recordTypes": { "$ref": "#/$defs/ExternalDeclarations" },
-        "projections": { "$ref": "#/$defs/ExternalDeclarations" },
-        "views": { "$ref": "#/$defs/ExternalDeclarations" },
-        "grants": { "$ref": "#/$defs/ExternalDeclarations" },
+        "recordTypes": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "titleField": {
+                "type": "string"
+              }
+            },
+            "x-registry-passthrough": "Normalized external Record declarations emitted by the compiler."
+          }
+        },
+        "projections": {
+          "$ref": "#/$defs/ExternalDeclarations"
+        },
+        "views": {
+          "$ref": "#/$defs/ExternalDeclarations"
+        },
+        "grants": {
+          "$ref": "#/$defs/ExternalDeclarations"
+        },
         "refresh": {
           "type": "object",
-          "propertyNames": { "$ref": "#/$defs/LocalId" },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
           "additionalProperties": {
             "type": "array",
             "uniqueItems": true,
-            "items": { "$ref": "#/$defs/LocalId" }
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            }
           }
         }
       }
@@ -100,7 +135,6 @@
           "id",
           "apiName",
           "revision",
-          "display",
           "fields",
           "relationships",
           "sourceModule",
@@ -122,7 +156,6 @@
           "hooks",
           "derivedRelations",
           "moduleOrigins",
-          "grouping",
           "eventRecord"
         ],
         "properties": {
@@ -131,16 +164,6 @@
           },
           "revision": {
             "$ref": "#/$defs/Digest"
-          },
-          "grouping": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/$defs/RecordGrouping"
-              }
-            ]
           },
           "eventRecord": {
             "oneOf": [
@@ -184,8 +207,7 @@
                 "schema",
                 "fieldType",
                 "required",
-                "classification",
-                "display"
+                "classification"
               ],
               "properties": {
                 "encrypted": {
@@ -195,13 +217,19 @@
                   "type": "object",
                   "x-registry-passthrough": "The compiled FieldTypeSource, as in query field summaries; its internal shape follows the engine's field type contract."
                 },
-                "display": {
-                  "$ref": "#/$defs/Display"
-                },
                 "derivation": {
                   "type": "string",
                   "minLength": 1,
                   "description": "Present on a derived field only: the id of the derived relation the registry uses to work the field out when the record is read."
+                },
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "titleField": {
+                  "type": "string"
                 }
               },
               "x-registry-passthrough": "Normalized logical field schema and effective classification; compiler-owned metadata."
@@ -220,11 +248,14 @@
             "additionalProperties": {
               "type": "object",
               "properties": {
-                "display": {
-                  "$ref": "#/$defs/Presentation"
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
                 }
               },
-              "x-registry-passthrough": "Compiled hook declaration, including optional authored display."
+              "x-registry-passthrough": "Compiled hook declaration, including optional authored text."
             }
           },
           "moduleOrigins": {
@@ -305,6 +336,18 @@
               }
             },
             "description": "Module ids that contributed members of this Record type. An absent member originated in the project root."
+          },
+          "presentation": {
+            "$ref": "#/$defs/RecordGrouping"
+          },
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "titleField": {
+            "type": "string"
           }
         },
         "x-registry-passthrough": "Source-free normalized definition owned by the compiler; identity and revision are pinned here."
@@ -328,16 +371,6 @@
           },
           "revision": {
             "$ref": "#/$defs/Digest"
-          },
-          "grouping": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/$defs/ActionGrouping"
-              }
-            ]
           },
           "inputs": {
             "type": "array",
@@ -371,8 +404,11 @@
                 "nullable": {
                   "type": "boolean"
                 },
-                "display": {
-                  "$ref": "#/$defs/Display"
+                "description": {
+                  "type": "string"
+                },
+                "titleField": {
+                  "type": "string"
                 }
               },
               "x-registry-passthrough": "Normalized compiled logical field metadata; its field type and schema are owned by the engine."
@@ -390,17 +426,32 @@
                     "items": {
                       "type": "object",
                       "properties": {
-                        "display": {
-                          "$ref": "#/$defs/Presentation"
+                        "label": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
                         }
                       },
-                      "x-registry-passthrough": "Compiled Proposal hook, including optional authored display."
+                      "x-registry-passthrough": "Compiled Proposal hook, including optional authored text."
                     }
                   }
                 },
-                "x-registry-passthrough": "Compiled Proposal policy; display is presentation only."
+                "x-registry-passthrough": "Compiled Proposal policy; authored text is presentation only."
               }
             }
+          },
+          "presentation": {
+            "$ref": "#/$defs/ActionGrouping"
+          },
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "titleField": {
+            "type": "string"
           }
         },
         "x-registry-passthrough": "Source-free normalized definition owned by the compiler; identity and revision are pinned here."
@@ -420,14 +471,29 @@
         ],
         "x-registry-passthrough": "Normalized compiled statistical dataset inventory, including authority requirements; no source bytes.",
         "properties": {
-          "display": {
-            "$ref": "#/$defs/Presentation"
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "measures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
+              },
+              "x-registry-passthrough": "Measure definition owned by the statistical dataset compiler."
+            }
           }
         }
       }
-    },
-    "display": {
-      "$ref": "#/$defs/Display"
     },
     "reviewAuthorities": {
       "type": "array",
@@ -436,8 +502,7 @@
         "additionalProperties": false,
         "required": [
           "id",
-          "protocol",
-          "display"
+          "protocol"
         ],
         "properties": {
           "id": {
@@ -446,8 +511,14 @@
           "protocol": {
             "const": "id.registrystack.org/protocols/review/v1"
           },
-          "display": {
-            "$ref": "#/$defs/Display"
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "titleField": {
+            "type": "string"
           }
         }
       }
@@ -458,15 +529,20 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
-          "display"
+          "id"
         ],
         "properties": {
           "id": {
             "$ref": "#/$defs/LocalId"
           },
-          "display": {
-            "$ref": "#/$defs/Display"
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "titleField": {
+            "type": "string"
           }
         }
       }
@@ -477,15 +553,17 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
-          "display"
+          "id"
         ],
         "properties": {
           "id": {
             "$ref": "#/$defs/LocalId"
           },
-          "display": {
-            "$ref": "#/$defs/Presentation"
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
           }
         }
       }
@@ -590,12 +668,23 @@
         }
       },
       "description": "The exact project and module documents used to compile this explanation. Files are relative to the project directory."
+    },
+    "label": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "titleField": {
+      "type": "string"
     }
   },
   "$defs": {
     "ExternalDeclarations": {
       "type": "object",
-      "propertyNames": { "$ref": "#/$defs/LocalId" },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
       "additionalProperties": {
         "type": "object",
         "x-registry-passthrough": "Normalized external view declarations and grants emitted by the compiler."
@@ -610,21 +699,6 @@
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
-    },
-    "Display": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "label": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
-        },
-        "titleField": {
-          "type": "string"
-        }
-      }
     },
     "RecordGrouping": {
       "description": "Presentation-only grouping authored in a Record type's display.",
@@ -987,18 +1061,6 @@
           "type": "string",
           "pattern": "^/(?:[^~]|~[01])*$",
           "description": "RFC 6901 pointer against the enclosing authoring document."
-        }
-      }
-    },
-    "Presentation": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "label": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
         }
       }
     }

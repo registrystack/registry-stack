@@ -24,10 +24,7 @@
       "dependencies": {
         "evidence": []
       },
-      "display": {
-        "description": "Submit a frozen address correction for independent review and later application.",
-        "label": "Correct facility address"
-      },
+      "description": "Submit a frozen address correction for independent review and later application.",
       "execution": {
         "mode": "proposal",
         "proposal": {
@@ -335,6 +332,7 @@
           }
         }
       ],
+      "label": "Correct facility address",
       "migrationReviewRevision": "sha256:f89bdab0a25240e9d9daba5b96f343bfcba1395894f0c740fd763bc4840e4d27",
       "permissions": [
         {
@@ -481,10 +479,7 @@
       "dependencies": {
         "evidence": []
       },
-      "display": {
-        "description": "Submit a durable deactivation that requires no external review.",
-        "label": "Deactivate facility"
-      },
+      "description": "Submit a durable deactivation that requires no external review.",
       "execution": {
         "mode": "proposal",
         "proposal": {
@@ -598,6 +593,7 @@
           }
         }
       ],
+      "label": "Deactivate facility",
       "migrationReviewRevision": "sha256:46a369b59a2d446c60561e60aa5ae9c6f70b4dd6e4cc5f4578373111fe089e61",
       "permissions": [
         {
@@ -681,6 +677,6 @@
       "revision": "sha256:9237300ee419a0014c3b123cc7ac90eb9623cb4c45bba4a65c03936083299f1d"
     }
   ],
-  "apiVersion": "id.registrystack.org/formats/breg/proposals-explanation/v1",
+  "apiVersion": "id.registrystack.org/formats/breg/proposals-explanation/v2",
   "kind": "BRegProposalsExplanation"
 }

@@ -1845,7 +1845,7 @@ async fn manual_apply_unique_conflict_and_stale_revision_offer_party_recovery() 
     #[cfg(feature = "tooling")]
     let (compatible, blocked, create, action) = {
         let mut next = source;
-        next["actions"]["correct-name"]["display"] = json!({"label":"Correct the name"});
+        next["actions"]["correct-name"]["label"] = json!("Correct the name");
         let mut incompatible = next.clone();
         incompatible["actions"]["correct-name"]["inputs"]
             .as_array_mut()
@@ -2602,7 +2602,7 @@ async fn proposal_id_filter_returns_readable_ids_and_conceals_the_rest() {
 #[tokio::test]
 async fn proposal_target_titles_require_the_selected_record_get_grant() {
     let mut source = registry_source(false);
-    source["recordTypes"]["target"]["display"] = json!({"titleField":"name"});
+    source["recordTypes"]["target"]["titleField"] = json!("name");
     source["recordTypes"]["target"]["accessLog"] = json!({"subjectField":"jurisdiction"});
     source["actions"]["correct-name"]["inputs"].as_array_mut().unwrap().push(
         json!({"id":"secondary","type":"reference","target":"target","classification":"internal"})
@@ -7392,7 +7392,7 @@ async fn compatible_verified_activation_keeps_the_frozen_submission_applicable()
         .unwrap()
         .value;
     let mut next = source;
-    next["actions"]["correct-name"]["display"] = json!({"label":"Correct the name"});
+    next["actions"]["correct-name"]["label"] = json!("Correct the name");
     let candidate = compile(next.clone());
     assert_eq!(
         fixture.registry.actions().actions[0].definition_revision,
@@ -7463,7 +7463,7 @@ async fn a_frozen_attestation_reads_back_unchanged_after_a_successor_relabels_it
     }));
     action["execution"]["proposal"]["subject"] = json!({"input":"applicant"});
     action["execution"]["proposal"]["submitGuards"] = json!({
-        "identity":[{"id":"applicant-identity","display":{"label":"Applicant identity"}}]
+        "identity":[{"id":"applicant-identity","label":"Applicant identity"}]
     });
     source["accessProfiles"]["clerk"]["actorKind"] = json!("human");
     let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
@@ -7521,7 +7521,7 @@ async fn a_frozen_attestation_reads_back_unchanged_after_a_successor_relabels_it
 
     let mut next = source;
     next["actions"]["correct-name"]["execution"]["proposal"]["submitGuards"]["identity"][0]
-        ["display"]["label"] = json!("Identity of the applicant");
+        ["label"] = json!("Identity of the applicant");
     next["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["attests"][0]["sourceLabel"] =
         json!("City hall desk");
     assert_eq!(
@@ -8885,7 +8885,7 @@ async fn compatible_legacy_review_closure_survives_status_apply_successors_and_r
     assert_eq!(response.status(), reqwest::StatusCode::PRECONDITION_FAILED);
     drop(inspection);
     let mut third = next.clone();
-    third["actions"]["correct-name"]["display"] = json!({"label":"Current correction label"});
+    third["actions"]["correct-name"]["label"] = json!("Current correction label");
     let (package_c, identity_c) = proposal_activation::activate_with_compatibility(
         &fixture,
         package_b.registry(),
@@ -9557,8 +9557,7 @@ async fn incompatible_or_expired_inventory_cannot_activate_or_change_proposals_a
             &candidate
         } else {
             let mut unrelated = source.clone();
-            unrelated["actions"]["correct-name"]["display"] =
-                json!({"label":"Different candidate package"});
+            unrelated["actions"]["correct-name"]["label"] = json!("Different candidate package");
             other = proposal_activation::verified_successor(
                 &fixture,
                 &fixture.registry,
@@ -10488,7 +10487,7 @@ async fn standing_officer_grant_revises_only_named_inputs_and_withdraws_exact_re
 async fn target_title_page_counts_only_returned_titles() {
     let mut source = registry_source(false);
     let entity = &mut source["recordTypes"]["target"];
-    entity["display"] = json!({"titleField":"label"});
+    entity["titleField"] = json!("label");
     entity["fields"].as_array_mut().unwrap().push(
         json!({"id":"label","type":"text","maximumLength":220_000,"classification":"internal"}),
     );

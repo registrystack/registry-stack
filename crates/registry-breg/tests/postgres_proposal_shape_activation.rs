@@ -334,7 +334,7 @@ async fn shape_journey(change: Change) {
         Change::Required => source["recordTypes"]["target"]["fields"][0]["required"] = json!(true),
         Change::PolicyOnly => {}
         Change::DisplayOnly => {
-            source["actions"]["correct-name"]["display"] = json!({"label":"A display-only update"})
+            source["actions"]["correct-name"]["label"] = json!("A display-only update")
         }
         Change::EventRecordOnly => {
             source["recordTypes"]["target"]["eventRecord"] = json!({
@@ -342,8 +342,8 @@ async fn shape_journey(change: Change) {
                 "subjects":[{"role":"parent","field":"parent","label":"Parent","target":"target"}],
                 "occurredAt":{"at":"noted-on"}
             });
-            source["recordTypes"]["target"]["display"] =
-                json!({"purpose":"domain","group":"Directory"});
+            source["recordTypes"]["target"]["presentation"]["purpose"] = json!("domain");
+            source["recordTypes"]["target"]["presentation"]["group"] = json!("Directory");
         }
     }
     use registry_platform_config::Posture;

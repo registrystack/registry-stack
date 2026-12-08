@@ -1,11 +1,9 @@
 {
   "accessProfiles": [
     {
-      "display": {
-        "description": "Maintains and reads directory entries.",
-        "label": "Directory editor"
-      },
-      "id": "directory-editor"
+      "description": "Maintains and reads directory entries.",
+      "id": "directory-editor",
+      "label": "Directory editor"
     }
   ],
   "actions": {
@@ -32,9 +30,6 @@
         "dependencies": {
           "evidence": []
         },
-        "display": {
-          "label": "Register entry"
-        },
         "execution": {
           "mode": "proposal",
           "proposal": {
@@ -45,12 +40,10 @@
             "attachments": {},
             "hooks": [
               {
+                "description": "Announces a submitted entry proposal.",
                 "destinationId": "proposal-events",
-                "display": {
-                  "description": "Announces a submitted entry proposal.",
-                  "label": "Submission notification"
-                },
                 "id": "proposal-submitted",
+                "label": "Submission notification",
                 "transitions": [
                   "submitted"
                 ]
@@ -125,10 +118,6 @@
             "apiName": "code",
             "classification": "internal",
             "description": "The code to give the new entry.",
-            "display": {
-              "description": "The code to give the new entry.",
-              "label": "Entry reference"
-            },
             "fieldType": {
               "maximumLength": 80,
               "minimumLength": 0,
@@ -174,6 +163,7 @@
             }
           }
         ],
+        "label": "Register entry",
         "migrationReviewRevision": "sha256:d03e9d47e003a8f16e6cc8642517a13f5b63846abdd1aa52b5f1ed9481521995",
         "permissions": [
           {
@@ -264,7 +254,7 @@
       }
     ]
   },
-  "apiVersion": "id.registrystack.org/formats/breg/access-explanation/v1",
+  "apiVersion": "id.registrystack.org/formats/breg/access-explanation/v2",
   "claimContract": {
     "directClaims": {},
     "principalClaims": [
@@ -289,15 +279,13 @@
           "allowCount": true,
           "allowDataExport": false,
           "default": true,
-          "display": {
-            "description": "Maintains and reads directory entries.",
-            "label": "Directory editor"
-          },
+          "description": "Maintains and reads directory entries.",
           "filterableFields": [
             "active",
             "recorded-on"
           ],
           "id": "directory-editor",
+          "label": "Directory editor",
           "operations": [
             "create",
             "get",
@@ -412,12 +400,10 @@
         {
           "allowDataExport": false,
           "default": true,
-          "display": {
-            "description": "Maintains and reads directory entries.",
-            "label": "Directory editor"
-          },
+          "description": "Maintains and reads directory entries.",
           "filterableFields": [],
           "id": "directory-editor",
+          "label": "Directory editor",
           "operations": [],
           "principalClaim": "registry_principal",
           "readableFields": [],
@@ -432,10 +418,8 @@
         }
       ],
       "dataset": "entry-counts",
-      "display": {
-        "description": "Counts active entries by recording month.",
-        "label": "Monthly entry counts"
-      },
+      "description": "Counts active entries by recording month.",
+      "label": "Monthly entry counts",
       "publish": [
         "directory-editor"
       ],

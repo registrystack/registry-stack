@@ -42,7 +42,7 @@ fn project() -> Value {
                     "subject":{"input":"applicant"},
                     "submitGuards":{"identity":[{
                         "id":"applicant-identity",
-                        "display":{"label":"Applicant identity"}
+                        "label":"Applicant identity"
                     }]}
                 }},
                 "inputs":[
@@ -176,7 +176,7 @@ fn rewording_a_guard_label_leaves_the_action_revision_unchanged() {
     let original = compile(&project()).expect("guarded filing compiles");
     let mut reworded_source = project();
     reworded_source["actions"]["file-application"]["execution"]["proposal"]["submitGuards"]
-        ["identity"][0]["display"]["label"] = json!("Identity of the applicant");
+        ["identity"][0]["label"] = json!("Identity of the applicant");
     let reworded = compile(&reworded_source).expect("reworded filing compiles");
     assert_eq!(
         proposal_policy(&reworded)
@@ -188,6 +188,10 @@ fn rewording_a_guard_label_leaves_the_action_revision_unchanged() {
         "Identity of the applicant"
     );
     assert_eq!(revision(&original), revision(&reworded));
+    assert_eq!(
+        registry_breg::immediate_actions::migration_review_revision(&original.actions().actions[0]),
+        registry_breg::immediate_actions::migration_review_revision(&reworded.actions().actions[0]),
+    );
 
     let mut renamed_source = project();
     renamed_source["actions"]["file-application"]["execution"]["proposal"]["submitGuards"]
@@ -267,8 +271,8 @@ fn peer_guard_ids_and_labels_follow_authored_identifier_conventions() {
     let mut lookalike_ids = project();
     lookalike_ids["actions"]["file-application"]["execution"]["proposal"]["submitGuards"]
         ["identity"] = json!([
-        {"id":"applicant-identity","display":{"label":"Primary identity"}},
-        {"id":"applicant_identity","display":{"label":"Other identity"}}
+        {"id":"applicant-identity","label":"Primary identity"},
+        {"id":"applicant_identity","label":"Other identity"}
     ]);
     let bytes = serde_json::to_vec(&lookalike_ids).unwrap();
     let report = read_project_yaml("registry.json", &bytes).unwrap_err();
@@ -292,8 +296,8 @@ fn peer_guard_ids_and_labels_follow_authored_identifier_conventions() {
     let mut equivalent_labels = project();
     equivalent_labels["actions"]["file-application"]["execution"]["proposal"]["submitGuards"]
         ["identity"] = json!([
-        {"id":"primary-identity","display":{"label":"Café"}},
-        {"id":"secondary-identity","display":{"label":"CA\u{200b}FÉ"}}
+        {"id":"primary-identity","label":"Café"},
+        {"id":"secondary-identity","label":"CA\u{200b}FÉ"}
     ]);
     let bytes = serde_json::to_vec(&equivalent_labels).unwrap();
     let decoded = read_project_yaml("registry.json", &bytes).unwrap();
@@ -305,12 +309,12 @@ fn peer_guard_ids_and_labels_follow_authored_identifier_conventions() {
         .expect("equivalent guard labels warn");
     assert_eq!(
         warning.path,
-        "/actions/file-application/execution/proposal/submitGuards/identity/1/display/label"
+        "/actions/file-application/execution/proposal/submitGuards/identity/1/label"
     );
     assert_eq!(warning.related.len(), 1);
     assert_eq!(
         warning.related[0].path,
-        "/actions/file-application/execution/proposal/submitGuards/identity/0/display/label"
+        "/actions/file-application/execution/proposal/submitGuards/identity/0/label"
     );
     assert!(warning.source.as_ref().unwrap().line.is_some());
     assert!(warning.related[0].line.is_some());
@@ -323,7 +327,7 @@ fn guard_and_attestation_counts_share_the_compiled_bound() {
         .map(|index| {
             json!({
                 "id":format!("identity-{index}"),
-                "display":{"label":format!("Identity {index}")}
+                "label":format!("Identity {index}")
             })
         })
         .collect::<Vec<_>>();
@@ -396,7 +400,7 @@ fn only_bounded_human_or_service_profiles_without_task_grants_attest() {
 fn guard_and_source_labels_are_display_text_with_frozen_bounds() {
     let mut blank_guard = project();
     blank_guard["actions"]["file-application"]["execution"]["proposal"]["submitGuards"]
-        ["identity"][0]["display"]["label"] = json!("  ");
+        ["identity"][0]["label"] = json!("  ");
     refused(&blank_guard, "breg.proposal.submit-guard-label-invalid");
 
     let mut blank_source = project();

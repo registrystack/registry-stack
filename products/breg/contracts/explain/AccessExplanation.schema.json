@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/breg/access-explanation/access-explanation.v2.schema.json",
   "title": "AccessExplanation",
   "description": "Wire shape of `explanation` for `bregctl explain access` without `--scenario`. Evaluation-rule strings are pinned. Record grants retain compiled authority with inspection-only explicit row boundaries and allowCount. Routes, actions and rowReach follow the compiled model, except pinned routes.entries[].recordType. timers pins autonomous policy writers and the exact product-owned future-effect ceiling without inventing a public profile. claimContract remains opaque except principalClaims and its success/error relationship with claimContractError. Consent and statisticalDatasets are pinned in full.",
   "type": "object",
@@ -28,7 +28,7 @@
   ],
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/breg/access-explanation/v1"
+      "const": "id.registrystack.org/formats/breg/access-explanation/v2"
     },
     "kind": {
       "const": "BRegAccessExplanation"
@@ -673,8 +673,7 @@
           "readExact",
           "publish",
           "readReleases",
-          "accessProfiles",
-          "display"
+          "accessProfiles"
         ],
         "properties": {
           "dataset": {
@@ -717,11 +716,22 @@
                 "requiredScopes",
                 "requiredPurposes"
               ],
-              "x-registry-passthrough": "Dataset profile authority retained by the compiler; shape follows AccessProfileSource."
+              "x-registry-passthrough": "Dataset profile authority retained by the compiler; shape follows AccessProfileSource.",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
+              }
             }
           },
-          "display": {
-            "$ref": "#/$defs/Presentation"
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
           }
         }
       }
@@ -732,15 +742,17 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
-          "display"
+          "id"
         ],
         "properties": {
           "id": {
             "$ref": "#/$defs/LocalId"
           },
-          "display": {
-            "$ref": "#/$defs/Presentation"
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
           }
         }
       }
@@ -789,11 +801,21 @@
           "activeField"
         ],
         "properties": {
-          "field": {"$ref": "#/$defs/LocalId"},
-          "membershipRecordType": {"$ref": "#/$defs/LocalId"},
-          "membershipKeyField": {"$ref": "#/$defs/LocalId"},
-          "principalField": {"$ref": "#/$defs/LocalId"},
-          "activeField": {"$ref": "#/$defs/LocalId"}
+          "field": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "membershipRecordType": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "membershipKeyField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "principalField": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "activeField": {
+            "$ref": "#/$defs/LocalId"
+          }
         }
       }
     },
@@ -957,33 +979,6 @@
           "items": {
             "type": "string"
           }
-        }
-      }
-    },
-    "Display": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "label": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
-        },
-        "titleField": {
-          "type": "string"
-        }
-      }
-    },
-    "Presentation": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "label": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
         }
       }
     }

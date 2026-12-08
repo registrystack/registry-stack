@@ -409,8 +409,8 @@ fn compile_action(
             .api_name
             .clone()
             .unwrap_or_else(|| default_api_name(&action.id)),
-        display: action.display.display(),
-        grouping: action.display.grouping(),
+        display: action.display(),
+        grouping: action.presentation.compiled(),
         execution,
         concurrency,
         definition_revision: String::new(),
@@ -1525,7 +1525,7 @@ fn compile_inputs(
             pattern: input.pattern.clone(),
             required: input.required,
             classification: input.classification,
-            display: input.display.clone(),
+            display: input.display(),
         });
     }
     inputs
@@ -2808,7 +2808,7 @@ fn validate_permission_access_requirements(
     if let Some(requirements) = &entity.access_requirements {
         let grant_profile = AccessProfileSource {
             id: profile.id.clone(),
-            display: profile.display.clone(),
+            display: profile.display(),
             default: profile.default,
             actor_kind: profile.actor_kind,
             requester_clients: profile.requester_clients.clone(),
@@ -3505,12 +3505,12 @@ fn compile_execution(
                         ),
                     ));
                 }
-                if guard.display.label.trim().is_empty()
-                    || guard.display.label.len() > MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES
+                if guard.label.trim().is_empty()
+                    || guard.label.len() > MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES
                 {
                     errors.push(Diagnostic::error(
                         "breg.proposal.submit-guard-label-invalid",
-                        format!("{path}[id={}].display.label", guard.id),
+                        format!("{path}[id={}].label", guard.id),
                         &format!(
                             "a Submit guard label must be nonblank and at most {MAXIMUM_SUBMIT_ATTESTATION_LABEL_BYTES} UTF-8 bytes"
                         ),
@@ -3518,7 +3518,7 @@ fn compile_execution(
                 }
                 CompiledIdentitySubmitGuard {
                     id: guard.id.clone(),
-                    label: guard.display.label.clone(),
+                    label: guard.label.clone(),
                 }
             })
             .collect();
@@ -4197,6 +4197,11 @@ pub fn migration_review_revision(action: &CompiledAction) -> String {
             .sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
         for hook in &mut proposal.hooks {
             hook.display = Default::default();
+        }
+        if let Some(guards) = &mut proposal.submit_guards {
+            for guard in &mut guards.identity {
+                guard.label.clear();
+            }
         }
         // The thread changes no frozen work: requests in flight get it at
         // activation.

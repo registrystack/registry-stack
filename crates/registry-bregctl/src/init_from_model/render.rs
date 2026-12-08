@@ -278,8 +278,7 @@ fn registry(plan: &Plan) -> String {
     );
     yaml.line(0, "datasets:");
     yaml.block_key(1, id);
-    yaml.line(2, "display:");
-    yaml.entry(3, "label", title);
+    yaml.entry(2, "label", title);
     yaml.line(0, "manifestProjection:");
     yaml.entry(
         1,

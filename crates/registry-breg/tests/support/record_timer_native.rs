@@ -4585,8 +4585,8 @@ fn fairness_project_bytes(project_bytes: &[u8]) -> Vec<u8> {
         .next()
         .expect("public future-activation has one dataset")
         .clone();
-    cases["display"]["label"] = json!("Cases");
-    cases["display"]["description"] =
+    cases["label"] = json!("Cases");
+    cases["description"] =
         json!("Synthetic future-effective case records used for fairness proof.");
     datasets.insert("cases".to_owned(), cases);
 
@@ -4600,9 +4600,8 @@ fn fairness_project_bytes(project_bytes: &[u8]) -> Vec<u8> {
         .clone();
     case["route"] = json!("cases");
     case["primaryDataset"] = json!("cases");
-    case["display"]["label"] = json!("Case");
-    case["display"]["description"] =
-        json!("A second future-effective Record type used for fairness proof.");
+    case["label"] = json!("Case");
+    case["description"] = json!("A second future-effective Record type used for fairness proof.");
     case["timers"][0]["invoke"] = json!("activate-case");
     case["hooks"][0]["id"] = json!("case-activated-v1");
     record_types.insert("case".to_owned(), case);
@@ -4625,8 +4624,8 @@ fn fairness_project_bytes(project_bytes: &[u8]) -> Vec<u8> {
         .next()
         .expect("public future-activation has one Action")
         .clone();
-    case_action["display"]["label"] = json!("Activate case");
-    case_action["display"]["description"] =
+    case_action["label"] = json!("Activate case");
+    case_action["description"] =
         json!("Materialize a previously authorized future case activation.");
     case_action["inputs"][0]["target"] = json!("case");
     case_action["plan"]["effects"][0]["id"] = json!("activated-case");

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/breg/actions-explanation/actions-explanation.v2.schema.json",
   "title": "ActionsExplanation",
   "description": "Author inspection of normalized Action definitions. Reviewed asset paths and module identities are included; program bytes are absent.",
   "type": "object",
@@ -13,14 +13,13 @@
     "recordTypes",
     "actions",
     "statisticalDatasets",
-    "display",
     "reviewAuthorities",
     "datasets",
     "accessProfiles"
   ],
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/breg/actions-explanation/v1"
+      "const": "id.registrystack.org/formats/breg/actions-explanation/v2"
     },
     "kind": {
       "const": "BRegActionsExplanation"
@@ -41,7 +40,6 @@
           "id",
           "apiName",
           "revision",
-          "display",
           "fields",
           "relationships",
           "sourceModule",
@@ -103,8 +101,7 @@
                 "schema",
                 "fieldType",
                 "required",
-                "classification",
-                "display"
+                "classification"
               ],
               "properties": {
                 "encrypted": {
@@ -114,8 +111,14 @@
                   "type": "object",
                   "x-registry-passthrough": "The compiled FieldTypeSource, as in query field summaries; its internal shape follows the engine's field type contract."
                 },
-                "display": {
-                  "$ref": "#/$defs/Display"
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "titleField": {
+                  "type": "string"
                 }
               },
               "x-registry-passthrough": "Normalized logical field schema and effective classification; compiler-owned metadata."
@@ -134,11 +137,14 @@
             "additionalProperties": {
               "type": "object",
               "properties": {
-                "display": {
-                  "$ref": "#/$defs/Presentation"
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
                 }
               },
-              "x-registry-passthrough": "Compiled hook declaration, including optional authored display."
+              "x-registry-passthrough": "Compiled hook declaration, including optional authored text."
             }
           },
           "moduleOrigins": {
@@ -219,6 +225,15 @@
               }
             },
             "description": "Module ids that contributed members of this Record type. An absent member originated in the project root."
+          },
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "titleField": {
+            "type": "string"
           }
         },
         "x-registry-passthrough": "Source-free normalized definition owned by the compiler; identity and revision are pinned here."
@@ -234,7 +249,6 @@
           "apiName",
           "revision",
           "migrationReviewRevision",
-          "display",
           "execution",
           "inputs",
           "plan",
@@ -259,24 +273,6 @@
             "pattern": "^sha256:[0-9a-f]{64}$",
             "description": "Digest of the Action behavior contract used to decide whether an activation change requires migration review."
           },
-          "display": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "label": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "description": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              }
-            }
-          },
           "execution": {
             "type": "object",
             "required": [
@@ -297,15 +293,18 @@
                     "items": {
                       "type": "object",
                       "properties": {
-                        "display": {
-                          "$ref": "#/$defs/Presentation"
+                        "label": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
                         }
                       },
-                      "x-registry-passthrough": "Compiled Proposal hook, including optional authored display."
+                      "x-registry-passthrough": "Compiled Proposal hook, including optional authored text."
                     }
                   }
                 },
-                "x-registry-passthrough": "Compiled Proposal policy; display is presentation only."
+                "x-registry-passthrough": "Compiled Proposal policy; authored text is presentation only."
               }
             },
             "x-registry-passthrough": "The fixed mode and complete typed Proposal policy are owned by the compiled engine contract."
@@ -342,8 +341,11 @@
                 "nullable": {
                   "type": "boolean"
                 },
-                "display": {
-                  "$ref": "#/$defs/Display"
+                "description": {
+                  "type": "string"
+                },
+                "titleField": {
+                  "type": "string"
                 }
               },
               "x-registry-passthrough": "Normalized compiled logical field metadata; its field type and schema are owned by the engine."
@@ -530,6 +532,18 @@
               "type": "object",
               "x-registry-passthrough": "Compiled Action grants retained in author inspection and owned by the engine."
             }
+          },
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "titleField": {
+            "type": "string"
+          },
+          "presentation": {
+            "$ref": "#/$defs/ActionGrouping"
           }
         }
       }
@@ -548,14 +562,29 @@
         ],
         "x-registry-passthrough": "Normalized compiled statistical dataset inventory, including authority requirements; no source bytes.",
         "properties": {
-          "display": {
-            "$ref": "#/$defs/Presentation"
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "measures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
+              },
+              "x-registry-passthrough": "Measure definition owned by the statistical dataset compiler."
+            }
           }
         }
       }
-    },
-    "display": {
-      "$ref": "#/$defs/Display"
     },
     "reviewAuthorities": {
       "type": "array",
@@ -564,8 +593,7 @@
         "additionalProperties": false,
         "required": [
           "id",
-          "protocol",
-          "display"
+          "protocol"
         ],
         "properties": {
           "id": {
@@ -574,8 +602,14 @@
           "protocol": {
             "const": "id.registrystack.org/protocols/review/v1"
           },
-          "display": {
-            "$ref": "#/$defs/Display"
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "titleField": {
+            "type": "string"
           }
         }
       }
@@ -586,15 +620,20 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
-          "display"
+          "id"
         ],
         "properties": {
           "id": {
             "$ref": "#/$defs/LocalId"
           },
-          "display": {
-            "$ref": "#/$defs/Display"
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "titleField": {
+            "type": "string"
           }
         }
       }
@@ -605,18 +644,29 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id",
-          "display"
+          "id"
         ],
         "properties": {
           "id": {
             "$ref": "#/$defs/LocalId"
           },
-          "display": {
-            "$ref": "#/$defs/Presentation"
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
           }
         }
       }
+    },
+    "label": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "titleField": {
+      "type": "string"
     }
   },
   "$defs": {
@@ -625,35 +675,40 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
-    "Display": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "label": {
-          "type": "string"
-        },
-        "description": {
-          "type": "string"
-        },
-        "titleField": {
-          "type": "string"
-        }
-      }
-    },
     "Digest": {
       "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
       "pattern": "^sha256:[0-9a-f]{64}$",
       "type": "string"
     },
-    "Presentation": {
+    "ActionGrouping": {
+      "description": "Presentation-only grouping authored in an Action's display.",
       "type": "object",
       "additionalProperties": false,
+      "required": [
+        "purpose",
+        "group"
+      ],
       "properties": {
-        "label": {
-          "type": "string"
+        "purpose": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "enum": [
+                "domain",
+                "processing",
+                "technical",
+                "synthetic-seed"
+              ]
+            }
+          ]
         },
-        "description": {
-          "type": "string"
+        "group": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     }

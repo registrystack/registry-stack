@@ -595,8 +595,26 @@ pub(super) struct AuthoredModuleProfile {
     #[serde(deserialize_with = "super::local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     id: String,
-    #[serde(default, skip_serializing_if = "super::PresentationSource::is_empty")]
-    display: super::PresentationSource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    description: Option<String>,
     #[serde(default)]
     default: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -699,7 +717,10 @@ impl TryFrom<AuthoredModuleProfile> for AccessProfileSource {
         let (readable_fields, readable_fields_ceiling) = authored.readable_fields.into_parts();
         Ok(Self {
             id: authored.id,
-            display: authored.display,
+            display: super::PresentationSource {
+                label: authored.label,
+                description: authored.description,
+            },
             default: authored.default,
             actor_kind: authored.actor_kind,
             requester_clients: authored.requester_clients,
@@ -737,7 +758,8 @@ impl From<AccessProfileSource> for AuthoredModuleProfile {
     fn from(profile: AccessProfileSource) -> Self {
         Self {
             id: profile.id,
-            display: profile.display,
+            label: profile.display.label,
+            description: profile.display.description,
             default: profile.default,
             actor_kind: profile.actor_kind,
             requester_clients: profile.requester_clients,

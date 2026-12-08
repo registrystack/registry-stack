@@ -324,7 +324,7 @@ fn plan(source: &CapturedProjectSource, subject: &str) -> Result<Plan, FailureRe
         {
             String::new()
         } else {
-            format!("{CONSENT_DATASET_ID}:\n  display: {{label: Consent records}}\n")
+            format!("{CONSENT_DATASET_ID}:\n  label: Consent records\n")
         },
         dataset_addition,
         dataset_conflict_index,

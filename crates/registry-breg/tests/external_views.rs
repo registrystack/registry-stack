@@ -25,6 +25,9 @@ externalRecordTypes:
   external-subject:
     authority: urn:example:source
     identifierScheme: urn:example:subject-key
+    label: External subject
+    description: Source records linked by subject key.
+    titleField: label
     fields:
       - {id: label, type: string, classification: internal}
       - {id: code, type: integer, classification: restricted}
@@ -103,10 +106,47 @@ fn external_views_are_compiled_separately_from_owned_fields_and_permissions() {
     assert!(!registry.entities()["local-record"]
         .fields
         .contains_key("label"));
-    assert!(registry
+    let artifact = registry
         .artifacts()
         .get("compiled/external-views.json")
-        .is_some());
+        .expect("external view artifact");
+    let compiled: serde_json::Value = serde_json::from_slice(&artifact.bytes).unwrap();
+    assert_eq!(
+        compiled["recordTypes"]["external-subject"]["display"],
+        serde_json::json!({"label":"External subject",
+            "description":"Source records linked by subject key.","titleField":"label"})
+    );
+    let decoded: registry_breg::external_views::CompiledExternalViews =
+        serde_json::from_value(compiled).expect("the released external views shape decodes");
+    assert_eq!(&decoded, external);
+    let inspection = registry_breg::artifacts::inspect_external_views(external);
+    let record = &inspection["recordTypes"]["external-subject"];
+    assert_eq!(record["label"], "External subject");
+    assert_eq!(record["titleField"], "label");
+    assert!(record.get("display").is_none());
+}
+
+#[cfg(feature = "runtime")]
+#[test]
+fn external_record_presentation_is_ignored_by_behavior_comparison() {
+    let initial = compile(PROJECT).unwrap();
+    let relabeled = compile(
+        &PROJECT
+            .replace("label: External subject", "label: Linked subject")
+            .replace(
+                "description: Source records linked by subject key.",
+                "description: Read-only subject records.",
+            )
+            .replace("titleField: label", "titleField: code"),
+    )
+    .unwrap();
+    assert_eq!(initial.routes(), relabeled.routes());
+    assert_eq!(initial.access(), relabeled.access());
+    assert!(
+        registry_breg::package::compiled_registry_change_set(&initial, &relabeled, "previous")
+            .changes
+            .is_empty()
+    );
 }
 
 #[test]

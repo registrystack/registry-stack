@@ -10427,11 +10427,11 @@ struct ExplainFormat {
 }
 
 const MODEL_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/model-explanation/v1",
+    api_version: "id.registrystack.org/formats/breg/model-explanation/v2",
     kind: "BRegModelExplanation",
 };
 const ACCESS_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/access-explanation/v1",
+    api_version: "id.registrystack.org/formats/breg/access-explanation/v2",
     kind: "BRegAccessExplanation",
 };
 const ACCESS_PREVIEW: ExplainFormat = ExplainFormat {
@@ -10447,11 +10447,11 @@ const QUERIES_EXPLANATION: ExplainFormat = ExplainFormat {
     kind: "BRegQueriesExplanation",
 };
 const ACTIONS_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/actions-explanation/v1",
+    api_version: "id.registrystack.org/formats/breg/actions-explanation/v2",
     kind: "BRegActionsExplanation",
 };
 const PROPOSALS_EXPLANATION: ExplainFormat = ExplainFormat {
-    api_version: "id.registrystack.org/formats/breg/proposals-explanation/v1",
+    api_version: "id.registrystack.org/formats/breg/proposals-explanation/v2",
     kind: "BRegProposalsExplanation",
 };
 const EVENTS_EXPLANATION: ExplainFormat = ExplainFormat {
@@ -11991,7 +11991,8 @@ fn explain_model(compiled: &CompiledRegistry) -> serde_json::Result<Value> {
     inspection["moduleClosure"] = json!(compiled.module_closure());
     inspection["requiresPostgis"] = json!(compiled.ddl().requires_postgis);
     if !compiled.external_views().is_empty() {
-        inspection["externalViews"] = serde_json::to_value(compiled.external_views())?;
+        inspection["externalViews"] =
+            registry_breg::artifacts::inspect_external_views(compiled.external_views());
     }
     Ok(inspection)
 }
@@ -12084,23 +12085,16 @@ fn explain_routes(compiled: &CompiledRegistry) -> serde_json::Result<Value> {
 
 fn explain_actions(compiled: &CompiledRegistry) -> serde_json::Result<Value> {
     let mut inspection = registry_breg::artifacts::inspect_registry(compiled);
-    // Event record descriptors and display grouping are model-explanation members; the
-    // actions contract does not carry them.
-    for (collection, members) in [
-        ("actions", &["grouping"][..]),
-        ("recordTypes", &["grouping", "eventRecord"][..]),
-    ] {
-        for item in inspection[collection]
-            .as_array_mut()
-            .expect("the registry inspection carries each collection as an array")
-        {
-            let item = item
-                .as_object_mut()
-                .expect("inspected collection items are objects");
-            for member in members {
-                item.remove(*member);
-            }
-        }
+    // Record presentation and event descriptors belong to the model report.
+    for record in inspection["recordTypes"]
+        .as_array_mut()
+        .expect("record inventory is an array")
+    {
+        let record = record
+            .as_object_mut()
+            .expect("record inventory entry is an object");
+        record.remove("presentation");
+        record.remove("eventRecord");
     }
     Ok(inspection)
 }

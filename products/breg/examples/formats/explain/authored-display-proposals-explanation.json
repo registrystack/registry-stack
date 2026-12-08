@@ -11,9 +11,6 @@
       "dependencies": {
         "evidence": []
       },
-      "display": {
-        "label": "Register entry"
-      },
       "execution": {
         "mode": "proposal",
         "proposal": {
@@ -24,12 +21,10 @@
           "attachments": {},
           "hooks": [
             {
+              "description": "Announces a submitted entry proposal.",
               "destinationId": "proposal-events",
-              "display": {
-                "description": "Announces a submitted entry proposal.",
-                "label": "Submission notification"
-              },
               "id": "proposal-submitted",
+              "label": "Submission notification",
               "transitions": [
                 "submitted"
               ]
@@ -104,10 +99,6 @@
           "apiName": "code",
           "classification": "internal",
           "description": "The code to give the new entry.",
-          "display": {
-            "description": "The code to give the new entry.",
-            "label": "Entry reference"
-          },
           "fieldType": {
             "maximumLength": 80,
             "minimumLength": 0,
@@ -153,6 +144,7 @@
           }
         }
       ],
+      "label": "Register entry",
       "migrationReviewRevision": "sha256:d03e9d47e003a8f16e6cc8642517a13f5b63846abdd1aa52b5f1ed9481521995",
       "permissions": [
         {
@@ -228,6 +220,6 @@
       "revision": "sha256:50148480ed74a0609df9d7a66a542007522705cfb17b1dd41181721f36f31d75"
     }
   ],
-  "apiVersion": "id.registrystack.org/formats/breg/proposals-explanation/v1",
+  "apiVersion": "id.registrystack.org/formats/breg/proposals-explanation/v2",
   "kind": "BRegProposalsExplanation"
 }

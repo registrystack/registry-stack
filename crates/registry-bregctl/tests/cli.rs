@@ -63,8 +63,8 @@ fn duplicate_profile_display_warns_once_and_deny_warnings_refuses_it() {
         .unwrap()
         .unwrap()
         .to_json_value();
-    source["accessProfiles"]["directory-editor"]["display"] = json!({"label":"Café"});
-    source["recordTypes"]["contact"]["display"]["label"] = json!("Café");
+    source["accessProfiles"]["directory-editor"]["label"] = json!("Café");
+    source["recordTypes"]["contact"]["label"] = json!("Café");
     let baseline =
         TestProject::from_registry_source(serde_norway::to_string(&source).unwrap().as_bytes());
     let accepted = bregctl(&[
@@ -78,7 +78,7 @@ fn duplicate_profile_display_warns_once_and_deny_warnings_refuses_it() {
 
     let mut second = source["accessProfiles"]["directory-editor"].clone();
     second["default"] = json!(false);
-    second["display"]["label"] = json!("CA\u{200b}FE\u{301}");
+    second["label"] = json!("CA\u{200b}FE\u{301}");
     source["accessProfiles"]["directory-observer"] = second;
     let project =
         TestProject::from_registry_source(serde_norway::to_string(&source).unwrap().as_bytes());
@@ -91,13 +91,10 @@ fn duplicate_profile_display_warns_once_and_deny_warnings_refuses_it() {
     assert_eq!(warning["code"], "breg.access-profile.duplicate-label");
     assert_eq!(warning["severity"], "warning");
     assert_eq!(warning["rank"], "hygiene");
-    assert_eq!(
-        warning["path"],
-        "/accessProfiles/directory-observer/display/label"
-    );
+    assert_eq!(warning["path"], "/accessProfiles/directory-observer/label");
     assert_eq!(
         warning["related"][0]["path"],
-        "/accessProfiles/directory-editor/display/label"
+        "/accessProfiles/directory-editor/label"
     );
     let message = warning["message"].as_str().unwrap();
     assert!(message.contains("directory-editor"));
@@ -121,7 +118,7 @@ acceptances:
   - code: breg.access-profile.duplicate-label
     scope:
       file: registry.yaml
-      path: /accessProfiles/directory-observer/display/label
+      path: /accessProfiles/directory-observer/label
     reason: These profiles intentionally share a label in this reviewed project.
 "#,
     )
@@ -142,7 +139,7 @@ acceptances:
         accepted_warning["scope"],
         json!({
             "file": "registry.yaml",
-            "path": "/accessProfiles/directory-observer/display/label"
+            "path": "/accessProfiles/directory-observer/label"
         })
     );
     assert_eq!(
@@ -176,7 +173,7 @@ acceptances:
         explained_warning["scope"],
         json!({
             "file": "registry.yaml",
-            "path": "/accessProfiles/directory-observer/display/label"
+            "path": "/accessProfiles/directory-observer/label"
         })
     );
 
@@ -196,17 +193,17 @@ fn cross_file_label_warnings_locate_the_second_extension_member() {
         .unwrap()
         .to_json_value();
     source["modules"] = json!({"extension": {"version":"0.1.0"}});
-    source["accessProfiles"]["directory-editor"]["display"]["label"] = json!("Reader");
-    source["recordTypes"]["entry"]["hooks"][0]["display"]["label"] = json!("Notice");
+    source["accessProfiles"]["directory-editor"]["label"] = json!("Reader");
+    source["recordTypes"]["entry"]["hooks"][0]["label"] = json!("Notice");
     let profile = |profile_label: &str| {
-        json!({"display":{"label":profile_label},
+        json!({"label":profile_label,
             "principalClaim":"registry_principal","requiredScopes":["directory:read"],
             "operations":["get"],"readableFields":["code"],"rowBoundaries":"unrestricted"
         })
     };
     let hook = |id: &str, hook_label: &str| {
         json!({
-            "id":format!("{id}-notice"),"display":{"label":hook_label},
+            "id":format!("{id}-notice"),"label":hook_label,
             "phase":"after","trigger":"created","projection":["code"],
             "handler":{"type":"url","destinationId":"entry-events"}
         })
@@ -236,11 +233,11 @@ fn cross_file_label_warnings_locate_the_second_extension_member() {
     for (code, pointer) in [
         (
             "breg.access-profile.duplicate-label",
-            "/extendRecordTypes/entry/accessProfiles/second-reader/display/label",
+            "/extendRecordTypes/entry/accessProfiles/second-reader/label",
         ),
         (
             "breg.hook.duplicate-label",
-            "/extendRecordTypes/entry/hooks/1/display/label",
+            "/extendRecordTypes/entry/hooks/1/label",
         ),
     ] {
         let findings = report["diagnostics"]
@@ -274,7 +271,7 @@ fn hook_labels_are_scoped_to_their_record_type_across_authored_files() {
         .unwrap()
         .to_json_value();
     source["recordTypes"]["contact"]["hooks"] = json!([{
-        "id":"contact-notice","display":{"label":"Notice"},
+        "id":"contact-notice","label":"Notice",
         "phase":"after","trigger":"created","projection":["name"]
     }]);
     for (id, route, record_label, hook_id, hook_label) in [
@@ -295,9 +292,9 @@ fn hook_labels_are_scoped_to_their_record_type_across_authored_files() {
     ] {
         let mut record = source["recordTypes"]["contact"].clone();
         record["route"] = json!(route);
-        record["display"]["label"] = json!(record_label);
+        record["label"] = json!(record_label);
         record["hooks"][0]["id"] = json!(hook_id);
-        record["hooks"][0]["display"]["label"] = json!(hook_label);
+        record["hooks"][0]["label"] = json!(hook_label);
         source["recordTypes"][id] = record;
     }
     let module = json!({
@@ -305,7 +302,7 @@ fn hook_labels_are_scoped_to_their_record_type_across_authored_files() {
         "kind":"BRegModule","id":"extension","version":"0.1.0",
         "extendRecordTypes":{"ledger": {
             "hooks":[{
-                "id":"ledger-notice","display":{"label":"Notice"},
+                "id":"ledger-notice","label":"Notice",
                 "phase":"after","trigger":"created","projection":["name"]
             }]
         }}
@@ -1649,13 +1646,13 @@ id: core
 version: "1"
 recordTypes:
   first:
-    display: {label: Review}
+    label: Review
     primaryDataset: records
     route: first
     mutationMode: mutable
     fields: []
   second:
-    display: {label: review}
+    label: review
     primaryDataset: records
     route: second
     mutationMode: mutable
@@ -1880,7 +1877,7 @@ accessProfiles:
     let explanation = &report["explanation"];
     assert_eq!(
         explanation["apiVersion"],
-        "id.registrystack.org/formats/breg/access-explanation/v1"
+        "id.registrystack.org/formats/breg/access-explanation/v2"
     );
     let timer = &explanation["timers"][0];
     assert_eq!(timer["recordType"], "entry");
@@ -7861,8 +7858,7 @@ modules:
     version: "1"
 recordTypes:
   case-file:
-    display:
-      label: Review
+    label: Review
     primaryDataset: collision-fixture
     route: case-files
     mutationMode: mutable
@@ -7880,8 +7876,7 @@ id: core
 version: "1"
 recordTypes:
   case_file:
-    display:
-      label: "R{}eview"
+    label: "R{}eview"
     primaryDataset: collision-fixture
     route: archived-case-files
     mutationMode: mutable
@@ -7928,25 +7923,22 @@ recordTypes:
         .find(|diagnostic| diagnostic["code"] == "breg.record-type.duplicate-label")
         .unwrap_or_else(|| panic!("missing warning beside cross-file collision: {report}"));
     assert_eq!(warning["severity"], "warning");
-    assert_eq!(warning["path"], "/recordTypes/case_file/display/label");
+    assert_eq!(warning["path"], "/recordTypes/case_file/label");
     assert_eq!(
         warning["source"]["file"],
         module_directory.join("module.yaml").display().to_string()
     );
-    assert_eq!(warning["source"]["line"], 8);
-    assert_eq!(warning["source"]["column"], 14);
+    assert_eq!(warning["source"]["line"], 7);
+    assert_eq!(warning["source"]["column"], 12);
     assert_eq!(warning["related"].as_array().unwrap().len(), 1);
     let warning_related = &warning["related"][0];
-    assert_eq!(
-        warning_related["path"],
-        "/recordTypes/case-file/display/label"
-    );
+    assert_eq!(warning_related["path"], "/recordTypes/case-file/label");
     assert_eq!(
         warning_related["file"],
         project.path().join("registry.yaml").display().to_string()
     );
-    assert_eq!(warning_related["line"], 16);
-    assert_eq!(warning_related["column"], 14);
+    assert_eq!(warning_related["line"], 15);
+    assert_eq!(warning_related["column"], 12);
     assert_eq!(
         warning_related["message"],
         "the first display text is defined here"
@@ -7985,7 +7977,7 @@ recordTypes:
             "  record-{index}:\n    primaryDataset: records\n    route: project-record-{index}\n    mutationMode: mutable\n    fields: []\n"
         ));
         module.push_str(&format!(
-            "  record_{index}:\n    display:\n      label: Review\n    primaryDataset: records\n    route: module-record-{index}\n    mutationMode: mutable\n    fields: []\n"
+            "  record_{index}:\n    label: Review\n    primaryDataset: records\n    route: module-record-{index}\n    mutationMode: mutable\n    fields: []\n"
         ));
     }
 
@@ -8079,8 +8071,7 @@ extendRecordTypes:
         type: text
         maximumLength: 128
         classification: internal
-        display:
-          label: "unsafe-placeholder"
+        label: "unsafe-placeholder"
 "#
     .replace("unsafe-placeholder", "safe\u{202e}text");
     fs::write(module_directory.join("module.yaml"), module).unwrap();
@@ -8096,14 +8087,14 @@ extendRecordTypes:
         .unwrap_or_else(|| panic!("missing unsafe display-text refusal: {report}"));
     assert_eq!(
         diagnostic["path"],
-        "/extendRecordTypes/entry/fields/1/display/label"
+        "/extendRecordTypes/entry/fields/1/label"
     );
     assert_eq!(
         diagnostic["source"]["file"],
         module_directory.join("module.yaml").display().to_string()
     );
-    assert_eq!(diagnostic["source"]["line"], 17);
-    assert_eq!(diagnostic["source"]["column"], 18);
+    assert_eq!(diagnostic["source"]["line"], 16);
+    assert_eq!(diagnostic["source"]["column"], 16);
     assert_check_diagnostic(diagnostic, Some("BRegModule"));
 }
 
@@ -8346,8 +8337,7 @@ modules:
     version: "1"
 recordTypes:
   project-entry:
-    display:
-      label: Review
+    label: Review
     primaryDataset: duplicate-label-fixture
     route: project-entries
     mutationMode: mutable
@@ -8365,8 +8355,7 @@ id: core
 version: "1"
 recordTypes:
   module-entry:
-    display:
-      label: R{}eview
+    label: R{}eview
     primaryDataset: duplicate-label-fixture
     route: module-entries
     mutationMode: mutable
@@ -8387,26 +8376,23 @@ recordTypes:
         .iter()
         .find(|diagnostic| diagnostic["code"] == "breg.record-type.duplicate-label")
         .unwrap_or_else(|| panic!("missing cross-file duplicate-label warning: {report}"));
-    assert_eq!(
-        diagnostic["path"],
-        "/recordTypes/module-entry/display/label"
-    );
+    assert_eq!(diagnostic["path"], "/recordTypes/module-entry/label");
     assert_eq!(diagnostic["severity"], "warning");
     assert_eq!(
         diagnostic["source"]["file"],
         module_directory.join("module.yaml").display().to_string()
     );
-    assert_eq!(diagnostic["source"]["line"], 8);
-    assert_eq!(diagnostic["source"]["column"], 14);
+    assert_eq!(diagnostic["source"]["line"], 7);
+    assert_eq!(diagnostic["source"]["column"], 12);
     assert_eq!(diagnostic["related"].as_array().unwrap().len(), 1);
     let related = &diagnostic["related"][0];
-    assert_eq!(related["path"], "/recordTypes/project-entry/display/label");
+    assert_eq!(related["path"], "/recordTypes/project-entry/label");
     assert_eq!(
         related["file"],
         project.path().join("registry.yaml").display().to_string()
     );
-    assert_eq!(related["line"], 16);
-    assert_eq!(related["column"], 14);
+    assert_eq!(related["line"], 15);
+    assert_eq!(related["column"], 12);
     assert_eq!(related["message"], "the first display text is defined here");
     assert_check_diagnostic(diagnostic, Some("BRegModule"));
 }

@@ -7,8 +7,7 @@ use registry_platform_yaml::{BoundedU32, ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{
-    ActorKindSource, Classification, DisplaySource, FieldTypeSource, Operation, RegistryProject,
-    UniqueSet,
+    ActorKindSource, Classification, FieldTypeSource, Operation, RegistryProject, UniqueSet,
 };
 use crate::diagnostics::Diagnostic;
 use crate::model::CompiledEntity;
@@ -20,8 +19,28 @@ pub struct ExternalRecordTypeSource {
     pub id: LocalId,
     pub authority: ExternalId,
     pub identifier_scheme: ExternalId,
-    #[serde(default)]
-    pub display: DisplaySource,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub label: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<registry_platform_yaml::DisplayText>")
+    )]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_field: Option<String>,
     pub fields: Vec<ExternalFieldSource>,
 }
 
@@ -220,6 +239,7 @@ pub struct ExternalLinkPermissionSource {
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledExternalViews {
+    #[serde(with = "crate::contract::presentation::compiled_external_records")]
     pub record_types: BTreeMap<String, ExternalRecordTypeSource>,
     pub projections: BTreeMap<String, ExternalProjectionSource>,
     pub views: BTreeMap<String, ExternalViewSource>,

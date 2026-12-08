@@ -84,7 +84,7 @@ package:
   sourceRevision: field-encryption-source
 datasets:
   fixture-registry:
-    display: {label: Fixture Dataset}
+    label: Fixture Dataset
 manifestProjection:
   accessProfile: operator
   classificationCeiling: public

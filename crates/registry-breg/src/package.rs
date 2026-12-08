@@ -1177,7 +1177,18 @@ pub fn compiled_registry_change_set_from_baseline(
     compare_registry_identity(previous, &candidate_baseline, &mut changes);
     compare_entities(previous, &candidate_baseline, &mut changes);
     compare_statistical_datasets(previous, &candidate_baseline, &mut changes);
-    if previous.external_views != candidate_baseline.external_views {
+    let external_behavior = |views: &crate::external_views::CompiledExternalViews| {
+        let mut views = views.clone();
+        for record_type in views.record_types.values_mut() {
+            record_type.label = None;
+            record_type.description = None;
+            record_type.title_field = None;
+        }
+        views
+    };
+    if external_behavior(&previous.external_views)
+        != external_behavior(&candidate_baseline.external_views)
+    {
         push_change(
             &mut changes,
             CompiledRegistryChangeClass::AccessOrDisclosureChange,
@@ -1636,7 +1647,8 @@ fn compare_entities(
             .iter()
             .map(|(id, hook)| {
                 let mut hook = hook.clone();
-                hook.display = Default::default();
+                hook.label = None;
+                hook.description = None;
                 (id.clone(), hook)
             })
             .collect();
@@ -1645,7 +1657,8 @@ fn compare_entities(
             .iter()
             .map(|(id, hook)| {
                 let mut hook = hook.clone();
-                hook.display = Default::default();
+                hook.label = None;
+                hook.description = None;
                 (id.clone(), hook)
             })
             .collect();
@@ -4270,7 +4283,7 @@ fn validate_build_bindings(
     compiled: &CompiledRegistry,
 ) -> Result<()> {
     let identity = project.package.as_ref().ok_or(PackageError::Derivation)?;
-    if project.project.id != compiled.registry_id()
+    if project.project.id.as_str() != compiled.registry_id()
         || identity.source_revision != request.compiler_source_revision
     {
         return Err(PackageError::Derivation);
@@ -5430,9 +5443,14 @@ fn project_rehearsal_baseline(
 ) -> Result<CompiledRegistry> {
     let (sources, assets) =
         capture_compiler_inputs(manifest, loaded, PackageSourceMode::Predecessor)?;
-    if manifest.compiler.release.as_deref() == Some(env!("CARGO_PKG_VERSION"))
-        && !sources.has_historical_membership()
-    {
+    let release = manifest.compiler.release.as_deref();
+    let same_release = release == Some(env!("CARGO_PKG_VERSION"));
+    let archived_display = sources.memberships().any(|source| source.legacy_display)
+        || !same_release
+            && release
+                .and_then(parse_compiler_release)
+                .is_none_or(|version| version < [0, 56, 0]);
+    if same_release && !sources.has_historical_membership() && !archived_display {
         return crate::compiler::compile_verified_predecessor_for_rehearsal(
             &sources.project,
             &sources.modules,
@@ -5441,8 +5459,18 @@ fn project_rehearsal_baseline(
         .map_err(|_| PackageError::Derivation);
     }
 
-    validate_predecessor_module_locks(&sources, &assets)?;
-    project_archived_registry(manifest, loaded, &sources.project, baseline)
+    validate_predecessor_module_locks(&sources, &assets, archived_display)?;
+    let mut model = packaged_manifest_value(manifest, loaded, PackageFileRole::GovernedModel)?;
+    for collection in ["datasets", "reviewAuthorities"] {
+        if let Some(items) = model.get_mut(collection).and_then(Value::as_array_mut) {
+            for item in items {
+                use crate::contract::presentation::{promote_archived_display, LegacyDisplay};
+                promote_archived_display(item, LegacyDisplay::Title)
+                    .map_err(|_| PackageError::Derivation)?;
+            }
+        }
+    }
+    project_archived_registry(model, &sources.project, baseline)
 }
 
 fn validate_predecessor_membership_inventory(
@@ -5680,8 +5708,7 @@ fn verify_predecessor_membership_columns(
 /// generate DDL from the historical entities, names and Actions.
 #[cfg(feature = "tooling")]
 fn project_archived_registry(
-    manifest: &PackageManifest,
-    loaded: &BTreeMap<String, Vec<u8>>,
+    mut model: Value,
     project: &RegistryProject,
     baseline: &CompiledRegistryMigrationBaseline,
 ) -> Result<CompiledRegistry> {
@@ -5690,7 +5717,6 @@ fn project_archived_registry(
         serde_json::from_value(value).map_err(|error| generated_member_refusal(&error))
     }
 
-    let mut model = packaged_manifest_value(manifest, loaded, PackageFileRole::GovernedModel)?;
     let module_closure: Vec<crate::model::CompiledModuleIdentity> =
         member(&mut model, "moduleClosure")?;
     let archived_locks = module_closure
@@ -5750,8 +5776,12 @@ fn predecessor_module_digest(
     module: &RegistryModule,
     memberships: &PredecessorMemberships,
     assets: &[ModuleAssetSource],
+    archived_display: bool,
 ) -> Result<String> {
     let mut value = serde_json::to_value(module).map_err(|_| PackageError::Derivation)?;
+    if archived_display {
+        crate::contract::presentation::restore_archived_module_display(&mut value);
+    }
     for (site, boundaries) in &memberships.historical {
         if boundaries.is_empty() {
             continue;
@@ -5785,6 +5815,7 @@ fn predecessor_module_digest(
 fn validate_predecessor_module_locks(
     sources: &ParsedPackageSources,
     assets: &[ModuleAssetSource],
+    archived_display: bool,
 ) -> Result<()> {
     for (module, memberships) in sources.modules.iter().zip(&sources.module_memberships) {
         let lock = sources
@@ -5793,7 +5824,8 @@ fn validate_predecessor_module_locks(
             .iter()
             .find(|lock| lock.id == module.id)
             .ok_or(PackageError::Derivation)?;
-        let original_digest = predecessor_module_digest(module, memberships, assets)?;
+        let original_digest =
+            predecessor_module_digest(module, memberships, assets, archived_display)?;
         if lock.version != module.version || lock.digest.as_ref() != Some(&original_digest) {
             return Err(PackageError::Derivation);
         }
@@ -6184,7 +6216,7 @@ fn validate_captured_bindings(
     modules: &[RegistryModule],
 ) -> Result<()> {
     let identity = project.package.as_ref().ok_or(PackageError::Derivation)?;
-    if project.project.id != manifest.package_id
+    if project.project.id.as_str() != manifest.package_id
         || identity.source_revision != manifest.compiler.source_revision
     {
         return Err(PackageError::Derivation);

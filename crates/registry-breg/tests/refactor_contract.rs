@@ -1305,8 +1305,8 @@ fn input_and_refusal_labels_are_presentation_not_frozen_meaning() {
     let source =
         registry_breg::contract::parse_project_json(&serde_json::to_vec(&value).unwrap()).unwrap();
     let before = compile(&source).unwrap();
-    value["actions"]["register-facility"]["inputs"][0]["display"] =
-        json!({"label":"A clearer label", "description":"Presentation only"});
+    value["actions"]["register-facility"]["inputs"][0]["label"] = json!("A clearer label");
+    value["actions"]["register-facility"]["inputs"][0]["description"] = json!("Presentation only");
     value["actions"]["correct-address"]["plan"]["refusals"][1]["label"] =
         json!("Use a distinct address");
     let project =
@@ -1376,8 +1376,9 @@ fn access_profile_display_is_not_an_authority_change() {
     let baseline = compile(&project).unwrap();
 
     let mut presented_source = source.clone();
-    presented_source["accessProfiles"]["facility-reader"]["display"] =
-        json!({"label":"Facility reader","description":"Presentation only"});
+    presented_source["accessProfiles"]["facility-reader"]["label"] = json!("Facility reader");
+    presented_source["accessProfiles"]["facility-reader"]["description"] =
+        json!("Presentation only");
     let project = registry_breg::contract::parse_project_json(
         &serde_json::to_vec(&presented_source).unwrap(),
     )

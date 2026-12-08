@@ -888,7 +888,7 @@ mod tests {
             "1",
             "internal",
             extra,
-            r#", "hooks":[{"id":"notify","display":{"label":"A clearer notification"},"phase":"after","trigger":"created","projection":["code"],"handler":{"type":"url","destinationId":"first-destination"}}]"#,
+            r#", "hooks":[{"id":"notify","label":"A clearer notification","phase":"after","trigger":"created","projection":["code"],"handler":{"type":"url","destinationId":"first-destination"}}]"#,
             "principal",
         );
         let conditioned = compiled(
@@ -1221,7 +1221,7 @@ mod tests {
             r#""list""#,
             extra,
             r#""readableFields":["subject","valid-from","valid-to","note"],"filterableFields":["subject","valid-from"]"#,
-            r#","display":{"label":"Reader presentation"}"#,
+            r#","label":"Reader presentation""#,
         );
         assert_class(
             &baseline,

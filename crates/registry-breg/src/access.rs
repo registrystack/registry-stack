@@ -749,6 +749,7 @@ fn ungated_client_findings(entity: &CompiledEntity, findings: &mut Vec<Diagnosti
 #[serde(rename_all = "camelCase")]
 pub struct AccessExplanation {
     /// Authored project profile presentation, including profiles granting nothing.
+    #[serde(serialize_with = "crate::artifacts::serialize_inspected_presentations")]
     pub access_profiles: Vec<crate::model::CompiledAccessProfileDisplay>,
     pub scope_matching: &'static str,
     pub purpose_matching: &'static str,
@@ -817,8 +818,10 @@ pub struct TimerFutureEffectExplanation {
 #[serde(rename_all = "camelCase")]
 pub struct StatisticalDatasetAccessExplanation {
     pub dataset: String,
+    #[serde(flatten)]
     pub display: crate::contract::PresentationSource,
     /// Authentication requirements for every dataset profile, including dataset-only readers.
+    #[serde(serialize_with = "crate::artifacts::serialize_inspected_presentations")]
     pub access_profiles: Vec<AccessProfileSource>,
     /// Profiles that read live counts.
     pub read_live: Vec<String>,
@@ -945,7 +948,7 @@ fn inspect_record_profile(
     entity: &CompiledEntity,
     profile: &AccessProfileSource,
 ) -> serde_json::Value {
-    let mut value = serde_json::to_value(profile).expect("compiled access profile serializes");
+    let mut value = crate::artifacts::inspected_presentation(profile);
     if profile.row_boundaries.is_empty() && profile.membership_boundaries.is_empty() {
         value["rowBoundaries"] = serde_json::json!("unrestricted");
     }

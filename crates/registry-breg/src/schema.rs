@@ -94,9 +94,15 @@ fn local_value_type_use_schemas(schema: &mut Value) {
                 .get_mut("properties")
                 .and_then(Value::as_object_mut)
             {
+                for member in ["label", "description"] {
+                    properties.insert(
+                        member.to_owned(),
+                        serde_json::json!({"$ref":"#/$defs/DisplayText"}),
+                    );
+                }
                 properties.insert(
-                    "display".to_owned(),
-                    serde_json::json!({"$ref":"#/$defs/DisplaySource"}),
+                    "titleField".to_owned(),
+                    serde_json::json!({"type":"string"}),
                 );
                 if name == "ReferenceFieldSourceSchema" {
                     properties.insert("relationship".to_owned(), serde_json::json!({
@@ -116,7 +122,9 @@ fn local_value_type_use_schemas(schema: &mut Value) {
             "typeRef":{"$ref":"#/$defs/LocalId"},
             "required":{"type":"boolean","default":false},
             "classification":{"$ref":"#/$defs/Classification"},
-            "display":{"$ref":"#/$defs/DisplaySource"}
+            "label":{"$ref":"#/$defs/DisplayText"},
+            "description":{"$ref":"#/$defs/DisplayText"},
+            "titleField":{"type":"string"}
         }
     });
     if let Some(branches) = definitions

@@ -2190,7 +2190,7 @@ mod tests {
             .unwrap()
             .replacen(
                 "  id: generic-registry\n",
-                "  id: changed-registry\n  display: {label: Changed registry}\n",
+                "  id: changed-registry\n  label: Changed registry\n",
                 1,
             );
         let changed_module = String::from_utf8(captured.modules[0].bytes.clone())

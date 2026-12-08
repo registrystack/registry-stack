@@ -18,9 +18,9 @@ use crate::contract::{
     DisplayPurpose, DisplaySource, EntityExtensionSource, EntitySource, EventConditionSource,
     EventTrigger, FieldGenerationSource, FieldSource, FieldTypeSource, GeoJsonSource,
     HookAuthenticationProfile, HookDeadLetterMode, HookHandlerSource, HookPhase, LookupValueOrigin,
-    ManifestProjectionTextSource, ModelDisplaySource, ModuleAssetSource, MutationMode, Operation,
-    PresentationSource, ProjectAccessProfileSource, ReadPathPermissionSource, RegistryModule,
-    RegistryProject, SpatialBboxPermissionSource, SpatialQueryPermissionSource, TimerInputSource,
+    ManifestProjectionTextSource, ModuleAssetSource, MutationMode, Operation, PresentationSource,
+    ProjectAccessProfileSource, ReadPathPermissionSource, RegistryModule, RegistryProject,
+    SpatialBboxPermissionSource, SpatialQueryPermissionSource, TimerInputSource,
     TimerPredicateSource, TimerSource, TimerValueSource, UniqueWhenPredicate, ValidTimeRole,
     DECIMAL_BOUNDS_REQUIREMENTS, MAX_ACCESS_LOG_EXEMPTIONS, MAX_ACCESS_LOG_EXEMPTION_REASON_BYTES,
     MAX_ACCESS_LOG_RETENTION_DAYS, MAX_ACCESS_LOG_SUBJECT_CHARACTERS,
@@ -595,14 +595,14 @@ fn compile_with_source_rules(
         .iter()
         .map(|profile| crate::model::CompiledAccessProfileDisplay {
             id: profile.id.clone(),
-            display: profile.display.clone(),
+            display: profile.display(),
         })
         .collect::<Vec<_>>();
     let artifacts = generate_artifacts(
         &project.project.id,
         &project.project.version,
         &project.project.default_language,
-        &project.project.display,
+        &project.project.display(),
         project.project.timezone.as_deref(),
         &project.review_authorities,
         &project.datasets,
@@ -638,10 +638,10 @@ fn compile_with_source_rules(
     findings.sort();
 
     Ok(CompiledRegistry::new(
-        project.project.id.clone(),
+        project.project.id.to_string(),
         project.project.version.clone(),
         project.project.default_language.clone(),
-        project.project.display.clone(),
+        project.project.display(),
         project.project.timezone.clone(),
         project.review_authorities.clone(),
         project.datasets.clone(),
@@ -1261,20 +1261,17 @@ fn collect_profile_and_hook_labels<'a>(
             .map(|text| SourcedDisplayText {
                 id: Some(&profile.id),
                 text,
-                path: format!("{path}.accessProfiles[id={}].display.label", profile.id),
+                path: format!("{path}.accessProfiles[id={}].label", profile.id),
                 source,
             })
     }));
     hook_labels.extend(hooks.iter().filter_map(|hook| {
-        hook.display
-            .label
-            .as_deref()
-            .map(|text| SourcedDisplayText {
-                id: Some(&hook.id),
-                text,
-                path: format!("{path}.hooks[id={}].display.label", hook.id),
-                source,
-            })
+        hook.label.as_deref().map(|text| SourcedDisplayText {
+            id: Some(&hook.id),
+            text,
+            path: format!("{path}.hooks[id={}].label", hook.id),
+            source,
+        })
     }));
 }
 
@@ -1285,32 +1282,24 @@ fn collect_entity_field_labels<'a>(
     labels: &mut Vec<SourcedDisplayText<'a>>,
 ) {
     labels.extend(entity.fields.iter().filter_map(|field| {
-        field
-            .display
-            .label
-            .as_deref()
-            .map(|text| SourcedDisplayText {
-                id: Some(&field.id),
-                text,
-                path: format!("{path}.fields[id={}].display.label", field.id),
-                source,
-            })
+        field.label.as_deref().map(|text| SourcedDisplayText {
+            id: Some(&field.id),
+            text,
+            path: format!("{path}.fields[id={}].label", field.id),
+            source,
+        })
     }));
     for derived in &entity.derived {
         labels.extend(derived.fields.iter().filter_map(|field| {
-            field
-                .display
-                .label
-                .as_deref()
-                .map(|text| SourcedDisplayText {
-                    id: Some(&field.id),
-                    text,
-                    path: format!(
-                        "{path}.derived[id={}].fields[id={}].display.label",
-                        derived.id, field.id
-                    ),
-                    source,
-                })
+            field.label.as_deref().map(|text| SourcedDisplayText {
+                id: Some(&field.id),
+                text,
+                path: format!(
+                    "{path}.derived[id={}].fields[id={}].label",
+                    derived.id, field.id
+                ),
+                source,
+            })
         }));
     }
 }
@@ -1322,32 +1311,24 @@ fn collect_extension_field_labels<'a>(
     labels: &mut Vec<SourcedDisplayText<'a>>,
 ) {
     labels.extend(extension.fields.iter().filter_map(|field| {
-        field
-            .display
-            .label
-            .as_deref()
-            .map(|text| SourcedDisplayText {
-                id: Some(&field.id),
-                text,
-                path: format!("{path}.fields[id={}].display.label", field.id),
-                source: Some(source),
-            })
+        field.label.as_deref().map(|text| SourcedDisplayText {
+            id: Some(&field.id),
+            text,
+            path: format!("{path}.fields[id={}].label", field.id),
+            source: Some(source),
+        })
     }));
     for derived in &extension.derived {
         labels.extend(derived.fields.iter().filter_map(|field| {
-            field
-                .display
-                .label
-                .as_deref()
-                .map(|text| SourcedDisplayText {
-                    id: Some(&field.id),
-                    text,
-                    path: format!(
-                        "{path}.derived[id={}].fields[id={}].display.label",
-                        derived.id, field.id
-                    ),
-                    source: Some(source),
-                })
+            field.label.as_deref().map(|text| SourcedDisplayText {
+                id: Some(&field.id),
+                text,
+                path: format!(
+                    "{path}.derived[id={}].fields[id={}].label",
+                    derived.id, field.id
+                ),
+                source: Some(source),
+            })
         }));
     }
 }
@@ -1813,39 +1794,31 @@ fn validate_cross_file_duplicate_display_labels(
         .entities
         .iter()
         .filter_map(|entity| {
-            entity
-                .display
-                .label
-                .as_deref()
-                .map(|text| SourcedDisplayText {
-                    id: Some(&entity.id),
-                    text,
-                    path: format!("recordTypes[id={}].display.label", entity.id),
-                    source: None,
-                })
+            entity.label.as_deref().map(|text| SourcedDisplayText {
+                id: Some(&entity.id),
+                text,
+                path: format!("recordTypes[id={}].label", entity.id),
+                source: None,
+            })
         })
         .collect::<Vec<_>>();
     let mut actions = project
         .actions
         .iter()
         .filter_map(|action| {
-            action
-                .display
-                .label
-                .as_deref()
-                .map(|text| SourcedDisplayText {
-                    id: Some(&action.id),
-                    text,
-                    path: format!("actions[id={}].display.label", action.id),
-                    source: None,
-                })
+            action.label.as_deref().map(|text| SourcedDisplayText {
+                id: Some(&action.id),
+                text,
+                path: format!("actions[id={}].label", action.id),
+                source: None,
+            })
         })
         .collect::<Vec<_>>();
     let mut fields = BTreeMap::<&str, Vec<SourcedDisplayText<'_>>>::new();
     let mut profiles = BTreeMap::<&str, Vec<SourcedDisplayText<'_>>>::new();
     let mut hooks = BTreeMap::<&str, Vec<SourcedDisplayText<'_>>>::new();
     for profile in &project.access_profiles {
-        if let Some(text) = profile.display.label.as_deref() {
+        if let Some(text) = profile.label.as_deref() {
             for grant in &profile.permissions.entities {
                 profiles
                     .entry(&grant.entity)
@@ -1853,7 +1826,7 @@ fn validate_cross_file_duplicate_display_labels(
                     .push(SourcedDisplayText {
                         id: Some(&profile.id),
                         text,
-                        path: format!("accessProfiles[id={}].display.label", profile.id),
+                        path: format!("accessProfiles[id={}].label", profile.id),
                         source: None,
                     });
             }
@@ -1883,34 +1856,23 @@ fn validate_cross_file_duplicate_display_labels(
     for module in ordered_modules {
         let source = module.id.as_str();
         records.extend(module.entities.iter().filter_map(|entity| {
-            entity
-                .display
-                .label
-                .as_deref()
-                .map(|text| SourcedDisplayText {
-                    id: Some(&entity.id),
-                    text,
-                    path: format!(
-                        "modules[id={}].recordTypes[id={}].display.label",
-                        module.id, entity.id
-                    ),
-                    source: Some(source),
-                })
+            entity.label.as_deref().map(|text| SourcedDisplayText {
+                id: Some(&entity.id),
+                text,
+                path: format!(
+                    "modules[id={}].recordTypes[id={}].label",
+                    module.id, entity.id
+                ),
+                source: Some(source),
+            })
         }));
         actions.extend(module.actions.iter().filter_map(|action| {
-            action
-                .display
-                .label
-                .as_deref()
-                .map(|text| SourcedDisplayText {
-                    id: Some(&action.id),
-                    text,
-                    path: format!(
-                        "modules[id={}].actions[id={}].display.label",
-                        module.id, action.id
-                    ),
-                    source: Some(source),
-                })
+            action.label.as_deref().map(|text| SourcedDisplayText {
+                id: Some(&action.id),
+                text,
+                path: format!("modules[id={}].actions[id={}].label", module.id, action.id),
+                source: Some(source),
+            })
         }));
         collect_action_refusal_labels(
             &module.actions,
@@ -2130,39 +2092,48 @@ fn validate_authored_display_text(
     modules: &[RegistryModule],
     errors: &mut Vec<Diagnostic>,
 ) {
-    validate_display_source(&project.project.display, "project.project.display", errors);
+    validate_display_source(&project.project.display(), "project.project", errors);
     for dataset in &project.datasets {
-        validate_display_source(
-            &dataset.display,
-            &format!("datasets[id={}].display", dataset.id),
+        validate_authored_text(
+            dataset.label.as_deref(),
+            dataset.description.as_deref(),
+            &format!("datasets[id={}]", dataset.id),
             errors,
         );
     }
     for authority in &project.review_authorities {
+        validate_authored_text(
+            authority.label.as_deref(),
+            authority.description.as_deref(),
+            &format!("reviewAuthorities[id={}]", authority.id),
+            errors,
+        );
+    }
+    for record in &project.external_record_types {
         validate_display_source(
-            &authority.display,
-            &format!("reviewAuthorities[id={}].display", authority.id),
+            &record.display(),
+            &format!("externalRecordTypes[id={}]", record.id),
             errors,
         );
     }
     for profile in &project.access_profiles {
         validate_presentation_source(
-            &profile.display,
-            &format!("accessProfiles[id={}].display", profile.id),
+            &profile.display(),
+            &format!("accessProfiles[id={}]", profile.id),
             errors,
         );
     }
     for dataset in &project.statistical_datasets {
         validate_presentation_source(
-            &dataset.display,
-            &format!("statisticalDatasets[id={}].display", dataset.id),
+            &dataset.display(),
+            &format!("statisticalDatasets[id={}]", dataset.id),
             errors,
         );
         for measure in &dataset.measures {
             validate_presentation_source(
-                measure.display(),
+                &measure.display(),
                 &format!(
-                    "statisticalDatasets[id={}].measures[id={}].display",
+                    "statisticalDatasets[id={}].measures[id={}]",
                     dataset.id,
                     measure.id()
                 ),
@@ -2192,19 +2163,16 @@ fn validate_authored_display_text(
             );
             for field in &extension.fields {
                 validate_display_source(
-                    &field.display,
-                    &format!("{path}.fields[id={}].display", field.id),
+                    &field.display(),
+                    &format!("{path}.fields[id={}]", field.id),
                     errors,
                 );
             }
             for derived in &extension.derived {
                 for field in &derived.fields {
                     validate_display_source(
-                        &field.display,
-                        &format!(
-                            "{path}.derived[id={}].fields[id={}].display",
-                            derived.id, field.id
-                        ),
+                        &field.display(),
+                        &format!("{path}.derived[id={}].fields[id={}]", derived.id, field.id),
                         errors,
                     );
                 }
@@ -2212,14 +2180,14 @@ fn validate_authored_display_text(
             for profile in &extension.access_profiles {
                 validate_presentation_source(
                     &profile.display,
-                    &format!("{path}.accessProfiles[id={}].display", profile.id),
+                    &format!("{path}.accessProfiles[id={}]", profile.id),
                     errors,
                 );
             }
             for hook in &extension.hooks {
                 validate_presentation_source(
-                    &hook.display,
-                    &format!("{path}.hooks[id={}].display", hook.id),
+                    &hook.display(),
+                    &format!("{path}.hooks[id={}]", hook.id),
                     errors,
                 );
             }
@@ -2235,29 +2203,27 @@ fn validate_authored_display_text(
 }
 
 fn validate_entity_display_text(entity: &EntitySource, path: &str, errors: &mut Vec<Diagnostic>) {
-    validate_model_display(&entity.display, &format!("{path}.display"), errors);
-    if entity.display.purpose == Some(DisplayPurpose::SyntheticSeed) {
+    validate_display_source(&entity.display(), path, errors);
+    validate_grouping(&entity.presentation, path, errors);
+    if entity.presentation.purpose == Some(DisplayPurpose::SyntheticSeed) {
         errors.push(Diagnostic::error(
             "breg.display.purpose-surface",
-            format!("{path}.display.purpose"),
+            format!("{path}.presentation.purpose"),
             "purpose \"synthetic-seed\" applies only to Actions",
         ));
     }
     for field in &entity.fields {
         validate_display_source(
-            &field.display,
-            &format!("{path}.fields[id={}].display", field.id),
+            &field.display(),
+            &format!("{path}.fields[id={}]", field.id),
             errors,
         );
     }
     for derived in &entity.derived {
         for field in &derived.fields {
             validate_display_source(
-                &field.display,
-                &format!(
-                    "{path}.derived[id={}].fields[id={}].display",
-                    derived.id, field.id
-                ),
+                &field.display(),
+                &format!("{path}.derived[id={}].fields[id={}]", derived.id, field.id),
                 errors,
             );
         }
@@ -2265,33 +2231,34 @@ fn validate_entity_display_text(entity: &EntitySource, path: &str, errors: &mut 
     for profile in &entity.access_profiles {
         validate_presentation_source(
             &profile.display,
-            &format!("{path}.accessProfiles[id={}].display", profile.id),
+            &format!("{path}.accessProfiles[id={}]", profile.id),
             errors,
         );
     }
     for hook in &entity.hooks {
         validate_presentation_source(
-            &hook.display,
-            &format!("{path}.hooks[id={}].display", hook.id),
+            &hook.display(),
+            &format!("{path}.hooks[id={}]", hook.id),
             errors,
         );
     }
 }
 
 fn validate_action_display_text(action: &ActionSource, path: &str, errors: &mut Vec<Diagnostic>) {
-    validate_model_display(&action.display, &format!("{path}.display"), errors);
+    validate_display_source(&action.display(), path, errors);
+    validate_grouping(&action.presentation, path, errors);
     for input in &action.inputs {
         validate_display_source(
-            &input.display,
-            &format!("{path}.inputs[id={}].display", input.id),
+            &input.display(),
+            &format!("{path}.inputs[id={}]", input.id),
             errors,
         );
     }
     if let ActionExecutionSource::Proposal { proposal } = &action.execution {
         for hook in &proposal.hooks {
             validate_presentation_source(
-                &hook.display,
-                &format!("{path}.execution.proposal.hooks[id={}].display", hook.id),
+                &hook.display(),
+                &format!("{path}.execution.proposal.hooks[id={}]", hook.id),
                 errors,
             );
         }
@@ -2299,18 +2266,35 @@ fn validate_action_display_text(action: &ActionSource, path: &str, errors: &mut 
 }
 
 fn validate_display_source(display: &DisplaySource, path: &str, errors: &mut Vec<Diagnostic>) {
-    if let Some(label) = display.label.as_deref() {
+    validate_authored_text(
+        display.label.as_deref(),
+        display.description.as_deref(),
+        path,
+        errors,
+    );
+}
+
+fn validate_authored_text(
+    label: Option<&str>,
+    description: Option<&str>,
+    path: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if let Some(label) = label {
         validate_display_text(label, &format!("{path}.label"), errors);
     }
-    if let Some(description) = display.description.as_deref() {
+    if let Some(description) = description {
         validate_display_text(description, &format!("{path}.description"), errors);
     }
 }
 
-fn validate_model_display(display: &ModelDisplaySource, path: &str, errors: &mut Vec<Diagnostic>) {
-    validate_display_source(&display.display(), path, errors);
-    if let Some(group) = display.group.as_deref() {
-        validate_display_text(group, &format!("{path}.group"), errors);
+fn validate_grouping(
+    presentation: &crate::contract::GroupingSource,
+    path: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if let Some(group) = presentation.group.as_deref() {
+        validate_display_text(group, &format!("{path}.presentation.group"), errors);
     }
 }
 
@@ -4341,7 +4325,7 @@ pub(crate) fn expand_project_access(
             }
             entity.access_profiles.push(AccessProfileSource {
                 id: profile.id.clone(),
-                display: profile.display.clone(),
+                display: profile.display(),
                 default: profile.default,
                 actor_kind: profile.actor_kind,
                 requester_clients: profile.requester_clients.clone(),
@@ -8294,7 +8278,7 @@ fn compile_entities(
             fields.insert(
                 field.id.clone(),
                 CompiledField {
-                    display: field.display,
+                    display: field.display(),
                     relationship: field.relationship,
                     id: field.id,
                     field_type: field.field_type,
@@ -8332,7 +8316,7 @@ fn compile_entities(
                     field.id.clone(),
                     CompiledDerivedField {
                         logical,
-                        display: field.display.clone(),
+                        display: field.display(),
                         derivation_id: derived.id.clone(),
                     },
                 );
@@ -8608,8 +8592,8 @@ fn compile_entities(
                     .api_name
                     .clone()
                     .unwrap_or_else(|| type_api_name(&source.id)),
-                display: source.display.display(),
-                grouping: source.display.grouping(),
+                display: source.display(),
+                grouping: source.presentation.compiled(),
                 event_record: None,
                 external_link_fields: BTreeSet::new(),
                 definition_revision: record_definition_revision(source, &constraints),
@@ -10395,7 +10379,7 @@ fn validate_native_definitions(project: &RegistryProject, errors: &mut Vec<Diagn
                 "Record type API names must be unique upper camel case names",
             ));
         }
-        if record.display.title_field.as_ref().is_some_and(|id| {
+        if record.title_field.as_ref().is_some_and(|id| {
             !record.fields.iter().any(|field| {
                 &field.id == id
                     && matches!(
@@ -10406,7 +10390,7 @@ fn validate_native_definitions(project: &RegistryProject, errors: &mut Vec<Diagn
         }) {
             errors.push(Diagnostic::error(
                 "breg.record-type.title-field-invalid",
-                "recordTypes[].display.titleField",
+                "recordTypes[].titleField",
                 "titleField must name a declared string or text field",
             ));
         }

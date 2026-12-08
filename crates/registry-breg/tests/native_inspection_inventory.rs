@@ -81,9 +81,11 @@ fn validates(subject: &str, mut value: Value) {
         _ => unreachable!(),
     };
     if subject == "actions" {
-        // Display grouping is a model-explanation member; the actions explanation omits it.
-        for action in value["actions"].as_array_mut().unwrap() {
-            action.as_object_mut().unwrap().remove("grouping");
+        // The Actions report leaves Record presentation and descriptors to the Model report.
+        for record in value["recordTypes"].as_array_mut().unwrap() {
+            let record = record.as_object_mut().unwrap();
+            record.remove("presentation");
+            record.remove("eventRecord");
         }
     }
     if subject == "model" {
@@ -94,8 +96,9 @@ fn validates(subject: &str, mut value: Value) {
         }]});
         value["requiresPostgis"] = json!(false);
     }
+    let version = if subject == "events" { 1 } else { 2 };
     value["apiVersion"] = json!(format!(
-        "id.registrystack.org/formats/breg/{subject}-explanation/v1"
+        "id.registrystack.org/formats/breg/{subject}-explanation/v{version}"
     ));
     value["kind"] = json!(kind);
     let schema: Value = serde_json::from_str(schema).unwrap();
@@ -189,45 +192,52 @@ fn author_inspection_identifies_encrypted_fields() {
 fn model_retains_authored_display_without_inventing_input_labels() {
     let mut source = source();
     let baseline = compile(&source);
-    source["accessProfiles"]["facility-reader"]["display"] =
-        json!({"label":"Facility reader", "description":"Read the facility directory."});
+    source["accessProfiles"]["facility-reader"]["label"] = json!("Facility reader");
+    source["accessProfiles"]["facility-reader"]["description"] =
+        json!("Read the facility directory.");
     source["accessProfiles"].as_object_mut().unwrap().insert(
         "no-grants".to_owned(),
         json!({"principalClaim":"registry_principal",
-            "requiredScopes":"unrestricted", "display":{"label":"Awaiting permission"}
+            "requiredScopes":"unrestricted", "label":"Awaiting permission"
         }),
     );
-    record_mut(&mut source, "facility")["fields"][1]["display"] =
-        json!({"label":"Facility name", "description":"Name recorded by the registry."});
-    source["actions"]["register-facility"]["inputs"][1]["display"] =
-        json!({"label":"Operating organisation"});
+    record_mut(&mut source, "facility")["fields"][1]["label"] = json!("Facility name");
+    record_mut(&mut source, "facility")["fields"][1]["description"] =
+        json!("Name recorded by the registry.");
+    source["actions"]["register-facility"]["inputs"][1]["label"] = json!("Operating organisation");
     let registry = compile(&source);
     let model = inspect_registry(&registry);
     assert_eq!(model["datasets"], as_list(&source["datasets"]));
+    let reader = definition(&model["accessProfiles"], "facility-reader");
+    for member in ["label", "description"] {
+        assert_eq!(
+            reader[member],
+            source["accessProfiles"]["facility-reader"][member]
+        );
+    }
     assert_eq!(
-        definition(&model["accessProfiles"], "facility-reader")["display"],
-        source["accessProfiles"]["facility-reader"]["display"]
-    );
-    assert_eq!(
-        definition(&model["accessProfiles"], "no-grants")["display"]["label"],
+        definition(&model["accessProfiles"], "no-grants")["label"],
         "Awaiting permission"
     );
     let record = definition(&model["recordTypes"], "facility");
     let field_id = source["recordTypes"]["facility"]["fields"][1]["id"]
         .as_str()
         .unwrap();
-    assert_eq!(
-        definition(&record["fields"], field_id)["display"],
-        source["recordTypes"]["facility"]["fields"][1]["display"]
-    );
+    let field = definition(&record["fields"], field_id);
+    for member in ["label", "description"] {
+        assert_eq!(
+            field[member],
+            source["recordTypes"]["facility"]["fields"][1][member]
+        );
+    }
     let action = &source["actions"]["register-facility"];
     // Action inventory order is an implementation detail; locate the Action by id.
     let inputs = &definition(&model["actions"], "register-facility")["inputs"];
     let fallback = definition(inputs, action["inputs"][0]["id"].as_str().unwrap());
     assert_eq!(fallback["label"], fallback["apiName"]);
-    assert!(fallback.get("display").is_none());
+    assert!(fallback.get("description").is_none());
     let authored = definition(inputs, action["inputs"][1]["id"].as_str().unwrap());
-    assert_eq!(authored["display"], action["inputs"][1]["display"]);
+    assert_eq!(authored["label"], action["inputs"][1]["label"]);
     assert_eq!(authored["label"], "Operating organisation");
     let access = serde_json::to_value(registry_breg::access::explain_access(&registry)).unwrap();
     assert_eq!(access["accessProfiles"], model["accessProfiles"]);
@@ -244,9 +254,8 @@ fn model_retains_authored_display_without_inventing_input_labels() {
 }
 
 #[test]
-fn omitted_and_empty_profile_display_have_identical_compiled_meaning() {
+fn empty_profile_display_is_refused() {
     let mut source = source();
-    let omitted = compile(&source);
     for profile in source["accessProfiles"]
         .as_object_mut()
         .unwrap()
@@ -254,8 +263,16 @@ fn omitted_and_empty_profile_display_have_identical_compiled_meaning() {
     {
         profile["display"] = json!({});
     }
-    let explicit_empty = compile(&source);
-    assert_eq!(omitted, explicit_empty);
+    let failure = read_project_yaml("registry.json", &serde_json::to_vec(&source).unwrap())
+        .expect_err("an empty legacy display is still an authored key");
+    assert_eq!(
+        failure.diagnostics().len(),
+        source["accessProfiles"].as_object().unwrap().len(),
+        "{failure:?}"
+    );
+    assert!(failure.diagnostics().iter().all(|diagnostic| {
+        diagnostic.code == "config.removed-key" && diagnostic.path.ends_with("/display")
+    }));
 }
 
 #[test]
@@ -292,16 +309,16 @@ fn profile_dataset_and_hook_displays_refuse_record_title_selection() {
         format!("/actions/{proposal_index}/execution/proposal/hooks/0"),
     ] {
         let mut changed = source.clone();
-        changed.pointer_mut(&pointer).unwrap()["display"] = json!({"titleField":"name"});
+        changed.pointer_mut(&pointer).unwrap()["titleField"] = json!("name");
         let report = registry_breg::contract::read_project_yaml(
             "registry.json",
             &serde_json::to_vec(&changed).unwrap(),
         )
-        .expect_err("only Record display selects a title field");
+        .expect_err("profiles, statistical datasets and hooks do not accept titleField");
         assert!(
             report.diagnostics().iter().any(|diagnostic| {
                 diagnostic.code == "config.unknown-key"
-                    && diagnostic.path == format!("{pointer}/display/titleField")
+                    && diagnostic.path == format!("{pointer}/titleField")
             }),
             "{report:?}"
         );
@@ -482,7 +499,7 @@ fn dataset_inventory_includes_dataset_only_profile_authentication() {
             json!({"id":"event-date", "type":"date", "required":true, "classification":"internal"}),
         ]);
     source["project"]["timezone"] = json!("UTC");
-    source["statisticalDatasets"] = json!({"directory-counts": {"display":{"label":"Directory counts"}, "recordType":"directory-entry", "population":"active eq true",
+    source["statisticalDatasets"] = json!({"directory-counts": {"label":"Directory counts", "recordType":"directory-entry", "population":"active eq true",
         "period":{"type":"flow", "field":"event-date", "granularity":"month", "firstPeriod":"2025-01"},
         "dimensions":["active"], "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5, "roundingBase":5}}});
     source["accessProfiles"].as_object_mut().unwrap().extend([
@@ -498,12 +515,12 @@ fn dataset_inventory_includes_dataset_only_profile_authentication() {
     let registry = compile(&source);
     let model = inspect_registry(&registry);
     let dataset = definition(&model["statisticalDatasets"], "directory-counts");
-    assert_eq!(dataset["display"]["label"], "Directory counts");
+    assert_eq!(dataset["label"], "Directory counts");
     assert_eq!(dataset["unitEntityId"], "directory-entry");
     assert_eq!(dataset["dimensions"][0]["field"], "active");
     let access = serde_json::to_value(registry_breg::access::explain_access(&registry)).unwrap();
     let audience = &access["statisticalDatasets"][0];
-    assert_eq!(audience["display"], dataset["display"]);
+    assert_eq!(audience["label"], dataset["label"]);
     let publisher = &access["recordTypes"]
         .as_array()
         .unwrap()
@@ -551,11 +568,11 @@ fn dataset_inventory_includes_dataset_only_profile_authentication() {
 #[test]
 fn event_inspection_uses_owner_hooks_for_phase_and_transitions() {
     let mut source = source();
-    record_mut(&mut source, "facility")["hooks"] = json!([{"id":"facility-patched", "display":{"label":"Facility changed"}, "phase":"after", "trigger":"patched",
+    record_mut(&mut source, "facility")["hooks"] = json!([{"id":"facility-patched", "label":"Facility changed", "phase":"after", "trigger":"patched",
         "projection":["address-line"], "when":{"type":"fields", "changed":["address-line"]},
         "handler":{"type":"url", "destinationId":"facility-observer"}}]);
     source["actions"]["correct-address"]["execution"]["proposal"]["hooks"] = json!([
-        {"id":"proposal-settled", "display":{"label":"Proposal update"}, "transitions":["applied","submitted"], "handler":{"type":"url", "destinationId":"proposal-observer"}},
+        {"id":"proposal-settled", "label":"Proposal update", "transitions":["applied","submitted"], "handler":{"type":"url", "destinationId":"proposal-observer"}},
         {"id":"proposal-any", "handler":{"type":"url", "destinationId":"all-transitions"}},
     ]);
     let registry = compile(&source);
@@ -622,14 +639,13 @@ fn event_inspection_uses_owner_hooks_for_phase_and_transitions() {
     );
     let model = inspect_registry(&registry);
     assert_eq!(
-        definition(&model["recordTypes"], "facility")["hooks"]["facility-patched"]["display"]
-            ["label"],
+        definition(&model["recordTypes"], "facility")["hooks"]["facility-patched"]["label"],
         "Facility changed"
     );
     let proposal_hooks =
         &definition(&model["actions"], "correct-address")["execution"]["proposal"]["hooks"];
     assert_eq!(
-        definition(proposal_hooks, "proposal-settled")["display"]["label"],
+        definition(proposal_hooks, "proposal-settled")["label"],
         "Proposal update"
     );
     assert_eq!(
@@ -680,7 +696,10 @@ fn project_display_and_review_authorities_are_retained_and_revision_bound() {
     let source = source();
     let original = compile(&source);
     let inspection = inspect_registry(&original);
-    assert_eq!(inspection["display"], source["project"]["display"]);
+    let title_members = ["label", "description", "titleField"];
+    for member in title_members {
+        assert_eq!(inspection[member], source["project"][member]);
+    }
     assert_eq!(
         inspection["reviewAuthorities"],
         as_list(&source["reviewAuthorities"])
@@ -697,22 +716,26 @@ fn project_display_and_review_authorities_are_retained_and_revision_bound() {
             .bytes,
     )
     .unwrap();
-    assert_eq!(effective["display"], inspection["display"]);
-    assert_eq!(
-        effective["reviewAuthorities"],
-        inspection["reviewAuthorities"]
-    );
     let serialized = serde_json::to_value(&original).unwrap();
-    assert_eq!(serialized["display"], inspection["display"]);
+    for member in title_members {
+        assert_eq!(effective["display"][member], inspection[member]);
+        assert_eq!(serialized["display"][member], inspection[member]);
+    }
+    let authority = &inspection["reviewAuthorities"][0];
+    let compiled_authority = &effective["reviewAuthorities"][0];
+    assert_eq!(compiled_authority["id"], authority["id"]);
+    assert_eq!(compiled_authority["protocol"], authority["protocol"]);
+    assert_eq!(compiled_authority["display"]["label"], authority["label"]);
+    assert_eq!(
+        compiled_authority["display"]["description"],
+        authority["description"]
+    );
     assert_eq!(
         serialized["reviewAuthorities"],
         inspection["reviewAuthorities"]
     );
 
-    for pointer in [
-        "/project/display/label",
-        "/reviewAuthorities/casework/display/description",
-    ] {
+    for pointer in ["/project/label", "/reviewAuthorities/casework/description"] {
         let mut changed = source.clone();
         *changed.pointer_mut(pointer).unwrap() = json!("Changed author display");
         let changed = compile(&changed);
@@ -741,7 +764,9 @@ fn omitted_project_display_and_review_authorities_keep_empty_artifact_shape() {
         "../../../products/breg/examples/minimal/registry.yaml"
     ))
     .unwrap();
-    source.project.display = Default::default();
+    source.project.identity.label = None;
+    source.project.identity.description = None;
+    source.project.title_field = None;
     let registry =
         compile_project_with_assets(&source, &[], &[], CompileProfile::Authoring).unwrap();
     let effective: Value = serde_json::from_slice(
@@ -754,7 +779,8 @@ fn omitted_project_display_and_review_authorities_keep_empty_artifact_shape() {
     .unwrap();
     assert!(effective.get("display").is_none());
     assert!(effective.get("reviewAuthorities").is_none());
-    assert_eq!(inspect_registry(&registry)["display"], json!({}));
+    assert!(inspect_registry(&registry).get("label").is_none());
+    assert!(inspect_registry(&registry).get("description").is_none());
     assert_eq!(inspect_registry(&registry)["reviewAuthorities"], json!([]));
 }
 
@@ -786,7 +812,7 @@ fn model_retains_event_record_descriptor_and_display_grouping() {
         json!({"source": "creation-revision"})
     );
     assert_eq!(
-        registration["grouping"],
+        registration["presentation"],
         json!({"group": "Register", "purpose": "domain"})
     );
 
@@ -797,31 +823,28 @@ fn model_retains_event_record_descriptor_and_display_grouping() {
         "an undeclared descriptor is an explicit null in the author view"
     );
     assert_eq!(
-        definition(&model["recordTypes"], "review-note")["grouping"],
+        definition(&model["recordTypes"], "review-note")["presentation"],
         json!({"group": "Register", "purpose": "processing"})
     );
     assert_eq!(
-        definition(&model["actions"], "seed-demonstration-entries")["grouping"],
+        definition(&model["actions"], "seed-demonstration-entries")["presentation"],
         json!({"group": "Demonstration data", "purpose": "synthetic-seed"})
     );
-    for action in model["actions"].as_array().unwrap() {
-        assert!(
-            action.as_object().unwrap().contains_key("grouping"),
-            "every model action carries a grouping key: {}",
-            action["id"]
-        );
-    }
-
     let grouped = registry
         .actions()
         .actions
         .iter()
         .find(|action| action.id == "seed-demonstration-entries")
         .unwrap();
-    assert!(
-        inspect_action(grouped).get("grouping").is_none(),
-        "grouping is added around inspect_action, not inside it"
+    assert_eq!(
+        inspect_action(grouped)["presentation"],
+        definition(&model["actions"], "seed-demonstration-entries")["presentation"]
     );
+    assert!(model["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|action| { action.get("presentation").is_none() }));
 }
 
 /// The compiled inventory lists keyed project collections as id-tagged entries

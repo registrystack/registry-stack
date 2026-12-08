@@ -1299,6 +1299,7 @@ pub struct CompiledEntity {
     /// The consent checks of each gated profile, ANDed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub consent_requirements: BTreeMap<String, Vec<CompiledConsentRequirement>>,
+    #[serde(with = "crate::contract::presentation::compiled_hooks")]
     pub hooks: BTreeMap<String, HookSource>,
     /// Rules that withhold the record, its history or named fields from the
     /// profiles they do not exempt, in authored order.

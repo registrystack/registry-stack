@@ -1854,7 +1854,7 @@ fn display_only_successor_is_not_an_empty_rebuild() {
     let (root, initial, predecessor) = published_predecessor();
     let source = source_for_variant(Variant::ReferenceConstraintIndex);
     let mut project: serde_json::Value = serde_json::from_slice(&source.project_bytes).unwrap();
-    project["project"]["display"] = json!({"label": "Updated registry label"});
+    project["project"]["label"] = json!("Updated registry label");
     let successor = prepare_package(build_request(
         Some(predecessor.package_digest()),
         serde_json::to_vec(&project).unwrap(),

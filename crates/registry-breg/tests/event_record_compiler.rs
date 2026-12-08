@@ -187,11 +187,11 @@ type Diag = (String, String, String);
 
 const SUBJECT: &str = "subjects: [{role: a, field: ref-a}]";
 
-fn case_yaml(display: &str, event_record: &str) -> String {
-    let display = if display.is_empty() {
+fn case_yaml(presentation: &str, event_record: &str) -> String {
+    let presentation = if presentation.is_empty() {
         String::new()
     } else {
-        format!("    display: {display}")
+        format!("    {presentation}")
     };
     let event_record = if event_record.is_empty() {
         String::new()
@@ -199,14 +199,14 @@ fn case_yaml(display: &str, event_record: &str) -> String {
         format!("    eventRecord: {event_record}")
     };
     CASES
-        .replace("@@DISPLAY@@", &display)
+        .replace("@@DISPLAY@@", &presentation)
         .replace("@@EVENT_RECORD@@", &event_record)
 }
 
 /// The error diagnostics (code, path, message) of a case, from the parser or
 /// the compiler, sorted for comparison.
-fn case_errors(display: &str, event_record: &str) -> Vec<Diag> {
-    let failure = match parse_project_yaml(case_yaml(display, event_record).as_bytes()) {
+fn case_errors(presentation: &str, event_record: &str) -> Vec<Diag> {
+    let failure = match parse_project_yaml(case_yaml(presentation, event_record).as_bytes()) {
         Err(failure) => failure,
         Ok(project) => match compile_project(&project, &[], CompileProfile::Authoring) {
             Ok(_) => return Vec::new(),
@@ -237,8 +237,8 @@ fn error(code: &str, path: &str, message: &str) -> Diag {
     )
 }
 
-fn compiled_case(display: &str, event_record: &str) -> CompiledRegistry {
-    let project = parse_project_yaml(case_yaml(display, event_record).as_bytes())
+fn compiled_case(presentation: &str, event_record: &str) -> CompiledRegistry {
+    let project = parse_project_yaml(case_yaml(presentation, event_record).as_bytes())
         .expect("the case project parses");
     compile(&project)
 }
@@ -736,10 +736,13 @@ fn display_error(code: &str, path: &str, message: &str) -> Diag {
 #[test]
 fn display_purpose_and_group_are_validated_on_records_and_actions_only() {
     // The shared parser reports unknown variants and members with its own codes.
-    let errors = case_errors("{label: X, purpose: archival}", "");
+    let errors = case_errors("presentation: {purpose: archival}", "");
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].0, "config.unknown-variant");
-    assert_eq!(errors[0].1, "project.recordTypes.event.display.purpose");
+    assert_eq!(
+        errors[0].1,
+        "project.recordTypes.event.presentation.purpose"
+    );
     assert!(
         errors[0]
             .2
@@ -749,30 +752,30 @@ fn display_purpose_and_group_are_validated_on_records_and_actions_only() {
 
     // A Record is never a synthetic seed.
     assert_eq!(
-        case_errors("{label: X, purpose: synthetic-seed}", ""),
+        case_errors("presentation: {purpose: synthetic-seed}", ""),
         vec![display_error(
             "breg.display.purpose-surface",
-            "recordTypes[id=event].display.purpose",
+            "recordTypes[id=event].presentation.purpose",
             "purpose \"synthetic-seed\" applies only to Actions",
         )]
     );
 
-    // Field displays keep the plain display shape.
+    // Fields have flat text members.
     let yaml = String::from_utf8(SHAPES.to_vec()).unwrap().replace(
         "{id: entry-number, type: string, minimumLength: 1, maximumLength: 40, required: true, classification: restricted}",
-        "{id: entry-number, type: string, minimumLength: 1, maximumLength: 40, required: true, classification: restricted, display: {label: Number, group: Register}}",
+        "{id: entry-number, type: string, minimumLength: 1, maximumLength: 40, required: true, classification: restricted, label: Number, presentation: {group: Register}}",
     );
-    let failure = parse_project_yaml(yaml.as_bytes()).expect_err("a field display refuses group");
+    let failure = parse_project_yaml(yaml.as_bytes()).expect_err("a field refuses presentation");
     let diagnostics = failure.diagnostics();
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].code, "config.unknown-key");
     assert_eq!(
         diagnostics[0].path,
-        "project.recordTypes.entry.fields[0].display.group"
+        "project.recordTypes.entry.fields[0].presentation"
     );
 
     // Absent members leave no grouping claim.
-    let registry = compiled_case("{label: Event}", "");
+    let registry = compiled_case("label: Event", "");
     assert!(registry.entities()["event"].grouping.is_none());
     let registry = compiled_case("", "");
     assert!(registry.entities()["event"].grouping.is_none());
@@ -821,7 +824,7 @@ fn directly_constructed_event_record_and_group_text_is_validated() {
         .iter_mut()
         .find(|entity| entity.id == "entry")
         .unwrap();
-    entry.display.group = Some(unsafe_text.clone());
+    entry.presentation.group = Some(unsafe_text.clone());
     let registration = project
         .entities
         .iter_mut()
@@ -836,7 +839,7 @@ fn directly_constructed_event_record_and_group_text_is_validated() {
         .iter_mut()
         .find(|action| action.id == "record-grant-pause")
         .unwrap();
-    action.display.group = Some(unsafe_text);
+    action.presentation.group = Some(unsafe_text);
 
     let failure = compile_project(&project, &[], CompileProfile::Authoring)
         .expect_err("unsafe display text is refused");
@@ -850,11 +853,11 @@ fn directly_constructed_event_record_and_group_text_is_validated() {
     assert_eq!(
         paths,
         vec![
-            "actions[id=record-grant-pause].display.group",
+            "actions[id=record-grant-pause].presentation.group",
             "recordTypes[id=entry-registration].eventRecord.label",
             "recordTypes[id=entry-registration].eventRecord.sources[role=source].label",
             "recordTypes[id=entry-registration].eventRecord.subjects[role=entry].label",
-            "recordTypes[id=entry].display.group",
+            "recordTypes[id=entry].presentation.group",
         ]
     );
 }
@@ -866,12 +869,10 @@ fn descriptor_and_grouping_leave_execution_identities_unchanged() {
     let mut stripped = shapes_project();
     for entity in &mut stripped.entities {
         entity.event_record = None;
-        entity.display.purpose = None;
-        entity.display.group = None;
+        entity.presentation = Default::default();
     }
     for action in &mut stripped.actions {
-        action.display.purpose = None;
-        action.display.group = None;
+        action.presentation = Default::default();
     }
     let plain = compile(&stripped);
 

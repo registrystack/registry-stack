@@ -1132,7 +1132,7 @@ async fn compatible_activation_preserves_application_refused_review_delivery() {
     assert_eq!(before["withdrawn"], false);
 
     let mut successor = source;
-    successor["actions"]["correct-name"]["display"] = json!({"label":"Correct the name"});
+    successor["actions"]["correct-name"]["label"] = json!("Correct the name");
     let (compatible_registry, compatible_identity) =
         proposal_activation::activate_successor(&fixture, &successor).await;
 

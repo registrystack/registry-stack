@@ -353,7 +353,19 @@ pub(crate) fn generate_artifacts(
 
 /// Compiled function assets already exclude executable bytes and local paths.
 fn sanitized_effective_model(model: &EffectiveModel<'_>) -> Result<Value, Diagnostic> {
-    serde_json::to_value(model).map_err(|_| canonicalization_error())
+    use crate::contract::presentation::{retain_compiled_display, LegacyDisplay};
+
+    let mut value = serde_json::to_value(model).map_err(|_| canonicalization_error())?;
+    // Keep released compiled and HTTP revision bytes independent of where an
+    // author writes presentation. The captured source uses the authored shape.
+    for collection in ["datasets", "reviewAuthorities"] {
+        if let Some(items) = value.get_mut(collection).and_then(Value::as_array_mut) {
+            for item in items {
+                retain_compiled_display(item, LegacyDisplay::Title);
+            }
+        }
+    }
+    Ok(value)
 }
 
 pub(crate) fn event_data_schema_binding(
@@ -654,7 +666,11 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
         "revision": action.definition_revision, "display": action.display,
         "migrationReviewRevision": crate::immediate_actions::migration_review_revision(action),
         "execution": action.execution,
-        "inputs": action.inputs.iter().map(|input| action_input_metadata(input, action.handler.is_some())).collect::<Vec<_>>(),
+        "inputs": action.inputs.iter().map(|input| {
+            let mut value = action_input_metadata(input, action.handler.is_some());
+            flatten_inspected_display(&mut value);
+            value
+        }).collect::<Vec<_>>(),
         "plan": plan,
         "permissions": action.permissions,
         "commitGuards": guards,
@@ -663,6 +679,29 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
             "maximumFieldMutations": action.maximum_field_mutations,
             "maximumSnapshotBytes": action.maximum_snapshot_bytes},
     });
+    flatten_inspected_display(&mut inspection);
+    if let Some(presentation) = &action.grouping {
+        inspection["presentation"] = json!(presentation);
+    }
+    if let Some(proposal) = inspection.pointer_mut("/execution/proposal") {
+        if let Some(hooks) = proposal.get_mut("hooks").and_then(Value::as_array_mut) {
+            for hook in hooks {
+                flatten_inspected_display(hook);
+            }
+        }
+        if let Some(forms) = proposal
+            .get_mut("additionalForms")
+            .and_then(Value::as_object_mut)
+        {
+            for form in forms.values_mut() {
+                if let Some(inputs) = form.get_mut("inputs").and_then(Value::as_array_mut) {
+                    for input in inputs {
+                        flatten_inspected_display(input);
+                    }
+                }
+            }
+        }
+    }
     if let CompiledActionExecution::Proposal { proposal } = &action.execution {
         if !proposal.additional_forms.is_empty() {
             let contracts: Map<_, _> = proposal
@@ -679,6 +718,80 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
         }
     }
     inspection
+}
+
+pub(crate) fn flatten_inspected_display(value: &mut Value) {
+    if let Some(element) = value.as_object_mut() {
+        if let Some(Value::Object(display)) = element.remove("display") {
+            element.extend(display);
+        }
+    }
+}
+
+pub(crate) fn inspected_presentation(value: &impl Serialize) -> Value {
+    let mut value = serde_json::to_value(value).expect("inspected presentation serializes");
+    flatten_inspected_display(&mut value);
+    value
+}
+
+pub(crate) fn serialize_inspected_presentations<S: serde::Serializer, T: Serialize>(
+    values: &[T],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    values
+        .iter()
+        .map(inspected_presentation)
+        .collect::<Vec<_>>()
+        .serialize(serializer)
+}
+
+/// Author inspection of the external declarations retains their source text layout.
+pub fn inspect_external_views(views: &crate::external_views::CompiledExternalViews) -> Value {
+    let mut inspection = serde_json::to_value(views).expect("external views serialize");
+    for record in inspection["recordTypes"]
+        .as_object_mut()
+        .expect("external Record types are keyed")
+        .values_mut()
+    {
+        flatten_inspected_display(record);
+    }
+    inspection
+}
+
+fn inspect_statistical_dataset(dataset: &CompiledStatisticalDataset) -> Value {
+    let mut value = inspected_presentation(dataset);
+    let object = value
+        .as_object_mut()
+        .expect("compiled dataset is an object");
+    object.remove("measureDisplay");
+    if let Some(measures) = object.get_mut("measures").and_then(Value::as_array_mut) {
+        for measure in measures {
+            let Some(display) = measure["id"]
+                .as_str()
+                .and_then(|id| dataset.measure_display.get(id))
+            else {
+                continue;
+            };
+            let Value::Object(display) =
+                serde_json::to_value(display).expect("measure text serializes")
+            else {
+                unreachable!("measure text is an object");
+            };
+            measure
+                .as_object_mut()
+                .expect("compiled measure is an object")
+                .extend(display);
+        }
+    }
+    if let Some(profiles) = object
+        .get_mut("accessProfiles")
+        .and_then(Value::as_object_mut)
+    {
+        for profile in profiles.values_mut() {
+            flatten_inspected_display(profile);
+        }
+    }
+    value
 }
 
 pub(crate) fn additional_form_contract(
@@ -789,7 +902,7 @@ pub fn inspect_registry(registry: &crate::model::CompiledRegistry) -> Value {
                 .hooks
                 .iter()
                 .map(|(id, hook)| {
-                    let mut value = serde_json::to_value(hook).expect("compiled hook serializes");
+                    let mut value = inspected_presentation(hook);
                     compact_event_condition(&mut value);
                     (id, value)
                 })
@@ -797,7 +910,7 @@ pub fn inspect_registry(registry: &crate::model::CompiledRegistry) -> Value {
             let mut inspection = json!({
                 "id": record_type.id, "apiName": record_type.api_name,
                 "revision": record_type.definition_revision, "display": record_type.display,
-                "grouping": record_type.grouping, "eventRecord": record_type.event_record,
+                "eventRecord": record_type.event_record,
                 "sourceModule": record_type.source_module,
                 "moduleOrigins": record_type.module_origins,
                 "primaryDataset": record_type.primary_dataset, "route": record_type.route,
@@ -839,24 +952,30 @@ pub fn inspect_registry(registry: &crate::model::CompiledRegistry) -> Value {
                     "classification": field.logical.classification,
                     "encrypted": false,
                     "required": false, "derivation": field.derivation_id,
-                }))).collect::<Vec<_>>()
+                }))).map(|mut field| {
+                    flatten_inspected_display(&mut field);
+                    field
+                }).collect::<Vec<_>>()
             });
+            flatten_inspected_display(&mut inspection);
+            if let Some(presentation) = &record_type.grouping {
+                inspection["presentation"] = json!(presentation);
+            }
             if !record_type.disclosure_conditions.is_empty() {
                 inspection["disclosureConditions"] = json!(record_type.disclosure_conditions);
             }
             inspection
         })
         .collect::<Vec<_>>();
-    json!({"registryId": registry.registry_id(), "revision": registry.revision(),
+    let mut inspection = json!({"registryId": registry.registry_id(), "revision": registry.revision(),
         "display": registry.display(), "reviewAuthorities": registry.review_authorities(),
-        "datasets": registry.datasets(), "accessProfiles": registry.access_profile_displays(),
+        "datasets": registry.datasets(),
+        "accessProfiles": registry.access_profile_displays().iter().map(inspected_presentation).collect::<Vec<_>>(),
         "recordTypes": record_types,
-        "statisticalDatasets": registry.statistical_datasets().values().collect::<Vec<_>>(),
-        "actions": registry.actions().actions.iter().map(|action| {
-            let mut value = inspect_action(action);
-            value["grouping"] = json!(action.grouping);
-            value
-        }).collect::<Vec<_>>()})
+        "statisticalDatasets": registry.statistical_datasets().values().map(inspect_statistical_dataset).collect::<Vec<_>>(),
+        "actions": registry.actions().actions.iter().map(inspect_action).collect::<Vec<_>>()});
+    flatten_inspected_display(&mut inspection);
+    inspection
 }
 
 pub(crate) fn openapi_action_input_schema_id(action_id: &str) -> String {
@@ -1480,7 +1599,6 @@ pub(crate) fn public_action_metadata_entry(
     action: &CompiledAction,
     selected_profile: Option<&str>,
 ) -> Value {
-    let inspection = inspect_action(action);
     let condition_inputs = action_condition_inputs(action);
     let selected_result_effects = action_selected_result_effects(action, selected_profile);
     let access = match selected_profile {
@@ -1488,16 +1606,16 @@ pub(crate) fn public_action_metadata_entry(
         None => json!({"accessProfiles": action_profile_ids(action)}),
     };
     let mut metadata = json!({
-        "id": inspection["id"],
-        "apiName": inspection["apiName"],
-        "revision": inspection["revision"],
-        "display": inspection["display"],
+        "id": action.id,
+        "apiName": action.api_name,
+        "revision": action.definition_revision,
+        "display": action.display,
         "execution": {"mode": if action.execution.is_proposal() { "proposal" } else { "immediate" }},
         "route": action.route,
         "conditionRoute": action.condition_route,
         "inputMode": if action.handler.is_some() { "handler" } else { "fixed" },
         "maximumInputStringBytes": action.handler.as_ref().map(|_| crate::rhai_planner::MAXIMUM_STRING_BYTES),
-        "inputs": inspection["inputs"],
+        "inputs": action.inputs.iter().map(|input| action_input_metadata(input, action.handler.is_some())).collect::<Vec<_>>(),
         "referenceInputs": action.inputs.iter().filter_map(reference_input_metadata).collect::<Vec<_>>(),
         "requiredConditionKeys": condition_inputs
             .iter()
