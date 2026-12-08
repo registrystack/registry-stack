@@ -869,7 +869,7 @@ impl StartupError {
                 "the Registry package was built before this release and predates the required Record timer store; it cannot be upgraded in place. Create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`"
             }
             Self::PackageRefused(PackageError::PredecessorAuthoredDisplay) => {
-                "the Registry package was sealed by the previous release in the authored `display` format, and this release serves it only after a successor is activated. Keep the database: convert the authored project with this release's `convert-display.py`, build a successor with `bregctl test` and `bregctl package`, each with `--baseline-package` naming the original package, run `bregctl verify` on the successor, then `bregctl plan` and `bregctl apply` it before starting this release"
+                crate::package::PREDECESSOR_SUCCESSOR_PATH
             }
             Self::PackageRefused(PackageError::PreviousReleaseSources(_)) => {
                 "the Registry package was built before this release and its stored sources are not read by it; it cannot be upgraded in place. Create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`; run `bregctl doctor` to name the first source diagnostics"
@@ -3614,7 +3614,13 @@ mod schema_preparation_error_tests {
     fn a_retained_predecessor_in_the_authored_display_format_keeps_its_database() {
         let message = StartupError::PackageRefused(PackageError::PredecessorAuthoredDisplay)
             .operational_message();
+        assert_eq!(message, crate::package::PREDECESSOR_SUCCESSOR_PATH);
+        assert_eq!(
+            PackageError::PredecessorAuthoredDisplay.to_string(),
+            crate::package::PREDECESSOR_SUCCESSOR_PATH
+        );
         for step in [
+            "authored `display` format",
             "Keep the database",
             "convert-display.py",
             "--baseline-package",
