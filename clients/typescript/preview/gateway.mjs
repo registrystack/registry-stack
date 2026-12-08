@@ -1204,7 +1204,8 @@ export async function startPreviewGateway({
       return
     }
 
-    if (files && !isApi && method === 'GET') {
+    const staticRead = method === 'GET' || (method === 'HEAD' && sessionChecked?.kind === 'allow')
+    if (files && !isApi && staticRead) {
       const file = files.get(rawPath === '/' ? policy.page : rawPath)
       if (file) {
         response.writeHead(200, {
@@ -1212,7 +1213,9 @@ export async function startPreviewGateway({
           'content-type': file.type,
           'content-security-policy': "default-src 'self'; base-uri 'none'; frame-ancestors 'none'",
         })
-        if (built && reloadPage && file.type === 'text/html; charset=utf-8') {
+        if (method === 'HEAD') {
+          response.end()
+        } else if (built && reloadPage && file.type === 'text/html; charset=utf-8') {
           response.write(file.data)
           response.end('<script src="' + reloadScriptPath + '?generation=' + active.id + '"></script>')
         } else {
