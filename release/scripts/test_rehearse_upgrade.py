@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import shutil
 import socket
 import tarfile
 import tempfile
@@ -941,10 +942,24 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             document = MODULE.load_yaml(report)
             self.assertEqual(document["from"], "v0.55.1")
             self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
-            self.assertEqual(models["from"], models["to"])
             self.assertTrue(document["breg"]["releaseOnly"])
+            self.assertEqual(document["breg"]["modelChanges"], 0)
+            self.assertEqual(document["breg"]["migrationStatements"], 0)
             self.assertEqual(document["breg"]["recordsRetained"], 1)
             self.assertEqual(lookups, ["contact-1", "contact-1"])
+
+            from_fields = models["from"]["recordTypes"]["contact"]["fields"]
+            generated_fields = [field for field in from_fields if field["id"] in {"code", "number"}]
+            for side, fixture in (
+                ("from", MODULE.BREG_V055_REGISTRY),
+                ("to", MODULE.BREG_EXAMPLE / "registry.yaml"),
+            ):
+                with self.subTest(check="authored format", side=side):
+                    expected = MODULE.load_yaml(fixture)
+                    expected["recordTypes"]["contact"]["fields"].extend(generated_fields)
+                    editor = expected["accessProfiles"]["directory-editor"]
+                    editor["permissions"]["records"][0]["readableFields"].extend(["code", "number"])
+                    self.assertEqual(models[side], expected)
 
             with self.subTest(check="pre-activation verification"):
                 commands = [call.args[2:] for call in cli.call_args_list if call.args[0].label == "to"]
@@ -959,7 +974,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     ("zone-a", "SEQ-0001"), ("zone-b", "SEQ-0001"),
                     ("zone-a", "SEQ-0002"), ("zone-b", "SEQ-0002"),
                 ])
-                fields = {field["id"]: field for field in models["from"]["recordTypes"]["contact"]["fields"]}
+                fields = {field["id"]: field for field in from_fields}
                 self.assertEqual(fields["code"]["generate"], {"type": "random", "prefix": "REF-", "length": 8})
                 self.assertEqual(fields["number"]["generate"], {
                     "type": "sequence", "prefix": "SEQ-", "minimumDigits": 4, "scope": ["jurisdiction"],
@@ -972,9 +987,63 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         with self.assertRaisesRegex(Error, "v0.54.0 to v0.55.0.*migration statements"):
             check("bregctl 0.54.0", "bregctl 0.55.0-dev", 0, 1)
         check("bregctl 0.54.0", "bregctl 0.55.1-dev", 0, 1)
+        check("bregctl 0.54.0", "bregctl 0.55.1-dev", 0, 1, convert_display=True)
         check("bregctl 0.55.1", "bregctl 0.56.0-dev", 0, 1)
         with self.assertRaisesRegex(Error, "changed the registry model"):
             check("bregctl 0.55.1", "bregctl 0.56.0-dev", 1, 0)
+
+    def test_published_predecessor_keeps_display_and_successor_converts_the_authored_copy(self) -> None:
+        for candidate in ("bregctl 0.55.1-dev", "bregctl 0.56.0-dev"):
+            with self.subTest(candidate=candidate), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                example = root / "example"
+                example.mkdir()
+                (example / "registry.yaml").write_text("project:\n  label: Current example\n")
+                predecessor = root / "predecessor"
+                with unittest.mock.patch.object(MODULE, "BREG_EXAMPLE", example):
+                    convert_display = MODULE.prepare_breg_predecessor(predecessor, (0, 55, 1))
+                self.assertTrue(convert_display)
+                authored = predecessor / "registry.yaml"
+                self.assertEqual(authored.read_bytes(), MODULE.BREG_V055_REGISTRY.read_bytes())
+                legacy = MODULE.load_yaml(authored)
+                self.assertEqual(legacy["project"]["display"]["label"], "Local directory")
+                self.assertIn("display", legacy["recordTypes"]["contact"])
+                # The rehearsal rewrites the manifest when it adds its generated identifier.
+                MODULE.dump_yaml(authored, legacy)
+                original = authored.read_bytes()
+
+                successor = root / "successor"
+                shutil.copytree(predecessor, successor)
+                release_only = MODULE.prepare_breg_successor(
+                    successor, "bregctl 0.55.1", candidate, convert_display=convert_display)
+
+                current = MODULE.load_yaml(successor / "registry.yaml")
+                self.assertTrue(release_only)
+                self.assertEqual(authored.read_bytes(), original)
+                self.assertEqual(current["project"]["label"], legacy["project"]["display"]["label"])
+                self.assertEqual(current["recordTypes"]["contact"]["label"],
+                                 legacy["recordTypes"]["contact"]["display"]["label"])
+                self.assertNotIn("display", current["recordTypes"]["contact"])
+                self.assertEqual(current["recordTypes"]["contact"]["fields"],
+                                 legacy["recordTypes"]["contact"]["fields"])
+                MODULE.check_breg_release_only_plan("bregctl 0.55.1", candidate, 0, 0,
+                                                    convert_display=convert_display)
+                with self.assertRaisesRegex(Error, "display conversion emitted migration statements"):
+                    MODULE.check_breg_release_only_plan("bregctl 0.55.1", candidate, 0, 1,
+                                                        convert_display=convert_display)
+                with self.assertRaisesRegex(Error, "changed the registry model"):
+                    MODULE.check_breg_release_only_plan("bregctl 0.55.1", candidate, 1, 0,
+                                                        convert_display=convert_display)
+
+    def test_current_predecessors_keep_the_current_authored_example(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, release in (("current-build", None), ("published", (0, 56, 0))):
+                with self.subTest(release=release):
+                    project = root / name
+                    self.assertFalse(MODULE.prepare_breg_predecessor(project, release))
+                    self.assertEqual((project / "registry.yaml").read_bytes(),
+                                     (MODULE.BREG_EXAMPLE / "registry.yaml").read_bytes())
 
     def test_v055_bridge_runs_the_native_fixture_with_all_three_verified_releases(self) -> None:
         root = Path("/private/fixture")

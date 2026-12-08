@@ -1447,15 +1447,31 @@ def rehearse_messaging(work: Path, keys: Keys, postgres: Postgres, old: Side, ne
 
 
 BREG_EXAMPLE = ROOT / "products/breg/examples/minimal"
+BREG_V055_REGISTRY = ROOT / "release/fixtures/breg-v055-registry.yaml"
+BREG_DISPLAY_CONVERTER = ROOT / "products/breg/scripts/convert-display.py"
 BREG_KID = "upgrade-rehearsal-breg-issuer"
 
 
-def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: str) -> bool:
-    """Return whether the rehearsal changes compiler release without changing the model."""
+def prepare_breg_predecessor(project: Path, release: tuple[int, int, int] | None) -> bool:
+    """Stage the predecessor's authored project and identify a display conversion."""
+    shutil.copytree(BREG_EXAMPLE, project)
+    if release is not None and release < (0, 56, 0):
+        # The published compilers need the unconverted v0.55.1 registry source.
+        shutil.copyfile(BREG_V055_REGISTRY, project / "registry.yaml")
+        return True
+    return False
+
+
+def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: str,
+                           *, convert_display: bool = False) -> bool:
+    """Return whether the successor leaves the registry model unchanged."""
+    manifest = project / "registry.yaml"
+    if convert_display:
+        run([sys.executable, str(BREG_DISPLAY_CONVERTER), "--write", str(manifest)])
+        return True
     if previous_tool.removesuffix("-dev") != candidate_tool.removesuffix("-dev"):
         return True
     # Identical compiler releases need an additive change to exercise activation.
-    manifest = project / "registry.yaml"
     model = load_yaml(manifest)
     model["recordTypes"]["contact"]["fields"].append(
         {"id": "notes", "type": "string", "maximumLength": 120, "classification": "internal"})
@@ -1464,9 +1480,12 @@ def prepare_breg_successor(project: Path, previous_tool: str, candidate_tool: st
 
 
 def check_breg_release_only_plan(previous_tool: str, candidate_tool: str,
-                                 model_changes: int, migration_statements: int) -> None:
+                                 model_changes: int, migration_statements: int,
+                                 *, convert_display: bool = False) -> None:
     if model_changes:
         raise RehearsalError("BReg release-only successor changed the registry model")
+    if convert_display and previous_tool.removesuffix("-dev") == "bregctl 0.55.1" and migration_statements:
+        raise RehearsalError("BReg v0.55.1 display conversion emitted migration statements")
     if (previous_tool, candidate_tool.removesuffix("-dev")) == ("bregctl 0.54.0", "bregctl 0.55.0"):
         if migration_statements:
             raise RehearsalError("BReg v0.54.0 to v0.55.0 release-only successor emitted migration statements")
@@ -1509,9 +1528,9 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         dump_yaml(path, runtime)
         return path
 
-    project = work / "project"
-    shutil.copytree(BREG_EXAMPLE, project)
-    project_path = project / "registry.yaml"
+    predecessor_project = work / "predecessor-project"
+    convert_display = prepare_breg_predecessor(predecessor_project, old.release)
+    project_path = predecessor_project / "registry.yaml"
     model = load_yaml(project_path)
     model["recordTypes"]["contact"]["fields"].extend([
         {"id": "code", "type": "string", "required": True, "minimumLength": 12,
@@ -1525,7 +1544,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     editor = model["accessProfiles"]["directory-editor"]
     editor["permissions"]["records"][0]["readableFields"].extend(["code", "number"])
     dump_yaml(project_path, model)
-    journey_path = project / "tests/journeys.yaml"
+    journey_path = predecessor_project / "tests/journeys.yaml"
     journeys = load_yaml(journey_path)
     journey = journeys["journeys"][0]
     journey["steps"] = journey["steps"][:2]
@@ -1559,7 +1578,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         ],
     })
 
-    def build(side: Side, name: str, baseline: Path | None = None) -> tuple[Path, str]:
+    def build(side: Side, name: str, project: Path, baseline: Path | None = None) -> tuple[Path, str]:
         runtime = runtime_config(name, f"breg_{name}", empty_package)
         side.run("bregctl", "provision", "--runtime-config", str(runtime),
                  "--admin-url-file", str(admin_url))
@@ -1575,7 +1594,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
                               "--format", "json")
         return output / "package", built["packageDigest"]
 
-    baseline, old_digest = build(old, "baseline")
+    baseline, old_digest = build(old, "baseline", predecessor_project)
     provision = runtime_config("provision", "breg_rehearsal", empty_package)
     old.run("bregctl", "provision", "--runtime-config", str(provision),
             "--admin-url-file", str(admin_url))
@@ -1609,15 +1628,19 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
 
     previous_tool = report["fromVersions"]["bregctl"]
     candidate_tool = report["toVersions"]["bregctl"]
-    release_only = prepare_breg_successor(project, previous_tool, candidate_tool)
-    successor, digest = build(new, "successor", baseline)
+    successor_project = work / "successor-project"
+    shutil.copytree(predecessor_project, successor_project)
+    release_only = prepare_breg_successor(successor_project, previous_tool, candidate_tool,
+                                         convert_display=convert_display)
+    successor, digest = build(new, "successor", successor_project, baseline)
     migration = json.loads((successor / "package.json").read_text(encoding="utf-8"))["manifest"]["migrationPlan"]
     model_changes = len(migration.get("changes", []))
     migration_statements = len(migration["statements"])
     if migration.get("fromPackageDigest") != old_digest:
         raise RehearsalError("BReg migration plan did not bind the predecessor package")
     if release_only:
-        check_breg_release_only_plan(previous_tool, candidate_tool, model_changes, migration_statements)
+        check_breg_release_only_plan(previous_tool, candidate_tool, model_changes, migration_statements,
+                                     convert_display=convert_display)
     new_runtime = ["--runtime-config",
                    str(runtime_config("runtime-to", "breg_rehearsal", successor, digest))]
     new.run("bregctl", "verify", *new_runtime)
