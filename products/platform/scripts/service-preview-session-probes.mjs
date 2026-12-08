@@ -3,7 +3,9 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -250,22 +252,43 @@ async function signIn(context, origin, alias) {
   return page
 }
 
-async function previewSessionRestarts({ browserModule, project, start, dev, failNextStart }) {
+async function previewSessionRestarts({ browserModule, project, start, dev, failNextStart, forwarded = false }) {
   const file = join(project, 'service.yaml')
   const before = await readFile(file, 'utf8')
-  const withoutFunctions = before.replace(/^functions:\n[\s\S]*?(?=^roles:\n)/mu, '')
+  let withoutFunctions = before.replace(/^functions:\n[\s\S]*?(?=^roles:\n)/mu, '')
   assert.notEqual(withoutFunctions, before)
+  if (forwarded) {
+    const listener = createServer().listen(0, '127.0.0.1')
+    await once(listener, 'listening')
+    const { port } = listener.address()
+    const closed = once(listener, 'close')
+    listener.close()
+    await closed
+    await writeFile(join(project, 'web', 'forwarded-preview.mjs'), `import { createServer } from 'node:http'
+createServer((_request, response) => {
+  response.writeHead(200, { 'Content-Type': 'text/html' })
+  response.end('<!doctype html><title>Forwarded Session preview</title>')
+}).listen(${port}, '127.0.0.1')
+`)
+    withoutFunctions = withoutFunctions.replace('  output: dist\n', `  output: dist
+  dev:
+    command: [node, forwarded-preview.mjs]
+    url: http://127.0.0.1:${port}/
+`)
+  }
   await writeFile(file, withoutFunctions)
   const devFile = join(project, 'dev.yaml')
   const devBefore = await readFile(devFile, 'utf8')
   await writeFile(devFile, devBefore.replace(/  secrets:\n    reload-value: [^\n]+\n/u, ''))
   await writeFile(join(project, 'web', 'src', 'page.ts'), 'document.title = "Session restart"\n')
-  await writeFile(join(project, 'functions', 'session-probe', 'index.ts'), `import { defineFunction } from '../../generated/server.js'
+  const entry = join(project, 'functions', 'session-probe', 'index.ts')
+  const source = `import { defineFunction } from '../../generated/server.js'
 export default defineFunction('session-probe', async (_request, ctx) => {
   const { items } = await ctx.asCaller.businesses.list('business', { accessProfile: 'business-registrar' })
   return Response.json({ caller: ctx.caller, records: items.length })
 })
-`)
+`
+  await writeFile(entry, source)
   const serviceWithFunction = timeout => withoutFunctions.replace('\nroles:\n', `
 functions:
   session-probe:
@@ -346,18 +369,37 @@ roles:
     assert.equal((await call()).status, 404)
     await assertProductRead()
 
+    if (forwarded) {
+      assert.equal(await page.title(), 'Forwarded Session preview')
+      await writeFile(entry, `const broken: string = false\n${source}`)
+    }
     await writeFile(file, serviceWithFunction(2))
+    if (forwarded) {
+      const failed = await statusWhen(
+        reload => reload?.generation === 1 && reload.buildError,
+        'The first failed function build did not keep the initial Session generation ready.',
+      )
+      assert.equal(failed.functionReload.buildError.file, 'functions/session-probe/index.ts')
+      assert.equal(failed.runtimeConfigs.session, first.runtimeConfigs.session)
+      assert.equal((await requestJson(context, origin, '/session/me')).status, 200)
+      assert.equal((await call()).status, 404)
+      await assertProductRead()
+      await writeFile(entry, source)
+    }
     const added = await published(1, 2)
     await signInAgain()
     await assertFunction()
+    if (forwarded) {
+      assert.equal(added, 3)
+      assert.equal(await page.title(), 'Forwarded Session preview')
+      return
+    }
 
     await writeFile(file, serviceWithFunction(3))
     const limited = await published(added, 3)
     await signInAgain()
     await assertFunction()
 
-    const entry = join(project, 'functions', 'session-probe', 'index.ts')
-    const source = await readFile(entry, 'utf8')
     const hotCode = source.replace('records: items.length', 'records: items.length, codeReloaded: true')
     assert.notEqual(hotCode, source)
     await writeFile(entry, hotCode)
@@ -630,17 +672,20 @@ async function main() {
   const secondProject = join(scratch, 'second', 'business-registration')
   const serviceProject = join(scratch, 'as-service', 'business-registration')
   const restartProject = join(scratch, 'restart', 'business-registration')
+  const forwardedProject = join(scratch, 'forwarded', 'business-registration')
   const failNextStart = join(scratch, 'fail-next-session')
   await Promise.all([
     mkdir(dirname(firstProject), { recursive: true, mode: 0o700 }),
     mkdir(dirname(secondProject), { recursive: true, mode: 0o700 }),
     mkdir(dirname(serviceProject), { recursive: true, mode: 0o700 }),
     mkdir(dirname(restartProject), { recursive: true, mode: 0o700 }),
+    mkdir(dirname(forwardedProject), { recursive: true, mode: 0o700 }),
     mkdir(state, { mode: 0o700 }),
     mkdir(installRoot, { mode: 0o700 }),
   ])
   await Promise.all([
     writeFixture(restartProject, archive),
+    writeFixture(forwardedProject, archive),
     ...(restartOnly ? [] : [writeFixture(firstProject, archive), writeFixture(secondProject, archive),
       writeFixture(serviceProject, archive, { pageAsService: true })]),
   ])
@@ -714,6 +759,9 @@ exec ${shellQuote(session)} "$@"
     await probe('Session declaration restarts keep one origin and restore the last good generation', () =>
       previewSessionRestarts({ browserModule, project: restartProject,
         start: project => restartDev('start', project, '--ttl', '5m'), dev: restartDev, failNextStart }))
+    await probe('Forwarded Session pages recover from a failed first function build at the same origin', () =>
+      previewSessionRestarts({ browserModule, project: forwardedProject,
+        start: project => dev('start', project, '--ttl', '5m'), dev, forwarded: true }))
     setupComplete = true
     if (restartOnly) return results
     const firstReport = await dev('start', firstProject, '--ttl', '5m')
