@@ -209,8 +209,12 @@ class ProposalLookupTests(unittest.TestCase):
             self.assertEqual(metadata.proposal_actions, [{'action_id': 'correct', 'access_profile': 'reader', 'party': 'subject',
                                                          'operations': ['get'], 'readable_inputs': ['address-line'],
                                                          'writable_inputs': [], 'readable_context_fields': []}])
-            with self.assertRaises(BaseRegistryClientError):
-                metadata.select_proposals('reader')
+            for select, profile in [(metadata.select_proposals, 'reader'),
+                                    (metadata.select_proposal_get, 'other')]:
+                with self.assertRaises(BaseRegistryClientError) as raised:
+                    select(profile)
+                self.assertEqual(raised.exception.kind, 'metadata-selection')
+                self.assertEqual(raised.exception.code, 'profile-mismatch')
             binding = metadata.select_proposal_get('reader')
             proposal = client.get_proposal(binding, ID)
             self.assertEqual(proposal.input, {'addressLine': 'Disclosed address'})

@@ -1433,8 +1433,14 @@ fn get_only_proposal_metadata_promotes_get_without_list_or_start() {
     let mut value = proposal_action_metadata();
     let metadata = parse(&value);
     assert!(metadata.select_proposal_get("reviewer").is_ok());
-    assert!(metadata.select_proposal_get("author").is_err());
-    assert!(metadata.select_proposals("reviewer").is_err());
+    assert_eq!(
+        metadata.select_proposal_get("author").unwrap_err().kind(),
+        BRegMetadataSelectionErrorKind::ProfileMismatch
+    );
+    assert_eq!(
+        metadata.select_proposals("reviewer").unwrap_err().kind(),
+        BRegMetadataSelectionErrorKind::ProfileMismatch
+    );
     let action = &metadata.actions()[0];
     assert_eq!(action.invoke_path(), None);
     assert_eq!(action.inputs()[0].label(), "New address line");
@@ -1453,10 +1459,61 @@ fn get_only_proposal_metadata_promotes_get_without_list_or_start() {
         let mut invalid_metadata = fixture();
         invalid_metadata["proposals"] = value["proposals"].clone();
         invalid_metadata["proposals"]["get"][member] = json!(invalid);
-        assert!(parse(&invalid_metadata)
-            .select_proposal_get("reviewer")
-            .is_err());
+        assert_eq!(
+            parse(&invalid_metadata)
+                .select_proposal_get("author")
+                .unwrap_err()
+                .kind(),
+            BRegMetadataSelectionErrorKind::ContractMismatch
+        );
     }
+}
+
+#[test]
+fn proposal_read_metadata_distinguishes_absent_grants_and_malformed_descriptors() {
+    let mut value = proposal_action_metadata();
+    value["proposals"]["accessProfiles"] = json!(["reviewer"]);
+    let metadata = parse(&value);
+    assert!(metadata.select_proposals("reviewer").is_ok());
+    assert_eq!(
+        metadata.select_proposals("author").unwrap_err().kind(),
+        BRegMetadataSelectionErrorKind::ProfileMismatch
+    );
+
+    for (member, invalid) in [
+        ("method", json!("POST")),
+        ("path", json!("/v1/proposals?extra=true")),
+        ("accessProfiles", json!(null)),
+        ("accessProfiles", json!([true, "reviewer"])),
+    ] {
+        let mut malformed = value.clone();
+        malformed["proposals"][member] = invalid.clone();
+        malformed["proposals"]["get"][member] = invalid;
+        let metadata = parse(&malformed);
+        assert_eq!(
+            metadata.select_proposals("author").unwrap_err().kind(),
+            BRegMetadataSelectionErrorKind::ContractMismatch,
+            "{member}"
+        );
+        assert_eq!(
+            metadata.select_proposal_get("author").unwrap_err().kind(),
+            BRegMetadataSelectionErrorKind::ContractMismatch,
+            "{member}"
+        );
+    }
+
+    value["proposals"].as_object_mut().unwrap().remove("get");
+    let metadata = parse(&value);
+    assert!(metadata.select_proposals("reviewer").is_ok());
+    assert_eq!(
+        metadata.select_proposal_get("reviewer").unwrap_err().kind(),
+        BRegMetadataSelectionErrorKind::NotFound
+    );
+    let absent = parse(&fixture());
+    assert_eq!(
+        absent.select_proposals("reviewer").unwrap_err().kind(),
+        BRegMetadataSelectionErrorKind::NotFound
+    );
 }
 
 #[test]

@@ -1264,23 +1264,18 @@ impl BRegProposalGetBinding {
         value: &Value,
         source: &str,
         profile: &str,
-    ) -> Result<Self, BaseRegistryClientError> {
-        if !identifier(profile)
-            || value.get("method").and_then(Value::as_str) != Some("GET")
-            || value.get("path").and_then(Value::as_str) != Some("/v1/proposals/{proposal_id}")
-            || !value
-                .get("accessProfiles")
-                .and_then(Value::as_array)
-                .is_some_and(|profiles| {
-                    profiles.iter().any(|value| value.as_str() == Some(profile))
-                })
+    ) -> Result<Self, BRegMetadataSelectionErrorKind> {
+        const PATH: &str = "/v1/proposals/{proposal_id}";
+        if value.get("method").and_then(Value::as_str) != Some("GET")
+            || value.get("path").and_then(Value::as_str) != Some(PATH)
         {
-            return Err(refusal());
+            return Err(BRegMetadataSelectionErrorKind::ContractMismatch);
         }
+        require_proposal_read_profile(value, profile)?;
         Ok(Self {
             source: source.to_owned(),
             profile: profile.to_owned(),
-            path: "/v1/proposals/{proposal_id}".to_owned(),
+            path: PATH.to_owned(),
         })
     }
 }
@@ -1300,25 +1295,19 @@ impl BRegProposalCollection {
         source: &str,
         revision: &str,
         profile: &str,
-    ) -> Result<Self, BaseRegistryClientError> {
+    ) -> Result<Self, BRegMetadataSelectionErrorKind> {
         let path = value
             .get("path")
             .and_then(Value::as_str)
-            .ok_or_else(refusal)?;
-        let profiles = value
-            .get("accessProfiles")
-            .and_then(Value::as_array)
-            .ok_or_else(refusal)?;
+            .ok_or(BRegMetadataSelectionErrorKind::ContractMismatch)?;
         if value.get("method").and_then(Value::as_str) != Some("GET")
-            || !profiles
-                .iter()
-                .any(|candidate| candidate.as_str() == Some(profile))
             || !path.starts_with("/v1/")
             || path.contains(['?', '#', '%', '\\'])
             || path.split('/').skip(1).any(|segment| !identifier(segment))
         {
-            return Err(refusal());
+            return Err(BRegMetadataSelectionErrorKind::ContractMismatch);
         }
+        require_proposal_read_profile(value, profile)?;
         Ok(Self {
             source: source.to_owned(),
             registry_revision: revision.to_owned(),
@@ -1329,6 +1318,30 @@ impl BRegProposalCollection {
     pub fn registry_revision(&self) -> &str {
         &self.registry_revision
     }
+}
+
+fn require_proposal_read_profile(
+    descriptor: &Value,
+    profile: &str,
+) -> Result<(), BRegMetadataSelectionErrorKind> {
+    let profiles = descriptor
+        .get("accessProfiles")
+        .and_then(Value::as_array)
+        .ok_or(BRegMetadataSelectionErrorKind::ContractMismatch)?;
+    if !identifier(profile)
+        || profiles
+            .iter()
+            .any(|candidate| !candidate.as_str().is_some_and(identifier))
+    {
+        return Err(BRegMetadataSelectionErrorKind::ContractMismatch);
+    }
+    if !profiles
+        .iter()
+        .any(|candidate| candidate.as_str() == Some(profile))
+    {
+        return Err(BRegMetadataSelectionErrorKind::ProfileMismatch);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Default, Deserialize)]
