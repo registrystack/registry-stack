@@ -136,12 +136,13 @@ fn external_session_identity_applies_the_product_scope_rule_to_every_audience() 
     );
     for audience in ["urn:breg:example", "urn:casework:review", "urn:breg:source"] {
         let nonempty = empty.replace(&format!("{audience}: []"), &format!("{audience}: [review]"));
-        let error = run_session_projection(&nonempty)
-            .err()
-            .expect("ThunderID refuses any list that requests scopes");
-        assert!(matches!(error, ToolingError::IdentityRefused {
-            code: "identity.session.exchange-scopes", ..
-        }));
+        assert!(matches!(
+            run_session_projection(&nonempty),
+            Err(ToolingError::IdentityRefused {
+                code: "identity.session.exchange-scopes",
+                ..
+            })
+        ));
     }
 }
 
