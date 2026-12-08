@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{
-    parse_module_json, parse_project_json, parse_project_yaml, ModuleAssetSource, Operation,
-    RegistryProject,
+    parse_module_json, parse_project_json, parse_project_yaml, EventScalarValue, ModuleAssetSource,
+    Operation, TimerPredicateSource, TimerSource,
 };
 use registry_breg::model::{CompiledTimerInput, CompiledTimerValue};
 use serde_json::{json, Value};
@@ -116,9 +116,24 @@ fn assert_refused(source: Value, code: &str) {
     );
 }
 
-fn assert_compiler_refused(source: Value, code: &str) {
-    let project: RegistryProject =
-        serde_json::from_value(source).expect("the typed compiler input deserializes");
+/// Proves a value the project reader refuses earlier is still refused at the
+/// compiler boundary: reads a canonical project through the project reader,
+/// shows it compiles, then writes the value into the typed `activate` timer.
+fn assert_compiler_refused(source: Value, inject: impl FnOnce(&mut TimerSource), code: &str) {
+    let mut project = parse_project_json(&serde_json::to_vec(&source).expect("source serializes"))
+        .expect("the canonical project parses");
+    compile_project(&project, &[], CompileProfile::Authoring)
+        .expect("the canonical project compiles before the value is written");
+    let timer = project
+        .entities
+        .iter_mut()
+        .find(|entity| entity.id == "contact")
+        .expect("contact is declared")
+        .timers
+        .iter_mut()
+        .find(|timer| timer.id == "activate")
+        .expect("activate is declared");
+    inject(timer);
     let diagnostics = compile_project(&project, &[], CompileProfile::Authoring)
         .expect_err("timer project must be refused")
         .diagnostics()
@@ -796,9 +811,16 @@ fn timer_control_predicate_and_mapping_types_are_closed() {
     non_canonical_integer_literal["actions"]["activate-contact"]["inputs"][2]["type"] =
         json!("int64");
     non_canonical_integer_literal["recordTypes"]["contact"]["timers"][0]["input"]["operation-id"] =
-        json!({"value":i64::MAX});
+        json!({"value":1});
     assert_compiler_refused(
         non_canonical_integer_literal,
+        |timer| {
+            timer
+                .input
+                .get_mut("operation-id")
+                .expect("operation-id is mapped")
+                .value = Some(json!(i64::MAX));
+        },
         "breg.timer.input-type-mismatch",
     );
 
@@ -810,9 +832,18 @@ fn timer_control_predicate_and_mapping_types_are_closed() {
             "id":"unsafe-count","type":"int64","classification":"internal"
         }));
     non_canonical_integer_predicate["recordTypes"]["contact"]["timers"][0]["when"]["equals"] =
-        json!({"unsafe-count":i64::MAX});
+        json!({"unsafe-count":1});
     assert_compiler_refused(
         non_canonical_integer_predicate,
+        |timer| {
+            let Some(TimerPredicateSource::Fields { equals }) = timer.when.as_mut() else {
+                panic!("activate has a fields predicate");
+            };
+            equals.insert(
+                "unsafe-count".to_owned(),
+                EventScalarValue::Number(i64::MAX.into()),
+            );
+        },
         "breg.timer.predicate-invalid",
     );
 
