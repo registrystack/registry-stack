@@ -589,6 +589,9 @@ export function createSessionPassForwarder({ session, productId, breg, products,
 
 export async function startPreviewGateway({
   origin: initialOrigin,
+  publicOrigin,
+  issuerUpstream,
+  runId,
   port,
   productId,
   profile,
@@ -668,6 +671,11 @@ export async function startPreviewGateway({
   const initialFiles = devUi || generations?.current()?.staticFiles ? undefined : await collectStaticFiles(publicDirectory)
   if (initialFiles && !initialFiles.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
   let origin = initialOrigin
+  const browserOrigin = () => publicOrigin ?? origin
+  const publicHost = publicOrigin === undefined ? undefined : new URL(publicOrigin).host
+  const issuer = issuerUpstream === undefined ? undefined : loopbackOrigin(issuerUpstream)
+  const issuerPrefix = '/_rstack/issuer'
+  const issuerCookie = 'rstack_dev_session_' + runId + '='
   // The gateway owns the passes it mints, and holds a bounded number at once.
   const passOwner = Symbol('gateway')
 
@@ -832,7 +840,7 @@ export async function startPreviewGateway({
     const headers = functionRequestHeaders(request, machineCall, publicCall)
     if (functionKey) headers.set('x-registry-preview-function', functionKey)
     if (generation) headers.set(previewGenerationHeader, String(generation.id))
-    headers.set('x-registry-preview-origin', origin)
+    headers.set('x-registry-preview-origin', browserOrigin())
     if (machineCall) headers.set(previewMachineHeader, '1')
     if (!machineCall) headers.set(previewCallerHeader, pageCallerKey)
     let traceparent
@@ -973,7 +981,12 @@ export async function startPreviewGateway({
   }
 
   function ownHost(request) {
-    return request.headers.host === new URL(origin).host && request.headersDistinct.host?.length === 1
+    return request.headersDistinct.host?.length === 1
+      && (request.headers.host === new URL(origin).host || request.headers.host === publicHost)
+  }
+
+  function issuerRoute(path) {
+    return issuer !== undefined && (path === issuerPrefix || path.startsWith(issuerPrefix + '/'))
   }
 
   async function route(request, response) {
@@ -981,7 +994,7 @@ export async function startPreviewGateway({
     const { method, url: rawTarget, headers } = request
     const [rawPath, ...search] = rawTarget.split('?')
     if (!ownHost(request)) {
-      throw new RequestError(403, 'Use the local preview address')
+      throw new RequestError(403, publicOrigin === undefined ? 'Use the local preview address' : 'Use the configured preview address')
     }
     // Only the gateway sets a call header, on a call it admits to a function.
     // The pass works only on the internal listener. The binding's outcome
@@ -992,6 +1005,29 @@ export async function startPreviewGateway({
     }
     if (method === 'GET' && rawTarget === healthPath) {
       response.writeHead(204, responseSecurity).end()
+      return
+    }
+    if (publicOrigin !== undefined && headers.origin !== undefined
+      && (request.headersDistinct.origin?.length !== 1 || headers.origin !== publicOrigin)) {
+      throw new RequestError(403, 'Invalid origin')
+    }
+    if (issuerRoute(rawPath)) {
+      const path = rawPath.slice(issuerPrefix.length)
+      if (rawTarget.length > 8192 || !((path === '/authorize' && ['GET', 'POST'].includes(method)) || (path === '/logout' && method === 'GET'))) {
+        throw new RequestError(404, 'Unknown preview route')
+      }
+      if (method === 'POST' && headers.origin !== publicOrigin) {
+        throw new RequestError(403, 'Invalid origin')
+      }
+      const sent = new Headers()
+      const cookie = headers.cookie?.split(';').map(pair => pair.trim()).filter(pair => pair.startsWith(issuerCookie))
+      if (cookie?.length === 1) sent.set('cookie', cookie[0])
+      if (typeof headers['content-type'] === 'string') sent.set('content-type', headers['content-type'])
+      const body = method === 'POST' ? await readRequestBody(request, 16 * 1024) : undefined
+      const answer = await fetch(issuer + path + (search.length ? '?' + search.join('?') : ''), {
+        method, headers: sent, body, redirect: 'manual', signal: AbortSignal.timeout(5000),
+      })
+      await sendFetchResponse(response, answer)
       return
     }
     const sessionRequest = (target = rawTarget) => ({ method, target, headers: new Headers(request.headers) })
@@ -1026,7 +1062,7 @@ export async function startPreviewGateway({
       : session === undefined ? products.get(legacyId) : browserProduct(products, legacyId, productId)
     const product = moduleRoutes === undefined ? legacyProduct : products.get(id)
     const readablePageRequest = headers['registry-client'] === 'page'
-      && (headers.origin === undefined || headers.origin === origin)
+      && (headers.origin === undefined || headers.origin === browserOrigin())
       && (headers['sec-fetch-site'] === undefined || headers['sec-fetch-site'] === 'same-origin')
     if ((eventsRequest || authoredModule !== undefined || (session !== undefined && rawPath.startsWith('/registry/'))) && !readablePageRequest) {
       throw new RequestError(403, 'Open the service page to make this request')
@@ -1051,10 +1087,13 @@ export async function startPreviewGateway({
       ? arrived + (generation?.functionTimeouts[name] ?? initialTimeoutFor(name)) : undefined
     // Session's own deadline answer has no checked call ID yet, so it names a fresh one.
     const sendAdmissionTimeout = () => sendFunctionProblem(response, 504, publicCall ? undefined : newCallId(), functionTimeout, false)
-    const foreignOrigin = headers.origin !== undefined && headers.origin !== origin
+    const foreignOrigin = headers.origin !== undefined && headers.origin !== browserOrigin()
     const pageFunctionWrite = csrfMethods.has(method)
       && (rawPath === pageFunctionPrefix || rawPath.startsWith(pageFunctionPrefix + '/'))
-    if (!publicCall && pageFunctionWrite && csrfSourceAuthority(headers) !== headers.host) {
+    if (!publicCall && pageFunctionWrite && (publicOrigin === undefined
+      ? csrfSourceAuthority(headers) !== headers.host
+      : headers.origin === undefined && !(headers.referer?.startsWith('https://')
+        && csrfSourceAuthority(headers) === publicHost))) {
       response.writeHead(403, { ...responseSecurity, 'content-type': 'text/plain' }).end('Invalid origin')
       return
     }
@@ -1069,7 +1108,7 @@ export async function startPreviewGateway({
         return
       }
       if (!readablePageRequest
-        || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== origin)) {
+        || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== browserOrigin())) {
         response.setHeader(functionCallHeaders.id, newCallId())
         sendSessionProblem(response, 403)
         return
@@ -1143,7 +1182,7 @@ export async function startPreviewGateway({
       return
     }
     if (liveRoute !== undefined) {
-      await devUi.page(request, response, origin)
+      await devUi.page(request, response, browserOrigin())
       return
     }
     const suffixStart = authoredModule === undefined
@@ -1159,7 +1198,7 @@ export async function startPreviewGateway({
         machineRoute ? { 'www-authenticate': 'Bearer' } : {})
       return
     }
-    const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
+    const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), browserOrigin())
     if (machineRoute) {
       const refuse = () => sendSessionProblem(response, 401, ['refused', 'Forbidden'], { 'www-authenticate': 'Bearer' })
       // Authenticate before disclosing whether the function has a machine route.
@@ -1231,7 +1270,7 @@ export async function startPreviewGateway({
     if (!publicCall && (headers['registry-client'] !== 'page'
       || foreignOrigin
       || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
-      || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== origin))) {
+      || (!pageFunctionWrite && !['GET', 'HEAD'].includes(method) && headers.origin !== browserOrigin()))) {
       if (functionPrefix) {
         response.setHeader(functionCallHeaders.id, newCallId())
         sendSessionProblem(response, 403)
@@ -1365,9 +1404,9 @@ export async function startPreviewGateway({
     server.on('upgrade', (request, socket, head) => {
       void (async () => {
         const route = devUiRoute(request.url)
-        if (!ownHost(request) || request.headersDistinct.origin?.length !== 1 || request.headers.origin !== origin
+        if (!ownHost(request) || request.headersDistinct.origin?.length !== 1 || request.headers.origin !== browserOrigin()
           || request.method !== 'GET' || request.headers.upgrade?.toLowerCase() !== 'websocket'
-          || route === undefined || privateDevUiPath(route.path) || isApiPath(route.path) || moduleRoute(route.path) !== undefined) {
+          || route === undefined || issuerRoute(route.path) || privateDevUiPath(route.path) || isApiPath(route.path) || moduleRoute(route.path) !== undefined) {
           rejectUpgrade(socket, 403)
           return
         }

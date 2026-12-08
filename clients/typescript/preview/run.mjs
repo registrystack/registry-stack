@@ -245,6 +245,9 @@ async function run() {
       listeners.push(await startPreviewGateway({
         ...shared,
         origin: config.origin,
+        publicOrigin: sessionConfig.browserOrigin,
+        issuerUpstream: sessionConfig.issuerUpstream,
+        runId: config.runId,
         port: config.port,
         productId: artifact.product.id,
         breg: config.breg.baseUrl,
