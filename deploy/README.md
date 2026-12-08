@@ -507,6 +507,10 @@ Use this command for a service that declares a BReg project and a UI in `service
 Use the chart, product images, `rstack` and `registry-session` from the same verified source.
 Install Helm and mikefarah yq v4 on the build workstation. The reference chart serves one project per product.
 
+Reviewed bundles can include BReg, Casework and Evidence. Use the ordinary
+chart procedure for services that declare Coordinator or Messaging, including
+the shutdown order for in-flight work. [Chart inputs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract) · [Coordinated shutdown](OPERATIONS.md#back-up-a-consistent-installation)
+
 Prepare the deployment inputs on your build workstation.
 
 - Export the built application with `rstack --format json dev export-preview`. Save its JSON report and its output directory.

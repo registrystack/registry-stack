@@ -216,6 +216,23 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.write_plan()
         self.assert_rejected("scheduling")
 
+    def test_refuses_coordinator_and_messaging_without_a_reviewed_shutdown(self):
+        baseline = self.products
+        for product in ("coordinator", "messaging"):
+            message = f"Reviewed Helm service bundles do not support {product}."
+            self.values[product] = {"enabled": True, "serve": True}
+            self.output = self.scratch / f"declared-{product}"
+            self.products = [*baseline, {"id": product, "product": product, "project": "/opaque/workflow"}]
+            self.write_plan()
+            with self.subTest(product=product, source="service declaration"):
+                self.assert_rejected(message)
+            self.products = baseline
+            self.write_plan()
+            self.output = self.scratch / f"enabled-{product}"
+            with self.subTest(product=product, source="deployment values"):
+                self.assert_rejected(message)
+            del self.values[product]
+
     def test_refuses_product_ingress_for_a_session_service(self):
         self.values["breg"]["ingress"] = {"enabled": True}
         self.assert_rejected("breg.ingress")
@@ -247,15 +264,15 @@ class HelmServiceBundleTest(unittest.TestCase):
                 "--kubectl-bin", str(kubectl), "--bundle", str(self.output),
                 "--bundle-manifest-sha256", digest, *extra, "install"]
 
-    def operator_with_configmaps(self, update):
+    def operator_with_reviewed_input(self, file, update):
         command = self.operator()
-        configmaps_path = self.output / "configmaps.json"
-        configmaps = json.loads(configmaps_path.read_text())
-        update(configmaps["items"])
-        configmaps_path.write_text(json.dumps(configmaps), encoding="utf-8")
+        input_path = self.output / file
+        document = json.loads(input_path.read_text())
+        update(document)
+        input_path.write_text(json.dumps(document), encoding="utf-8")
         manifest_path = self.output / "bundle.json"
         manifest = json.loads(manifest_path.read_text())
-        manifest["files"]["configmaps.json"] = sha256(configmaps_path.read_bytes())
+        manifest["files"][file] = sha256(input_path.read_bytes())
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         command[command.index("--bundle-manifest-sha256") + 1] = sha256(manifest_path.read_bytes())
         return command
@@ -268,6 +285,21 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("file hashes differ", result.stderr)
         self.assertNotIn("Lease", result.stderr)
+
+    def test_operator_refuses_reviewed_coordinator_and_messaging_values_before_accessing_kubernetes(self):
+        for product in ("coordinator", "messaging"):
+            self.output = self.scratch / product
+            operator = self.operator_with_reviewed_input(
+                "values.json", lambda values: values.update({product: {"enabled": True, "serve": True}}),
+            )
+            kubectl = self.scratch / "kubectl"
+            kubectl.write_text('#!/bin/sh\ntouch "$0.called"\nexit 10\n', encoding="utf-8")
+            for action in ("install", "status", "stop"):
+                with self.subTest(product=product, action=action):
+                    result = subprocess.run([*operator[:-1], action], capture_output=True, text=True, check=False)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(f"Reviewed Helm service bundles do not support {product}.", result.stderr)
+                    self.assertFalse((self.scratch / "kubectl.called").exists())
 
     def test_operator_refuses_operations_the_bundle_does_not_review(self):
         operator = self.operator()[:-1]
@@ -305,21 +337,27 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.assertNotIn("Lease", result.stderr)
 
     def test_operator_refuses_a_reviewed_configmap_without_a_usable_name(self):
-        command = self.operator_with_configmaps(lambda items: items[0]["metadata"].update(name="Bad_Name"))
+        command = self.operator_with_reviewed_input(
+            "configmaps.json", lambda value: value["items"][0]["metadata"].update(name="Bad_Name"),
+        )
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("immutable ConfigMaps", result.stderr)
         self.assertNotIn("Lease", result.stderr)
 
     def test_operator_refuses_duplicate_reviewed_configmap_targets(self):
-        command = self.operator_with_configmaps(lambda items: items.append(dict(items[0])))
+        command = self.operator_with_reviewed_input(
+            "configmaps.json", lambda value: value["items"].append(dict(value["items"][0])),
+        )
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("immutable ConfigMaps", result.stderr)
         self.assertNotIn("Lease", result.stderr)
 
     def test_operator_accepts_the_chart_dns_name_shape_for_a_reviewed_configmap(self):
-        command = self.operator_with_configmaps(lambda items: items[0]["metadata"].update(name="front.runtime"))
+        command = self.operator_with_reviewed_input(
+            "configmaps.json", lambda value: value["items"][0]["metadata"].update(name="front.runtime"),
+        )
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Cannot acquire Lease", result.stderr)
