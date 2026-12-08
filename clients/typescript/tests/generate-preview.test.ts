@@ -296,6 +296,8 @@ test('server-side Proposal intake keeps page and Function reads without a start 
     '  void reads.get("proposal-id")',
     '  // @ts-expect-error Proposal start belongs to the service Function.',
     '  void reads.start',
+    '  // @ts-expect-error This preview requires explicit Proposal profile selection.',
+    '  void client.licences.proposals',
     '  // @ts-expect-error This profile cannot read Proposals.',
     '  void client.licences.proposalsAs("facility-reader")',
     '}',
@@ -318,6 +320,7 @@ for (const { licences } of [createRegistryClient(), createRegistryServerClient({
   const reads = licences.proposalsAs('facility-correction-applier')
   assert.equal(typeof reads.get, 'function')
   assert.equal('start' in reads, false)
+  assert.equal('proposals' in licences, false)
   assert.deepEqual(await reads.list(), { items: [], nextCursor: null })
   assert.throws(() => licences.proposalsAs('facility-reader'), TypeError)
 }
@@ -333,10 +336,17 @@ test('preview generation splits page and function bindings and keeps request cre
   const facility = fileURLToPath(new URL('../../../products/breg/generated/facility/generated/openapi.json', import.meta.url))
   const supported = generateFrom(facility, '--author-profile', 'licences=facility-correction-author')
   assert.equal(supported.status, 0, supported.stderr)
-  const authoredPage = readFileSync(join(generated, 'service.ts'))
-  assert.match(authoredPage.toString('utf8'), /facility-correction-author/u)
-  // Exact page output for an explicitly declared browser author.
-  assert.equal(createHash('sha256').update(authoredPage).digest('hex'),
+  const authoredPage = readFileSync(join(generated, 'service.ts'), 'utf8')
+  assert.match(authoredPage, /facility-correction-author/u)
+  const versionComment = (value: string) => `// Generated for Stack version ${value}, client version ${value}.`
+  const versionCheck = (value: string) => `assertClientVersion(${JSON.stringify(value)})`
+  assert.ok(authoredPage.includes(versionComment(version)))
+  assert.ok(authoredPage.includes(versionCheck(version)))
+  // The fingerprint represents the 0.55.1 authored page, with only its release stamps normalized.
+  const snapshot = authoredPage
+    .replace(versionComment(version), versionComment('0.55.1'))
+    .replace(versionCheck(version), versionCheck('0.55.1'))
+  assert.equal(createHash('sha256').update(snapshot).digest('hex'),
     '394d7dbac03c8638785b6af31106c1e03643ec022033925695b02bc465aeb44f')
   const refused = generateFrom(facility, '--author-profile', 'licences=facility-reader')
   assert.equal(refused.status, 1)
