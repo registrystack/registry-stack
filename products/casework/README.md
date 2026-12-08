@@ -157,8 +157,10 @@ A stage whose `asks` policy sets `requireAnswerBeforeApproval: true` refuses an
 `approve` decision while the task's latest ask marker is `waiting` or
 `expired`. Casework returns 409 `review.ask-answer-required` without recording
 the decision. Answering the ask changes the marker to `answered` and permits a
-revision-fenced approval. `reject` and `changes-requested` remain available so
-an office can end or return work when the applicant cannot supply the reply.
+revision-fenced approval. A newer ask supersedes an older expired ask for
+this check, so an expired ask blocks approval only while it is the latest.
+`reject` and `changes-requested` remain available so an office can end or return
+work when the applicant cannot supply the reply.
 Omitting the field, or setting it to `false`, preserves the earlier approval
 behavior and policy bytes.
 
