@@ -55,7 +55,14 @@ def ctl(binary, command, *args, refusal=None):
     return document
 
 
-def fixture(root):
+def fixture(root, *, add_optional_field=False):
+    optional_field = ""
+    if add_optional_field:
+        optional_field = """      - id: notes
+        type: string
+        maximumLength: 100
+        classification: internal
+"""
     project = root / "project"
     (project / "tests").mkdir(parents=True)
     (project / "registry.yaml").write_text(
@@ -90,7 +97,7 @@ recordTypes:
         maximumLength: 12
         classification: internal
         generate: {{type: random, prefix: "REF-", length: 8}}
-accessProfiles:
+{optional_field}accessProfiles:
   editor:
     default: true
     principalClaim: registry_principal
@@ -346,9 +353,10 @@ def digest(path):
 
 
 def exercise(root, container, postgres_port, release, legacy, candidate):
+    predecessor_version = f"0.{release}.0"
     for binary in legacy:
         version = run(binary, "--version").decode().split()[-1]
-        assert version == f"0.{release}.0", (binary.name, version)
+        assert version == predecessor_version, (binary.name, version)
     root.mkdir()
     project = fixture(root)
     binding, token = credentials(root)
@@ -359,6 +367,10 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     baseline, _ = package(
         legacy[0], project, runtime(root, f"r{release}_test", postgres_port, pending), root, binding
     )
+    baseline_manifest = json.loads((baseline / "package.json").read_bytes())["manifest"]
+    compiler_release = baseline_manifest["compiler"].get("release")
+    expected_release = predecessor_version if release == "55" else None
+    assert compiler_release == expected_release, (expected_release, compiler_release)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -374,8 +386,9 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     assert ctl(candidate[0], "status", "--runtime-config", restored)[
         "activePackageDigest"
     ] == digest(baseline)
+    # Verify the marked seal's original build with the tools that sealed it.
     ctl(
-        candidate[0],
+        legacy[0] if release == "55" else candidate[0],
         "verify",
         "--runtime-config",
         restored,
@@ -385,20 +398,37 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
     assert diff["changes"] == [], diff["changes"]
     direct_diff = ctl(candidate[0], "diff", project, "--package", baseline)
     assert direct_diff["changes"] == diff["changes"]
-    assert direct_diff["baselinePackageRevision"] == diff["baselinePackageRevision"]
+    assert direct_diff["baselinePackageRevision"] == diff["baselinePackageRevision"] == digest(baseline)
     assert direct_diff["baselineAssurance"] == "integrity-only"
     build = root / "candidate"
     build.mkdir()
+    candidate_version = run(candidate[0], "--version").decode().split()[-1].removesuffix("-dev")
+    release_only = compiler_release != candidate_version
+    # A matching compiler needs an additive change to exercise activation.
+    candidate_project = project if release_only else fixture(build, add_optional_field=True)
     rehearsal = runtime(root, f"r{release}_rehearsal", postgres_port, baseline)
     successor, baseline_fingerprint_drift = package(
-        candidate[0], project, rehearsal, build, binding, baseline
+        candidate[0], candidate_project, rehearsal, build, binding, baseline
     )
+    successor_manifest = json.loads((successor / "package.json").read_bytes())["manifest"]
+    assert successor_manifest["compiler"]["release"] == candidate_version
     plan = json.loads((successor / "database/migration-plan.json").read_bytes())
     assert plan["fromPackageDigest"] == digest(baseline)
-    assert plan.get("changes", []) == [] and plan["statements"] == []
+    if release_only:
+        assert plan.get("changes", []) == [] and plan["statements"] == []
+    else:
+        assert plan["changes"] == [{
+            "class": "compatible-additive",
+            "code": "field-added-optional",
+            "target": {"kind": "field", "recordTypeId": "entry", "memberId": "notes"},
+        }], plan["changes"]
+        assert plan["statements"]
     activation = ["--runtime-config", restored, "--package", successor]
-    ctl(candidate[0], "plan", *activation)
-    if release == "53":
+    planned = ctl(candidate[0], "plan", *activation)
+    assert planned["activePackageDigest"] == digest(baseline)
+    assert planned["packageDigest"] == digest(successor)
+    assert planned["activation"] == "successor" and planned["pending"] is True
+    if release in ("53", "55"):
         tampered = root / "tampered"
         shutil.copytree(baseline, tampered)
         openapi = tampered / "openapi/openapi.json"
@@ -414,31 +444,32 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
             successor,
             refusal="apply.package.refused",
         )
-        intact = runtime(root, f"r{release}_restored", postgres_port, successor)
-        for command in ("plan", "apply"):
-            ctl(
+        if release == "53":
+            intact = runtime(root, f"r{release}_restored", postgres_port, successor)
+            for command in ("plan", "apply"):
+                ctl(
+                    candidate[0],
+                    command,
+                    "--runtime-config",
+                    intact,
+                    "--package",
+                    successor,
+                    refusal="apply.package.active-mismatch",
+                )
+            older = (
+                REPO / "crates/registry-breg/tests/fixtures/v0.52.0-notification-predecessor/package"
+            )
+            invalid = runtime(root, f"r{release}_restored", postgres_port, older)
+            report = ctl(
                 candidate[0],
-                command,
+                "apply",
                 "--runtime-config",
-                intact,
+                invalid,
                 "--package",
                 successor,
-                refusal="apply.package.active-mismatch",
+                refusal="apply.package.predecessor-unreadable",
             )
-        older = (
-            REPO / "crates/registry-breg/tests/fixtures/v0.52.0-notification-predecessor/package"
-        )
-        invalid = runtime(root, f"r{release}_restored", postgres_port, older)
-        report = ctl(
-            candidate[0],
-            "apply",
-            "--runtime-config",
-            invalid,
-            "--package",
-            successor,
-            refusal="apply.package.predecessor-unreadable",
-        )
-        assert "v0.52" in report["diagnostics"][0]["message"]
+            assert "v0.52" in report["diagnostics"][0]["message"]
         restored = runtime(root, f"r{release}_restored", postgres_port, baseline, port)
         assert ctl(candidate[0], "status", "--runtime-config", restored)[
             "activePackageDigest"
@@ -454,13 +485,14 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
         "--acknowledge-original-retired",
     )
     with serving(candidate[1], active, port):
-        assert ctl(candidate[0], "status", "--runtime-config", active)[
-            "activePackageDigest"
-        ] == digest(successor)
+        status = ctl(candidate[0], "status", "--runtime-config", active)
+        assert status["activePackageDigest"] == digest(successor)
+        assert status["maintenanceStatus"] == "ready"
         retained = native_record(port, token, written["recordId"])
     for field in ("recordId", "revisionId", "domainData"):
         assert retained[field] == written[field], field
-    print(f"v0.{release}.0 to candidate passed with an unchanged model and retained Record")
+    model = "an unchanged model" if release_only else "one optional field added"
+    print(f"v{predecessor_version} to v{candidate_version} passed with {model} and retained Record code")
     print(f"  predecessor {digest(baseline)}")
     print(f"  successor   {digest(successor)}")
     print(f"  baseline fingerprint drift finding: {baseline_fingerprint_drift}")
@@ -468,7 +500,7 @@ def exercise(root, container, postgres_port, release, legacy, candidate):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for prefix in ("v053", "v054", "candidate"):
+    for prefix in ("v053", "v054", "v055", "candidate"):
         for tool in ("bregctl", "breg"):
             parser.add_argument(f"--{prefix}-{tool}", required=True, type=Path)
     parser.add_argument("--postgres-image", default="postgres:18.7")
@@ -518,6 +550,7 @@ def main():
             for release, tools in (
                 ("53", (args.v053_bregctl, args.v053_breg)),
                 ("54", (args.v054_bregctl, args.v054_breg)),
+                ("55", (args.v055_bregctl, args.v055_breg)),
             ):
                 exercise(
                     Path(temporary) / release,

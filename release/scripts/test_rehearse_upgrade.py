@@ -821,7 +821,7 @@ def dump_json(path: Path, document: object) -> None:
 
 
 class BregSuccessorRehearsalTest(unittest.TestCase):
-    def test_v055_bridge_runs_the_native_fixture_with_both_verified_releases(self) -> None:
+    def test_v055_bridge_runs_the_native_fixture_with_all_three_verified_releases(self) -> None:
         root = Path("/private/fixture")
         work = root / "bridge"
         built = root / "bin"
@@ -833,7 +833,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         self.assertEqual(fetch.call_args_list, [
             unittest.mock.call(tag, "linux-amd64", work / tag / "download", work / tag / "bin",
                                ("breg", "bregctl"), require_provenance=True)
-            for tag in ("v0.53.0", "v0.54.0")
+            for tag in ("v0.53.0", "v0.54.0", "v0.55.0")
         ])
         [command] = run.call_args.args
         self.assertEqual(Path(command[1]), ROOT / "products/breg/scripts/test-released-predecessors.py")
@@ -844,9 +844,11 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             "--v053-bregctl": str(work / "v0.53.0/bin/bregctl"),
             "--v054-breg": str(work / "v0.54.0/bin/breg"),
             "--v054-bregctl": str(work / "v0.54.0/bin/bregctl"),
+            "--v055-breg": str(work / "v0.55.0/bin/breg"),
+            "--v055-bregctl": str(work / "v0.55.0/bin/bregctl"),
             "--postgres-image": MODULE.POSTGRES_IMAGE,
         })
-        self.assertEqual(result["from"], ["v0.53.0", "v0.54.0"])
+        self.assertEqual(result["from"], ["v0.53.0", "v0.54.0", "v0.55.0"])
         self.assertTrue(result["retainedRecordsVerified"])
 
     def test_different_releases_use_the_existing_registry_model(self) -> None:
