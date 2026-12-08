@@ -1476,7 +1476,8 @@ def encrypted_project(root, name):
             "    primaryDataset: directory\n"
             "    mutationMode: mutable\n"
             "    classification: restricted\n"
-            "    display: {label: Note, description: A note whose body is encrypted.}\n"
+            "    label: Note\n"
+            "    description: A note whose body is encrypted.\n"
             "    fields:\n"
             "      - {id: title, type: string, required: true, minimumLength: 1,"
             " maximumLength: 160, classification: internal}\n"
@@ -1905,7 +1906,7 @@ def verify_restart(root, bin_dir, product):
             records = (checkout / "records.yaml").read_text()
             inventory = root / "operator-records.yaml"
             inventory.write_text(records.replace(
-                "locations:\n", "locations:\n  - id: retained-counter\n    timezone: UTC\n", 1,
+                "locations:\n", "locations:\n  retained-counter:\n    timezone: UTC\n", 1,
             ))
             checked(
                 bin_dir / "schedulingctl", "records", "apply",
