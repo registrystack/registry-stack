@@ -495,6 +495,28 @@ async fn sign_out_without_a_session_clears_the_cookie_and_lands_on_the_signed_ou
 }
 
 #[tokio::test]
+async fn signed_out_link_returns_to_a_signed_page_when_the_first_page_is_public() {
+    let harness = Harness::start_with(Options {
+        edit: Box::new(|document| {
+            document.replacen(
+                "pages:\n",
+                "pages:\n  - prefix: /public/\n    public: true\n",
+                1,
+            )
+        }),
+        ..Options::default()
+    })
+    .await;
+    let page = harness.get("/session/signed-out", None).await;
+    assert_eq!(page.status, StatusCode::OK);
+    let sign_in = "/session/sign-in?return=%2Fapply%2F";
+    assert!(page
+        .body
+        .contains(&format!("href=\"{sign_in}\">Return to service</a>")));
+    assert_eq!(harness.get(sign_in, None).await.status, StatusCode::FOUND);
+}
+
+#[tokio::test]
 async fn sign_out_from_a_foreign_origin_is_refused_and_the_session_survives() {
     let harness = Harness::start().await;
     let citizen = harness.sign_in("/apply/", "citizen-a").await;

@@ -248,6 +248,9 @@ export async function publicFunctionsPreview(browser, origin, _journey, report) 
     const withCookie = await functionCall('search', { name: withheldName })
     assert.deepEqual(withCookie.body, hidden.body)
     assert.equal(withCookie.status, hidden.status)
+    await page.goto(new URL('/session/signed-out', origin).href)
+    const returnLink = page.getByRole('link', { name: 'Return to service' })
+    assert.equal(await returnLink.getAttribute('href'), '/session/sign-in?return=%2Fstaff%2F')
     await verifyPublicAudit(report)
     return { publicDirectory: true, publicAvailability: true, signedStaffAtSameAddress: true, aggregateAudit: true }
   } finally {
