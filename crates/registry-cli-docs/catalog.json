@@ -30808,7 +30808,7 @@
                 },
                 {
                   "display": "--strict",
-                  "description": "Serve the built preview with its page policy, ignoring ui.dev",
+                  "description": "Serve the built preview with its page policy, ignoring ui.dev. Require a working sandbox for functions",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
