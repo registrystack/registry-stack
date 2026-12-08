@@ -170,6 +170,111 @@ try {
 `, compile())
 })
 
+test('public preview releases each pass with the status delivered by the gateway', t => {
+  const { generate, compile } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-public-function', 'find',
+    '--preview-service-function', 'find=licence-registry:breg')
+  assert.equal(result.status, 0, result.stderr)
+  runScript(`
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+const [compiled, packageRoot] = process.argv.slice(2)
+const { build } = await import(join(packageRoot, 'node_modules/esbuild/lib/main.js'))
+const preview = join(packageRoot, 'preview')
+const { createFunctionGenerations } = await import(join(preview, 'function-generation.mjs'))
+const { previewPolicy, startPreviewGateway } = await import(join(preview, 'gateway.mjs'))
+const { functionHostAuthorizer, startFunctionHost } = await import(join(preview, 'host.mjs'))
+const { functionCallHeaders, functionDoorHeaders, publicCallerHeader } = await import(join(preview, 'call-pass.mjs'))
+const cases = new Map([
+  ['fit', { digit: '1', status: 200, bytes: 4 * 1024 * 1024 }],
+  ['oversized', { digit: '2', status: 500, code: 'function.answer-too-large' }],
+  ['undecodable', { digit: '3', status: 500, code: 'function.failed' }],
+  ['empty', { digit: '4', status: 204, bytes: 0 }],
+])
+const module = join(compiled, 'find.mjs')
+await build({ stdin: { resolveDir: compiled, contents: [
+  "import { gzipSync } from 'node:zlib'",
+  "import { defineFunction } from './server.js'",
+  "export default defineFunction('find', request => {",
+  "  const route = new URL(request.url).pathname.split('/').pop()",
+  "  if (route === 'empty') return new Response(null, { status: 204 })",
+  "  const bytes = 4 * 1024 * 1024 + (route === 'oversized' ? 1 : 0)",
+  "  const body = route === 'undecodable' ? 'test fixture' : gzipSync(new Uint8Array(bytes))",
+  "  return new Response(body, { headers: { 'content-encoding': 'gzip' } })",
+  "})",
+].join('\\n') }, bundle: true, platform: 'node', format: 'esm', target: 'node24', outfile: module })
+const releases = []
+const finished = Promise.withResolvers()
+const server = createServer((request, response) => {
+  assert.equal(request.method, 'DELETE')
+  assert.equal(request.url, '/registry-call-pass')
+  releases.push([routesForPass.get(request.headers.authorization), Number(request.headers[functionDoorHeaders.status])])
+  response.writeHead(204).end()
+  if (releases.length === cases.size) finished.resolve()
+})
+server.listen(0, '127.0.0.1')
+await once(server, 'listening')
+const passFor = digit => 'rsp1_fixture2_' + digit.repeat(43)
+const routesForPass = new Map([...cases].map(([route, { digit }]) => ['Bearer ' + passFor(digit), route]))
+const policy = { page: '/', functions: ['find'], publicFunctions: ['find'], actors: { staff: { breg: {} } } }
+const generations = createFunctionGenerations({
+  childEntry: join(preview, 'function-child.mjs'), pointer: join(compiled, 'pointer.json'),
+  async load() {
+    return {
+      staticFiles: new Map([['/', { data: Buffer.from('Preview'), type: 'text/html; charset=utf-8' }]]),
+      policy: previewPolicy(policy), functionTimeouts: { find: 10_000 }, machineFunctions: new Set(),
+      functionLimits: { find: { bodyBytes: 1_048_576, concurrency: { total: 4, perCaller: 4 } } },
+      functions: [{ name: 'find', module, log: () => {}, host: {
+        productsUrl: '127.0.0.1:' + server.address().port, secrets: {}, bundleDigest: 'b'.repeat(64),
+        declarationDigest: 'd'.repeat(64), serviceId: 'licensing', limits: { timeoutSeconds: 10, bodyBytes: 1_048_576 },
+      } }],
+    }
+  },
+})
+let host
+let gateway
+try {
+  await generations.start()
+  const functionKey = 'disposable-preview-host-key-fixture'
+  host = await startFunctionHost(undefined, {
+    authorize: functionHostAuthorizer(functionKey), coordinatorOnly: new Set(), machineFunctions: new Set(), generations,
+  })
+  const session = {
+    async check({ target }) {
+      const { digit } = cases.get(target.split('/').pop())
+      const id = digit.repeat(32)
+      return { kind: 'allow', headers: new Headers({
+        [functionCallHeaders.id]: id, [functionCallHeaders.pass]: passFor(digit),
+        [functionCallHeaders.timeout]: '10000', [functionCallHeaders.caller]: publicCallerHeader,
+        traceparent: '00-' + id + '-' + digit.repeat(16) + '-01',
+      }) }
+    },
+    async release() { assert.fail('the binding releases a started call') },
+  }
+  gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'licences', breg: host.origin, preview: policy,
+    application: host.origin, functionKey, session, generations,
+  })
+  await Promise.all([...cases].map(async ([route, expected]) => {
+    const answer = await fetch(gateway.origin + '/api/functions/find/' + route)
+    assert.equal(answer.status, expected.status, route)
+    if (expected.code) assert.equal((await answer.json()).code, expected.code)
+    else assert.equal((await answer.arrayBuffer()).byteLength, expected.bytes)
+  }))
+  await Promise.race([finished.promise, wait(3000, null, { ref: false }).then(() => assert.fail('each pass must end'))])
+  assert.deepEqual(releases.sort(), [...cases].map(([route, { status }]) => [route, status]).sort())
+} finally {
+  await gateway?.close()
+  await host?.close()
+  await generations.close()
+  server.close()
+}
+`, compile(), root)
+})
+
 test('the generated binding hands each function its own typed manifest connections', t => {
   const { generated, generate, compile } = previewProject(t)
   assert.equal(generate('--author-profile', 'licences=licence-holder').status, 0)
