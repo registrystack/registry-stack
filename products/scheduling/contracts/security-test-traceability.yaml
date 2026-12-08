@@ -143,6 +143,8 @@ entries:
       - {path: crates/registry-scheduling/src/auth.rs, name: a_read_without_the_reads_scope_is_a_profile_refusal_but_still_mutates}
       - {path: crates/registry-scheduling/src/auth.rs, name: the_explain_path_demands_its_own_scope}
       - {path: crates/registry-scheduling/src/config.rs, name: scopes_retention_and_destinations_are_refused_at_their_member}
+      - {path: crates/registry-scheduling/src/config.rs, name: availability_scope_must_stay_disjoint_from_other_oidc_authority}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/public_availability.rs, name: the_availability_scope_reads_only_the_bounded_availability_route, features: [postgres-test]}
       - {path: crates/registry-platform-oidc/src/authorization_claims.rs, name: any_partial_core_grant_set_is_rejected}
       - {path: crates/registry-casework/src/task_grants/native_exchange_tests.rs, name: approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid, features: [postgres-test]}
   - id: SCHEDULING-SEC-05
@@ -226,6 +228,7 @@ entries:
       - {path: crates/registry-scheduling-client/tests/http_boundary.rs, name: edge_answers_stay_edge_talk}
   - id: SCHEDULING-SEC-14
     tests:
+      - {path: crates/registry-scheduling/tests/postgres_commitments/public_availability.rs, name: a_public_availability_answer_requires_a_value_free_audit_receipt, features: [postgres-test]}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: original_appointment_receipt_disclosure_requires_both_audit_entries}
       - {path: crates/registry-scheduling/src/audit.rs, name: a_response_record_is_stamped_with_its_identity_exactly_once}
       - {path: crates/registry-scheduling/src/audit.rs, name: a_request_record_omits_only_the_decision}

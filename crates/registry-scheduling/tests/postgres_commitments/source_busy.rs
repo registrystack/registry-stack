@@ -559,6 +559,7 @@ fn source_router_with_auth(
     let keying = AuditHashSecret::new(vec![0x42; 32]).expect("the test audit hash secret");
     let profiles = AuthorizationProfiles {
         reads_scope: "scheduling-read".to_owned(),
+        availability_scope: None,
         explain_scope: "scheduling-explain".to_owned(),
         appointment_read_profiles: operational_profiles,
         busy_import_profiles: busy_profiles.clone(),

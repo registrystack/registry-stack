@@ -38,9 +38,17 @@ callers holding bearer tokens from a configured issuer.
       crates/registry-scheduling/src/http.rs,
       a_development_assertion_answers_with_one_bearer_challenge_and_claims_check;
       crates/registry-scheduling/tests/postgres_commitments/operational_reads.rs. */}
-- Callers are untrusted until the token verifies against the configured key source and carries a
-  complete scheduling task grant (service, location, actions).
-  A partial grant is refused, never honoured partially (SCHEDULING-SEC-04, SCHEDULING-SEC-05).
+- Scheduling verifies each access token against the configured key source. A capacity change also
+  requires a complete task grant covering the service, location and action. Scheduling refuses
+  partial grant claims (SCHEDULING-SEC-04, SCHEDULING-SEC-05).
+- Configure `authentication.oidc.availabilityScope` to grant a service identity access to
+  `GET /v1/availability` only. Use a scope distinct from every other Scheduling route scope.
+  The route applies the published offering and location bounds, a 62-day maximum search span,
+  and the existing cursor and page limits (SCHEDULING-SEC-04).
+  {/* Evidence: crates/registry-scheduling/src/config.rs availability_scope_must_stay_disjoint_from_other_oidc_authority;
+      crates/registry-scheduling/src/service.rs availability_with_selection;
+      crates/registry-scheduling/tests/postgres_commitments/public_availability.rs
+      the_availability_scope_reads_only_the_bounded_availability_route. */}
 - The issuer and task-grant authorities are trusted to say who a caller is and whether a grant is
   still live.
   Declared issuer and key addresses are trusted on the operator's word (SCHEDULING-RES-10).
@@ -98,10 +106,17 @@ A refused `request` entry opens no transaction; a refused `response` entry after
 `service.unavailable` with the commitment in place.
 `/ready` follows the audit writer.
 
+A read admitted by `availabilityScope` requires an audit entry before Scheduling returns the page.
+The entry carries the service's pseudonym, a fixed operation and outcome, and an audit correlation
+generated independently of the request. Scheduling records no visitor data with it.
+The caller receives `service.unavailable` when the destination refuses the entry.
+
 {/* Evidence: crates/registry-scheduling/tests/postgres_commitments.rs
     a_refused_request_entry_opens_no_capacity_transaction,
     a_failed_capacity_transaction_pairs_its_request_entry,
     a_replayed_receipt_is_released_only_after_its_response_entry_is_accepted;
+    crates/registry-scheduling/tests/postgres_commitments/public_availability.rs
+    a_public_availability_answer_requires_a_value_free_audit_receipt;
     crates/registry-scheduling/src/http.rs ready;
     crates/registry-scheduling/src/service.rs audit_ready. */}
 

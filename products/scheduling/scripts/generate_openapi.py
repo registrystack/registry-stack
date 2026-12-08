@@ -1013,6 +1013,7 @@ def document(contract: dict) -> dict:
         "/v1/availability": {"get": operation(
             "Search published availability",
             "AvailabilityPage",
+            authority="availability-read",
             parameters=[
                 OFFERING_QUERY,
                 parameter(
@@ -1040,7 +1041,7 @@ def document(contract: dict) -> dict:
                 ),
                 LIMIT_QUERY,
             ],
-            description="Bounded availability. Exact-time offerings answer in grid slots and arrival-window offerings answer in published windows; only entries with capacity left are listed, so a slot nobody can serve is not availability. Optional durationMinutes and resource values are hard constraints with no fallback. A search spans at most 62 days from start, and a wider ask continues by cursor.",
+            description="Bounded availability. Exact-time offerings answer in grid slots and arrival-window offerings answer in published windows. Each entry has capacity left. Optional durationMinutes and resource values are hard constraints with no fallback. The end is clipped to 62 days from start, and the cursor continues within that interval. The configured readsScope admits this route. An optional dedicated availabilityScope also admits this route and requires a product audit receipt before the page is returned.",
         )},
         "/v1/availability/preview": {"post": operation(
             "Preview physical capacity for a complete resource bundle",
@@ -1222,7 +1223,7 @@ def document(contract: dict) -> dict:
                     "type": "http",
                     "scheme": "bearer",
                     "bearerFormat": "JWT",
-                    "description": "A fresh access token from the configured issuer, for this deployment's audience, signed by a key the issuer published. Catalogue, availability, and ordinary owned-record reads demand the configured reads scope (scheduling:read by default); the explain path demands the configured explain scope (scheduling:explain by default), which is never the reads scope. Source-manager detail accepts appointment.read with the exact retained manager and service/location binding and fresh online status, without a general reads scope. The operational work list demands exactly one explicitly configured operational profile; catalogue scopes and task grants never authorize it. A mutating route demands no scope at all: its authority is the complete task grant the token carries, whose scheduling permissions the service checks against the offering's service and location and the action the route performs (hold.create, hold.release, appointment.create, appointment.reschedule, appointment.cancel, attendance.record). Source-managed creation instead uses hold.create-for or appointment.create-for and always checks fresh online status. A token with partial grant claims is refused rather than half-trusted.",
+                    "description": "A fresh access token from the configured issuer, for this deployment's audience, signed by a key the issuer published. The configured reads scope admits catalogue, availability, availability preview, and ordinary owned-record reads (scheduling:read by default). An optional distinct availabilityScope admits GET /v1/availability only. The explain path requires its own configured scope (scheduling:explain by default). Source-manager detail accepts appointment.read with the exact retained manager and service/location binding and fresh online status, without a general reads scope. The operational work list demands exactly one explicitly configured operational profile; catalogue scopes and task grants never authorize it. A mutating route demands no scope at all: its authority is the complete task grant the token carries, whose scheduling permissions the service checks against the offering's service and location and the action the route performs (hold.create, hold.release, appointment.create, appointment.reschedule, appointment.cancel, attendance.record). Source-managed creation instead uses hold.create-for or appointment.create-for and always checks fresh online status. A token with partial grant claims is refused rather than half-trusted.",
                 },
             },
             "schemas": schemas(entries),
@@ -1325,6 +1326,7 @@ def handler_wiring(
         authority = "unauthenticated"
         for function, value in (
             ("authenticate_read", "reads-scope"),
+            ("authenticate_availability", "availability-read"),
             ("authenticate_appointment_detail", "appointment-detail"),
             ("authenticate_explain", "explain-scope"),
             ("authenticate_operational_read", "operational-profile"),
