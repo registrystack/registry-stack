@@ -11,6 +11,7 @@
 
 use std::{fmt, fs, io, path::Path};
 
+use registry_platform_config::session_functions::PageMatch;
 use registry_platform_config::{LoadedRuntimeConfig, PostureReport};
 use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{Diagnostic, Reader, Report};
@@ -914,6 +915,7 @@ impl Guarded {
 struct GuardedRoute<'a> {
     name: String,
     prefix: String,
+    match_mode: PageMatch,
     kind: Guarded,
     cluster: &'a str,
     prefix_rewrite: Option<&'a str>,
@@ -929,6 +931,7 @@ impl<'a> GuardedRoute<'a> {
         Self {
             name,
             prefix,
+            match_mode: PageMatch::Prefix,
             kind,
             cluster: upstream.cluster.as_str(),
             prefix_rewrite: upstream
@@ -942,6 +945,14 @@ impl<'a> GuardedRoute<'a> {
                 .map(|filter| filter.as_str())
                 .collect(),
             log_module: None,
+        }
+    }
+
+    fn match_field(&self) -> &'static str {
+        match self.match_mode {
+            PageMatch::Exact => "path",
+            PageMatch::Prefix if self.prefix.ends_with('/') => "prefix",
+            PageMatch::Prefix => "path_separated_prefix",
         }
     }
 }
@@ -960,18 +971,21 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         ))
     });
     let pages = config.pages.iter().filter_map(|page| {
-        Some(GuardedRoute::upstream(
+        let mut route = GuardedRoute::upstream(
             gateway_route_name(Route::Page(page)),
             page.prefix.clone(),
             Guarded::Page,
             page.upstream.as_ref()?,
-        ))
+        );
+        route.match_mode = page.match_mode;
+        Some(route)
     });
     // Every function reaches the one function host at its public path, with
     // every host filter off.
     let functions = config.functions().iter().map(|function| GuardedRoute {
         name: gateway_route_name(Route::Function(function)),
         prefix: function.prefix(),
+        match_mode: PageMatch::Prefix,
         kind: Guarded::Function,
         cluster: FUNCTIONS_CLUSTER,
         prefix_rewrite: None,
@@ -985,6 +999,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
     let unknown = (!config.functions().is_empty()).then(|| GuardedRoute {
         name: UNKNOWN_FUNCTION_ROUTE.to_owned(),
         prefix: FUNCTIONS_PREFIX.to_owned(),
+        match_mode: PageMatch::Prefix,
         kind: Guarded::UnknownFunction,
         cluster: "",
         prefix_rewrite: None,
@@ -999,6 +1014,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
         .map(|function| GuardedRoute {
             name: format!("machine-function-{}", function.id.as_str()),
             prefix: format!("{MACHINE_FUNCTIONS_PREFIX}{}", function.id.as_str()),
+            match_mode: PageMatch::Prefix,
             kind: Guarded::Machine,
             cluster: FUNCTIONS_CLUSTER,
             prefix_rewrite: Some(function.prefix.as_str()),
@@ -1009,6 +1025,7 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
     let unknown_machine = config.has_machine_door().then(|| GuardedRoute {
         name: "registry-session.unknown-machine-function".to_owned(),
         prefix: MACHINE_FUNCTIONS_PREFIX.to_owned(),
+        match_mode: PageMatch::Prefix,
         kind: Guarded::UnknownMachine,
         cluster: "",
         prefix_rewrite: None,
@@ -1037,6 +1054,9 @@ fn guarded_routes(config: &RuntimeConfig) -> Result<Vec<GuardedRoute<'_>>, Gatew
                 "the prefix {} is not a path the service accepts",
                 quoted(&route.prefix)
             ));
+        }
+        if !route.match_mode.valid_for_prefix(&route.prefix) {
+            findings.push("an exact page match requires the root path /".to_owned());
         }
         if let Some(earlier) = routes[..index]
             .iter()
@@ -1183,14 +1203,10 @@ fn routes(config: &RuntimeConfig, guarded: &[GuardedRoute<'_>]) -> String {
     }
     for route in guarded {
         out.push_str(&format!("- name: {}\n", quoted(&route.name)));
-        // A prefix without a closing `/` holds its own path and the paths
-        // below it at a segment boundary, as `prefix_holds` does.
-        let kind = if route.prefix.ends_with('/') {
-            "prefix"
-        } else {
-            "path_separated_prefix"
-        };
-        match_lines(&mut out, &format!("{kind}: {}", quoted(&route.prefix)));
+        match_lines(
+            &mut out,
+            &format!("{}: {}", route.match_field(), quoted(&route.prefix)),
+        );
         match route.kind {
             Guarded::UnknownFunction | Guarded::UnknownMachine => {
                 out.push_str("  direct_response:\n    status: 404\n")
@@ -1659,12 +1675,10 @@ fn internal_listener(internal: &Internal<'_>, check_timeout_milliseconds: u64) -
     ));
     for route in &internal.routes {
         routes.push_str(&format!("- name: {}\n", quoted(&route.name)));
-        let kind = if route.prefix.ends_with('/') {
-            "prefix"
-        } else {
-            "path_separated_prefix"
-        };
-        match_lines(&mut routes, &format!("{kind}: {}", quoted(&route.prefix)));
+        match_lines(
+            &mut routes,
+            &format!("{}: {}", route.match_field(), quoted(&route.prefix)),
+        );
         routes.push_str(&format!(
             "  route:\n    cluster: {}\n",
             quoted(route.cluster)

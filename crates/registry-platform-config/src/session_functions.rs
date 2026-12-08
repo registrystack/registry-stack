@@ -23,8 +23,56 @@ pub const SESSION_RUNTIME_FORMAT: FormatSpec<'static> = FormatSpec {
     removed_keys: &[],
 };
 
+/// The prefix Session keeps for its own public routes.
+pub const SESSION_PREFIX: &str = "/session/";
 pub const FUNCTIONS_PREFIX: &str = "/api/functions/";
 pub const MACHINE_FUNCTIONS_PREFIX: &str = "/api/machine/functions/";
+
+/// Whether `prefix` holds a path. A trailing slash requires that slash,
+/// while a prefix without one holds its own path and paths below it at a
+/// segment boundary.
+pub fn prefix_holds(prefix: &str, path: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| prefix.ends_with('/') || rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Selects how an authored Session page matches its path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum PageMatch {
+    #[default]
+    Prefix,
+    Exact,
+}
+
+impl PageMatch {
+    /// An exact page match is supported at the root only.
+    pub fn valid_for_prefix(self, prefix: &str) -> bool {
+        self == Self::Prefix || prefix == "/"
+    }
+
+    /// Match a request path without its query.
+    pub fn holds(self, prefix: &str, path: &str) -> bool {
+        match self {
+            Self::Prefix => prefix_holds(prefix, path),
+            Self::Exact => prefix == path,
+        }
+    }
+
+    /// Compare with a reserved route namespace, including the path naming
+    /// the namespace itself regardless of a trailing slash.
+    pub fn overlaps_namespace(self, prefix: &str, namespace: &str) -> bool {
+        let namespace = namespace.trim_end_matches('/');
+        match self {
+            Self::Prefix => {
+                let prefix = prefix.trim_end_matches('/');
+                prefix_holds(prefix, namespace) || prefix_holds(namespace, prefix)
+            }
+            Self::Exact => prefix_holds(namespace, prefix),
+        }
+    }
+}
 
 /// Maximum number of product scope lists on one service identity.
 pub const MAXIMUM_SERVICE_SCOPE_PRODUCTS: usize = 64;
@@ -474,6 +522,8 @@ pub struct SessionModule {
 #[derive(Debug, Deserialize)]
 pub struct SessionPage {
     pub prefix: String,
+    #[serde(default, rename = "match")]
+    pub match_mode: PageMatch,
     #[serde(flatten)]
     _other: BTreeMap<String, serde::de::IgnoredAny>,
 }

@@ -24,6 +24,9 @@ use registry_platform_audit::{
     MIN_AUDIT_ROTATE_BYTES,
 };
 pub use registry_platform_config::describe_secret_failure;
+pub(crate) use registry_platform_config::session_functions::prefix_holds;
+use registry_platform_config::session_functions::PageMatch;
+pub use registry_platform_config::session_functions::SESSION_PREFIX;
 pub use registry_platform_config::session_scopes::ScopeToken;
 use registry_platform_config::session_scopes::{ProductTokenScopes, ScopeList};
 use registry_platform_config::{
@@ -45,10 +48,6 @@ pub const RUNTIME_API_VERSION: &str =
     "id.registrystack.org/formats/platform/session-runtime/v1alpha1";
 /// Kind of the session service runtime configuration document.
 pub const RUNTIME_KIND: &str = "PlatformSessionRuntimeConfig";
-
-/// The path prefix under which the service serves its own routes. No module or
-/// page prefix may sit at or below it.
-pub const SESSION_PREFIX: &str = "/session/";
 
 /// The default host-only session cookie.
 pub const SESSION_COOKIE: &str = "__Host-registry-session";
@@ -445,9 +444,12 @@ pub struct PageConfig {
     /// `/`, it holds the paths below it; without, also that exact path.
     #[cfg_attr(
         feature = "schema",
-        schemars(schema_with = "crate::schema::route_prefix_schema")
+        schemars(schema_with = "crate::schema::page_prefix_schema")
     )]
     pub prefix: String,
+    /// Use exact with the root path /. Omit this member for prefix matching.
+    #[serde(default, rename = "match")]
+    pub match_mode: PageMatch,
     /// The kind of session the pages need.
     pub sign_in: LocalId,
     /// The host's cluster the gateway forwards the pages to. Required when the
@@ -1300,9 +1302,8 @@ impl RuntimeConfig {
         audiences
     }
 
-    /// The route `path` belongs to: the module or page with the longest
-    /// prefix that holds `path` (see [`prefix_holds`]). `path` carries no
-    /// query.
+    /// Resolve a function's path first, then the longest matching module or
+    /// page. An exact root page holds only /. `path` carries no query.
     #[must_use]
     pub fn route(&self, path: &str) -> Option<Route<'_>> {
         // No module or page may sit under the functions' prefix, so a
@@ -1334,7 +1335,7 @@ impl RuntimeConfig {
         let page = self
             .pages
             .iter()
-            .filter(|page| prefix_holds(&page.prefix, path))
+            .filter(|page| page.match_mode.holds(&page.prefix, path))
             .max_by_key(|page| page.prefix.len());
         match (module, page) {
             (Some(module), Some(page)) if page.prefix.len() > module.prefix.len() => {
@@ -1434,6 +1435,13 @@ pub(crate) fn read_runtime_file(
                     finding.message,
                     finding.action,
                 );
+                if let Some(earlier) = finding.earlier_prefix {
+                    check.add_related_at(
+                        &mut diagnostic,
+                        &earlier,
+                        "The first route with this prefix is here.",
+                    );
+                }
                 if finding.warning {
                     diagnostic.severity = Severity::Warning;
                 }
@@ -1501,6 +1509,7 @@ struct Finding {
     pointer: String,
     message: String,
     action: String,
+    earlier_prefix: Option<String>,
     warning: bool,
 }
 
@@ -1511,6 +1520,7 @@ impl Finding {
             pointer: pointer.to_owned(),
             message: message.to_owned(),
             action: action.to_owned(),
+            earlier_prefix: None,
             warning: false,
         }
     }
@@ -1962,17 +1972,6 @@ fn endpoint_findings(
     }
 }
 
-/// Whether `prefix` holds `path`. A prefix that ends with `/` holds the paths
-/// that start with it. One without holds its own path and the paths below it
-/// at a segment boundary: `/a/b` holds `/a/b` and `/a/b/c`, not `/a/bc`. The
-/// gateway matches the second form with Envoy's `path_separated_prefix`.
-pub(crate) fn prefix_holds(prefix: &str, path: &str) -> bool {
-    match path.strip_prefix(prefix) {
-        Some(rest) => prefix.ends_with('/') || rest.is_empty() || rest.starts_with('/'),
-        None => false,
-    }
-}
-
 /// Whether `prefix` is a path prefix the check can match exactly: it starts
 /// with `/`, holds only visible ASCII, and has no empty segment, dot segment,
 /// percent sign, backslash, query, or fragment.
@@ -1999,16 +1998,25 @@ fn route_findings(
         .modules
         .iter()
         .enumerate()
-        .map(|(index, module)| (format!("/modules/{index}/prefix"), module.prefix.as_str()))
-        .chain(
-            config
-                .pages
-                .iter()
-                .enumerate()
-                .map(|(index, page)| (format!("/pages/{index}/prefix"), page.prefix.as_str())),
-        );
-    let mut seen: Vec<&str> = Vec::new();
-    for (pointer, prefix) in prefixes {
+        .map(|(index, module)| {
+            (
+                format!("/modules/{index}"),
+                module.prefix.as_str(),
+                PageMatch::Prefix,
+            )
+        })
+        .chain(config.pages.iter().enumerate().map(|(index, page)| {
+            (
+                format!("/pages/{index}"),
+                page.prefix.as_str(),
+                page.match_mode,
+            )
+        }));
+    let mut seen = BTreeMap::new();
+    for (base, prefix, match_mode) in prefixes {
+        let pointer = format!("{base}/prefix");
+        let preview_fallback =
+            prefix == "/" && base.starts_with("/pages/") && config.preview_root();
         if !clean_prefix(prefix) {
             findings.push(Finding::new(
                 "platform.session-runtime.invalid-prefix",
@@ -2017,28 +2025,41 @@ fn route_findings(
                  segment, percent sign, backslash, query, or fragment",
                 "Write the prefix as an exact path such as /api/registry/ or /api/renew.",
             ));
-        } else if (prefix_holds(prefix, SESSION_PREFIX) || prefix_holds(SESSION_PREFIX, prefix))
-            && !(prefix == "/" && pointer.starts_with("/pages/") && config.preview_root())
-        {
+        } else if !match_mode.valid_for_prefix(prefix) && !defers(&pointer) {
+            findings.push(Finding::new(
+                "platform.session-runtime.exact-page-requires-root",
+                &format!("{base}/match"),
+                "an exact page match requires the root path /",
+                "Set prefix to / for this page, or omit match to use prefix matching.",
+            ));
+        } else if match_mode.overlaps_namespace(prefix, SESSION_PREFIX) && !preview_fallback {
+            let remedy = if prefix == "/" && base.starts_with("/pages/") {
+                "Set match: exact to serve only /, or choose a prefix outside /session/."
+            } else {
+                "Choose a prefix outside /session/ that does not contain it."
+            };
             findings.push(Finding::new(
                 "platform.session-runtime.prefix-under-session",
                 &pointer,
                 "the prefix is /session/, under it, or a parent of it, such as /, and the \
                  service keeps /session/ for its own routes",
-                "Choose a prefix outside /session/ that does not contain it.",
+                remedy,
             ));
         }
         // `/a/b` and `/a/b/` both hold `/a/b/c`, so they count as one prefix.
-        let bare = prefix.strip_suffix('/').unwrap_or(prefix);
-        if seen.contains(&bare) {
-            findings.push(Finding::new(
+        let bare = prefix.trim_end_matches('/');
+        if let Some(earlier) = seen.get(bare) {
+            let mut finding = Finding::new(
                 "platform.session-runtime.duplicate-prefix",
                 &pointer,
                 "another module or page has the same prefix, with or without the closing /",
                 "Give each module and page its own prefix.",
-            ));
+            );
+            finding.earlier_prefix = Some(String::clone(earlier));
+            findings.push(finding);
+        } else {
+            seen.insert(bare, pointer);
         }
-        seen.push(bare);
     }
     rewrite_findings(config, defers, findings);
     for (index, module) in config.modules.iter().enumerate() {
@@ -3006,6 +3027,81 @@ audit:
         let development = format!("{}\n{me}\n", development());
         let config = load(&development).expect("loopback accepts the run actor claim");
         assert_eq!(config.who_am_i.claim_names(), ["sub", "rstack_dev_actor"]);
+    }
+
+    #[test]
+    fn a_hosted_root_page_is_exact_and_keeps_the_other_routes() {
+        let text = include_str!("../tests/gateway/runtime-machine.yaml")
+            .replace("prefix: /apply/\n", "prefix: /\n    match: exact\n");
+        let (_directory, path) = written(&text);
+        let config = RuntimeConfig::load(&path, TEST_PRODUCTION)
+            .expect("an exact root page can be hosted beside functions")
+            .config;
+        assert!(
+            matches!(config.route("/"), Some(Route::Page(page)) if page.sign_in.as_str() == "citizen")
+        );
+        assert!(
+            matches!(config.route("/staff/"), Some(Route::Page(page)) if page.sign_in.as_str() == "staff")
+        );
+        assert!(matches!(
+            config.route("/api/registry/v1/registry"),
+            Some(Route::Module(_))
+        ));
+        assert!(matches!(
+            config.route("/api/functions/renew"),
+            Some(Route::Function(_))
+        ));
+        for path in [
+            "/assets/page.js",
+            "/session",
+            "/session/me",
+            "/api/functions/unknown",
+            "/api/machine/functions/preview",
+            "/registry-call-pass",
+            "/products/permits/v1/registry",
+        ] {
+            assert!(config.route(path).is_none(), "{path}");
+        }
+        assert!(
+            !config.preview_root(),
+            "root routing adds no preview authority"
+        );
+        let loopback_door = text.replace(
+            "functions: unix:/run/registry/doors/functions.sock",
+            "functions: 127.0.0.1:8130",
+        );
+        refused(
+            &loopback_door,
+            &code("internal-door-loopback"),
+            "/gateway/internalDoors/functions",
+        );
+    }
+
+    #[test]
+    fn exact_root_pages_refuse_misplaced_and_conflicting_matches() {
+        for prefix in [
+            "/staff/",
+            "/session/me",
+            "/api/functions/renew",
+            "/api/registry/",
+        ] {
+            let text = document().replace(
+                "prefix: /apply/",
+                &format!("prefix: {prefix}\n    match: exact"),
+            );
+            found(&text, &code("exact-page-requires-root"), "/pages/0/match");
+        }
+        let root = document().replace("prefix: /apply/", "prefix: /\n    match: exact");
+        refused(
+            &root.replace("prefix: /staff/", "prefix: /\n    match: exact"),
+            &code("duplicate-prefix"),
+            "/pages/1/prefix",
+        );
+        found(
+            &root.replace("prefix: /api/registry/", "prefix: /"),
+            &code("duplicate-prefix"),
+            "/pages/0/prefix",
+        );
     }
 
     #[test]

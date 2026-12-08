@@ -12,15 +12,15 @@ use registry_platform_config::service_compiler::{
 };
 use registry_platform_config::service_roles::{roles_from_document, ServiceRoles};
 use registry_platform_config::session_functions::{
-    CoordinatorCaller, FunctionCallers, MachineCaller, PageCaller, PassCaps, ProductModule,
-    ResourceUri, ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity, SessionFunction,
-    SessionFunctionsBlock, SessionModule, SessionView, FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX,
-    SESSION_RUNTIME_FORMAT,
+    CoordinatorCaller, FunctionCallers, MachineCaller, PageCaller, PageMatch, PassCaps,
+    ProductModule, ResourceUri, ServiceAuthority, ServiceCallsPerPerson, ServiceIdentity,
+    SessionFunction, SessionFunctionsBlock, SessionModule, SessionView, FUNCTIONS_PREFIX,
+    MACHINE_FUNCTIONS_PREFIX, SESSION_PREFIX, SESSION_RUNTIME_FORMAT,
 };
 use registry_platform_config::{AuthoredExpressions, SecretProvider};
 use registry_platform_yaml::{
     escape_pointer_segment, BoundedU32, Diagnostic, Digest, Document, Expect, ExternalId,
-    FormatSpec, LocalId, Reader, RemovedKey, Report, Severity, UniqueList,
+    FormatSpec, LocalId, Reader, Related, RemovedKey, Report, Severity, UniqueList,
 };
 use registry_thunderid_tooling::identity_generate::session_receipt::{
     self, ClientKind, FunctionBindings, SessionApp, SessionIdentityReceipt,
@@ -941,25 +941,76 @@ fn check_route_prefixes(
         .modules
         .iter()
         .enumerate()
-        .map(|(index, module)| (format!("/modules/{index}/prefix"), &module.prefix))
-        .chain(
-            session
-                .pages
-                .iter()
-                .enumerate()
-                .map(|(index, page)| (format!("/pages/{index}/prefix"), &page.prefix)),
-        );
-    for (pointer, route) in routes {
-        let overlaps = |namespace| covers(route, namespace) || covers(namespace, route);
+        .map(|(index, module)| {
+            (
+                format!("/modules/{index}"),
+                module.prefix.as_str(),
+                PageMatch::Prefix,
+            )
+        })
+        .chain(session.pages.iter().enumerate().map(|(index, page)| {
+            (
+                format!("/pages/{index}"),
+                page.prefix.as_str(),
+                page.match_mode,
+            )
+        }));
+    let mut seen: BTreeMap<&str, String> = BTreeMap::new();
+    for (base, route, mode) in routes {
+        let pointer = format!("{base}/prefix");
+        if !mode.valid_for_prefix(route) {
+            return Err(problem(
+                document,
+                "exact-page-requires-root",
+                &format!("{base}/match"),
+                "an exact page match requires the root path /",
+                "Set prefix to / for this page, or omit match to use prefix matching.",
+            ));
+        }
+        let overlaps = |namespace| mode.overlaps_namespace(route, namespace);
         if overlaps(FUNCTIONS_PREFIX) || (machine_enabled && overlaps(MACHINE_FUNCTIONS_PREFIX)) {
+            let remedy = if route == "/" && base.starts_with("/pages/") {
+                "Set match: exact to serve only /, or move the page outside the function paths."
+            } else {
+                "Move the route outside the function paths."
+            };
             return Err(problem(
                 document,
                 "function-prefix-overlap",
                 &pointer,
                 "the route overlaps a reserved function path",
-                "Move the route outside the function paths.",
+                remedy,
             ));
         }
+        if overlaps(SESSION_PREFIX) {
+            return Err(problem(
+                document,
+                "session-prefix-overlap",
+                &pointer,
+                "the route overlaps the paths reserved for Session",
+                "Choose a prefix outside /session/ that does not contain it.",
+            ));
+        }
+        let canonical = route.trim_end_matches('/');
+        if let Some(earlier) = seen.get(canonical) {
+            let mut diagnostic = document.diagnostic_at_value(
+                Severity::Error,
+                "rstack.service.duplicate-prefix",
+                &pointer,
+                "another module or page has the same prefix, with or without the closing /",
+                "Give each module and page its own prefix.",
+            );
+            let position = document.span_of(earlier).map(|span| span.start);
+            diagnostic.related.push(Related {
+                file: document.file().to_owned(),
+                line: position.map(|position| position.line),
+                column: position.map(|position| position.column),
+                path: earlier.clone(),
+                message: "The first route with this prefix is here.".to_owned(),
+            });
+            return Err(document.report_with([diagnostic]));
+        }
+        seen.insert(canonical, pointer);
     }
     Ok(())
 }
@@ -993,11 +1044,4 @@ fn check_machine_audience(
         }
     }
     Ok(())
-}
-
-fn covers(parent: &str, path: &str) -> bool {
-    let parent = parent.trim_end_matches('/');
-    let path = path.trim_end_matches('/');
-    path.strip_prefix(parent)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }

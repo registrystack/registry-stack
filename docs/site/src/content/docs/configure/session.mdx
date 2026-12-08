@@ -175,12 +175,32 @@ You cannot declare both `/a/b` and `/a/b/`: the runtime treats them as one prefi
 Module and page prefixes at `/session` or beneath it are refused.
 A sibling such as `/sessions` is allowed.
 
-{/* Evidence: crates/registry-session/src/config.rs prefix_holds, clean_prefix, route_findings,
+{/* Evidence: crates/registry-platform-config/src/session_functions.rs prefix_holds;
+    crates/registry-session/src/config.rs clean_prefix, route_findings,
     a_prefix_and_the_same_path_with_a_slash_are_refused_as_one_prefix,
     a_prefix_under_the_session_routes_is_refused,
     a_prefix_without_a_slash_holds_its_path_and_the_paths_below_it;
     crates/registry-session/src/gateway.rs a_prefix_without_a_slash_is_matched_at_a_segment_boundary;
     crates/registry-session/src/schema.rs route_prefix_schema. */}
+
+To serve a signed-in page at your origin root, declare the exact page match.
+
+```yaml
+pages:
+  - prefix: /
+    match: exact
+    signIn: citizen
+    upstream:
+      cluster: pages
+```
+
+The page's sign-in kind applies to `/` and requests such as `/?view=home`.
+Assets, Session endpoints, product modules and function paths follow their own routes.
+`rstack service session-functions --check` refuses an overlapping root prefix and names `match: exact` as the fix.
+
+{/* Evidence: crates/registry-platform-config/src/session_functions.rs PageMatch;
+    crates/registry-rstack/tests/session_functions.rs hosted_functions_accept_an_exact_root_page_and_refuse_conflicts;
+    crates/registry-session/tests/binary.rs pinned_envoy_serves_an_exact_root_page_and_functions_on_one_origin. */}
 
 Store the client secret and audit hash key in the files their references name.
 Declare the file provider root and keep the files accessible only to the service account.
@@ -309,7 +329,8 @@ registry-session --runtime-config /etc/registry-session/runtime.yaml gateway env
 
 The export records every configured module and page with its sign-in bindings. It names the
 selected BReg module for browser client generation. Routes use the longest matching prefix
-at a path segment boundary. Write sign-in names literally and keep the route paths to
+at a path segment boundary. An exact root page carries `match: exact` in the export.
+Write sign-in names literally and keep the route paths to
 letters, digits and `/._:~-`. The selected BReg prefix omits `~` and ends with a slash.
 
 The `gatewayDigest` covers the exact Envoy JSON file bytes, including whitespace. The
@@ -321,7 +342,8 @@ Envoy and Session check live requests, and the product authorizes the operation.
 
 {/* Evidence: crates/registry-session/src/gateway/verify.rs, validate_checked_transport,
     verify_checked_transport, write_verified_route_inventory;
-    crates/registry-session/tests/binary.rs, gateway_inventory_requires_the_exact_verified_assembly. */}
+    crates/registry-session/tests/binary.rs, gateway_inventory_requires_the_exact_verified_assembly,
+    gateway_inventory_lists_the_function_routes_apart. */}
 
 ### Integrate with an existing gateway
 

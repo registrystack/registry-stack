@@ -743,6 +743,27 @@
     },
     "PageConfig": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "match": {
+                "const": "exact"
+              }
+            },
+            "required": [
+              "match"
+            ]
+          },
+          "then": {
+            "properties": {
+              "prefix": {
+                "pattern": "^/$"
+              }
+            }
+          }
+        }
+      ],
       "description": "A page route: pages under the prefix need a session of one kind.",
       "else": {
         "properties": {
@@ -763,12 +784,25 @@
         }
       },
       "properties": {
+        "match": {
+          "$ref": "#/$defs/PageMatch",
+          "default": "prefix",
+          "description": "Use exact with the root path /. Omit this member for prefix matching."
+        },
         "prefix": {
-          "description": "The path prefix the pages sit under: it starts with `/`. Ending with\n`/`, it holds the paths below it; without, also that exact path.",
-          "maxLength": 256,
-          "minLength": 2,
-          "pattern": "^/(?!session(?:/|$))(?!api/functions(?:/|$))(?!registry-call-pass$)(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
-          "type": "string"
+          "anyOf": [
+            {
+              "pattern": "^/$",
+              "type": "string"
+            },
+            {
+              "maxLength": 256,
+              "minLength": 2,
+              "pattern": "^/(?!session(?:/|$))(?!api/functions(?:/|$))(?!registry-call-pass$)(?!.*[%\\\\?#])(?:(?!\\.\\.?(?:/|$))[!-\\.0-~]+(?:/|$))+$",
+              "type": "string"
+            }
+          ],
+          "description": "The path prefix the pages sit under: it starts with `/`. Ending with\n`/`, it holds the paths below it; without, also that exact path."
         },
         "signIn": {
           "$ref": "#/$defs/LocalId",
@@ -795,6 +829,14 @@
         }
       },
       "type": "object"
+    },
+    "PageMatch": {
+      "description": "Selects how an authored Session page matches its path.",
+      "enum": [
+        "prefix",
+        "exact"
+      ],
+      "type": "string"
     },
     "PassesConfig": {
       "additionalProperties": false,
@@ -1284,6 +1326,49 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "allOf": [
+    {
+      "if": {
+        "not": {
+          "properties": {
+            "listener": {
+              "properties": {
+                "tlsTermination": {
+                  "const": "development-loopback"
+                }
+              }
+            }
+          },
+          "required": [
+            "cookieNamespace"
+          ]
+        }
+      },
+      "then": {
+        "properties": {
+          "pages": {
+            "items": {
+              "if": {
+                "properties": {
+                  "prefix": {
+                    "pattern": "^/$"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "match": {
+                    "const": "exact"
+                  }
+                },
+                "required": [
+                  "match"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     {
       "else": {
         "properties": {

@@ -16,8 +16,8 @@
 
 use registry_platform_config::{
     session_functions::{
-        PassCaps, ProductModule, SessionFunction, SessionFunctionsBlock, FUNCTIONS_PREFIX,
-        MACHINE_FUNCTIONS_PREFIX, MAXIMUM_SERVICE_SCOPE_PRODUCTS,
+        PageMatch, PassCaps, ProductModule, SessionFunction, SessionFunctionsBlock,
+        FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX, MAXIMUM_SERVICE_SCOPE_PRODUCTS,
     },
     ListenerBind, ListenerNetworkExposure, PrivateListenerConfig,
 };
@@ -198,7 +198,7 @@ pub(super) fn function_findings(
     }
     for (index, module) in config.modules.iter().enumerate() {
         let pointer = format!("/modules/{index}/prefix");
-        reserved_prefix(&pointer, &module.prefix, findings);
+        reserved_prefix(&pointer, &module.prefix, PageMatch::Prefix, findings);
         // With a function, a module above `/api/functions` would take a
         // mistyped function call, and carry a product token on it.
         if any
@@ -220,7 +220,12 @@ pub(super) fn function_findings(
         }
     }
     for (index, page) in config.pages.iter().enumerate() {
-        reserved_prefix(&format!("/pages/{index}/prefix"), &page.prefix, findings);
+        reserved_prefix(
+            &format!("/pages/{index}/prefix"),
+            &page.prefix,
+            page.match_mode,
+            findings,
+        );
     }
     // The internal door has one route per product, to one module.
     let mut routed: Vec<&ProductModule> = Vec::new();
@@ -356,7 +361,7 @@ fn not_distinct() -> Finding {
 /// A module or page may not sit at or under `/api/functions/`, or hold the
 /// release path: a function's calls must never take a module's route, which
 /// would carry a product token.
-fn reserved_prefix(pointer: &str, prefix: &str, findings: &mut Vec<Finding>) {
+fn reserved_prefix(pointer: &str, prefix: &str, mode: PageMatch, findings: &mut Vec<Finding>) {
     let functions = FUNCTIONS_PREFIX.trim_end_matches('/');
     if prefix_holds(functions, prefix.trim_end_matches('/')) {
         findings.push(Finding::new(
@@ -370,8 +375,8 @@ fn reserved_prefix(pointer: &str, prefix: &str, findings: &mut Vec<Finding>) {
     // A prefix that holds the release path and is refused for another
     // reason, such as `/`, carries that finding alone.
     if clean_prefix(prefix)
-        && !prefix_holds(prefix, SESSION_PREFIX)
-        && prefix_holds(prefix, RELEASE_PATH)
+        && !mode.holds(prefix, SESSION_PREFIX)
+        && mode.holds(prefix, RELEASE_PATH)
     {
         findings.push(Finding::new(
             "platform.session-runtime.prefix-holds-release-path",
@@ -801,23 +806,26 @@ fn machine_findings(
         }
     }
     if enabled {
-        let paths =
-            config
-                .modules
-                .iter()
-                .enumerate()
-                .map(|(index, item)| (format!("/modules/{index}/prefix"), item.prefix.as_str()))
-                .chain(
-                    config.pages.iter().enumerate().map(|(index, item)| {
-                        (format!("/pages/{index}/prefix"), item.prefix.as_str())
-                    }),
-                );
-        let prefix = MACHINE_FUNCTIONS_PREFIX.trim_end_matches('/');
-        for (pointer, other) in paths {
-            let other = other.trim_end_matches('/');
-            if !defers(&pointer)
-                && (other.is_empty() || prefix_holds(prefix, other) || prefix_holds(other, prefix))
-            {
+        let paths = config
+            .modules
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                (
+                    format!("/modules/{index}/prefix"),
+                    item.prefix.as_str(),
+                    PageMatch::Prefix,
+                )
+            })
+            .chain(config.pages.iter().enumerate().map(|(index, item)| {
+                (
+                    format!("/pages/{index}/prefix"),
+                    item.prefix.as_str(),
+                    item.match_mode,
+                )
+            }));
+        for (pointer, route, mode) in paths {
+            if !defers(&pointer) && mode.overlaps_namespace(route, MACHINE_FUNCTIONS_PREFIX) {
                 findings.push(Finding::new(
                     "platform.session-runtime.machine-function-prefix-overlap",
                     &pointer,
