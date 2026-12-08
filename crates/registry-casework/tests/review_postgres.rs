@@ -15336,9 +15336,13 @@ async fn an_answer_required_stage_refuses_approval_until_the_ask_is_answered() {
         .expect("approval after the answer");
 }
 
-#[tokio::test]
-async fn an_answer_required_stage_refuses_expired_approval_but_allows_negative_decisions() {
-    let fixture = fixture().await;
+async fn task_with_expired_required_ask(
+    fixture: &Fixture,
+) -> (
+    CaseworkService,
+    ReviewCreateRequest,
+    registry_casework_core::ReviewTask,
+) {
     let project = asks_project(true, true);
     let mut authored = serde_json::to_value(project).expect("encode asks project");
     authored["reviewPolicies"]["registry-correction"]["stages"][0]["asks"]
@@ -15349,8 +15353,8 @@ async fn an_answer_required_stage_refuses_expired_approval_but_allows_negative_d
     let service = CaseworkService::new(fixture.store.clone(), project, Vec::new())
         .expect("timed answer-required asks service");
 
-    let (request_id, task, _) =
-        claimed_for_asks(&fixture, &service, "ask-answer-required-expired").await;
+    let (request_id, task, create) =
+        claimed_for_asks(fixture, &service, "ask-answer-required-expired").await;
     let asked = service
         .ask_applicant(
             &fixture.reviewer_a,
@@ -15378,6 +15382,73 @@ async fn an_answer_required_stage_refuses_expired_approval_but_allows_negative_d
         .await
         .expect("expired task");
     assert_eq!(expired.marker, Some(ReviewTaskMarker::Expired));
+    assert_eq!(ask_states(fixture, request_id).await, ["expired"]);
+    (service, create, expired)
+}
+
+#[tokio::test]
+async fn an_answered_newer_ask_supersedes_an_older_expired_ask_for_approval() {
+    let fixture = fixture().await;
+    let (service, create, expired) = task_with_expired_required_ask(&fixture).await;
+    let asked = service
+        .ask_applicant(
+            &fixture.reviewer_a,
+            expired.task_id,
+            ask_request("Send the updated form."),
+            None,
+            "",
+            expired.revision,
+            "ask-after-expiry",
+        )
+        .await
+        .expect("open a newer ask on the same task");
+    service
+        .answer_review_ask(
+            &fixture.producer,
+            expired.request_id,
+            asked.ask.ask_id,
+            ReviewAskAnswer {
+                subject: create.subject,
+                answered_at: asked.ask.asked_at,
+            },
+            "answer-newer-ask",
+        )
+        .await
+        .expect("answer the newer ask");
+    assert_eq!(
+        ask_states(&fixture, expired.request_id).await,
+        ["expired", "answered"]
+    );
+    let answered = service
+        .review_task(&fixture.reviewer_a, expired.task_id, None, "")
+        .await
+        .expect("answered task");
+    assert_eq!(answered.marker, Some(ReviewTaskMarker::Answered));
+    service
+        .decide_review_task(
+            &fixture.reviewer_a,
+            expired.task_id,
+            ReviewTaskDecisionRequest {
+                decision: DecisionKind::Approve {
+                    outcome: "approved".into(),
+                    public_reason: None,
+                },
+            },
+            None,
+            "",
+            answered.revision,
+            "approve-after-newer-answer",
+        )
+        .await
+        .expect("the older expired ask does not block approval");
+}
+
+#[tokio::test]
+async fn an_answer_required_stage_refuses_expired_approval_but_allows_negative_decisions() {
+    let fixture = fixture().await;
+    let (service, _, expired) = task_with_expired_required_ask(&fixture).await;
+    let task = expired.task_id;
+    let request_id = expired.request_id;
     assert!(matches!(
         service
             .decide_review_task(
